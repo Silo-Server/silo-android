@@ -149,7 +149,10 @@ fun CardOverlays(
             val unit = base * density.density *
                 OverlayScale.value(OverlayScale.cardScale(variant, width.value, posterSize), fontScale)
             val statusMetrics = if (hasStatus) WatchStatusMetrics(width, height, variant, isTv, fontScale) else null
-            OverlayLayer(badges, preset, unit, density, variant, scale, bottomInset, hasProgressBar, effectiveWatchStatus, statusMetrics)
+            val legacyEndReserve = if (effectiveWatchStatus == null && variant == CardOverlayVariant.Poster) {
+                legacyPosterWatchStatusReservePx(width, height, isTv, fontScale, unit, density)
+            } else 0
+            OverlayLayer(badges, preset, unit, density, variant, scale, bottomInset, hasProgressBar, effectiveWatchStatus, statusMetrics, legacyEndReserve)
         }
 
         if (variant == CardOverlayVariant.Poster && cardWidth != null && cardWidth.isSpecified && cardWidth > 0.dp) {
@@ -175,6 +178,26 @@ internal fun effectiveWatchStatusForVariant(
     watchStatus == null -> null
     variant != CardOverlayVariant.Poster && watchStatus is CardWatchStatus.EpisodesLeft -> CardWatchStatus.None
     else -> watchStatus
+}
+
+/**
+ * Top-right reserve for poster hosts that still draw [CardWatchStatusBadge]
+ * separately without passing `watchStatus` into [CardOverlays]: at least the
+ * standalone badge's inset, minimum capsule width, and gap, and never less
+ * than the scaled legacy reserve.
+ */
+internal fun legacyPosterWatchStatusReservePx(
+    width: Dp,
+    height: Dp,
+    isTv: Boolean,
+    fontScale: Float,
+    unit: Float,
+    density: Density,
+): Int {
+    val metrics = WatchStatusMetrics(width, height, CardOverlayVariant.Poster, isTv, fontScale)
+    val legacy = ((EDGE_INSET + WATCH_STATUS_RESERVE) * unit).roundToInt()
+    val standalone = with(density) { (metrics.inset + metrics.countHeight + metrics.gap).roundToPx() }
+    return max(legacy, standalone)
 }
 
 /** The share of the card's width a rail's badges may take (web `max-w-[60%]`). */
@@ -295,6 +318,7 @@ private fun BoxScope.OverlayLayer(
     hasProgressBar: Boolean,
     watchStatus: CardWatchStatus?,
     statusMetrics: WatchStatusMetrics?,
+    legacyEndReserve: Int,
 ) {
     val metrics = remember(preset, unit, density) { OverlayMetrics(preset, unit, density) }
     val insets = remember(unit, density, variant, scale, bottomInset, hasProgressBar) {
@@ -307,9 +331,9 @@ private fun BoxScope.OverlayLayer(
     val railInset = if (flushRails) 0 else insets.side
 
     if (badges.topLeft.isNotEmpty() || statusMetrics != null) {
-        // Hosts that still draw status separately keep the old poster inset.
+        // Hosts that still draw status separately reserve enough room for the standalone badge.
         val end = if (watchStatus == null && variant == CardOverlayVariant.Poster) {
-            ((EDGE_INSET + WATCH_STATUS_RESERVE) * unit).roundToInt()
+            legacyEndReserve
         } else insets.side
         if (band && badges.topLeft.isNotEmpty()) {
             val scrimBottom = with(density) { (insets.edge * 3).toDp() }

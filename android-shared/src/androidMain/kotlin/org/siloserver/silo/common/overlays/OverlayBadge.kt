@@ -1,11 +1,14 @@
 package org.siloserver.silo.common.overlays
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -50,8 +53,9 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.em
-import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
 import coil3.compose.LocalPlatformContext
+import coil3.compose.rememberAsyncImagePainter
 import coil3.request.ImageRequest
 import coil3.size.Size as CoilSize
 import org.siloserver.silo.common.i18n.UiText
@@ -233,33 +237,35 @@ internal fun OverlayBadge(
     rail: OverlayRail? = null,
     fitTop: Boolean = false,
 ) {
-    var iconImage = badge.imageUrl
-    var onFailure: (String) -> Unit = {}
-    if (iconImage != null || badge.valueImageUrl != null) {
+    var iconImage: UploadedImageSlot? = null
+    if (badge.imageUrl != null || badge.valueImageUrl != null) {
         var failed by remember(badge.imageUrl, badge.valueImageUrl) { mutableStateOf(emptySet<String>()) }
-        val valueImage = badge.valueImageUrl?.takeUnless { it in failed }
-        if (valueImage != null) {
-            UploadedImage(valueImage, metrics.valueImageHeight, badge.label.text()) { failed = failed + valueImage }
+        val valueImageUrl = badge.valueImageUrl?.takeUnless { it in failed }
+        if (valueImageUrl != null) {
+            val valueImage = rememberUploadedImage(valueImageUrl) { failed = failed + valueImageUrl }
+            UploadedImage(valueImage, metrics.valueImageHeight, badge.label.text())
             return
         }
-        iconImage = iconImage?.takeUnless { it in failed }
-        onFailure = { failed = failed + it }
+        val iconImageUrl = badge.imageUrl?.takeUnless { it in failed }
+        if (iconImageUrl != null) {
+            iconImage = rememberUploadedImage(iconImageUrl) { failed = failed + iconImageUrl }
+        }
     }
 
-    TextBadge(badge, metrics, rail, iconImage, onFailure, badge.label.text(), fitTop)
+    TextBadge(badge, metrics, rail, iconImage, badge.label.text(), fitTop)
     if (fitTop && badge.formatLines.size == 2) {
         // TopStack chooses the full badge, these two fields, or separate
         // resolution and HDR marks above the intact audio name.
-        TextBadge(badge, metrics, rail, iconImage, onFailure, badge.formatLines.first(), fitTop)
-        TextBadge(badge, metrics, rail, null, onFailure, badge.formatLines.last(), fitTop, showIcon = false)
+        TextBadge(badge, metrics, rail, iconImage, badge.formatLines.first(), fitTop)
+        TextBadge(badge, metrics, rail, null, badge.formatLines.last(), fitTop, showIcon = false)
         if (badge.videoParts.size == 2) {
-            TextBadge(badge, metrics, rail, iconImage, onFailure, badge.videoParts.first(), fitTop)
-            TextBadge(badge, metrics, rail, null, onFailure, badge.videoParts.last(), fitTop, showIcon = false)
+            TextBadge(badge, metrics, rail, iconImage, badge.videoParts.first(), fitTop)
+            TextBadge(badge, metrics, rail, null, badge.videoParts.last(), fitTop, showIcon = false)
         }
     } else if (fitTop && iconImage == null && !metrics.preset.sourceChips && badge.score != null && badge.sourceMark != null) {
         // Non-plate ratings keep one space-separated string when they fit on one line,
         // and stack source above the complete score only when space runs out.
-        TextBadge(badge, metrics, rail, null, onFailure, badge.label.text(), fitTop, stackRating = true)
+        TextBadge(badge, metrics, rail, null, badge.label.text(), fitTop, stackRating = true)
     }
 }
 
@@ -268,8 +274,7 @@ private fun TextBadge(
     badge: ResolvedBadge,
     metrics: OverlayMetrics,
     rail: OverlayRail?,
-    iconImageUrl: String?,
-    onIconImageFailed: (String) -> Unit,
+    iconImage: UploadedImageSlot?,
     label: String,
     fitTop: Boolean,
     showIcon: Boolean = true,
@@ -281,10 +286,10 @@ private fun TextBadge(
     val sourceMark = badge.sourceMark?.text()
     // An uploaded image beside a rating stands for its source, so the label
     // drops the mark; the plate preset draws the mark as a chip instead.
-    val sourceChip = iconImageUrl == null && (preset.sourceChips || stackRating) && sourceMark != null
-    val scoreOnly = (iconImageUrl != null || sourceChip) && score != null
+    val sourceChip = iconImage == null && (preset.sourceChips || stackRating) && sourceMark != null
+    val scoreOnly = (iconImage != null || sourceChip) && score != null
     // An uploaded image or a chip takes the icon's place.
-    val iconId = if (showIcon && iconImageUrl == null && !sourceChip) badge.iconId else null
+    val iconId = if (showIcon && iconImage == null && !sourceChip) badge.iconId else null
     val wordmark = iconId?.let(::overlayWordmark)
     // As on web, a label the resolved wordmark spells is dropped even when
     // an uploaded image stands in for the mark.
@@ -300,7 +305,7 @@ private fun TextBadge(
     val style = remember(metrics, textColor, shadow) {
         metrics.textStyle(textColor, metrics.fontSize, metrics.fontWeight, shadow, preset.letterSpacingEm)
     }
-    val hasLeading = iconImageUrl != null || sourceChip || iconId != null
+    val hasLeading = iconImage != null || sourceChip || iconId != null
     val hasText = text != null
 
     val leftBorder = when {
@@ -336,7 +341,7 @@ private fun TextBadge(
     )
     val policy = BadgeMeasurePolicy(
         hasLeading = hasLeading,
-        preserveAspect = iconImageUrl != null || (iconId != null && wordmark == null),
+        preserveAspect = iconImage != null || (iconId != null && wordmark == null),
         hasText = hasText,
         scoreOnly = scoreOnly,
         forceStack = stackRating,
@@ -351,13 +356,12 @@ private fun TextBadge(
     Layout(
         content = {
             when {
-                iconImageUrl != null -> UploadedImage(
-                    url = iconImageUrl,
+                iconImage != null -> UploadedImage(
+                    image = iconImage,
                     height = metrics.iconSize,
                     // The image stands for a rating's source while the text
                     // shows the bare score, so it carries the source's name.
                     contentDescription = if (scoreOnly) sourceMark else null,
-                    onFailed = { onIconImageFailed(iconImageUrl) },
                 )
                 sourceChip && !preset.sourceChips -> BasicText(
                     text = if (preset.uppercase) sourceMark.uppercaseForUi() else sourceMark,
@@ -388,14 +392,14 @@ private fun TextBadge(
     )
 }
 
-private data class BadgeSpacing(val left: Int, val right: Int, val gap: Int) {
+internal data class BadgeSpacing(val left: Int, val right: Int, val gap: Int) {
     val width = left + right + gap
 }
 
 /** Minimum horizontal scale for a label before splitting a format or truncating free text. */
 private const val CONDENSED = 0.8f
 
-private data class BadgeMeasurePolicy(
+internal data class BadgeMeasurePolicy(
     val hasLeading: Boolean,
     val preserveAspect: Boolean,
     val hasText: Boolean,
@@ -417,7 +421,9 @@ private data class BadgeMeasurePolicy(
         val leadConstraints = if (preserveAspect) Constraints(maxWidth = limit) else Constraints()
         val lead = if (hasLeading) measurables.first().measure(leadConstraints) else null
         val label = if (hasText) measurables.last() else null
-        val natural = if (compact != null && label != null) label.maxIntrinsicWidth(Constraints.Infinity) else 0
+        val natural = if ((compact != null || scoreOnly) && label != null) {
+            label.maxIntrinsicWidth(Constraints.Infinity)
+        } else 0
         val icon = lead?.width ?: 0
         val tight = forceStack || (compact != null && normal.width + icon + natural > limit)
         val spacing = if (tight && compact != null) compact else normal
@@ -426,8 +432,14 @@ private data class BadgeMeasurePolicy(
             return layout(0, 0) {}
         }
         // A source plus a partial score is misleading. Stack them inside one
-        // plate if the complete condensed score cannot fit beside its source.
-        val stack = forceStack || (tight && scoreOnly && icon + spacing.gap + (natural * CONDENSED).roundToInt() > inner)
+        // plate if the complete condensed score cannot fit beside its source,
+        // including when compact top-row spacing is disabled.
+        val stack = forceStack || (
+            constraints.hasBoundedWidth &&
+                hasLeading &&
+                scoreOnly &&
+                icon + spacing.gap + (natural * CONDENSED).roundToInt() > inner
+            )
         val leadWidth = min(icon, inner)
         val room = if (stack) inner else (inner - leadWidth - spacing.gap).coerceAtLeast(0)
         val textLimit = when {
@@ -437,6 +449,9 @@ private data class BadgeMeasurePolicy(
         }
         val text = label?.measure(Constraints(maxWidth = textLimit))
         val textWidth = min(text?.width ?: 0, room)
+        if (leadWidth <= 0 && textWidth <= 0) {
+            return layout(0, 0) {}
+        }
         val leadHeight = lead?.height ?: 0
         val textHeight = text?.height ?: 0
         val contentHeight = if (stack) leadHeight + spacing.gap + textHeight else max(leadHeight, textHeight)
@@ -632,6 +647,41 @@ private const val ATMOS_FONT_SHARE = 9f / 12f
 /** Web's ATMOS mark: letter spacing 0.5 view-box units at font size 9, in `em`. */
 private const val ATMOS_TRACKING = 0.5 / 9.0
 
+@Stable
+private class UploadedImageSlot(
+    val painter: AsyncImagePainter,
+    aspectState: MutableFloatState,
+) {
+    val aspect: Float by aspectState
+}
+
+/**
+ * Loads an uploaded overlay image once per badge so [TopStack] alternatives
+ * share one Coil request, painter, aspect ratio, and failure callback.
+ */
+@Composable
+private fun rememberUploadedImage(url: String, onFailed: () -> Unit): UploadedImageSlot {
+    val context = LocalPlatformContext.current
+    // A fixed request size: the image is at most 600x300, and a zero-wide
+    // slot must not hold the load back.
+    val request = remember(url, context) {
+        ImageRequest.Builder(context).data(url).size(CoilSize.ORIGINAL).build()
+    }
+    val aspect = remember(url) { mutableFloatStateOf(0f) }
+    val painter = rememberAsyncImagePainter(
+        model = request,
+        contentScale = ContentScale.Fit,
+        onSuccess = { state ->
+            val intrinsic = state.painter.intrinsicSize
+            if (intrinsic.isSpecified && intrinsic.height > 0f) {
+                aspect.floatValue = intrinsic.width / intrinsic.height
+            }
+        },
+        onError = { onFailed() },
+    )
+    return remember(painter, aspect) { UploadedImageSlot(painter, aspect) }
+}
+
 /**
  * An administrator's uploaded image, [height] pixels tall and as wide as its
  * aspect ratio makes it, at most the available width. As web's `<img>` with
@@ -640,25 +690,13 @@ private const val ATMOS_TRACKING = 0.5 / 9.0
  * it, centred. Zero wide until it loads.
  */
 @Composable
-private fun UploadedImage(url: String, height: Int, contentDescription: String?, onFailed: () -> Unit) {
-    val context = LocalPlatformContext.current
-    // A fixed request size: the image is at most 600x300, and a zero-wide
-    // slot must not hold the load back.
-    val request = remember(url, context) {
-        ImageRequest.Builder(context).data(url).size(CoilSize.ORIGINAL).build()
-    }
-    var aspect by remember(url) { mutableFloatStateOf(0f) }
-    AsyncImage(
-        model = request,
+private fun UploadedImage(image: UploadedImageSlot, height: Int, contentDescription: String?) {
+    Image(
+        painter = image.painter,
         contentDescription = contentDescription,
         contentScale = ContentScale.Fit,
-        onSuccess = { state ->
-            val intrinsic = state.painter.intrinsicSize
-            if (intrinsic.isSpecified && intrinsic.height > 0f) aspect = intrinsic.width / intrinsic.height
-        },
-        onError = { onFailed() },
         modifier = Modifier.layout { measurable, constraints ->
-            val natural = (height * aspect).roundToInt()
+            val natural = (height * image.aspect).roundToInt()
             val width = if (constraints.hasBoundedWidth) min(natural, constraints.maxWidth) else natural
             val placeable = measurable.measure(Constraints.fixed(width, height))
             layout(width, height) { placeable.place(0, 0) }

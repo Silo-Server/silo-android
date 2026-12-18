@@ -1,11 +1,16 @@
 package org.siloserver.silo.common.overlays
 
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.model.settings.CardPosterSize
 import org.siloserver.silo.overlays.CardWatchStatus
+import org.siloserver.silo.overlays.EDGE_INSET
+import org.siloserver.silo.overlays.WATCH_STATUS_RESERVE
+import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class OverlayScaleTest {
 
@@ -82,5 +87,26 @@ class OverlayScaleTest {
         assertEquals(CardWatchStatus.None, effectiveWatchStatusForVariant(count, CardOverlayVariant.Hero))
         assertEquals(CardWatchStatus.Watched, effectiveWatchStatusForVariant(CardWatchStatus.Watched, CardOverlayVariant.Wide))
         assertNull(effectiveWatchStatusForVariant(null, CardOverlayVariant.Poster))
+    }
+
+    @Test
+    fun legacyPosterReserveClearsStandaloneCountCapsuleOnNarrowPosters() {
+        val density = Density(density = 1f, fontScale = 1f)
+        val narrowUnit = OverlayScale.value(
+            OverlayScale.cardScale(CardOverlayVariant.Poster, 100f, CardPosterSize.Standard),
+            fontScale = 1f,
+        )
+        val narrowMetrics = WatchStatusMetrics(100.dp, 150.dp, CardOverlayVariant.Poster, isTv = false, fontScale = 1f)
+        val narrowReserve = legacyPosterWatchStatusReservePx(100.dp, 150.dp, isTv = false, fontScale = 1f, unit = narrowUnit, density = density)
+        val minStandalone = with(density) { (narrowMetrics.inset + narrowMetrics.countHeight + narrowMetrics.gap).roundToPx() }
+        assertEquals(minStandalone, narrowReserve)
+        assertTrue(narrowReserve >= 28)
+
+        val largeUnit = OverlayScale.value(
+            OverlayScale.cardScale(CardOverlayVariant.Poster, 185f, CardPosterSize.Standard),
+            fontScale = 1f,
+        )
+        val largeReserve = legacyPosterWatchStatusReservePx(185.dp, 277.dp, isTv = false, fontScale = 1f, unit = largeUnit, density = density)
+        assertEquals(((EDGE_INSET + WATCH_STATUS_RESERVE) * largeUnit).roundToInt(), largeReserve)
     }
 }
