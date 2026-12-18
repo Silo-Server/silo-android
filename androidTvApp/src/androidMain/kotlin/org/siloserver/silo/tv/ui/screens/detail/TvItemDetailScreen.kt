@@ -1142,6 +1142,8 @@ private fun TvDetailContent(
                             backdropThumbhash = if (gapHero != null) gapHero.still?.thumbhash else heroArtwork.thumbhash,
                             sourceTokens = gapHero?.sourceTokens ?: heroSourceTokens,
                             ratingChip = TvDetailMetadata.ratingChip(detail),
+                            advisoryAgeChip = detail.advisoryAgeBadgeLabel()
+                                .takeIf { org.siloserver.silo.common.settings.LocalShowAdvisoryAge.current },
                             overview = if (gapHero != null) gapHero.overview else shownHeroOverview,
                             tagline = detail.tagline.takeIf { activeSeriesEpisode == null && gapHero == null },
                             factsLine = gapHero?.facts ?: heroFactsLine,

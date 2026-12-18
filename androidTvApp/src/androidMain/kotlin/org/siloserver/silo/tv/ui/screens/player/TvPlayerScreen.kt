@@ -709,6 +709,11 @@ fun TvPlayerScreen(
             stopPlaybackAndExit()
         }
     }
+    LaunchedEffect(Unit) {
+        viewModel.closeOnPlaybackEnd.collect {
+            if (!exitRequested) stopPlaybackAndExit()
+        }
+    }
     val latestOnReturnToWatchPartyLobby by rememberUpdatedState(onReturnToWatchPartyLobby)
     val latestOnWatchPartyEnded by rememberUpdatedState(onWatchPartyEnded)
     if (watchParty != null && roomId != null) {

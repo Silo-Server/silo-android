@@ -1,6 +1,5 @@
 package org.siloserver.silo.android.ui.screens.settings
 
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,7 +28,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.android.ui.theme.SettingsDimens
@@ -37,6 +35,9 @@ import org.siloserver.silo.android.ui.theme.SettingsTextStyles
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.components.avatarRef
+import org.siloserver.silo.common.ui.settings.TheatreGlassColors
+import org.siloserver.silo.common.ui.settings.profileAmbientAccentColor
+import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.model.profile.Profile
 
@@ -74,14 +75,14 @@ fun SettingsAccountCard(
     val switchLabel = stringResource(CommonR.string.settings_account_switchProfile)
 
     val colors = MaterialTheme.colorScheme
-    val accent = SiloAccent.Blue
+    val accent = profileAmbientAccentColor(profile)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(SettingsGroupShape)
-            .background(colors.surfaceContainer)
-            .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.13f), Color.Transparent)))
-            .border(1.dp, accent.copy(alpha = 0.2f), SettingsGroupShape)
+            .background(TheatreGlassColors.Glass)
+            .background(Brush.horizontalGradient(listOf(MarqueeColors.BrandBlue.copy(alpha = 0.14f), Color.Transparent)))
+            .border(1.dp, TheatreGlassColors.GlassBorder, SettingsGroupShape)
             .clickable(role = Role.Button, onClickLabel = switchLabel, onClick = onClick)
             .padding(SettingsDimens.rowHorizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
@@ -123,8 +124,6 @@ fun SettingsAccountCard(
                     text = name,
                     style = SettingsTextStyles.accountName,
                     color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
                 if (isAdministrator) {
                     Text(
@@ -139,10 +138,8 @@ fun SettingsAccountCard(
             }
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                style = SettingsTextStyles.rowDescription,
+                color = TheatreGlassColors.SecondaryText,
             )
         }
 

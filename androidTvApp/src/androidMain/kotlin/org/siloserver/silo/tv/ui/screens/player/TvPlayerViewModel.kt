@@ -139,6 +139,7 @@ import org.siloserver.silo.domain.player.NextUpPrompt
 import org.siloserver.silo.model.catalog.MarkerSegment
 import org.siloserver.silo.model.catalog.TimeRange
 import org.siloserver.silo.model.catalog.VersionChapter
+import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.playback.AutoSubtitleCandidate
 import org.siloserver.silo.model.playback.SUBTITLE_HLS_RENDITION_FAILED_CLASSIFICATION
@@ -225,6 +226,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emptyFlow
@@ -2372,8 +2374,13 @@ class TvPlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, 1.0)
     val introSkipMode: StateFlow<IntroSkipMode> = playerSettingsStore.introSkipModeFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, IntroSkipMode.Default)
-    val autoPlayNextEnabled: StateFlow<Boolean> = playerSettingsStore.autoPlayNextFlow
+    private val nextUpEnabled: StateFlow<Boolean> = playerSettingsStore.nextUpEnabledFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    val autoPlayNextEnabled: StateFlow<Boolean> = combine(
+        playerSettingsStore.autoPlayNextFlow, nextUpEnabled,
+    ) { autoPlay, enabled -> autoPlay && enabled }.stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    private val _closeOnPlaybackEnd = Channel<Unit>(Channel.CONFLATED)
+    val closeOnPlaybackEnd: Flow<Unit> = _closeOnPlaybackEnd.receiveAsFlow()
     // Per-profile "Still watching?" threshold (default 3; 0 = off).
     val passOutThreshold: StateFlow<Int> = playerSettingsStore.passOutThresholdFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, 3)
@@ -3874,9 +3881,11 @@ class TvPlayerViewModel(
         // The recap and credits pill freezes, or waits to start, while the
         // intro pill, Up Next or the screen's cover hides it, so it shows with
         // the time it had.
+        val effectiveAutoSkipRecap = if (roomId != null) flowOf(false) else playerSettingsStore.autoSkipRecapFlow
         segmentObserveJob?.cancel()
         segmentObserveJob = segmentSkipController.observeSegmentPill(
-            position = position,
+            // A quick skip burst previews several targets before committing one.
+            position = position.filter { quickSkipAccumulator.pending == null },
             markers = _uiState.map { it.markerTimeline }.distinctUntilChanged(),
             playbackKey = playbackKey,
             playbackActive = combine(
@@ -3886,6 +3895,8 @@ class TvPlayerViewModel(
                 segmentPillCovered,
             ) { active, intro, nextUp, covered -> active && !intro.isVisible && !nextUp && !covered },
             controlsVisible = controlsVisible,
+            autoSkipRecap = effectiveAutoSkipRecap,
+            onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
         )
     }
 
@@ -6178,6 +6189,11 @@ class TvPlayerViewModel(
                 refreshShuffleNext()
             }
         }
+        // When `playback.next_up_enabled` is false (Next episode = Off), a
+        // regular episode plays to the end without a Next Up card or
+        // auto-advance and closes cleanly on stream end. Shuffle keeps its own
+        // queue and still advances.
+        if (skipAutomaticNextUp(videoEnded)) return
         // Playback end reopens a dismissed card without restarting its timer.
         // A card still showing keeps its existing countdown.
         if (autoAdvanceHandled) {
@@ -6260,7 +6276,16 @@ class TvPlayerViewModel(
         }
     }
 
+    private fun skipAutomaticNextUp(videoEnded: Boolean): Boolean {
+        if (nextUpEnabled.value || _uiState.value.shuffle != null || _uiState.value.contentType != "episode") return false
+        pendingApproachingEndVideoEnded = null
+        if (videoEnded) _closeOnPlaybackEnd.trySend(Unit)
+        return true
+    }
+
     private fun commitApproachingEnd(next: NextEpisodeState, videoEnded: Boolean) {
+        // The next episode may have resolved after the end event.
+        if (skipAutomaticNextUp(videoEnded)) return
         autoAdvanceHandled = true
         pendingApproachingEndVideoEnded = null
         // Threshold 0 (or less) = off: never gate, always allow auto-countdown.
@@ -8289,7 +8314,9 @@ class TvPlayerViewModel(
     }
 
     fun onSetAutoPlayNext(value: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setAutoPlayNext(value) }
+        viewModelScope.launch {
+            playerSettingsStore.setNextEpisodeMode(if (value) NextEpisodeMode.AutoPlay else NextEpisodeMode.Ask)
+        }
     }
 
     fun onSetHdrEnabled(value: Boolean) {

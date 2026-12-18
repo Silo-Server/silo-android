@@ -240,14 +240,14 @@ val androidModule = module {
     // every collaborator that reports client identity (headers, playback
     // context, diagnostics) resolves this rather than deriving its own answer.
     single { SiloClientBuildIdentity(BuildConfig.BUILD_NUMBER, BuildConfig.RELEASE_CHANNEL) }
-    // Settings → Experimental → Watch Party: on by default only in debug builds.
+    // Settings → General → Features → Watch Party: on by default across builds.
     single {
         org.siloserver.silo.common.watchparty.WatchPartyExperiment(
             prefs = androidContext().getSharedPreferences(
                 org.siloserver.silo.common.watchparty.WatchPartyExperiment.PREFS_NAME,
                 android.content.Context.MODE_PRIVATE,
             ),
-            defaultEnabled = BuildConfig.DEBUG,
+            defaultEnabled = true,
             onDisabled = { get<org.siloserver.silo.watchtogether.RoomSession>().depart() },
         )
     }
@@ -536,7 +536,7 @@ val androidModule = module {
     single<org.siloserver.silo.repository.LegacyHomeLayoutStore> {
         org.siloserver.silo.android.ui.screens.home.LegacyPhoneHomeLayout(androidContext())
     }
-    viewModel { org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get()) }
+    viewModel { org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get(), homeCache = get()) }
     viewModel { params ->
         BrowseViewModel(
             get(),
@@ -598,10 +598,11 @@ val androidModule = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             unregisterPush = { serverId, accountId -> get<AndroidPushRegistrar>().unregisterDevice(serverId, accountId) },
             restorePush = { get<AndroidPushRegistrar>().restoreRegistration(it) },
+            advisoryAgeStore = get(),
         )
     }
     single {
-        org.siloserver.silo.android.auth.ProfileSwitchTeardown(get(), get(), get(), get(), get(), get(), get())
+        org.siloserver.silo.android.auth.ProfileSwitchTeardown(get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get())
     }
     // Profile Selection (Apple Settings → General → Profile Selection): the
     // choice kept on this device, the tracker MainActivity drives from
@@ -634,8 +635,8 @@ val androidModule = module {
                 )
         }
     }
-    single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { DiagnosticsViewModel(get()) }
     viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }

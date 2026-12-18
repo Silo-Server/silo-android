@@ -1626,11 +1626,17 @@ private fun HudSubtitlesMenu(
                     }
                 }
                 HudFocusedSettingRow(
-                    label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
+                    label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
                     value = onOffLabel(brightness.deviceOverride),
                     enabled = brightnessEnabled,
                     showsChevron = false,
                     onActivate = { brightness.onDeviceOverrideChanged(!brightness.deviceOverride) },
+                )
+                HudNote(
+                    stringResource(
+                        if (brightness.deviceOverride) CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
+                        else CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption,
+                    ),
                 )
                 HudNote(stringResource(CommonR.string.player_subtitles_brightnessNote))
             }

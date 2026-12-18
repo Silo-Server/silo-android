@@ -279,10 +279,11 @@ class LibrariesViewModel(
     private val _uiState = MutableStateFlow(LibrariesUiState())
     val uiState: StateFlow<LibrariesUiState> = _uiState.asStateFlow()
     internal val memberships = personalDataRepository.memberships
-    // iOS AppNavPreferences.showAudiobooks parity: audiobook libraries are
-    // hidden from the picker unless the user opts in under Settings > Library.
-    private var showAudiobooks = false
+    // Manifest rev 37: audiobook libraries are shown by default when present,
+    // controlled via Settings > General > Features > Audiobooks.
+    private var showAudiobooks = true
     private var recommendedLoadedLibraryId: Int? = null
+    private var recommendedLayoutRevision: Long? = null
     private var browseLoadedLibraryId: Int? = null
     private var collectionsLoadedLibraryId: Int? = null
     private var recommendedJob: Job? = null
@@ -316,6 +317,13 @@ class LibrariesViewModel(
     /** Bumps when the profile hides or shows a library on another device. */
     val hiddenLibrariesRevision: StateFlow<Int> = personalDataRepository.hiddenLibrariesRevision
     private var seenHiddenLibrariesRevision = hiddenLibrariesRevision.value
+
+    val libraryLayoutRevisions = sectionRepository.libraryLayoutRevisions
+
+    fun refreshEditedLibrary() {
+        val id = recommendedLoadedLibraryId ?: return
+        if (_uiState.value.selectedTab == LibrariesSubtab.Recommended) loadRecommended(id, force = false)
+    }
 
     init {
         playerSettingsStore?.showAudiobooksFlow
@@ -722,8 +730,10 @@ class LibrariesViewModel(
     }
 
     private fun loadRecommended(libraryId: Int, force: Boolean) {
-        if (!force && recommendedLoadedLibraryId == libraryId) return
+        val revision = libraryLayoutRevisions.value[libraryId]
+        if (!force && recommendedLoadedLibraryId == libraryId && recommendedLayoutRevision == revision) return
         recommendedLoadedLibraryId = libraryId
+        recommendedLayoutRevision = revision
         val mediaScope = _uiState.value.mediaScope
         val requestGeneration = ++recommendedRequestGeneration
         recommendedJob?.cancel()
@@ -1177,6 +1187,10 @@ fun LibrariesScreen(
     LaunchedEffect(viewModel, hiddenLibrariesRevision) {
         viewModel.onHiddenLibrariesRevision(hiddenLibrariesRevision)
     }
+
+    // Settings may have edited the retained page while Libraries was off screen.
+    val layouts by viewModel.libraryLayoutRevisions.collectAsState()
+    LaunchedEffect(viewModel, layouts[state.selectedLibraryId]) { viewModel.refreshEditedLibrary() }
 
     // Recommended tab scroll state — drives the chrome scrim opacity so the
     // header fades in its scrim once the user scrolls the rows underneath it.

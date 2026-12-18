@@ -66,13 +66,13 @@ class TvLibraryScopeStore(
 
     /**
      * tvOS navPrefs.showAudiobooks parity: whether the Audiobooks tab shows
-     * in the top menu when the server has an audiobook library. HIDDEN by
-     * default like Apple TV; device+profile local (never server-synced).
+     * in the top menu when the server has an audiobook library. ON by default
+     * (manifest rev 37); device+profile local (never server-synced).
      */
     suspend fun getShowAudiobooksTab(): Boolean {
-        val profileId = tokenManager.getProfileId() ?: return false
+        val profileId = tokenManager.getProfileId() ?: return true
         val serverId = tokenManager.getCurrentServerId() ?: DEFAULT_SERVER_ID
-        return storeFor(profileId).data.first()[showAudiobooksKey(serverId)] ?: false
+        return storeFor(profileId).data.first()[showAudiobooksKey(serverId)] ?: true
     }
 
     suspend fun setShowAudiobooksTab(show: Boolean) {

@@ -9,7 +9,10 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 import org.siloserver.silo.network.*
+import org.siloserver.silo.network.api.SectionApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.network.apiv2.LibrarySectionItemsV2Api
+import org.siloserver.silo.repository.SectionRepository
 import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
 import org.siloserver.silo.repository.HomeLayoutChanges
 import org.siloserver.silo.repository.LegacyHomeLayout
@@ -19,7 +22,7 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeSectionsEditorViewModelTest {
-    private val owner = AuthScopeSnapshot("s", "p", "https://example.invalid", "pin", identityGeneration = 1)
+    private var owner = AuthScopeSnapshot("s", "p", "https://example.invalid", "pin", identityGeneration = 1)
     private val tokens = object : TokenManager by TokenManagerImpl() {
         override suspend fun snapshotCurrentScope(): AuthScopeSnapshot = owner
     }
@@ -54,6 +57,9 @@ class HomeSectionsEditorViewModelTest {
     /** Owns the editor [scenario] opens, as the Interface settings entry does on phone. */
     private val store = ViewModelStore()
     private lateinit var repository: ProfileHomeLayoutRepository
+    private lateinit var sections: SectionRepository
+    private lateinit var pages: SectionEditorPages
+    private val requests = mutableListOf<Url>()
 
     // Persist accepted writes between editor actions. Scoped replacement
     // keeps overrides outside listed_ids. A legacy PUT replaces the page.
@@ -77,13 +83,20 @@ class HomeSectionsEditorViewModelTest {
         settingsBody = buildJsonObject { put("items", JsonArray(rows)) }.toString()
     }
 
-    private fun scenario(block: suspend TestScope.(HomeSectionsEditorViewModel) -> Unit) = runTest {
+    private fun scenario(block: suspend TestScope.(SectionPageEditor) -> Unit) = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         val client = HttpClient(MockEngine(MockEngineConfig().apply {
             this.dispatcher = dispatcher
             addHandler { request ->
+                val path = request.url.encodedPath
+                if (path.startsWith("/api/v2/profile/sections") && !path.endsWith("/flags")) requests += request.url
                 when {
+                    path.startsWith("/api/v2/library/") -> {
+                        val id = path.substringAfter("/library/").substringBefore('/')
+                        respond("""{"sections":[{"id":"recent","section_type":"recently_added","title":"Library $id","items":[]}]}""",
+                            HttpStatusCode.OK, json)
+                    }
                     request.method == HttpMethod.Put -> {
                         puts += Json.parseToJsonElement((request.body as TextContent).text)
                         settingsAfterPut?.let { settingsBody = it }
@@ -104,19 +117,96 @@ class HomeSectionsEditorViewModelTest {
             }
         }))
         try {
+            sections = SectionRepository(SectionApi(client,
+                sectionItems = LibrarySectionItemsV2Api(client, tokens, ApiV2Gate.Unrestricted)))
             repository = ProfileHomeLayoutRepository(
                 ProfileSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted),
                 changes,
                 newId = { "new-continue" },
                 legacy = storeOnDevice,
+                sections = sections,
             )
-            val vm = HomeSectionsEditorViewModel(repository)
+            val vm = HomeSectionsEditorViewModel(repository, homeCache = org.siloserver.silo.repository.port.NoOpHomeCachePort)
+            pages = vm.pages(owner.profileId, owner.identityGeneration)
             store.put("editor", vm)
-            vm.load()
-            block(vm)
+            val home = pages.page(null)
+            home.load()
+            block(home)
         } finally {
             store.clear(); client.close(); Dispatchers.resetMain()
         }
+    }
+
+    @Test
+    fun switchingPagesKeepsTheSaveAndPreviewsOnTheirOwnLibrary() = scenario { home ->
+        runCurrent()
+        requests.clear()
+        legacy = LegacyHomeLayout(hiddenSectionIds = setOf("recent"))
+        flags = """{"scoped_override_replace":true}"""
+        val movies = pages.page(7).also { it.loadIfNeeded() }
+        runCurrent()
+        assertNotNull(legacy)
+        assertNull(movies.state.value.separateNextUp)
+        assertEquals("Library 7", movies.state.value.previews["recent"]?.title)
+        putGate = CompletableDeferred()
+        movies.setHidden("recent", true)
+        runCurrent()
+        assertEquals(listOf("recent"), puts.single().jsonObject.getValue("listed_ids").jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(4, requests.size) // initial rows, preflight rows, overrides, replacement
+        assertTrue(requests.all { it.parameters["scope"] == "library" && it.parameters["library_id"] == "7" })
+
+        val series = pages.page(8).also { it.loadIfNeeded() }
+        runCurrent()
+        assertEquals("Library 8", series.state.value.previews["recent"]?.title)
+        assertFalse(series.state.value.rows.first().hidden)
+        assertTrue(pages.page(7).state.value.rows.first().hidden)
+        assertFalse(home.state.value.rows.first().hidden)
+        val done = async { pages.finish() }
+        runCurrent()
+        assertFalse(done.isCompleted)
+        putGate!!.complete(Unit)
+        runCurrent()
+        assertNull(done.await())
+        assertEquals(mapOf(7 to 1L), sections.libraryLayoutRevisions.value)
+        assertEquals(0L, changes.revision.value)
+    }
+
+    @Test
+    fun aLibraryConflictReadsBackThatPageAndBlocksDoneEvenFromHome() = scenario {
+        runCurrent()
+        val home = pages.page(null).also { it.loadIfNeeded() }
+        runCurrent()
+        requests.clear()
+        val library = pages.page(7).also { it.loadIfNeeded() }
+        runCurrent()
+        settingsBody = """{"items":[{"id":"replacement","position":0}]}"""
+        library.move("continue", -1)
+        runCurrent()
+        assertTrue(puts.isEmpty())
+        assertTrue(requests.all { it.parameters["scope"] == "library" && it.parameters["library_id"] == "7" })
+        assertEquals("replacement", library.state.value.rows.single().id)
+        assertEquals("recent", home.state.value.rows.first().id)
+        assertSame(library, pages.finish())
+        library.dismissSaveError()
+        assertNull(pages.finish())
+        assertEquals(mapOf(7 to 1L), sections.libraryLayoutRevisions.value)
+        assertEquals(0L, changes.revision.value)
+    }
+
+    @Test
+    fun anOldDialogCannotWriteOrLoadAnotherPageUnderANewLogin() = scenario {
+        val library = pages.page(7).also { it.loadIfNeeded() }
+        runCurrent()
+        owner = owner.copy(identityGeneration = owner.identityGeneration + 1)
+        requests.clear()
+        library.setHidden("recent", true)
+        val other = pages.page(8).also { it.loadIfNeeded() }
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        assertTrue(puts.isEmpty())
+        assertNotNull(library.state.value.saveError)
+        assertNotNull(other.state.value.loadError)
+        assertTrue(other.state.value.rows.isEmpty())
     }
 
     @Test
@@ -161,7 +251,7 @@ class HomeSectionsEditorViewModelTest {
         scenario {
             runCurrent()
             val tv = HomeSectionsEditorViewModel(repository) { { row -> row.id != "books" } }
-            store.put("tv", tv)
+                .also { store.put("tv", it) }.pages(owner.profileId, owner.identityGeneration).page(null)
             tv.load()
             runCurrent()
             tv.move("continue", -1)
@@ -221,8 +311,7 @@ class HomeSectionsEditorViewModelTest {
     private fun staleVisibilityEdit(scoped: Boolean) {
         if (scoped) flags = """{"scoped_override_replace":true}"""
         scenario { first ->
-            val second = HomeSectionsEditorViewModel(repository)
-            store.put("second", second)
+            val second = HomeSectionsEditorViewModel(repository).also { store.put("second", it) }.pages(owner.profileId, owner.identityGeneration).page(null)
             second.load()
             runCurrent()
             assertEquals(first.state.value.rows, second.state.value.rows)
@@ -535,8 +624,7 @@ class HomeSectionsEditorViewModelTest {
         store.clear()
         val secondStore = ViewModelStore()
         try {
-            val second = HomeSectionsEditorViewModel(repository)
-            secondStore.put("editor", second)
+            val second = HomeSectionsEditorViewModel(repository).also { secondStore.put("editor", it) }.pages(owner.profileId, owner.identityGeneration).page(null)
             second.load()
             runCurrent()
             assertEquals(readsBeforeReopen, settingsReads, "the layout was read while the save was still running")

@@ -227,6 +227,8 @@ data class ItemDetail(
     val tagline: String? = null,
     val runtime: Int = 0,
     @SerialName("content_rating") val contentRating: String? = null,
+    @SerialName("advisory_age") val advisoryAge: Int? = null,
+    @SerialName("advisory_source") val advisorySource: String? = null,
     val genres: List<String> = emptyList(),
     @SerialName("rating_imdb") val ratingImdb: Double? = null,
     @SerialName("rating_tmdb") val ratingTmdb: Double? = null,
@@ -316,7 +318,11 @@ data class ItemDetail(
      * predates themes or its theme lookup failed.
      */
     val themes: ThemeSelection? = null,
-)
+) {
+    /** Formatted advisory age chip label (e.g., "Common Sense 13+"), or null if absent. */
+    fun advisoryAgeBadgeLabel(): String? =
+        org.siloserver.silo.model.settings.AdvisoryAge.formatBadge(advisoryAge, advisorySource)
+}
 
 /** One owner's ordered theme audio; [items] is empty when it has none. */
 @Serializable

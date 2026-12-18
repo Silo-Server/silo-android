@@ -15,6 +15,12 @@ interface CatalogCacheDao {
     """)
     suspend fun deleteDetailMetadata(serverId: String, accountId: String, profileId: String)
 
+    @Query("""
+        DELETE FROM catalog_cache WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId
+        AND (cacheKey = :legacy OR cacheKey LIKE :sized)
+    """)
+    suspend fun deleteLibrarySections(serverId: String, accountId: String, profileId: String, legacy: String, sized: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(row: CatalogCacheEntity)
 

@@ -4,6 +4,7 @@ import org.siloserver.silo.android.push.AndroidPushRegistrar
 import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.android.push.tolerateFailure
 import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.LibraryPlaybackPrefsStore
@@ -50,6 +51,7 @@ class SignOutTeardown(
     private val unregisterPush: suspend (serverEntryId: String, accountId: String?) -> PushRemoval? = { _, _ -> null },
     /** Undoes that removal when the sign-out then stops ([AndroidPushRegistrar.restoreRegistration]). */
     private val restorePush: suspend (PushRemoval) -> Unit = {},
+    private val advisoryAgeStore: AdvisoryAgeStore? = null,
     /**
      * Runs the credential discard of the account leaving after withdrawing its
      * Silo Direct enrollment and closing its client
@@ -116,6 +118,7 @@ class SignOutTeardown(
         seekIntervalStore.clear()
         titleArtStore.clear()
         episodeSpoilerStore.clear()
+        advisoryAgeStore?.clear()
         requestsFeatureStore.reset()
         metadataAiFeatureStore.reset()
         return true

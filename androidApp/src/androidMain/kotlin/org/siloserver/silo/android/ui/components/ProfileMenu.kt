@@ -8,7 +8,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.CollectionsBookmark
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inbox
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.PersonAdd
@@ -20,6 +24,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.navigation.LocalAddProfile
+import org.siloserver.silo.android.ui.navigation.LocalPersonalLibraryNavigation
+import org.siloserver.silo.android.ui.navigation.PersonalLibraryNavigation
+import org.siloserver.silo.android.ui.navigation.PhonePersonalLibraryDestinations
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.components.avatarRef
@@ -70,6 +77,7 @@ fun ProfileMenu(
     onWatchPartyClick: (() -> Unit)? = null,
     // Who is signed in, for the header. Null hides the header.
     activeProfile: Profile? = null,
+    personalLibrary: PersonalLibraryNavigation = LocalPersonalLibraryNavigation.current,
 ) {
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
     val serverRegistry: ServerRegistry = koinInject()
@@ -119,11 +127,45 @@ fun ProfileMenu(
             )
             SiloMenuDivider()
         }
+        // Personal library shortcuts (moved out of Settings so every list stays 1-tap reachable).
+        SiloMenuItem(
+            label = stringResource(CommonR.string.menu_watchlist),
+            icon = Icons.Rounded.Bookmark,
+            onClick = {
+                onDismissRequest()
+                PhonePersonalLibraryDestinations.dispatch(PhonePersonalLibraryDestinations.Entry.Watchlist, personalLibrary)
+            },
+        )
+        SiloMenuItem(
+            label = stringResource(CommonR.string.menu_favorites),
+            icon = Icons.Rounded.Favorite,
+            onClick = {
+                onDismissRequest()
+                PhonePersonalLibraryDestinations.dispatch(PhonePersonalLibraryDestinations.Entry.Favorites, personalLibrary)
+            },
+        )
+        SiloMenuItem(
+            label = stringResource(CommonR.string.settings_overview_watchHistory),
+            icon = Icons.Rounded.History,
+            onClick = {
+                onDismissRequest()
+                PhonePersonalLibraryDestinations.dispatch(PhonePersonalLibraryDestinations.Entry.History, personalLibrary)
+            },
+        )
+        SiloMenuItem(
+            label = stringResource(CommonR.string.library_collections),
+            icon = Icons.Rounded.CollectionsBookmark,
+            onClick = {
+                onDismissRequest()
+                PhonePersonalLibraryDestinations.dispatch(PhonePersonalLibraryDestinations.Entry.Collections, personalLibrary)
+            },
+        )
         if (onRequestsClick != null) {
             SiloMenuItem(
                 label = stringResource(CommonR.string.menu_requests),
                 icon = Icons.Rounded.Inbox,
                 iconTint = SiloAccent.Mint,
+                showDivider = true,
                 onClick = {
                     onDismissRequest()
                     onRequestsClick()
@@ -135,6 +177,7 @@ fun ProfileMenu(
                 label = stringResource(CommonR.string.menu_profileMenu_watchParty),
                 icon = Icons.Rounded.Groups,
                 iconTint = SiloAccent.Violet,
+                showDivider = onRequestsClick == null,
                 onClick = {
                     onDismissRequest()
                     onWatchPartyClick()
@@ -144,7 +187,7 @@ fun ProfileMenu(
         SiloMenuItem(
             label = stringResource(CommonR.string.menu_settings),
             icon = Icons.Rounded.Settings,
-            showDivider = hasFeatureGroup,
+            showDivider = true,
             onClick = {
                 onDismissRequest()
                 onSettingsClick()

@@ -7,6 +7,8 @@ import org.siloserver.silo.model.section.LibraryCollection
 import org.siloserver.silo.model.section.LibraryCollectionsResponse
 import org.siloserver.silo.model.section.SectionsResponse
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.network.apiv2.identityChanged
 import org.siloserver.silo.network.api.SectionApi
@@ -20,6 +22,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -88,18 +92,45 @@ class SectionRepository(
         if (result is ApiResult.Success) publish(result.data.sections)
     }
 
+    private val libraryCacheLock = Mutex()
+    private val _libraryLayoutRevisions = MutableStateFlow<Map<Int, Long>>(emptyMap())
+    val libraryLayoutRevisions = _libraryLayoutRevisions.asStateFlow()
+
+    internal suspend fun libraryLayoutChanged(libraryId: Int, owner: AuthScopeSnapshot) {
+        libraryCacheLock.withLock {
+            try {
+                catalogCache.invalidateLibrarySectionsV2(libraryId, owner)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The server already saved the layout. Refresh live readers even if Room is unavailable.
+            }
+            val revisions = _libraryLayoutRevisions.value
+            _libraryLayoutRevisions.value = revisions + (libraryId to ((revisions[libraryId] ?: 0L) + 1))
+        }
+    }
+
+    internal suspend fun libraryPreviews(libraryId: Int, owner: AuthScopeSnapshot) =
+        catalogCache.getCachedLibrarySectionsV2(libraryId, owner)
+            ?: getLibrarySections(libraryId, owner).getOrNull()?.sections
+
     /** Fetches a library's resolved sections (offline: last cached sections). */
     suspend fun getLibrarySections(
         libraryId: Int,
         owner: org.siloserver.silo.network.AuthScopeSnapshot,
         onCached: () -> Unit = {},
     ): ApiResult<SectionsResponse> {
-        // getLibrarySections guards the owner before and after the exchange.
+        val revision = libraryLayoutRevisions.value[libraryId]
         val sized = artwork.sizedRead(ArtworkSurface.HOME)
         val artworkFingerprint = artwork.cacheFingerprint(ArtworkSurface.HOME)
         val result = sectionApi.getLibrarySections(libraryId, owner, sized.widths)
         if (result is ApiResult.Success) {
-            if (sized.cacheable) catalogCache.cacheLibrarySectionsV2(libraryId, result.data.sections, owner, artworkFingerprint)
+            // A request that started before a save must not refill the invalidated cache.
+            if (sized.cacheable) libraryCacheLock.withLock {
+                if (revision == libraryLayoutRevisions.value[libraryId]) {
+                    catalogCache.cacheLibrarySectionsV2(libraryId, result.data.sections, owner, artworkFingerprint)
+                }
+            }
             if (!isLibrarySectionAuthorityCurrent(owner)) return identityChanged()
             return result
         }

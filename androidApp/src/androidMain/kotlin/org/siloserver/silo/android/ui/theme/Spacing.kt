@@ -245,8 +245,8 @@ object SettingsTextStyles {
     val rowDescription = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 17.sp,
+        fontSize = 15.sp,
+        lineHeight = 21.sp,
     )
 
     val rowValue = TextStyle(

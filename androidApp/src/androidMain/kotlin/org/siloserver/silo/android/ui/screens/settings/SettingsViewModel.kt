@@ -7,7 +7,8 @@ import org.siloserver.silo.common.settings.ConnectionPathSettingsModel
 import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.auth.SignOutTeardown
-import org.siloserver.silo.common.settings.CardPresentationSource
+import org.siloserver.silo.common.settings.AdvisoryAgeState
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.CardPresentationUiState
 import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
@@ -32,7 +33,10 @@ import org.siloserver.silo.model.notifications.NotificationPreferencesUpdate
 import org.siloserver.silo.model.settings.CardPosterSize
 import org.siloserver.silo.model.settings.CardPresentation
 import org.siloserver.silo.model.settings.CellularQuality
+import org.siloserver.silo.model.settings.NextEpisodeMode
+import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.QualityPresets
+import org.siloserver.silo.model.settings.ThemeMusicMode
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.apiv2.PlaybackLearnedLimitV2
@@ -110,14 +114,18 @@ data class SettingsUiState(
     val learnedLimit: PlaybackLearnedLimitV2? = null,
     /** True after a reset the server did not confirm, until the next attempt. */
     val learnedLimitResetFailed: Boolean = false,
+    val autoSkipRecap: Boolean = false,
     val autoSkipCredits: Boolean = false,
     val pictureInPictureEnabled: Boolean = true,
+    val hdrEnabled: Boolean = true,
     val dolbyVisionEnabled: Boolean = true,
     val dvProfile7HDR10Fallback: Boolean = false,
     val subtitleMatchesDevice: Boolean = false,
-    /** "Only on This Device": subtitle edits stay on this device instead of the profile. */
+    /** Unified "This device only": subtitle style, timing, and brightness stay on this device. */
     val subtitleUsesDeviceOverride: Boolean = false,
-    val showAudiobooks: Boolean = false,
+    val showAudiobooks: Boolean = true,
+    val themeMusicEnabled: Boolean = false,
+    val themeMusicLoop: Boolean = false,
     val subtitleAppearance: org.siloserver.silo.model.settings.SubtitleAppearance =
         org.siloserver.silo.model.settings.SubtitleAppearance.DEFAULT,
     /**
@@ -132,13 +140,13 @@ data class SettingsUiState(
     /** `playback.subtitle_brightness` as this device resolves it. */
     val subtitleBrightness: org.siloserver.silo.model.settings.SubtitleBrightness =
         org.siloserver.silo.model.settings.SubtitleBrightness.DEFAULT,
-    /** Subtitle brightness's own "Only on This Device", independent of the appearance's. */
-    val subtitleBrightnessDeviceOverride: Boolean = false,
     /** False when the server is known to predate subtitle brightness (revision 32). */
     val subtitleBrightnessSupported: Boolean = true,
     // Up Next card: auto-play the next episode at countdown expiry, and how
     // many seconds before the end to surface the card (0 = only at end).
     val autoPlayNext: Boolean = true,
+    val nextUpEnabled: Boolean = true,
+    val nextUpEnabledSupported: Boolean = true,
     val nextUpPromptSeconds: Int = 30,
     /**
      * Keys this device holds its own value for. A profile-layered control
@@ -157,6 +165,7 @@ data class SettingsUiState(
     val passOutThreshold: Int = 3,
 
     // Downloads
+    val downloadsCapabilityAllowed: Boolean = true,
     val downloadsWifiOnly: Boolean = true,
     val keepWatchedDownloads: Boolean = false,
     val defaultDownloadQuality: String = DownloadQuality.Original.label,
@@ -182,13 +191,25 @@ data class SettingsUiState(
     val episodeSpoilers: EpisodeSpoilerState = EpisodeSpoilerState(),
     /** Why the last spoiler switch change wasn't saved. */
     val episodeSpoilerSaveError: SettingsSaveError? = null,
+    /** Advisory age badge toggle (`catalog.show_advisory_age`, rev 10+). */
+    val advisoryAge: AdvisoryAgeState = AdvisoryAgeState(),
+    val advisoryAgeSaveError: SettingsSaveError? = null,
 
     // Notifications (in-app). Section is hidden entirely unless the server
     // reports in-app notifications are enabled AND preferences load.
     val notificationsAvailable: Boolean = false,
     val notificationsEnabled: Boolean = true,
     val notifyNextUp: Boolean = true,
-)
+) {
+    val nextEpisodeMode: NextEpisodeMode
+        get() = NextEpisodeMode.from(nextUpEnabled = nextUpEnabled, autoPlayNext = autoPlayNext)
+
+    val themeMusicMode: ThemeMusicMode
+        get() = ThemeMusicMode.from(enabled = themeMusicEnabled, loop = themeMusicLoop)
+
+    val hasPlaybackOverrides: Boolean
+        get() = deviceOverrides.any { it in PlaybackSettingsKeys.PlaybackResetDeviceSettings }
+}
 
 class SettingsViewModel(
     private val authRepository: AuthRepository,
@@ -205,6 +226,7 @@ class SettingsViewModel(
     private val serverRegistry: ServerRegistry? = null,
     private val playbackConnection: PlaybackConnectionRepository? = null,
     bandwidthProbe: BandwidthProbeScheduler? = null,
+    private val advisoryAgeStore: AdvisoryAgeStore? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -262,6 +284,7 @@ class SettingsViewModel(
         observeNotifications()
         observeCardPresentation()
         observeEpisodeSpoilers()
+        observeAdvisoryAge()
         // Opening Settings is a refresh edge for the seek-interval support probe.
         seekIntervals.refresh()
     }
@@ -376,8 +399,10 @@ class SettingsViewModel(
         val downloadCapability = downloadsRepository?.capability ?: MutableStateFlow(null)
         combine(playerSettingsStore.defaultDownloadQualityFlow, downloadCapability) { quality, capability ->
             val offered = capability?.allowedQualities() ?: DownloadQuality.entries
+            val allowed = capability == null || (capability.enabled && capability.downloadAllowed)
             _uiState.update {
                 it.copy(
+                    downloadsCapabilityAllowed = allowed,
                     // The preset new downloads will actually use.
                     defaultDownloadQuality = capability.labelFor(capability.effectiveDefault(DownloadQuality.fromWire(quality))),
                     downloadQualityOptions = offered.map { preset -> capability.labelFor(preset) },
@@ -391,11 +416,29 @@ class SettingsViewModel(
             _uiState.update { it.copy(pictureInPictureEnabled = enabled) }
         }.launchIn(viewModelScope)
 
+        playerSettingsStore.hdrEnabledFlow.onEach { enabled ->
+            _uiState.update { it.copy(hdrEnabled = enabled) }
+        }.launchIn(viewModelScope)
         playerSettingsStore.dolbyVisionEnabledFlow.onEach { enabled ->
             _uiState.update { it.copy(dolbyVisionEnabled = enabled) }
         }.launchIn(viewModelScope)
         playerSettingsStore.dvProfile7HDR10FallbackFlow.onEach { enabled ->
             _uiState.update { it.copy(dvProfile7HDR10Fallback = enabled) }
+        }.launchIn(viewModelScope)
+        playerSettingsStore.autoSkipRecapFlow.onEach { enabled ->
+            _uiState.update { it.copy(autoSkipRecap = enabled) }
+        }.launchIn(viewModelScope)
+        playerSettingsStore.nextUpEnabledFlow.onEach { enabled ->
+            _uiState.update { it.copy(nextUpEnabled = enabled) }
+        }.launchIn(viewModelScope)
+        playerSettingsStore.nextUpEnabledSupportedFlow.onEach { supported ->
+            _uiState.update { it.copy(nextUpEnabledSupported = supported) }
+        }.launchIn(viewModelScope)
+        combine(
+            playerSettingsStore.themeMusicEnabledFlow,
+            playerSettingsStore.themeMusicLoopFlow,
+        ) { enabled, loop -> enabled to loop }.onEach { (enabled, loop) ->
+            _uiState.update { it.copy(themeMusicEnabled = enabled, themeMusicLoop = loop) }
         }.launchIn(viewModelScope)
         playerSettingsStore.subtitleMatchesDeviceFlow.onEach { enabled ->
             _uiState.update { it.copy(subtitleMatchesDevice = enabled) }
@@ -420,9 +463,6 @@ class SettingsViewModel(
         }.launchIn(viewModelScope)
         playerSettingsStore.subtitleBrightnessFlow.onEach { brightness ->
             _uiState.update { it.copy(subtitleBrightness = brightness) }
-        }.launchIn(viewModelScope)
-        playerSettingsStore.subtitleBrightnessDeviceOverrideFlow.onEach { enabled ->
-            _uiState.update { it.copy(subtitleBrightnessDeviceOverride = enabled) }
         }.launchIn(viewModelScope)
         playerSettingsStore.subtitleBrightnessSupportedFlow.onEach { supported ->
             _uiState.update { it.copy(subtitleBrightnessSupported = supported) }
@@ -469,6 +509,22 @@ class SettingsViewModel(
 
     fun setAutoPlayNext(value: Boolean) {
         viewModelScope.launch { playerSettingsStore.setAutoPlayNext(value) }
+    }
+
+    fun setNextEpisodeMode(mode: NextEpisodeMode) {
+        viewModelScope.launch { playerSettingsStore.setNextEpisodeMode(mode) }
+    }
+
+    fun setThemeMusicMode(mode: ThemeMusicMode) {
+        viewModelScope.launch { playerSettingsStore.setThemeMusicMode(mode) }
+    }
+
+    fun setAutoSkipRecap(enabled: Boolean) {
+        viewModelScope.launch { playerSettingsStore.setAutoSkipRecap(enabled) }
+    }
+
+    fun setHdrEnabled(enabled: Boolean) {
+        viewModelScope.launch { playerSettingsStore.setHdrEnabled(enabled) }
     }
 
     fun setNextUpPromptSeconds(value: Int) {
@@ -528,35 +584,11 @@ class SettingsViewModel(
     }
 
     /**
-     * Optimistic write through the store — at `profile_device` while the
-     * device override is active, else at `profile_client` so the choice roams
-     * among this profile's like devices (Apple/web parity).
+     * Optimistic write at `profile_client` — the store also clears any stale
+     * `profile_device` row so a legacy override never silently shadows edits.
      */
     private fun setCardPresentation(presentation: CardPresentation) {
-        val deviceOnly =
-            _uiState.value.cardPresentation.source == CardPresentationSource.DeviceOverride
-        cardPresentationStore.set(presentation, deviceOnly = deviceOnly)
-    }
-
-    /**
-     * "Only this device": ON pins the current presentation at
-     * `profile_device`; OFF deletes that row so resolution falls back to the
-     * client-family value.
-     */
-    fun setCardDeviceOnly(enabled: Boolean) {
-        if (enabled) {
-            cardPresentationStore.set(
-                _uiState.value.cardPresentation.presentation,
-                deviceOnly = true,
-            )
-        } else {
-            viewModelScope.launch { cardPresentationStore.clearDeviceOverride() }
-        }
-    }
-
-    /** Deletes the `profile_client` row so the profile-wide value applies. */
-    fun useCardProfileDefault() {
-        viewModelScope.launch { cardPresentationStore.useProfileDefault() }
+        cardPresentationStore.set(presentation, deviceOnly = false)
     }
 
     // -- Spoilers --
@@ -579,6 +611,23 @@ class SettingsViewModel(
 
     fun setHideUnwatchedEpisodeOverviews(enabled: Boolean) {
         episodeSpoilerStore.set(EpisodeSpoilerSetting.Overviews, enabled)
+    }
+
+    // -- Advisory age --
+
+    private fun observeAdvisoryAge() {
+        val store = advisoryAgeStore ?: return
+        store.state.onEach { state ->
+            _uiState.update { it.copy(advisoryAge = state) }
+        }.launchIn(viewModelScope)
+        store.saveError.onEach { error ->
+            _uiState.update { it.copy(advisoryAgeSaveError = error) }
+        }.launchIn(viewModelScope)
+        viewModelScope.launch { store.refresh() }
+    }
+
+    fun setShowAdvisoryAge(enabled: Boolean) {
+        advisoryAgeStore?.setShowAdvisoryAge(enabled)
     }
 
     fun setNotificationsEnabled(value: Boolean) {
@@ -695,12 +744,13 @@ class SettingsViewModel(
         viewModelScope.launch { playerSettingsStore.updateSubtitleBrightness { it.withRange(range, percent) } }
     }
 
-    fun setSubtitleBrightnessDeviceOverrideEnabled(enabled: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
-    }
-
-    fun resetSubtitleBrightness() {
-        viewModelScope.launch { playerSettingsStore.resetSubtitleBrightness() }
+    /** Restores subtitle font, color, background, position, and brightness to defaults. */
+    fun resetSubtitleStyle() {
+        viewModelScope.launch {
+            playerSettingsStore.setSubtitleAppearance(org.siloserver.silo.model.settings.SubtitleAppearance.DEFAULT)
+            playerSettingsStore.flushProjectedSubtitleAppearance()
+            playerSettingsStore.resetSubtitleBrightness()
+        }
     }
 
     fun setShowAudiobooks(enabled: Boolean) {
