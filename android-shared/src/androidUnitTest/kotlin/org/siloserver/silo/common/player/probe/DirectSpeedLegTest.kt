@@ -765,6 +765,22 @@ class DirectSpeedLegTest {
     }
 
     @Test
+    fun `a leg cut short by a profile switch or a server change as its client takes the reading leaves no outcome`() = runTest {
+        val cuts = listOf<suspend (Harness) -> Unit>({ it.profileSwitches.emit(Unit) }, { it.activeServer.value = "server-2" })
+        for (cut in cuts) {
+            val harness = Harness(this)
+            harness.direct.afterTakingDirect = {
+                cut(harness)
+                delay(1)
+            }
+            harness.scheduler.runNow()
+            runCurrent()
+            assertTrue(harness.direct.readings.any { it.transport == Reading.Transport.DIRECT }, "the client took the reading")
+            assertNull(harness.scheduler.directLeg.value)
+        }
+    }
+
+    @Test
     fun `no path answered after the server changed drops nothing either`() = runTest {
         val harness = Harness(this)
         harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
