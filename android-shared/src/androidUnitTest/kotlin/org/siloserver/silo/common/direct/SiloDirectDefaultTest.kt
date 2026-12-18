@@ -400,35 +400,97 @@ class SiloDirectDefaultTest {
 
     @Test
     fun `a path lost during a play on Direct only leaves a fact and then a finding, and the retry on Automatic does not wait`() = runTest {
-        // The tap comes while the fact holds, and after it has run out (it lasts a minute).
-        for (tapAfter in listOf(3_000L, 65_000L)) {
+        val stopped = status("active", "regular", "", facts = listOf("direct_unavailable"))
+        // The tap comes while the fact holds, and after it has run out (it lasts a minute). The engine reports
+        // the lost path and the fact in one status, or the path first and the fact a second later.
+        for (tapAfter in listOf(3_000L, 65_000L)) for (together in listOf(true, false)) {
+            val case = "tap after $tapAfter ms, fact with the path's loss: $together"
             logs.clear()
             clients.clear()
             val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
-            // The path goes under the play's reads; a second later the bundle notes the fact and stops the play.
-            client.emit(strictNoPath)
-            advanceTimeBy(1_000)
-            val stopped = status("active", "regular", "", facts = listOf("direct_unavailable"))
+            if (!together) {
+                client.emit(strictNoPath)
+                advanceTimeBy(1_000)
+            }
             client.emit(stopped)
-            assertTrue(logs.none { it.startsWith("direct search: ended") }, "the fact does not end the search: $logs")
+            assertEquals(listOf("direct search: began (path lost)"), logs.filter { it.startsWith("direct search:") }, "the fact does not keep the search from running: $case")
+            val since = if (together) 0L else 1_000L
 
             if (tapAfter < 60_000) {
-                advanceTimeBy(tapAfter - 1_000)
+                advanceTimeBy(tapAfter - since)
                 // The reason reads not_enrolled after the switch; the fact is still there.
                 toAutomatic(direct, status("active", "regular", "not_enrolled", facts = listOf("direct_unavailable")))
-                assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
-                assertTrue("direct wait: none (direct_unavailable)" in logs, "$logs")
+                assertEquals("regular" to 0L, timed { direct.mediaTransport(own) }, case)
+                assertTrue("direct wait: none (direct_unavailable)" in logs, "$case: $logs")
             } else {
                 // Still on Direct only when the search runs out: this network found nothing.
-                advanceTimeBy(60_000)
-                assertTrue(logs.any { it.startsWith("direct search: no path within $search ms (path lost); starts do not wait") }, "$logs")
+                advanceTimeBy(60_000 - since)
+                assertTrue(logs.any { it.startsWith("direct search: no path within $search ms (path lost); starts do not wait") }, "$case: $logs")
                 client.emit(strictNoPath) // the fact ran out
-                advanceTimeBy(tapAfter - 61_000)
+                advanceTimeBy(tapAfter - 60_000)
                 toAutomatic(direct)
-                assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
-                assertTrue("direct wait: none (no_path_found)" in logs, "$logs")
+                assertEquals("regular" to 0L, timed { direct.mediaTransport(own) }, case)
+                assertTrue("direct wait: none (no_path_found)" in logs, "$case: $logs")
             }
         }
+    }
+
+    @Test
+    fun `a search that began while a fact held is not waited on once the fact has run out`() = runTest {
+        // A path lost under a play on Direct only; the viewer leaves with the stop on screen, and the engine stops.
+        val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
+        val stopped = status("active", "regular", "", facts = listOf("direct_unavailable"))
+        client.emit(stopped)
+        advanceTimeBy(3_000)
+        client.emit(stopped.copy(engine = "off"))
+        assertTrue(logs.none { it.contains("starts do not wait") }, "the search did not run out: $logs")
+
+        // Back 55 s after the stop: the engine starts and looks, the fact still there. It runs out at 60 s.
+        advanceTimeBy(52_000)
+        client.emit(stopped)
+        assertEquals(2, logs.count { it.startsWith("direct search: began") }, "$logs")
+        advanceTimeBy(5_000)
+        client.emit(strictNoPath)
+
+        // The tap a second later, 6 s into that search: the viewer saw Direct fail here, and the start goes out.
+        advanceTimeBy(1_000)
+        toAutomatic(direct)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue("direct wait: none (the search met a fact)" in logs, "$logs")
+
+        // The engine parks. The search a later start begins has met no fact, and is waited on.
+        client.emit(status("off", "regular", "not_enrolled"))
+        client.onPlay = enrolling
+        val answer = async { timed { direct.mediaTransport(own) } }
+        advanceTimeBy(1_000)
+        assertFalse(answer.isCompleted, "$logs")
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 1_000L, answer.await())
+    }
+
+    @Test
+    fun `a network change forgets the old network's fact until the bundle reports again`() = runTest {
+        // After a stop during a play and the switch: the reason reads not_enrolled, the fact is the old network's.
+        val direct = onDirectOnly(this@SiloDirectDefaultTest.direct)
+        client.emit(strictNoPath)
+        val gone = status("active", "regular", "not_enrolled", facts = listOf("direct_unavailable"))
+        toAutomatic(direct, gone)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+
+        // The device moves to another network before the bundle has reported it: the start waits for a path there.
+        direct.networkAvailable()
+        runCurrent()
+        advanceTimeBy(2_000)
+        val answer = async { timed { direct.mediaTransport(own) } }
+        advanceTimeBy(1_000)
+        assertFalse(answer.isCompleted, "$logs")
+        client.emit(this@SiloDirectDefaultTest.direct)
+        assertEquals("direct" to 1_000L, answer.await())
+
+        // A fact the bundle reports for the new network ends the waits again.
+        client.emit(gone)
+        assertEquals("regular" to 0L, timed { direct.mediaTransport(own) })
+        assertTrue(logs.count { it == "direct wait: none (direct_unavailable)" } == 2, "$logs")
     }
 
     @Test

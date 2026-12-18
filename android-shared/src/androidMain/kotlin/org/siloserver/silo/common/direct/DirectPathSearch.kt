@@ -37,11 +37,12 @@ import kotlinx.coroutines.withTimeoutOrNull
  * only's status reads the same without one. Then starts do not wait until a
  * path shows, the network changes, the client changes ([reset]), a capability
  * read changes whether Direct is offered ([rearm]), or [FINDING_MS] have
- * passed since the last search that ran out that way. Every other end (the engine stopped, it never got a ticket, the
- * Local route came up, a reason or a fact ruled Direct out, the bound passed
- * while the process could not run) ends the search and the starts waiting on
- * it at once, and the next start waits on a search again. A start waits only
- * for what is left of the search it finds.
+ * passed since the last search that ran out that way. Every other end (the
+ * engine stopped, it never got a ticket, the Local route came up, a reason
+ * ruled Direct out, the bound passed while the process could not run) ends
+ * the search and the starts waiting on it at once, and the next start waits
+ * on a search again. A start waits only for what is left of the search it
+ * finds, and not at all on one during which the bundle reported a fact.
  *
  * The bundle's Automatic advice answers at once from what it knows now; a
  * bundle whose advice waited the same way would replace [await], and its
@@ -76,6 +77,8 @@ internal class DirectPathSearch(
     private var timer: Job? = null
     /** Counts the searches that ended with none taking their place: a start waiting on one ends with it. */
     private var endings = 0L
+    /** The search under way met a fact of the bundle's: no start waits on it, the fact gone again or not. */
+    private var metFact = false
     /** When a search last ran out with no path ([now]); null with no such finding. */
     private var foundNothingAt: Long? = null
     /** Moves on every change a waiting start must look at again, a search's end among them. */
@@ -110,11 +113,13 @@ internal class DirectPathSearch(
             before != null && hasPath(before) && searchable(next) -> begin("path lost")
         }
         // A reason that rules Direct out ends the search. A fact alone does not: it ends the waits
-        // ([verdict]), and the search runs on to its finding where the engine is still looking.
+        // ([verdict], and [await] once the fact is gone), and the search runs on to its finding
+        // where the engine is still looking.
         when {
             localRoute -> ended("local_route")
             !hasPath(next) && !searchable(next) -> ended(next.adviceReason)
         }
+        if (began != null && finding(next) != null) metFact = true
         changes.value++
     }
 
@@ -133,14 +138,17 @@ internal class DirectPathSearch(
     }
 
     /**
-     * The default network changed: a finding goes ([rearm]), and an engine
-     * running with no path looks again on the new network, so its search
-     * begins again there. A start waiting on the search it replaces waits on,
-     * no longer than it would have ([await]).
+     * The default network changed: a finding goes ([rearm]), and so do the
+     * facts of the last status, which were the old network's (the bundle drops
+     * them there and reports the new network's). An engine running with no
+     * path looks again on the new network, so its search begins again there. A
+     * start waiting on the search it replaces waits on, no longer than it would
+     * have ([await]).
      */
     fun networkChanged() {
         rearm("network change")
-        val status = status ?: return
+        val status = status?.copy(facts = emptyList()) ?: return
+        this.status = status
         if (localRoute || !running(status) || hasPath(status)) return
         // The new search takes the old one's place: a start waiting on the old one waits on.
         if (began != null) log("direct search: ended (network change)")
@@ -183,6 +191,10 @@ internal class DirectPathSearch(
             wake()
             begin("start")
         }
+        if (metFact) {
+            log("direct wait: none (the search met a fact)")
+            return Verdict.Searching
+        }
         val left = start + boundMs - now()
         if (left <= 0) {
             log("direct wait: none (search over)")
@@ -209,6 +221,7 @@ internal class DirectPathSearch(
         began?.let { return it }
         val at = now()
         began = at
+        metFact = false
         timer?.cancel()
         timer = scope.launch {
             delay(boundMs)

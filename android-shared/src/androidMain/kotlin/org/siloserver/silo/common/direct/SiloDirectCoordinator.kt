@@ -1136,6 +1136,9 @@ class SiloDirectCoordinator(
             when (action) {
                 is DirectAction.Enroll -> {
                     started += action.id
+                    // The bundle asks because its ticket does not count, or soon will not. Cleared in the
+                    // step that reads the status, before the search's bound can read it once more.
+                    enrolled = false
                     log("enroll ${action.id} (${action.reason})")
                     actionJobs[action.id] = scope.launch { enroll(from, action, acting) }
                 }
@@ -1180,8 +1183,6 @@ class SiloDirectCoordinator(
      */
     private suspend fun enroll(from: DirectClient, action: DirectAction.Enroll, acting: Long) {
         fun current() = acting == generation && from === client
-        // The bundle asks because its ticket does not count, or soon will not.
-        enrolled = false
         val answer = try {
             val account = target ?: error("no account")
             server.enroll(account, action.nodeKey, action.connectionPath)
