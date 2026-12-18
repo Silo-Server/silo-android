@@ -157,6 +157,7 @@ class SiloDirectCoordinator(
     private val stopped = MutableStateFlow(0L)
     /** The account that may get a client; its document decides. */
     private var target: DirectAccount? = null
+    @Volatile
     private var targetKey: DirectClientKey? = null
     @Volatile
     private var client: DirectClient? = null
@@ -675,30 +676,46 @@ class SiloDirectCoordinator(
      * [scope], with [bearer] as its media authorization. A cold engine can
      * answer `not_ready` just before its path comes up: then it waits, at most
      * [PROBE_PATH_WAIT_MS], for the status to show a direct path and asks once
-     * more. No path by then, a second `not_ready` or any other failure is
-     * [DirectProbeOpening.Unavailable].
+     * more. No path by then, or a second `not_ready`, is
+     * [DirectProbeOpening.Unavailable]. Any other failure, or a client replaced
+     * meanwhile, is [DirectProbeOpening.Failed]: it says nothing of the path.
      */
     suspend fun openSpeedProbe(scope: AuthScopeSnapshot, sizeBytes: Long, bearer: String): DirectProbeOpening {
-        val bound = withContext(confined) { speedClient(scope)?.let { DirectBinding(it, generation, ::isServed) } }
-            ?: return DirectProbeOpening.NoLeg
+        // The client and its key in one read: what the leg finds is filed under the client that opened it.
+        val (bound, key) = withContext(confined) {
+            val key = targetKey?.storageKey ?: return@withContext null
+            speedClient(scope)?.let { DirectBinding(it, generation, ::isServed) to key }
+        } ?: return DirectProbeOpening.NoLeg
         var retried = false
         while (true) {
             try {
                 val probe = bound.client.openProbe(sizeBytes, bearer)
-                return if (isServed(bound)) DirectProbeOpening.Opened(probe, bound) else DirectProbeOpening.Unavailable
+                return if (isServed(bound)) DirectProbeOpening.Opened(probe, bound, key) else DirectProbeOpening.Failed
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 log("speed probe not opened: ${nameOf(e)}")
-                if (retried || (e as? SiloDirectException)?.code != ErrorCode.NOT_READY) return DirectProbeOpening.Unavailable
+                if ((e as? SiloDirectException)?.code != ErrorCode.NOT_READY) return DirectProbeOpening.Failed
+                // A client replaced meanwhile answers for no one's path.
+                if (retried) return if (isServed(bound)) noPath(bound, key) else DirectProbeOpening.Failed
             }
             retried = true
             val pathUp = withTimeoutOrNull(PROBE_PATH_WAIT_MS) {
                 _state.first { !isServed(bound) || it.status?.path == DIRECT_PATH }
             }
-            if (pathUp == null || !isServed(bound)) return DirectProbeOpening.Unavailable
+            if (!isServed(bound)) return DirectProbeOpening.Failed
+            if (pathUp == null) return noPath(bound, key)
         }
     }
+
+    /** No direct path for [bound]'s client, with the start of the direct reading it holds now, which no longer stands. */
+    private fun noPath(bound: DirectBinding, key: String): DirectProbeOpening.Unavailable =
+        try {
+            DirectProbeOpening.Unavailable(key, bound.client.speedComparison().direct?.startedUnixMs)
+        } catch (e: Throwable) {
+            log("speed comparison not read: ${nameOf(e)}")
+            DirectProbeOpening.Unavailable(key, heldUnread = true)
+        }
 
     /**
      * Records a finished speed test made as [scope] on the client that serves
@@ -715,6 +732,13 @@ class SiloDirectCoordinator(
         }
         recorded
     }
+
+    /**
+     * The storage key of the served client, which is its account's on this
+     * server: the readings the client holds belong to it. Null with no client.
+     * Safe from any thread.
+     */
+    fun speedClientKey(): String? = targetKey?.storageKey?.takeIf { client != null }
 
     /** The served client's readings side by side, or null with no client or when the bundle refused. Safe from any thread. */
     fun speedComparison(): DirectSpeedComparison? {

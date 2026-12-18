@@ -25,7 +25,7 @@ class SiloDirectSpeedTests(
             throw e
         } catch (e: Exception) {
             null
-        } ?: return DirectProbeOpening.Unavailable
+        } ?: return DirectProbeOpening.Failed
         return owner.openSpeedProbe(scope, sizeBytes, token)
     }
 
@@ -33,9 +33,10 @@ class SiloDirectSpeedTests(
         coordinator()?.recordSpeedReading(scope, reading)
     }
 
-    override suspend fun recordDirect(binding: DirectBinding, reading: Reading) {
-        coordinator()?.recordReading(binding, reading)
-    }
+    override suspend fun recordDirect(binding: DirectBinding, reading: Reading): Boolean =
+        coordinator()?.recordReading(binding, reading) == true
 
     override fun comparison(): DirectSpeedComparison? = coordinator()?.speedComparison()
+
+    override fun clientKey(): String? = coordinator()?.speedClientKey()
 }
