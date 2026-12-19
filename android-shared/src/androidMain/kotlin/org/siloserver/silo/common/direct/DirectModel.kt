@@ -8,6 +8,7 @@ import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.PlanRoute
 import org.siloserver.direct.Reading
 import org.siloserver.silo.model.playback.MediaTransportBinding
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
  * The active server and its durable signed-in account, as Silo Direct needs
@@ -279,8 +280,8 @@ interface DirectServer {
     suspend fun capability(account: DirectAccount): CapabilityAnswer
     suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath): EnrollAnswer
 
-    /** A 204 is [WithdrawAnswer.DONE]. */
-    suspend fun withdraw(account: DirectAccount): WithdrawAnswer
+    /** Withdraw only under the login that asked to sign out. A 204 is [WithdrawAnswer.DONE]. */
+    suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?): WithdrawAnswer
 
     /** Asks [account]'s server for its `server_id` and records it. */
     suspend fun identify(account: DirectAccount): IdentityAnswer

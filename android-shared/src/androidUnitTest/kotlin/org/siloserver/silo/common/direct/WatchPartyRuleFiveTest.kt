@@ -57,6 +57,7 @@ import org.siloserver.silo.repository.PlaybackJournalEntry
 import org.siloserver.silo.repository.PlaybackJournalStore
 import org.siloserver.silo.repository.PlaybackMediaTransport
 import org.siloserver.silo.repository.SequencedPlayback
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
  * Silo rule 5 for a Watch Party start, on the real coordinator: the stored
@@ -105,7 +106,7 @@ class WatchPartyRuleFiveTest {
     private val server = object : DirectServer {
         override suspend fun capability(account: DirectAccount) = CapabilityAnswer.Document("""{"state":"available","allowed":true}""")
         override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath) = EnrollAnswer.NoResponse
-        override suspend fun withdraw(account: DirectAccount) = WithdrawAnswer.DONE
+        override suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?) = WithdrawAnswer.DONE
         override suspend fun identify(account: DirectAccount) = IdentityAnswer.UNKNOWN
         override suspend fun isOwnLogin(account: DirectAccount) = true
     }

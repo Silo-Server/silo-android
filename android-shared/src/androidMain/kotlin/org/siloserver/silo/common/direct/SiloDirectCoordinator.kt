@@ -29,6 +29,7 @@ import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.model.playback.MediaTransportBinding
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.MediaTransportAdvice
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
  * Owns at most one Silo Direct client: the one for the active server and its
@@ -132,8 +133,8 @@ class SiloDirectCoordinator(
     private val localRouteEntryId = MutableStateFlow<String?>(null)
     /**
      * The server entry and account signing out: no client for them until the
-     * sign-out is over and a newer [update] has come in, so the account as the
-     * registry named it before its credentials went is never used again.
+     * sign-out is over and a newer [update] has come in, unless a refused
+     * discard leaves the same account signed in.
      */
     private var retiring: Pair<String, String?>? = null
     private var retired = false
@@ -163,6 +164,9 @@ class SiloDirectCoordinator(
     private var targetKey: DirectClientKey? = null
     @Volatile
     private var client: DirectClient? = null
+    /** Statuses and settings can arrive during the first handover, but the client cannot advise playback yet. */
+    private var firstCapabilityPending = false
+    private val playbackClient: DirectClient? get() = if (firstCapabilityPending) null else client
     private var localRouteActive = false
     private var observer: Job? = null
     private var capabilityJob: Job? = null
@@ -301,6 +305,13 @@ class SiloDirectCoordinator(
         }
     }
 
+    /** A failed read invalidates only that account's saved path, until its next successful read. */
+    internal fun invalidateConnectionPath(localAccountId: String?) {
+        scope.launch {
+            if (pathOwner.value?.localAccountId == localAccountId) pathOwner.value = null
+        }
+    }
+
     /** The server entry ID of the published local route, or null with none. */
     fun localRoute(entryId: String?) {
         scope.launch {
@@ -398,12 +409,14 @@ class SiloDirectCoordinator(
     /** The advice and the bundle's reason for it (empty with none), each start its own. */
     private suspend fun adviceFor(scope: AuthScopeSnapshot): Pair<MediaTransportAdvice, String> {
         if (!pathHeldFor(scope)) return unknownPath() to ""
-        val asked = client
+        val asked = playbackClient
         askClient(scope)?.let { return it }
         // The wait for the route also ends when a client is made meanwhile (a fetch that
         // outlasted the decision wait): that client answers after all.
-        val answer = withoutClient(scope) { client != null && client !== asked }
-        if (answer == MediaTransportAdvice.Stop && client !== asked) askClient(scope)?.let { return it }
+        val answer = withoutClient(scope) { playbackClient != null && playbackClient !== asked }
+        if (answer == MediaTransportAdvice.Stop && playbackClient !== asked && pathHeldFor(scope)) {
+            askClient(scope)?.let { return it }
+        }
         return answer to ""
     }
 
@@ -429,13 +442,14 @@ class SiloDirectCoordinator(
                 combine(accounts, reconciled, _state) { _, _, _ -> isDirectOnly || !undecided(scope) }.first { it }
             }
         }
-        val current = client ?: return log("direct wait: none (no_client)")
+        val current = playbackClient ?: return log("direct wait: none (no_client)")
         if (isDirectOnly || target?.let { isAccountLogin(scope, it) } != true) return
         // The server refused this client. The bundle forgot that at the last capability handover and
         // reads `not_enrolled`, but the answer is known: the play's own intent is the retry, unwaited.
         if (refused()) return log("direct wait: none (enroll_refused)")
         // The start is a committed use: an engine that is not running is asked to start for it.
         search.await(
+            offered = allowedFor == targetKey,
             wake = { guarded("intent") { current.noteIntent(Intent.PLAY) } },
             stillCurrent = { client === current },
         )
@@ -450,7 +464,7 @@ class SiloDirectCoordinator(
     private fun undecided(scope: AuthScopeSnapshot): Boolean {
         val latest = account ?: return false
         if (!isAccountLogin(scope, latest)) return false
-        return reconciled.value != latest || (client == null && _state.value.reason in UNDECIDED)
+        return reconciled.value != latest || (playbackClient == null && _state.value.reason in UNDECIDED)
     }
 
     /**
@@ -459,7 +473,7 @@ class SiloDirectCoordinator(
      * the call run with no suspension between them.
      */
     private suspend fun askClient(scope: AuthScopeSnapshot): Pair<MediaTransportAdvice, String>? {
-        val current = client ?: return null
+        val current = playbackClient ?: return null
         val served = target ?: return null
         if (!isAccountLogin(scope, served)) return null
         val binding = DirectBinding(current, generation, ::isServed)
@@ -471,6 +485,7 @@ class SiloDirectCoordinator(
             log("media transport not taken: ${nameOf(e)}")
             return null
         }
+        if (!pathHeldFor(scope)) return unknownPath() to ""
         val sent = if (advice.stop) MediaTransportAdvice.Stop else MediaTransportAdvice.Send(advice.mediaTransport.wire, binding)
         return sent to advice.reason.orEmpty()
     }
@@ -537,13 +552,16 @@ class SiloDirectCoordinator(
     private suspend fun withoutClient(scope: AuthScopeSnapshot, orUntil: () -> Boolean = { false }): MediaTransportAdvice {
         if (withoutClientNow(scope) == MediaTransportAdvice.Stop) {
             withTimeoutOrNull(localRouteWaitMs) {
-                combine(localRouteEntryId, accounts, _state) { _, _, _ -> orUntil() || withoutClientNow(scope) != MediaTransportAdvice.Stop }.first { it }
+                combine(localRouteEntryId, accounts, pathOwner, _state) { _, _, _, _ ->
+                    !pathHeldFor(scope) || orUntil() || withoutClientNow(scope) != MediaTransportAdvice.Stop
+                }.first { it }
             }
         }
         return withoutClientNow(scope)
     }
 
     private fun withoutClientNow(scope: AuthScopeSnapshot): MediaTransportAdvice {
+        if (!pathHeldFor(scope)) return MediaTransportAdvice.Stop
         val latest = account
         if (!isDirectOnly || latest == null || !isAccountLogin(scope, latest)) return MediaTransportAdvice.NotEligible
         return if (localRouteEntryId.value == latest.entryId) MediaTransportAdvice.LocalOnly
@@ -839,26 +857,33 @@ class SiloDirectCoordinator(
      * the client, then runs [discard], the credential discard. A withdrawal
      * that fails or takes over [withdrawTimeoutMs] does not stop it, and
      * neither does a close that fails. Cancellation does, but the client it
-     * stopped is closed all the same. No client is made for that account
-     * until [discard] has returned and [update] has been called again.
+     * stopped is closed all the same. If [discard] throws or returns false,
+     * resume Direct only for an account that still holds its own login.
      */
-    suspend fun <T> signingOut(entryId: String, accountId: String?, discard: suspend () -> T): T {
+    suspend fun signingOut(
+        entryId: String,
+        accountId: String?,
+        signOutTarget: SignOutTarget? = null,
+        discard: suspend () -> Boolean,
+    ): Boolean {
+        val signOut = entryId to accountId
+        var discarded = false
         try {
             withContext(confined) {
                 lifecycle.withLock {
-                    retiring = entryId to accountId
+                    retiring = signOut
                     retired = false
                     val leaving = target
-                    // A withdrawal goes out only when this account has a client
-                    // here: without one this device holds no enrollment of its
-                    // own to withdraw, and the server withdraws the device by
-                    // itself when the login session ends. Signing out an account
-                    // that is not the active one sends none for the same reason.
+                    // Withdraw the active client's enrollment while its login is available.
+                    // The server also withdraws on session end. Offline, closing stops renewals
+                    // and the enrollment and ticket expire ten minutes after the last renewal
+                    // (direct-connections-api.md). Retrying a device DELETE later could
+                    // withdraw a new login's enrollment.
                     if (leaving != null && leaving.entryId == entryId && leaving.localAccountId == accountId) {
                         val closing = stopActing("signing_out")
                         if (closing != null) {
                             try {
-                                withdraw(leaving)
+                                withdraw(leaving, signOutTarget)
                             } finally {
                                 // Nothing else holds the stopped client: a
                                 // sign-out cancelled here must still close it.
@@ -868,15 +893,26 @@ class SiloDirectCoordinator(
                     }
                 }
             }
-            return discard()
+            discarded = discard()
+            return discarded
         } finally {
-            withContext(NonCancellable + confined) { retired = true }
+            withContext(NonCancellable + confined) {
+                if (retiring !== signOut) return@withContext
+                retired = true
+                val active = account
+                if (discarded || !signOut.matches(active) || !ownLoginOf(active)) return@withContext
+                // An update or another sign-out during the login check takes precedence.
+                if (retiring !== signOut || account !== active) return@withContext
+                retiring = null
+                retired = false
+                reconcile()
+            }
         }
     }
 
-    private suspend fun withdraw(account: DirectAccount) {
+    private suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?) {
         val answered = try {
-            withTimeoutOrNull(withdrawTimeoutMs) { server.withdraw(account) }
+            withTimeoutOrNull(withdrawTimeoutMs) { server.withdraw(account, signOutTarget) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -994,6 +1030,7 @@ class SiloDirectCoordinator(
         capabilityJob = null
         val stopped = client
         client = null
+        firstCapabilityPending = false
         target = null
         targetKey = null
         started.clear()
@@ -1052,6 +1089,7 @@ class SiloDirectCoordinator(
             stopActing(failedReason)
             return
         }
+        firstCapabilityPending = true
         client = created
         localRouteActive = false
         log("client created")
@@ -1063,6 +1101,8 @@ class SiloDirectCoordinator(
             created.statuses.collect { if (made == generation) onStatus(created, it) }
         }
         handOver(created, document)
+        firstCapabilityPending = false
+        publish(reason = null)
         followPresence()
     }
 
@@ -1333,25 +1373,35 @@ class SiloDirectCoordinator(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: SiloDirectException) {
-            // A newer enroll action replaced this one: it is answered on its own.
-            log(if (e.code == ErrorCode.STALE) "enroll ${action.id} was replaced" else "enroll ${action.id} answer refused: ${e.code.wire}")
         } catch (e: Throwable) {
-            log("enroll ${action.id} answer failed: ${e::class.simpleName}")
+            if (e is SiloDirectException && e.code == ErrorCode.STALE) {
+                // A newer enroll action replaced this one: it is answered on its own.
+                log("enroll ${action.id} was replaced")
+            } else {
+                log("enroll ${action.id} answer refused: ${nameOf(e)}")
+                // The ticket was unusable. No server problem code applies, so let the bundle back off and retry.
+                if (answer is EnrollAnswer.Ticket) {
+                    guarded("enroll ${action.id} failure") { from.enrollFailed(action.enrollId, "") }
+                }
+            }
         }
         // A refusal releases the hold and a ticket brings it back ([refused]).
         if (answer is EnrollAnswer.Ticket || answer is EnrollAnswer.Problem) followPresence()
     }
 
     private fun publish(reason: String?) {
-        val hasClient = client != null
+        val hasClient = playbackClient != null
         // The latest account's identity: an offer and a refusal hold for it alone.
         // The offer follows its last document alone: it outlasts a stop for the same
         // account (a failed creation), and ends with a refusal handed to an open client.
         val accountKey = clientKeyOf(account).first
         _state.value = DirectState(
             hasClient = hasClient,
-            reason = if (hasClient) null else reason,
+            reason = when {
+                firstCapabilityPending -> "checking_capability"
+                hasClient -> null
+                else -> reason
+            },
             status = latest,
             offered = accountKey != null && accountKey == allowedFor,
             enrollRefusal = enrollRefusal?.takeIf { it.first == accountKey }?.second,

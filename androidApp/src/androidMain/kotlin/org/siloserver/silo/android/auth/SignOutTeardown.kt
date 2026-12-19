@@ -17,6 +17,7 @@ import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.AuthRepository
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
  * The one sign-out of the active server's account, shared by Settings, the
@@ -57,8 +58,8 @@ class SignOutTeardown(
      * Silo Direct enrollment and closing its client
      * ([SiloDirect.signingOut]).
      */
-    private val directSignOut: suspend (serverEntryId: String, accountId: String?, discard: suspend () -> Boolean) -> Boolean =
-        { serverEntryId, accountId, discard -> SiloDirect.signingOut(serverEntryId, accountId, discard) },
+    private val directSignOut: suspend (String, String?, SignOutTarget, suspend () -> Boolean) -> Boolean =
+        SiloDirect::signingOut,
 ) {
     /**
      * Push settings still waiting to sync. Call before switching servers so
@@ -85,7 +86,8 @@ class SignOutTeardown(
         val signedOutOf = serverRegistry.activeServerId.value
         val signedOutAccount = serverRegistry.activeAccountId.value
         val target = authRepository.captureSignOutTarget()
-        fun stillActive() = serverRegistry.activeServerId.value == signedOutOf &&
+        suspend fun stillActive() = authRepository.isSignOutLoginUnchanged(target, signedOutOf, signedOutAccount) &&
+            serverRegistry.activeServerId.value == signedOutOf &&
             serverRegistry.activeAccountId.value == signedOutAccount
         if (flushFirst) flushPendingSettings()
         if (!stillActive()) return false
@@ -104,7 +106,7 @@ class SignOutTeardown(
         }
         // Silo Direct's order: withdraw, close, then discard the credentials.
         val loggedOut = if (signedOutOf != null) {
-            directSignOut(signedOutOf, signedOutAccount) { authRepository.logout(target) }
+            directSignOut(signedOutOf, signedOutAccount, target) { authRepository.logout(target) }
         } else {
             authRepository.logout(target)
         }

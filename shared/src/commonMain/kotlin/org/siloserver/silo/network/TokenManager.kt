@@ -186,9 +186,11 @@ interface TokenManager {
     val temporarySessionExpired: SharedFlow<String> get() = NoTemporarySessionExpiry
 
     /**
-     * Emits after tokens are saved, whichever stack refreshed them, so media
-     * that holds a copy of the bearer outside this manager (a Silo Direct
-     * route) can take the new one. Implementations without that never emit.
+     * Signals an applied [saveTokens] or [saveTokensForScope], including a
+     * temporary refresh. Rejected saves and clears stay silent. Signals may
+     * coalesce, so a gateway route reads its own scope's latest bearer after
+     * registering and on each signal. Implementations without external bearer
+     * copies never emit.
      */
     val tokensSaved: SharedFlow<Unit> get() = NoTokensSaved
 

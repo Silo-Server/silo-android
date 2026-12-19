@@ -19,6 +19,8 @@ import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.AuthApi
 import org.siloserver.silo.network.api.ProfileApi
@@ -55,6 +57,23 @@ class SignOutTeardownTest {
         assertTrue(teardown(tokens, nativeSignIn()).signOut())
 
         assertEquals(listOf("withdraw", "close", "logout"), events)
+    }
+
+    @Test
+    fun aFreshLoginOnTheSameAccountDuringTheFlushKeepsDirect() = runTest {
+        var login = "first"
+        val tokens = object : TokenManager by TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = AuthScopeSnapshot("home", "profile", "https://home.example", null)
+            override suspend fun loginSessionId(serverId: String) = login
+        }
+        val account = DirectAccount("home", null, "https://home.example", "device", "server", "user", "profile", signedIn = true)
+        val direct = directWithClient(account, events)
+        SiloDirect.install(direct)
+        runCurrent()
+
+        assertFalse(teardown(tokens, nativeSignIn(), onFlush = { login = "second" }).signOut())
+        assertTrue(events.isEmpty(), "the new login must receive neither withdrawal nor logout")
+        assertTrue(direct.state.value.hasClient)
     }
 
     /**
@@ -132,7 +151,7 @@ class SignOutTeardownTest {
     )
 
     private fun teardown(
-        tokens: TokenManagerImpl,
+        tokens: TokenManager,
         coordinator: NativeSignInCoordinator,
         activeServerId: MutableStateFlow<String?> = MutableStateFlow("home"),
         onFlush: () -> Unit = {},

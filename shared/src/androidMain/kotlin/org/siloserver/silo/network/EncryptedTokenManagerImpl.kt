@@ -176,9 +176,11 @@ class EncryptedTokenManagerImpl(
     }
 
     override suspend fun saveTokens(accessToken: String, refreshToken: String, expiresIn: Long) {
-        tokenWriteMutex.withLock {
+        val saved = tokenWriteMutex.withLock {
             val isInitialSignIn = mutex.withLock {
                 ensureCacheMatchesRegistryLocked()
+                // A late save after sign-out has no slot and must not announce a sign-in.
+                if (temporaryScope == null && (activeServerId == null || activeAccountId == null)) return
                 temporaryScope == null && this.accessToken == null && this.refreshToken == null
             }
             if (isInitialSignIn) {
@@ -189,7 +191,7 @@ class EncryptedTokenManagerImpl(
                 saveActiveTokensLocked(accessToken, refreshToken, expiresIn)
             }
         }
-        _tokensSaved.tryEmit(Unit)
+        if (saved) _tokensSaved.tryEmit(Unit)
     }
 
     override suspend fun captureAccountSessionExpectation(): AccountSessionExpectation? {
@@ -291,8 +293,8 @@ class EncryptedTokenManagerImpl(
         }
     }
 
-    private suspend fun saveActiveTokensLocked(accessToken: String, refreshToken: String, expiresIn: Long) {
-        mutex.withLock {
+    private suspend fun saveActiveTokensLocked(accessToken: String, refreshToken: String, expiresIn: Long): Boolean {
+        return mutex.withLock {
             ensureCacheMatchesRegistryLocked()
             temporaryScope?.let { scope ->
                 // The SESSION deadline (expiresAtEpochMs) is untouched: a
@@ -304,12 +306,12 @@ class EncryptedTokenManagerImpl(
                         System.currentTimeMillis() + expiresIn * 1000L,
                     accessTokenLifetimeMs = expiresIn * 1000L,
                 )
-                return@withLock
+                return@withLock true
             }
-            val serverId = activeServerId ?: return@withLock
+            val serverId = activeServerId ?: return@withLock false
             // Credentials always belong to an account; a sign-in makes one
             // through replaceAccountSession, so there is nothing to refresh here.
-            val accountId = activeAccountId ?: return@withLock
+            val accountId = activeAccountId ?: return@withLock false
             val firstInstall = this.accessToken == null && this.refreshToken == null
             if (firstInstall) {
                 failedAuthorityWrites.add(accountId)
@@ -335,6 +337,7 @@ class EncryptedTokenManagerImpl(
                 .putLong(accountScopedKey(serverId, accountId, KEY_TOKEN_EXPIRY), expiryEpochMs)
                 .putLong(accountScopedKey(serverId, accountId, KEY_TOKEN_LIFETIME), lifetimeMs)
                 .apply()
+            true
         }
     }
 
@@ -387,10 +390,20 @@ class EncryptedTokenManagerImpl(
         val accountId = activeAccountId
         var committedSignOut = false
         if (serverId != null && accountId != null) {
-            failedAuthorityWrites.add(accountId)
             val androidRegistry = registry as? AndroidServerRegistry
                 ?: error("persistent sign-out requires AndroidServerRegistry")
-            androidRegistry.commitAccountSignOut(serverId, accountId, expired)
+            val fencedHere = failedAuthorityWrites.add(accountId)
+            val previousLogin = if (fencedHere && !expired) storedActiveLoginLocked(serverId, accountId) else null
+            try {
+                androidRegistry.commitAccountSignOut(serverId, accountId, expired)
+            } catch (failure: Throwable) {
+                // A refused sign-out can resume Direct only for the intact login.
+                // A failed commit can still have changed the preferences in memory.
+                if (previousLogin != null && previousLogin == storedActiveLoginLocked(serverId, accountId)) {
+                    failedAuthorityWrites.remove(accountId)
+                }
+                throw failure
+            }
             failedAuthorityWrites.remove(accountId)
             committedSignOut = !expired
             activeAccountId = registry.activeAccountId.value
@@ -403,6 +416,18 @@ class EncryptedTokenManagerImpl(
         profileToken = null
         if (!expired) profileId = null
         if (committedSignOut) afterAccountSignOutCommit()
+    }
+
+    /** Read the existing marker without bootstrapping one or trusting cached credentials alone. */
+    private fun storedActiveLoginLocked(serverId: String, accountId: String): String? {
+        if (accountId in pendingAuthorityBootstrap || accessToken.isNullOrBlank() || refreshToken.isNullOrBlank()) return null
+        fun read(key: String) = prefs.getString(accountScopedKey(serverId, accountId, key), null)
+        return try {
+            if (read(KEY_ACCESS_TOKEN) != accessToken || read(KEY_REFRESH_TOKEN) != refreshToken) return null
+            read(KEY_LOGIN_ID)?.takeIf(String::isNotBlank)
+        } catch (_: RuntimeException) {
+            null
+        }
     }
 
     override suspend fun getProfileId(): String? = mutex.withLock {
@@ -808,9 +833,10 @@ class EncryptedTokenManagerImpl(
         expiresIn: Long,
     ) {
         mutex.withLock {
+            ensureCacheMatchesRegistryLocked()
+            val accountId = accountFor(serverId) ?: return
             val lifetimeMs = expiresIn * 1000L
             val expiryEpochMs = System.currentTimeMillis() + lifetimeMs
-            val accountId = accountFor(serverId) ?: return@withLock
             savePersistentTokens(serverId, accountId, accessToken, refreshToken, expiryEpochMs, lifetimeMs)
         }
         _tokensSaved.tryEmit(Unit)
@@ -833,7 +859,7 @@ class EncryptedTokenManagerImpl(
         ) {
             return
         }
-        val save: suspend () -> Unit = {
+        val saved = withScopeGeneration(scope) {
             mutex.withLock {
                 val lifetimeMs = expiresIn * 1000L
                 val expiryEpochMs = System.currentTimeMillis() + lifetimeMs
@@ -841,20 +867,21 @@ class EncryptedTokenManagerImpl(
                 if (generationId == null) {
                     // A stale scope must not overwrite the credentials of the login
                     // that replaced it or a server removed while refresh was in flight.
-                    if (!scope.isLivePersistentScope()) return@withLock
+                    ensureCacheMatchesRegistryLocked()
+                    if (!scope.isLivePersistentScope()) return@withLock false
                     savePersistentTokens(
                         scope.serverId,
-                        scope.slotAccountId() ?: return@withLock,
+                        scope.slotAccountId() ?: return@withLock false,
                         accessToken,
                         refreshToken,
                         expiryEpochMs,
                         lifetimeMs,
                     )
-                    return@withLock
+                    return@withLock true
                 }
                 val temporary = temporaryScope
                     ?.takeIf { it.generationId == generationId && it.serverId == scope.serverId }
-                    ?: return@withLock
+                    ?: return@withLock false
                 // expiresAtEpochMs is the temporary SESSION deadline and is NOT
                 // renewed by refreshing the access token — overwriting it here
                 // silently extended the guest session on every refresh.
@@ -864,10 +891,10 @@ class EncryptedTokenManagerImpl(
                     accessTokenExpiresAtEpochMs = expiryEpochMs,
                     accessTokenLifetimeMs = lifetimeMs,
                 )
+                true
             }
         }
-        withScopeGeneration(scope) { save() }
-        _tokensSaved.tryEmit(Unit)
+        if (saved == true) _tokensSaved.tryEmit(Unit)
     }
 
     private suspend fun <T> withScopeGeneration(

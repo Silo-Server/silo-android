@@ -98,7 +98,7 @@ internal fun buildPlayerOkHttpClient(
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(maxIdleConnections = 5, keepAliveDuration = 5, timeUnit = TimeUnit.MINUTES))
         .dispatcher(Dispatcher())
-        .localRoute(media = true) { SiloDirect.coordinator?.isDirectOnly == true }
+        .localRoute(media = true) { SiloDirect.isDirectOnly }
         .siloUserAgent()
         .build()
 

@@ -339,6 +339,11 @@ class LocalRouteTransportTest {
         assertFailsWith<IOException> { client.newCall(request).execute().close() }
         assertEquals(2, lan.requestCount)
         assertEquals(0, saved.requestCount)
+        assertEquals(route, state.active.value)
+        lan.enqueue(MockResponse().setBody("still local"))
+        client.newCall(request).execute().use { assertEquals("still local", it.body!!.string()) }
+        assertEquals(3, lan.requestCount)
+        assertEquals(0, saved.requestCount)
     }
 
     @Test

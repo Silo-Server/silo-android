@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.settings
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.siloserver.silo.common.direct.DirectState
 
 /** The enrollment refusal that [ConnectionPathUiState.deviceLimit] and the Direct-unavailable stop show. */
@@ -62,6 +65,7 @@ class ConnectionPathSettingsModel(
 ) {
     /** The account whose value the viewer changed on this screen, if any. */
     private val changedAccount = MutableStateFlow<String?>(null)
+    private val writes = Mutex()
 
     val state: StateFlow<ConnectionPathUiState> =
         combine(
@@ -75,10 +79,12 @@ class ConnectionPathSettingsModel(
 
     /** Sets the active account's value; with no active account nothing is stored. */
     fun set(directOnly: Boolean) {
-        scope.launch {
-            // Before the write, so the row never goes away between the two.
-            changedAccount.value = accountIds.first()
-            setConnectionPath(store, accountIds, directOnly)
+        // Capture the account and queue the choice in tap order, before
+        // dispatching the first disk write. A waiting tap keeps its account.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val id = accountIds.first() ?: return@launch
+            changedAccount.value = id
+            writes.withLock { store.setConnectionPath(id, pathValue(directOnly)) }
         }
     }
 }
@@ -89,9 +95,11 @@ class ConnectionPathSettingsModel(
  */
 suspend fun setConnectionPath(store: PlayerSettingsStore, accountIds: Flow<String?>, directOnly: Boolean): Boolean {
     val accountId = accountIds.first() ?: return false
-    store.setConnectionPath(accountId, if (directOnly) CONNECTION_PATH_DIRECT_ONLY else CONNECTION_PATH_AUTOMATIC)
+    store.setConnectionPath(accountId, pathValue(directOnly))
     return true
 }
+
+private fun pathValue(directOnly: Boolean) = if (directOnly) CONNECTION_PATH_DIRECT_ONLY else CONNECTION_PATH_AUTOMATIC
 
 /** The registry's active saved account, as the store keys it. */
 fun org.siloserver.silo.network.ServerRegistry.activeAccountIds(): Flow<String?> =

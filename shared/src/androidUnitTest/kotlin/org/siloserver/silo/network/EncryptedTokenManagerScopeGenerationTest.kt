@@ -5,8 +5,11 @@ import java.lang.reflect.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,23 +42,85 @@ class EncryptedTokenManagerScopeGenerationTest {
         assertEquals(listOf(true, true), observed.map(IdentityTransition::affectsCurrentIdentity))
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun TestScope.observeSaves(manager: TokenManager): List<Unit> {
+        val saved = mutableListOf<Unit>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            manager.tokensSaved.collect { saved += it }
+        }
+        return saved
+    }
+
     @Test
     fun everyTokenSavePathTellsMediaThatHoldsACopyOfTheBearer() = runTest {
-        val prefs = seededRegistryPreferences(activeServerId = "server-a")
-        val manager = EncryptedTokenManagerImpl(prefs = prefs, registry = AndroidServerRegistry(prefs))
-        manager.signIn("server-a", "access-0", "refresh-0")
-        var saves = 0
-        backgroundScope.launch(kotlinx.coroutines.test.UnconfinedTestDispatcher(testScheduler)) {
-            manager.tokensSaved.collect { saves++ }
-        }
-        val scope = checkNotNull(manager.snapshotCurrentScope())
+        val manager = managerOver(*savedSession("server-a", null))
+        val saved = observeSaves(manager)
 
         manager.saveTokens("access-1", "refresh-1", 3600)
-        assertEquals(1, saves)
+        assertEquals(1, saved.size)
+        assertEquals("access-1", manager.getAccessToken())
         manager.saveTokensForScope("server-a", "access-2", "refresh-2", 3600)
-        assertEquals(2, saves)
+        assertEquals(2, saved.size)
+        assertEquals("access-2", manager.getAccessToken())
+        val scope = checkNotNull(manager.snapshotCurrentScope())
         manager.saveTokensForScope(scope, "access-3", "refresh-3", 3600)
-        assertEquals(3, saves)
+
+        assertEquals(3, saved.size)
+        assertEquals("access-3", manager.getAccessTokenForScope(scope))
+        assertEquals("refresh-3", manager.getRefreshToken())
+    }
+
+    @Test
+    fun staleScopesAndMissingAccountsNeverNotifyMediaOrRestoreCredentials() = runTest {
+        val manager = managerOver(*savedSession("server-a", null))
+        val stale = checkNotNull(manager.snapshotCurrentScope())
+        manager.saveTokens("current", "current-refresh", 3600)
+        val saved = observeSaves(manager)
+
+        manager.saveTokensForScope(stale, "stale", "stale-refresh", 3600)
+        manager.saveTokensForScope("server-b", "missing", "missing-refresh", 3600)
+        assertEquals("current", manager.getAccessToken())
+        assertNull(manager.getAccessTokenForScope("server-b"))
+
+        val beforeClear = checkNotNull(manager.snapshotCurrentScope())
+        manager.clearTokens()
+        val signedOut = checkNotNull(manager.captureAccountSessionExpectation())
+        manager.saveTokensForScope(beforeClear, "late", "late-refresh", 3600)
+        manager.saveTokens("late", "late-refresh", 3600)
+        assertNull(manager.getAccessToken())
+        assertTrue(signedOut.isSameSession(manager.captureAccountSessionExpectation()))
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun temporaryRefreshesNotifyMediaOnlyWhileTheOverlayExists() = runTest {
+        val manager = managerOver(*savedSession("server-a", null))
+        val saved = observeSaves(manager)
+        manager.beginTemporaryScope(
+            TemporaryAuthScope(
+                generationId = "overlay-1",
+                serverId = "server-a",
+                serverUrl = "https://server-a.example",
+                accessToken = "guest",
+                refreshToken = "guest-refresh",
+                profileId = "guest-profile",
+                profileToken = "guest-proof",
+                expiresAtEpochMs = Long.MAX_VALUE,
+            ),
+        )
+        val guest = checkNotNull(manager.snapshotCurrentScope())
+        manager.saveTokens("guest-1", "guest-refresh-1", 3600)
+        assertEquals(1, saved.size)
+        assertEquals("guest-1", manager.getAccessTokenForScope(guest))
+        manager.saveTokensForScope(guest, "guest-2", "guest-refresh-2", 3600)
+        assertEquals(2, saved.size)
+        assertEquals("guest-2", manager.getAccessTokenForScope(guest))
+        manager.endTemporaryScope()
+        manager.saveTokensForScope(guest, "late", "late-refresh", 3600)
+
+        assertEquals(2, saved.size)
+        assertNull(manager.getAccessTokenForScope(guest))
+        assertEquals("server-a-access", manager.getAccessToken())
     }
 
     @Test
@@ -342,8 +407,10 @@ class EncryptedTokenManagerScopeGenerationTest {
             profileId = "account-b-profile",
             profileToken = "account-b-profile-token",
         )
+        val saved = observeSaves(manager)
         manager.saveTokensForScope(companionScope, "late-a-access", "late-a-refresh", 3600)
 
+        assertTrue(saved.isEmpty())
         assertEquals("account-b-access", manager.getAccessToken())
         assertEquals("account-b-refresh", manager.getRefreshToken())
     }
@@ -487,6 +554,26 @@ class EncryptedTokenManagerScopeGenerationTest {
         assertTrue(manager.signOutServer("server-a", loginA))
         assertNull(manager.getAccessToken())
         assertNull(manager.loginSessionId("server-a"))
+    }
+
+    @Test
+    fun failedSignOutThatChangedPreferencesCannotRestoreTheCachedLogin() = runTest {
+        val prefs = seededRegistryPreferences("server-a")
+        var fail = false
+        val registry = AndroidServerRegistry(prefs, commitEditor = { it.commit() && !fail })
+        val manager = EncryptedTokenManagerImpl(prefs, registry)
+        manager.signIn("server-a", "access", "refresh")
+        val login = checkNotNull(manager.loginSessionId("server-a"))
+        val accountId = checkNotNull(manager.getCurrentAccountId())
+        val loginKey = AndroidServerRegistry.accountScopedKey("server-a", accountId, EncryptedTokenManagerImpl.KEY_LOGIN_ID)
+
+        // The edit reached the preferences map even though the disk commit reported failure.
+        fail = true
+        assertFailsWith<IllegalStateException> { manager.signOutServer("server-a", login) }
+
+        assertNull(prefs.getString(loginKey, null))
+        assertNull(manager.loginSessionId("server-a"))
+        assertNull(prefs.getString(loginKey, null), "the failed sign-out cannot bootstrap another login")
     }
 
     @Test

@@ -20,6 +20,7 @@ import org.robolectric.annotation.Config
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.common.player.debug.PlaybackDebugReceiver
+import org.siloserver.silo.repository.SignOutTarget
 
 class DirectUnreachableTest {
 
@@ -112,7 +113,7 @@ class DirectUnreachableStatusTest {
     private object NoServer : DirectServer {
         override suspend fun capability(account: DirectAccount) = CapabilityAnswer.Unsupported
         override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath) = EnrollAnswer.NoResponse
-        override suspend fun withdraw(account: DirectAccount) = WithdrawAnswer.DONE
+        override suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?) = WithdrawAnswer.DONE
         override suspend fun identify(account: DirectAccount) = IdentityAnswer.UNKNOWN
         override suspend fun isOwnLogin(account: DirectAccount) = true
     }

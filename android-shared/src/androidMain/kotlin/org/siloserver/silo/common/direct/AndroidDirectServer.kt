@@ -6,6 +6,7 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DurableLoginAuthorityProvider
 import org.siloserver.silo.network.api.ServerIdentityProbe
 import org.siloserver.silo.network.apiv2.DirectConnectionsV2Api
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
  * The Direct connections calls under the account's own durable login. A TV
@@ -29,8 +30,14 @@ internal class AndroidDirectServer(
         return enrollAnswerOf(api.enroll(scope, nodeKey, connectionPath.wire))
     }
 
-    override suspend fun withdraw(account: DirectAccount): WithdrawAnswer {
-        val scope = loginOf(account) ?: return WithdrawAnswer.NOT_SENT
+    override suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?): WithdrawAnswer {
+        // DELETE names the device, so even another login of the same saved
+        // account must never be used for an earlier sign-out.
+        val authority = authorities.snapshotDurableLoginAuthority() ?: return WithdrawAnswer.NOT_SENT
+        val scope = authority.scope
+        if (!isAccountLogin(scope, account) ||
+            signOutTarget?.isSavedLogin(scope.serverId, scope.accountId, authority.loginId) != true
+        ) return WithdrawAnswer.NOT_SENT
         return if (api.withdraw(scope) is ApiResult.Success) WithdrawAnswer.DONE else WithdrawAnswer.REFUSED
     }
 

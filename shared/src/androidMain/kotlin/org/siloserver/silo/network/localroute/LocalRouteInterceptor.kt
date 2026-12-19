@@ -2,6 +2,7 @@ package org.siloserver.silo.network.localroute
 
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.ProtocolException
 import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLSocket
@@ -17,6 +18,9 @@ import okio.Buffer
 import okio.BufferedSource
 import okio.ForwardingSource
 import okio.buffer
+
+/** A refused redirect or a changed media policy says nothing about LAN reachability. */
+private class LocalRouteRefusal : ProtocolException("Media cannot leave the required Local route")
 
 /**
  * Sends requests addressed to the saved server address over the active
@@ -121,7 +125,7 @@ class LocalRouteInterceptor(
      * which the saved address would not answer faster.
      */
     private fun isRouteFailure(chain: Interceptor.Chain, failure: IOException, connected: Boolean): Boolean {
-        if (chain.call().isCanceled()) return false
+        if (failure is LocalRouteRefusal || chain.call().isCanceled()) return false
         if (failure !is InterruptedIOException) return true
         return failure is SocketTimeoutException && !connected
     }
@@ -172,7 +176,7 @@ class LocalRouteConnectionCheck(
         val required = policy == "1" || (policy == "0" && requireLocalMedia())
         if (required && (attempt == null || !attempt.route.coversLocal(url.scheme, url.host, url.port) ||
                 state.active.value != attempt.route || state.pinFor(url.host, url.port) != attempt.pin)
-        ) throw IOException("Media cannot leave the required Local route")
+        ) throw LocalRouteRefusal()
         val saved = state.savedPin(url.host, url.port)
         if (saved != null && (!url.isHttps || saved != attempt?.pin)) throw IOException("Saved server requires pinned TLS")
         if (attempt != null && chain.request().url.let { attempt.route.coversLocal(it.scheme, it.host, it.port) }) {

@@ -15,6 +15,7 @@ import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.repository.AuthRepository
+import org.siloserver.silo.repository.SignOutTarget
 import org.siloserver.silo.tv.profiles.noAccountOpenButAnotherSignedIn
 import org.siloserver.silo.tv.ui.screens.servers.TV_REMOVE_SERVER_FAILED
 import org.siloserver.silo.tv.ui.screens.servers.TvServerResolver
@@ -65,8 +66,8 @@ class TvSignOut(
      * enrollment and closing its client
      * ([SiloDirect.signingOut]).
      */
-    private val directSignOut: suspend (serverEntryId: String, accountId: String?, discard: suspend () -> Boolean) -> Boolean =
-        { serverEntryId, accountId, discard -> SiloDirect.signingOut(serverEntryId, accountId, discard) },
+    private val directSignOut: suspend (String, String?, SignOutTarget, suspend () -> Boolean) -> Boolean =
+        SiloDirect::signingOut,
     private val playbackStopTimeoutMs: Long = PLAYBACK_STOP_TIMEOUT_MS,
     private val endBorrowedIdentityTimeoutMs: Long = END_BORROWED_IDENTITY_TIMEOUT_MS,
 ) {
@@ -107,7 +108,8 @@ class TvSignOut(
         val accountId = serverRegistry.activeAccountId.value
         val loginId = tokenManager.loginSessionId(serverId)
         suspend fun stillTheSameLogin() =
-            serverRegistry.activeServerId.value == serverId && tokenManager.loginSessionId(serverId) == loginId
+            tokenManager.loginSessionId(serverId) == loginId &&
+                serverRegistry.activeServerId.value == serverId && serverRegistry.activeAccountId.value == accountId
 
         // A phone's borrowed identity is the current scope while it lasts, so
         // it would be the one signed out. It is not this TV's to clear: end it
@@ -130,12 +132,12 @@ class TvSignOut(
 
         flushPendingSettings()
         val target = authRepository.captureSignOutTarget()
-        if (!target.isSavedLogin(serverId, loginId) || !stillTheSameLogin()) {
+        if (!target.isSavedLogin(serverId, accountId, loginId) || !stillTheSameLogin()) {
             return TvSignOutResult.Refused(SESSION_CHANGED)
         }
         val signedOut = try {
             // Silo Direct's order: withdraw, close, then discard the credentials.
-            directSignOut(serverId, accountId) { authRepository.logout(target) }
+            directSignOut(serverId, accountId, target) { authRepository.logout(target) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

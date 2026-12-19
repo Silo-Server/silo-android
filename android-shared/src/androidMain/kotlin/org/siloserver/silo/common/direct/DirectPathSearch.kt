@@ -88,6 +88,8 @@ internal class DirectPathSearch(
     private var metFact = false
     /** When a search last ran out with no path ([now]); null with no such finding. */
     private var foundNothingAt: Long? = null
+    /** Only a completed no-path search can renew its wait on an engine that never parked. */
+    private var renewWhenEligible = false
     /** Moves on every change a waiting start must look at again, a search's end among them. */
     private val changes = MutableStateFlow(0L)
 
@@ -187,25 +189,30 @@ internal class DirectPathSearch(
      * search that a network change begins again keeps the start waiting until
      * that same time, one that ends with none under way ends the wait, and so
      * does a fact the search meets, gone again or not by the time the start looks.
-     * A start begins a search only when it has to wake the engine ([wake]); a
-     * running engine with no search under way has nothing to wait for, and
-     * the start is answered at once. Returns the verdict it ends on;
+     * A start wakes a parked engine ([wake]). A running engine can also
+     * get a new bound once its no-path finding expires or is cleared, if
+     * Direct is still offered and only path confirmation is missing.
+     * Returns the verdict it ends on;
      * [Verdict.Searching] when the time ran out, the search ended without a
      * path, there was no search, or [stillCurrent] turned false.
      */
-    suspend fun await(wake: () -> Unit, stillCurrent: () -> Boolean): Verdict {
+    suspend fun await(wake: () -> Unit, stillCurrent: () -> Boolean, offered: Boolean = true): Verdict {
         val first = verdict()
         if (first != Verdict.Searching) {
             log("direct wait: none (${nameOf(first)})")
             return first
         }
         val engine = status?.engine ?: "unknown"
-        val start = began ?: if (running(status)) {
-            log("direct wait: none (engine running, no search)")
-            return Verdict.Searching
-        } else {
-            wake()
-            begin("start")
+        val start = began ?: when {
+            !running(status) -> {
+                wake()
+                begin("start")
+            }
+            offered && renewWhenEligible && status?.adviceReason == "path_unconfirmed" -> begin("renewed confirmation")
+            else -> {
+                log("direct wait: none (engine running, no search)")
+                return Verdict.Searching
+            }
         }
         if (metFact) {
             log("direct wait: none (the search met a fact)")
@@ -236,6 +243,7 @@ internal class DirectPathSearch(
 
     private fun begin(why: String): Long {
         began?.let { return it }
+        renewWhenEligible = false
         val at = now()
         began = at
         metFact = false
@@ -262,6 +270,7 @@ internal class DirectPathSearch(
     private fun foundNothing(how: String) {
         end()
         foundNothingAt = now()
+        renewWhenEligible = true
         log("direct search: $how; starts do not wait for ${FINDING_MS / 60_000} minutes, or until a path, a network change, a client change or a changed offer")
         changes.value++
     }
@@ -280,6 +289,7 @@ internal class DirectPathSearch(
     /** The search under way is over, and none takes its place. */
     private fun end() {
         stop()
+        renewWhenEligible = false
         endings++
     }
 

@@ -30,6 +30,7 @@ import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.repository.MediaTransportAdvice
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
  * Contract v1 step 8: the plan actions answered by the playback side, each
@@ -166,7 +167,7 @@ class SiloDirectPlanActionsTest {
     private val server = object : DirectServer {
         override suspend fun capability(account: DirectAccount) = CapabilityAnswer.Document("""{"state":"available","allowed":true}""")
         override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath) = EnrollAnswer.NoResponse
-        override suspend fun withdraw(account: DirectAccount) = WithdrawAnswer.DONE
+        override suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?) = WithdrawAnswer.DONE
         override suspend fun identify(account: DirectAccount) = IdentityAnswer.UNKNOWN
         override suspend fun isOwnLogin(account: DirectAccount) = true
     }

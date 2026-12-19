@@ -4,9 +4,10 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -86,12 +87,48 @@ class SiloDirectStarterTest {
     }
 
     @Test
+    fun `a failed read invalidates Automatic until the same saved value is read again`() = runTest {
+        var reads = 0
+        val paths = connectionPaths(flowOf("local-1")) {
+            flow {
+                emit("automatic")
+                if (++reads == 1) error("lost settings")
+            }
+        }
+        val automatic = AccountConnectionPath("local-1", ConnectionPath.AUTOMATIC)
+        assertEquals(listOf(automatic, AccountConnectionPath("local-1", null), automatic), paths.toList())
+        assertEquals(1_000L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `switching accounts cancels a failed read and its retry`() = runTest {
+        val active = MutableStateFlow<String?>("local-1")
+        val seen = mutableListOf<AccountConnectionPath>()
+        val reads = mutableListOf<String>()
+        backgroundScope.launch {
+            connectionPaths(active) { id ->
+                reads += id
+                if (id == "local-1") error("store unavailable")
+                flowOf("automatic")
+            }.collect { seen += it }
+        }
+        runCurrent()
+        assertEquals(listOf(AccountConnectionPath("local-1", null)), seen)
+        active.value = "local-2"
+        runCurrent()
+        assertEquals(AccountConnectionPath("local-2", ConnectionPath.AUTOMATIC), seen.last())
+        testScheduler.advanceTimeBy(2_000)
+        assertEquals(listOf("local-1", "local-2"), reads)
+        assertEquals(2, seen.size)
+    }
+
+    @Test
     fun `a failed read of the stored path is told and read again, with a wait that doubles`() = runTest {
         var reads = 0
         val failures = mutableListOf<String?>()
         val waits = mutableListOf<Long>()
         var last = testScheduler.currentTime
-        val paths = kotlinx.coroutines.flow.flow {
+        val paths = flow {
             waits += testScheduler.currentTime - last
             last = testScheduler.currentTime
             if (++reads <= 2) throw IllegalStateException("read $reads")
@@ -102,7 +139,7 @@ class SiloDirectStarterTest {
         assertEquals(listOf(0L, 1_000L, 2_000L), waits)
         // The wait stops growing at its limit.
         var attempts = 0
-        val slow = kotlinx.coroutines.flow.flow<ConnectionPath> { attempts++; throw IllegalStateException("never") }.readAgainWhenUnreadable { }
+        val slow = flow<ConnectionPath> { attempts++; throw IllegalStateException("never") }.readAgainWhenUnreadable { }
         val start = testScheduler.currentTime
         val job = backgroundScope.launch { slow.collect { } }
         testScheduler.advanceTimeBy(1_000 + 2_000 + 4_000 + 8_000 + 16_000 + 30_000 + 30_000 + 1)
@@ -114,7 +151,7 @@ class SiloDirectStarterTest {
         var round = 0
         val gaps = mutableListOf<Long>()
         var at = testScheduler.currentTime
-        val recovering = kotlinx.coroutines.flow.flow {
+        val recovering = flow {
             gaps += testScheduler.currentTime - at
             at = testScheduler.currentTime
             when (++round) {

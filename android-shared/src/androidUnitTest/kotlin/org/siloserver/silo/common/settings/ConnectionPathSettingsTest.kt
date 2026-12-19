@@ -5,6 +5,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runCurrent
@@ -91,6 +92,31 @@ class ConnectionPathSettingsTest {
         assertTrue(connectionPathUiState(direct(true, refusal = DIRECT_DEVICE_LIMIT), CONNECTION_PATH_AUTOMATIC).deviceLimit)
         assertFalse(connectionPathUiState(direct(true, refusal = "direct_node_key_conflict"), CONNECTION_PATH_AUTOMATIC).deviceLimit)
         assertFalse(connectionPathUiState(direct(true), CONNECTION_PATH_AUTOMATIC).deviceLimit)
+    }
+
+    @Test
+    fun `rapid choices keep their order and the account selected at each tap`() = runTest {
+        val paths = AccountPaths()
+        val active = MutableStateFlow<String?>("first")
+        val allowFirst = CompletableDeferred<Unit>()
+        val writes = mutableListOf<Pair<String, String>>()
+        val store = object : PlayerSettingsStore by paths {
+            override suspend fun setConnectionPath(accountId: String, value: String) {
+                writes += accountId to value
+                if (writes.size == 1) allowFirst.await()
+                paths.setConnectionPath(accountId, value)
+            }
+        }
+        val model = ConnectionPathSettingsModel(store, active, MutableStateFlow(null), backgroundScope)
+        model.set(directOnly = true)
+        model.set(directOnly = false)
+        active.value = "second"
+        model.set(directOnly = true)
+        runCurrent()
+        assertEquals(listOf("first" to CONNECTION_PATH_DIRECT_ONLY), writes)
+        allowFirst.complete(Unit)
+        runCurrent()
+        assertEquals(mapOf("first" to CONNECTION_PATH_AUTOMATIC, "second" to CONNECTION_PATH_DIRECT_ONLY), paths.values())
     }
 
     @Test

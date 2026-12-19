@@ -16,11 +16,15 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -32,8 +36,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.Intent
-import org.siloserver.silo.common.settings.CONNECTION_PATH_AUTOMATIC
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.model.catalog.isPodcastItemType
@@ -48,20 +52,34 @@ import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.apiv2.DirectConnectionsV2Api
 import org.siloserver.silo.network.localroute.LocalRoutes
 import org.siloserver.silo.repository.ServerIdentityRepository
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
- * The process's Silo Direct coordinator, once [SiloDirectStarter] has started
- * it. Before that, and when it failed to start, every call does nothing and a
- * sign-out goes on without it.
+ * The process's saved connection path and its Silo Direct coordinator when
+ * available. A failed coordinator startup still leaves the setting in force.
  */
 object SiloDirect {
-    private val installed = kotlinx.coroutines.flow.MutableStateFlow<SiloDirectCoordinator?>(null)
+    private val installed = MutableStateFlow<SiloDirectCoordinator?>(null)
+    private val currentPath = MutableStateFlow<AccountConnectionPath?>(null)
+    internal val savedPath = currentPath.asStateFlow()
 
     val coordinator: SiloDirectCoordinator? get() = installed.value
 
-    /** The installed coordinator's state, or null while none is installed. */
+    /** Keep the latest read for playback and for a coordinator installed after it. */
+    internal suspend fun followConnectionPaths(paths: Flow<AccountConnectionPath>) {
+        paths.collect { currentPath.value = it }
+    }
+
+    /** The same policy at plan adoption and at the HTTP connection check. */
+    internal val isDirectOnly: Boolean get() = coordinator?.isDirectOnly ?: (savedPath.value?.directOnly == true)
+
+    /** Keep publishing setting changes to the player even without a Direct client. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val states: Flow<DirectState?> = installed.flatMapLatest { it?.state ?: flowOf(null) }
+    val states: Flow<DirectState?> = installed.flatMapLatest { owner ->
+        owner?.state ?: savedPath.map { held ->
+            held?.let { DirectState(hasClient = false, reason = "no_coordinator", status = null, directOnly = it.directOnly) }
+        }
+    }
 
     /** Whether the active account has a client now: Settings shows its Direct connection speed only then. */
     val hasClient: Flow<Boolean> = states.map { it?.hasClient == true }.distinctUntilChanged()
@@ -85,7 +103,10 @@ object SiloDirect {
         openRoutes.remove(route)
     }
 
-    internal fun clearForTest() = openRoutes.clear()
+    internal fun clearForTest() {
+        openRoutes.clear()
+        currentPath.value = null
+    }
 
     /**
      * The process's plan action handler, which the playback side sets once its
@@ -117,9 +138,14 @@ object SiloDirect {
     }
 
     /** See [SiloDirectCoordinator.signingOut]. */
-    suspend fun <T> signingOut(entryId: String, accountId: String?, discard: suspend () -> T): T {
+    suspend fun signingOut(
+        entryId: String,
+        accountId: String?,
+        signOutTarget: SignOutTarget,
+        discard: suspend () -> Boolean,
+    ): Boolean {
         val current = coordinator ?: return discard()
-        return current.signingOut(entryId, accountId, discard)
+        return current.signingOut(entryId, accountId, signOutTarget, discard)
     }
 }
 
@@ -152,7 +178,7 @@ internal fun directAccountOf(entry: ServerEntry?, account: AccountEntry?, device
  * the setting or the account would reach Silo Direct for the rest of the
  * process.
  */
-internal fun <T> Flow<T>.readAgainWhenUnreadable(unreadable: (Throwable) -> Unit): Flow<T> = flow {
+internal fun <T> Flow<T>.readAgainWhenUnreadable(unreadable: suspend FlowCollector<T>.(Throwable) -> Unit): Flow<T> = flow {
     var failures = 0
     emitAll(
         onEach { failures = 0 }.retryWhen { cause, _ ->
@@ -173,15 +199,31 @@ internal const val CONNECTION_PATH_RETRY_MAX_MS = 30_000L
  * `automatic`.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal fun connectionPaths(accountIds: Flow<String?>, read: (accountId: String) -> Flow<String>): Flow<AccountConnectionPath> =
+internal fun connectionPaths(
+    accountIds: Flow<String?>,
+    unreadable: (Throwable) -> Unit = {},
+    read: (accountId: String) -> Flow<String>,
+): Flow<AccountConnectionPath> =
     accountIds.distinctUntilChanged()
         .flatMapLatest { id ->
-            (if (id == null) flowOf(CONNECTION_PATH_AUTOMATIC) else read(id)).map { AccountConnectionPath(id, connectionPathOf(it)) }
+            if (id == null) return@flatMapLatest flowOf(AccountConnectionPath(null, ConnectionPath.AUTOMATIC))
+            // Opening the store can itself throw. Retry only this login's read
+            // so a switch cancels its backoff and starts the new read at once.
+            flow { emitAll(read(id)) }
+                .map { AccountConnectionPath(id, connectionPathOf(it)) }
+                .readAgainWhenUnreadable {
+                    // Publish the failure in order with the reads, including
+                    // a successful retry that returns the same value.
+                    emit(AccountConnectionPath(id, null))
+                    unreadable(it)
+                }
         }
         .distinctUntilChanged()
 
-/** A stored connection path and the saved account ([localAccountId], null: none) it was read for. */
-internal data class AccountConnectionPath(val localAccountId: String?, val path: ConnectionPath)
+/** A null [path] means this account's setting is unreadable. */
+internal data class AccountConnectionPath(val localAccountId: String?, val path: ConnectionPath?) {
+    val directOnly: Boolean get() = path != ConnectionPath.AUTOMATIC
+}
 
 /**
  * Feeds [SiloDirectCoordinator] on Android, for the phone and TV apps alike:
@@ -195,7 +237,6 @@ class SiloDirectStarter private constructor(
     private val registry: ServerRegistry,
     private val tokenManager: TokenManager,
     private val deviceMetadata: DeviceMetadataProvider?,
-    private val settings: PlayerSettingsStore,
     private val accessChanges: AccessChangeSignals,
     private val identityTransitions: IdentityTransitionBarrier,
     private val coordinator: SiloDirectCoordinator,
@@ -213,10 +254,10 @@ class SiloDirectStarter private constructor(
                 .collect { publishAccount() }
         }
         scope.launch {
-            connectionPaths(registry.activeAccount.map { it?.localAccountId }, settings::connectionPathFlow)
-                // Unreadable, the account's value stays unknown: its starts wait, then are not sent.
-                .readAgainWhenUnreadable { Log.w(TAG, "connection path unreadable: ${it::class.simpleName}") }
-                .collect { coordinator.connectionPath(it.path, it.localAccountId) }
+            SiloDirect.savedPath.filterNotNull().collect { (accountId, path) ->
+                if (path == null) coordinator.invalidateConnectionPath(accountId)
+                else coordinator.connectionPath(path, accountId)
+            }
         }
         scope.launch {
             LocalRoutes.state.active.collect { coordinator.localRoute(it?.serverId) }
@@ -279,10 +320,22 @@ class SiloDirectStarter private constructor(
     companion object {
         private const val TAG = "SiloDirect"
 
-        /** A failure here costs Silo Direct, never the app: playback stays regular. */
+        /** A failure here costs Silo Direct, never the app. */
         private val logFailures = CoroutineExceptionHandler { _, failure ->
             // Class name only: the message can carry the server's address.
             Log.w(TAG, "Silo Direct step failed: ${failure::class.simpleName}")
+        }
+
+        /** Start before resolving any Direct dependencies, so rule 5 survives a startup failure. */
+        fun watchConnectionPath(registry: ServerRegistry, settings: PlayerSettingsStore) {
+            CoroutineScope(SupervisorJob() + Dispatchers.Default + logFailures).launch {
+                val paths = connectionPaths(
+                    registry.activeAccountIds(),
+                    unreadable = { Log.w(TAG, "connection path unreadable: ${it::class.simpleName}") },
+                    read = settings::connectionPathFlow,
+                )
+                SiloDirect.followConnectionPaths(paths)
+            }
         }
 
         fun create(
@@ -293,7 +346,6 @@ class SiloDirectStarter private constructor(
             identities: ServerIdentityRepository,
             authorities: DurableLoginAuthorityProvider,
             api: DirectConnectionsV2Api,
-            settings: PlayerSettingsStore,
             accessChanges: AccessChangeSignals,
             identityTransitions: IdentityTransitionBarrier,
         ): SiloDirectStarter {
@@ -308,7 +360,7 @@ class SiloDirectStarter private constructor(
                 handlers = Dispatchers.Default,
                 // Counts the time asleep, which `System.nanoTime` and a coroutine's `delay` do not.
                 now = SystemClock::elapsedRealtime,
-                // The stored path comes from the settings store after this starts: a start in between waits for it.
+                // A start waits until this coordinator has the login's saved path.
                 awaitsConnectionPath = true,
             )
             return SiloDirectStarter(
@@ -316,7 +368,6 @@ class SiloDirectStarter private constructor(
                 registry = registry,
                 tokenManager = tokenManager,
                 deviceMetadata = deviceMetadata,
-                settings = settings,
                 accessChanges = accessChanges,
                 identityTransitions = identityTransitions,
                 coordinator = coordinator,

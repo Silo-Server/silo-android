@@ -2,6 +2,7 @@ package org.siloserver.silo.common.direct
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
@@ -28,6 +29,8 @@ import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.SiloDirectException
 import org.siloserver.silo.common.BuildConfig
+import org.siloserver.silo.repository.MediaTransportAdvice
+import org.siloserver.silo.repository.SignOutTarget
 
 class SiloDirectCoordinatorTest {
 
@@ -40,6 +43,7 @@ class SiloDirectCoordinatorTest {
     private var creates = 0
     /** The client calls (`path`, `local`, `capability`) that throw. */
     private val failingCalls = mutableSetOf<String>()
+    private var handoverGate: CompletableDeferred<Unit>? = null
 
     private val account = DirectAccount(
         entryId = "entry-1",
@@ -405,7 +409,7 @@ class SiloDirectCoordinatorTest {
         server.enrollFailure = IllegalStateException("https://silo.example/base refused nodekey:1")
         client.out.emit(status(enroll.copy(id = "a3", enrollId = "e3"), DirectAction.RefreshCapability("r1", "netmap", 409)))
         runCurrent()
-        direct.signingOut("entry-1", "local-1") { }
+        direct.signingOut("entry-1", "local-1") { true }
 
         assertTrue(logs.any { it.startsWith("enrolled") } && logs.any { it.startsWith("capability handed over") }, "$logs")
         for (secret in listOf("ticket-secret", "nodekey:", "silo.example", "available", "allowed")) {
@@ -491,17 +495,37 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `a refused ticket answers the enrollment once and the next action can enroll`() = runTest {
+        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
+        started()
+        val client = clients.single()
+        client.ticketFailure = SiloDirectException(ErrorCode.INTERNAL)
+        client.out.emit(status(enroll))
+        runCurrent()
+        client.out.emit(status(enroll, engine = "starting"))
+        runCurrent()
+        assertEquals(listOf("failed e1 "), client.calls.filter { it.startsWith("failed") })
+        assertEquals(1, server.enrolls.size)
+
+        client.ticketFailure = null
+        client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2")))
+        runCurrent()
+        assertEquals("ticket e2 ticket-1 1", client.calls.last())
+    }
+
+    @Test
     fun `a stale answer is dropped`() = runTest {
         server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
         started()
         val client = clients.single()
-        client.stale = true
+        client.ticketFailure = SiloDirectException(ErrorCode.STALE)
         client.out.emit(status(enroll))
         runCurrent()
 
         // Nothing more is called for it, and the next action is still answered.
         assertEquals(1, server.enrolls.size)
-        client.stale = false
+        assertTrue(client.calls.none { it.startsWith("failed") })
+        client.ticketFailure = null
         client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2")))
         runCurrent()
         assertEquals("ticket e2 ticket-1 1", client.calls.last())
@@ -634,7 +658,7 @@ class SiloDirectCoordinatorTest {
 
         val withdrawing = CompletableDeferred<WithdrawAnswer>()
         server.withdrawGate = withdrawing
-        backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard" } }
+        backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard"; true } }
         runCurrent()
         assertEquals("withdraw", events.last())
         client.calls.clear()
@@ -660,23 +684,56 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
-    fun `a sign-out cancelled during the withdrawal still closes its client`() = runTest {
+    fun `a sign-out cancelled during the withdrawal closes its client and resumes the signed-in account`() = runTest {
         val direct = started()
         server.withdrawGate = CompletableDeferred()
-        val signOut = backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard" } }
+        val signOut = backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard"; true } }
         runCurrent()
         assertEquals("withdraw", events.last())
 
         signOut.cancel()
         runCurrent()
-        assertTrue(clients.single().closed)
+        assertTrue(clients.first().closed)
         assertFalse("discard" in events)
+        assertEquals(2, clients.size)
 
         // The account is still signed in: its next client is the only one open.
         direct.update(account.copy())
         runCurrent()
         assertEquals(2, clients.size)
         assertEquals(1, clients.count { !it.closed })
+    }
+
+    @Test
+    fun `a refused or failed credential discard restores Direct for the still signed-in account`() = runTest {
+        val direct = started()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        assertFalse(direct.signingOut("entry-1", "local-1") { false })
+        runCurrent()
+        assertTrue(clients.first().closed)
+        assertEquals(2, clients.size)
+        assertIs<MediaTransportAdvice.Send>(direct.mediaTransport(own))
+
+        assertFailsWith<IllegalStateException> {
+            direct.signingOut("entry-1", "local-1") { error("discard failed") }
+        }
+        runCurrent()
+        assertTrue(clients[1].closed)
+        assertEquals(3, clients.size)
+        assertIs<MediaTransportAdvice.Send>(direct.mediaTransport(own))
+    }
+
+    @Test
+    fun `a refused sign-out cannot restore Direct without the account's own login`() = runTest {
+        val direct = started()
+        assertFalse(direct.signingOut("entry-1", "local-1") {
+            server.ownLogin = false
+            false
+        })
+        runCurrent()
+        assertTrue(clients.single().closed)
+        assertFalse(direct.state.value.hasClient)
     }
 
     @Test
@@ -689,7 +746,7 @@ class SiloDirectCoordinatorTest {
         assertTrue(direct.state.value.hasClient)
 
         clients.last().closeFailure = IllegalStateException("boom")
-        direct.signingOut("entry-1", "local-1") { events += "discard" }
+        direct.signingOut("entry-1", "local-1") { events += "discard"; true }
         assertEquals("discard", events.last())
         assertEquals("signing_out", direct.state.value.reason)
     }
@@ -698,7 +755,7 @@ class SiloDirectCoordinatorTest {
     fun `a failed withdrawal does not stop the sign-out`() = runTest {
         server.withdrawFailure = IllegalStateException("boom")
         val direct = started()
-        direct.signingOut("entry-1", "local-1") { events += "discard" }
+        direct.signingOut("entry-1", "local-1") { events += "discard"; true }
         assertEquals(listOf("withdraw", "close https://silo.example/base", "discard"), events.drop(1))
     }
 
@@ -707,7 +764,7 @@ class SiloDirectCoordinatorTest {
         server.withdrawHangs = true
         val direct = started()
         val done = CompletableDeferred<Unit>()
-        backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard" }; done.complete(Unit) }
+        backgroundScope.launch { direct.signingOut("entry-1", "local-1") { events += "discard"; true }; done.complete(Unit) }
         advanceTimeBy(SiloDirectCoordinator.WITHDRAW_TIMEOUT_MS - 1)
         runCurrent()
         assertFalse(done.isCompleted)
@@ -726,6 +783,7 @@ class SiloDirectCoordinatorTest {
             runCurrent()
             assertEquals(1, clients.size)
             events += "discard"
+            true
         }
         runCurrent()
         assertEquals(1, clients.size)
@@ -741,14 +799,14 @@ class SiloDirectCoordinatorTest {
     @Test
     fun `an account without a client sends no withdrawal`() = runTest {
         val direct = started(account.copy(baseUrl = "http://silo.lan"))
-        direct.signingOut("entry-1", "local-1") { events += "discard" }
+        direct.signingOut("entry-1", "local-1") { events += "discard"; true }
         assertEquals(listOf("discard"), events)
     }
 
     @Test
     fun `signing out another account leaves the client alone`() = runTest {
         val direct = started()
-        direct.signingOut("entry-2", "local-9") { events += "discard" }
+        direct.signingOut("entry-2", "local-9") { events += "discard"; true }
         assertEquals(listOf("discard"), events.drop(1))
         assertFalse(clients.single().closed)
     }
@@ -831,6 +889,7 @@ class SiloDirectCoordinatorTest {
         val calls = mutableListOf<String>()
         var closed = false
         var stale = false
+        var ticketFailure: Throwable? = null
         var closeFailure: Throwable? = null
 
         override val statuses: Flow<DirectStatus> get() = out
@@ -840,11 +899,14 @@ class SiloDirectCoordinatorTest {
             calls += "$call $detail"
         }
 
-        override suspend fun setCapability(document: String) = record("capability", document)
+        override suspend fun setCapability(document: String) {
+            handoverGate?.await()
+            record("capability", document)
+        }
         override fun setConnectionPath(path: ConnectionPath) = record("path", path.wire)
         override fun setLocalRoute(active: Boolean) = record("local", "$active")
         override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) {
-            if (stale) throw SiloDirectException(ErrorCode.STALE)
+            ticketFailure?.let { throw it }
             calls += "ticket $enrollId $ticket $expiresAtUnixMs"
         }
         override suspend fun enrollFailed(enrollId: String, code: String) {
@@ -854,11 +916,13 @@ class SiloDirectCoordinatorTest {
         override fun noteIntent(intent: Intent) { calls += "intent $intent" }
         var advice = DirectAdvice(MediaTransport.DIRECT, stop = false)
         var adviceFailure: Throwable? = null
+        var adviceGate: CompletableDeferred<Unit>? = null
         var openFailure: Throwable? = null
         var current = status()
         val routes = mutableListOf<DirectRoute>()
         override suspend fun mediaTransport(): DirectAdvice {
             calls += "transport"
+            adviceGate?.await()
             adviceFailure?.let { throw it }
             return advice
         }
@@ -995,6 +1059,41 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `Direct-only starts before and during the first capability handover wait for it to finish`() = runTest {
+        val document = CompletableDeferred<CapabilityAnswer>()
+        val handover = CompletableDeferred<Unit>()
+        server.capabilityGate = document
+        handoverGate = handover
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, account.localAccountId)
+        direct.update(account)
+        val before = async { direct.mediaTransport(own) }
+        runCurrent()
+        assertFalse(before.isCompleted)
+
+        document.complete(CapabilityAnswer.Document(AVAILABLE))
+        runCurrent()
+        val client = clients.single()
+        client.out.emit(status())
+        val during = async { direct.mediaTransport(own) }
+        runCurrent()
+        assertEquals("checking_capability", direct.state.value.reason)
+        assertFalse(before.isCompleted)
+        assertFalse(during.isCompleted)
+        assertFalse("transport" in client.calls)
+
+        // The decision timeout can expire during the handover. Both starts can still use
+        // a client that becomes ready during the bounded Local-route wait.
+        advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS + 1)
+        assertFalse("transport" in client.calls)
+        handover.complete(Unit)
+        runCurrent()
+        assertIs<MediaTransportAdvice.Send>(before.await())
+        assertIs<MediaTransportAdvice.Send>(during.await())
+        assertEquals(listOf("capability $AVAILABLE", "transport", "transport"), client.calls.takeLast(3))
+    }
+
+    @Test
     fun `a start before the stored connection path has come waits for it`() = runTest {
         val direct = coordinator(awaitsConnectionPath = true)
         direct.update(account.copy(baseUrl = "http://silo.lan"))
@@ -1066,6 +1165,46 @@ class SiloDirectCoordinatorTest {
         assertEquals(stop, answered.await())
         // A borrowed identity is not the account's own login: not eligible, with no wait.
         assertEquals(notEligible to 0L, timed { unread.mediaTransport(own.copy(credentialGenerationId = "borrowed")) })
+    }
+
+    @Test
+    fun `a failed path read holds only that account's starts until the same value is read again`() = runTest {
+        val direct = coordinator(awaitsConnectionPath = true)
+        direct.update(account.copy(baseUrl = "http://silo.lan"))
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        direct.invalidateConnectionPath("local-2")
+        runCurrent()
+        assertFalse(direct.followsRuleFive(own))
+        assertEquals(notEligible to 0L, timed { direct.mediaTransport(own) })
+
+        direct.invalidateConnectionPath("local-1")
+        runCurrent()
+        assertTrue(direct.followsRuleFive(own))
+        assertEquals(stop to SiloDirectCoordinator.DECISION_WAIT_MS, timed { direct.mediaTransport(own) })
+        val waiting = async { direct.mediaTransportWithoutDirect(own) }
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        runCurrent()
+        assertFalse(direct.followsRuleFive(own))
+        assertEquals(notEligible, waiting.await())
+    }
+
+    @Test
+    fun `advice cannot use an account's path invalidated while the client was answering`() = runTest {
+        val direct = coordinator(awaitsConnectionPath = true)
+        direct.update(account)
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        clients.single().adviceGate = gate
+        val waiting = async { direct.mediaTransport(own) }
+        runCurrent()
+        assertEquals("transport", clients.single().calls.last())
+        direct.invalidateConnectionPath("local-1")
+        runCurrent()
+        gate.complete(Unit)
+        assertEquals(stop, waiting.await())
     }
 
     @Test
@@ -1233,6 +1372,28 @@ class SiloDirectCoordinatorTest {
         direct.update(plain.copy(localAccountId = "local-2"))
         runCurrent()
         assertEquals(notEligible to 1_000L, moved.await())
+    }
+
+    @Test
+    fun `a Local route wait never takes a different account's setting for the original start`() = runTest {
+        val direct = coordinator(awaitsConnectionPath = true)
+        direct.update(account.copy(baseUrl = "http://silo.lan"))
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        val ordinary = async { timed { direct.mediaTransport(own) } }
+        val withoutDirect = async { timed { direct.mediaTransportWithoutDirect(own) } }
+        advanceTimeBy(1_000)
+        assertFalse(ordinary.isCompleted)
+        assertFalse(withoutDirect.isCompleted)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-2")
+        runCurrent()
+        assertEquals(stop to 1_000L, ordinary.await())
+        assertEquals(stop to 1_000L, withoutDirect.await())
+
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        assertEquals(localOnly to 2_000L, routeComes(direct, "entry-1") { direct.mediaTransport(own) })
+        assertEquals(localOnly to 2_000L, routeComes(direct, "entry-1") { direct.mediaTransportWithoutDirect(own) })
     }
 
     @Test
@@ -1469,8 +1630,8 @@ class SiloDirectCoordinatorTest {
         direct.update(account.copy(baseUrl = "https://other.example"))
         runCurrent()
         assertFalse(binding.isLive)
-        val newer = (direct.mediaTransport(own.copy(serverUrl = "https://other.example")) as? org.siloserver.silo.repository.MediaTransportAdvice.Send)?.binding
-        newer?.let { assertTrue(it.isLive) }
+        val newer = assertIs<MediaTransportAdvice.Send>(direct.mediaTransport(own.copy(serverUrl = "https://other.example")))
+        assertTrue(newer.binding.isLive)
     }
 
     @Test
@@ -1597,7 +1758,7 @@ class SiloDirectCoordinatorTest {
             }
         }
 
-        override suspend fun withdraw(account: DirectAccount): WithdrawAnswer {
+        override suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?): WithdrawAnswer {
             events += "withdraw"
             withdrawFailure?.let { throw it }
             if (withdrawHangs) awaitCancellation()

@@ -10,6 +10,7 @@ import org.siloserver.silo.common.di.playerInfraModule
 import org.siloserver.silo.common.ui.marquee.marqueeModule
 import org.siloserver.silo.common.di.watchPartyModule
 import org.siloserver.silo.common.di.playerModule
+import org.siloserver.silo.common.direct.SiloDirectStarter
 import org.siloserver.silo.common.diagnostics.DiagnosticsCoordinator
 import org.siloserver.silo.common.diagnostics.DiagnosticsStartup
 import org.siloserver.silo.common.diagnostics.diagnosticsModule
@@ -110,19 +111,19 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Local route starter init failed", it)
         }
-        // Silo Direct: enrolls this device for a direct path to the active
-        // server; no playback uses it yet. Guarded — without it playback
-        // stays on the regular path, as before.
+        // Read the saved login's path even if Direct cannot start. Only
+        // Automatic may fall back to the saved address.
         runCatching {
-            org.siloserver.silo.common.direct.SiloDirectStarter.create(
+            val registry = koinApp.koin.get<org.siloserver.silo.network.ServerRegistry>()
+            SiloDirectStarter.watchConnectionPath(registry, koinApp.koin.get())
+            SiloDirectStarter.create(
                 context = this@SiloTvApplication,
-                registry = koinApp.koin.get(),
+                registry = registry,
                 tokenManager = koinApp.koin.get(),
                 deviceMetadata = koinApp.koin.getOrNull(),
                 identities = koinApp.koin.get(),
                 authorities = koinApp.koin.get(),
                 api = koinApp.koin.get(),
-                settings = koinApp.koin.get(),
                 accessChanges = koinApp.koin.get(),
                 identityTransitions = koinApp.koin.get(),
             ).start(androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle)

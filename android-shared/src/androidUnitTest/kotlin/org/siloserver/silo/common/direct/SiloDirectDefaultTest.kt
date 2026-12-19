@@ -21,6 +21,7 @@ import org.siloserver.direct.Reading
 import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.MediaTransportAdvice
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
  * Direct by default on Automatic: the start's wait for a path, its one bound
@@ -767,6 +768,38 @@ class SiloDirectDefaultTest {
     }
 
     @Test
+    fun `an expired finding renews one confirmation wait on the still active engine`() = runTest {
+        val coordinator = started(searching)
+        advanceTimeBy(search + DirectPathSearch.FINDING_MS - 1)
+        assertEquals("regular" to 0L, timed { coordinator.mediaTransport(own) })
+        advanceTimeBy(1)
+        val first = async { timed { coordinator.mediaTransport(own) } }
+        advanceTimeBy(1_000)
+        val second = async { timed { coordinator.mediaTransport(own) } }
+        advanceTimeBy(1_000)
+        client.emit(direct)
+        assertEquals("direct" to 2_000L, first.await())
+        assertEquals("direct" to 1_000L, second.await())
+        assertEquals(1, logs.count { it == "direct search: began (renewed confirmation)" })
+        assertTrue(client.intents.isEmpty())
+    }
+
+    @Test
+    fun `a cleared finding waits again when the server offers Direct again`() = runTest {
+        val coordinator = started(searching)
+        advanceTimeBy(search + 1)
+        server.capability = CapabilityAnswer.Document("""{"state":"unavailable","allowed":false}""")
+        coordinator.invalidateCapability()
+        runCurrent()
+        assertEquals("regular" to 0L, timed { coordinator.mediaTransport(own) })
+        server.capability = CapabilityAnswer.Document(AVAILABLE)
+        coordinator.invalidateCapability()
+        runCurrent()
+        assertEquals("regular" to search, timed { coordinator.mediaTransport(own) })
+        assertEquals("regular" to 0L, timed { coordinator.mediaTransport(own) })
+    }
+
+    @Test
     fun `a finding lasts ten minutes, then a start waits on the engine's search again`() = runTest {
         val direct = started(searching)
         advanceTimeBy(search + 1)
@@ -1205,7 +1238,7 @@ class SiloDirectDefaultTest {
         assertTrue(keeps(third))
 
         // A sign-out.
-        direct.signingOut("entry-1", "local-2") { }
+        direct.signingOut("entry-1", "local-2") { true }
         runCurrent()
         assertFalse(keeps(third), "signed out")
     }
@@ -1438,7 +1471,7 @@ class SiloDirectDefaultTest {
         val direct = started()
         val withdrawal = CompletableDeferred<WithdrawAnswer>()
         server.withdrawal = withdrawal
-        val signingOut = async { direct.signingOut("entry-1", "local-1") { } }
+        val signingOut = async { direct.signingOut("entry-1", "local-1") { true } }
         runCurrent()
         // The next account comes while the sign-out still holds the client's lifecycle.
         val other = account.copy(localAccountId = "local-2", userId = "user-2", deviceId = "device-2")
@@ -1561,7 +1594,7 @@ class SiloDirectDefaultTest {
             kotlinx.coroutines.delay(enrollMs)
             return enrollment
         }
-        override suspend fun withdraw(account: DirectAccount): WithdrawAnswer = withdrawal?.await() ?: WithdrawAnswer.DONE
+        override suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?): WithdrawAnswer = withdrawal?.await() ?: WithdrawAnswer.DONE
         override suspend fun identify(account: DirectAccount): IdentityAnswer = IdentityAnswer.UNKNOWN
         override suspend fun isOwnLogin(account: DirectAccount): Boolean {
             loginChecks.removeFirstOrNull()?.await()
