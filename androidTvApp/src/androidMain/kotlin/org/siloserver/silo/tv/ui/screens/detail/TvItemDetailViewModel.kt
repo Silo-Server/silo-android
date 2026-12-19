@@ -1071,7 +1071,11 @@ class TvItemDetailViewModel(
         // re-read it.
         if (nextUpPlayed || pickedBefore.isNotEmpty()) refreshNextUpPlaybackDetail()
         val seriesReturned = applySeriesPlaybackReturn()
+        routePaused = false
         quietRefresh(afterPlayback = nextUpPlayed || seriesReturned)
+        // A list that settled off screen waits for the season read just
+        // started, or runs now when there is none.
+        reconcilePendingUnavailableSelection()
     }
 
     /**
@@ -1573,11 +1577,20 @@ class TvItemDetailViewModel(
                 refreshSeasons(seriesContentId, generation, fresh)
             } finally {
                 seasonsRefreshesInFlight--
-                if (seasonsRefreshesInFlight == 0) {
-                    pendingUnavailableReconcile?.let { (numbers, opening) -> reconcileUnavailableSelection(numbers, opening) }
-                }
+                reconcilePendingUnavailableSelection()
             }
         }
+    }
+
+    private fun reconcilePendingUnavailableSelection() {
+        if (!routePaused && seasonsRefreshesInFlight == 0) {
+            pendingUnavailableReconcile?.let { (numbers, opening) -> reconcileUnavailableSelection(numbers, opening) }
+        }
+    }
+
+    /** The page left the screen; [refreshOnReturn] brings it back. */
+    fun onRoutePaused() {
+        routePaused = true
     }
 
     private suspend fun refreshSeasons(seriesContentId: String, generation: Long, fresh: Boolean) {
@@ -1920,10 +1933,12 @@ class TvItemDetailViewModel(
      *
      * Back on the page the library's seasons are read again too. Until that
      * read answers, a selected season that gained files would look like one
-     * the list dropped, so the list waits for it.
+     * the list dropped, so the list waits for it. It also waits while the page
+     * is off screen ([onRoutePaused]): the list is read again as the page
+     * comes back, which can be before [refreshOnReturn] starts.
      */
     fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>, openingSeasonNumber: Int? = null) {
-        if (seasonsRefreshesInFlight > 0) {
+        if (routePaused || seasonsRefreshesInFlight > 0) {
             pendingUnavailableReconcile = unavailableSeasonNumbers to openingSeasonNumber
             return
         }
@@ -2353,6 +2368,9 @@ class TvItemDetailViewModel(
     // the page's opening season.
     private var seasonsRefreshesInFlight = 0
     private var pendingUnavailableReconcile: Pair<Set<Int>, Int?>? = null
+    // Off screen, from pause to the return refresh: a list read again as the
+    // page comes back waits for that refresh.
+    private var routePaused = false
     private var nextUpPlaybackDetailGeneration: Long = 0
     private var nextUpSelectorRevision: Long = 0
     private var pendingNextUpSelectionHandoff: PendingNextUpSelectionHandoff? = null

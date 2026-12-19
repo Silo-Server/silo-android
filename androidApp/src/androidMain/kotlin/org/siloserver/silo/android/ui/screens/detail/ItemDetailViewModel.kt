@@ -313,7 +313,8 @@ class ItemDetailViewModel(
     private val seasonWatchedMutationGenerations = mutableMapOf<Int, Int>()
     private var seasonsRefreshGeneration = 0
     // Library season reads under way (see [refreshSeasonsQuietly]), and the
-    // settled list of unavailable seasons waiting for them to answer.
+    // settled list of unavailable seasons waiting for them, or for the page's
+    // return, to answer.
     private var seasonsRefreshesInFlight = 0
     private var pendingUnavailableSeasonNumbers: Set<Int>? = null
     private val failedEpisodeWatchedGenerations = mutableMapOf<String, Int>()
@@ -1019,6 +1020,9 @@ class ItemDetailViewModel(
             refreshSelectedEpisodeDetail()
         }
         refreshOnReturn()
+        // A list that settled off screen waits for the season read just
+        // started, or runs now when there is none.
+        reconcilePendingUnavailableSelection()
         if (wasPaused && !_uiState.value.allEpisodeIdsComplete) {
             pendingEpisodeRollup?.let { request ->
                 loadAllEpisodeFileIds(
@@ -1094,10 +1098,12 @@ class ItemDetailViewModel(
      *
      * Back on the page the library's seasons are read again too. Until that
      * read answers, a selected season that gained files would look like one
-     * the list dropped, so the list waits for it.
+     * the list dropped, so the list waits for it. It also waits while the page
+     * is off screen: the list is read again as the page comes back, which can
+     * be before the return refresh starts.
      */
     fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>) {
-        if (seasonsRefreshesInFlight > 0) {
+        if (!routeActive || seasonsRefreshesInFlight > 0) {
             pendingUnavailableSeasonNumbers = unavailableSeasonNumbers
             return
         }
@@ -2144,8 +2150,14 @@ class ItemDetailViewModel(
                 refreshSeasons(seriesId, generation, fresh)
             } finally {
                 seasonsRefreshesInFlight--
-                if (seasonsRefreshesInFlight == 0) pendingUnavailableSeasonNumbers?.let(::reconcileUnavailableSelection)
+                reconcilePendingUnavailableSelection()
             }
+        }
+    }
+
+    private fun reconcilePendingUnavailableSelection() {
+        if (routeActive && seasonsRefreshesInFlight == 0) {
+            pendingUnavailableSeasonNumbers?.let(::reconcileUnavailableSelection)
         }
     }
 

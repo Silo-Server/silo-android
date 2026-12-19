@@ -65,6 +65,20 @@ class SeasonPickerTest {
     }
 
     @Test
+    fun listsSpecialsFirstWhateverTheirNumber() {
+        // As the library's seasons are listed, even without the unavailable list.
+        val specials = Season(contentId = "specials", seasonNumber = 99, isSpecials = true)
+        assertEquals(
+            listOf("specials", "have-1", "run:2,3", "have-4"),
+            describe(SeasonPicker.entries(listOf(specials, have(1), have(4)), listOf(missing(2), missing(3)), emptySet())),
+        )
+        assertEquals(
+            listOf("specials", "have-1"),
+            describe(SeasonPicker.entries(listOf(specials, have(1)), emptyList(), emptySet())),
+        )
+    }
+
+    @Test
     fun dropsAnUnavailableSeasonTheLibraryNowHasAndAnySpecials() {
         val entries = SeasonPicker.entries(
             listOf(have(1), have(2)),

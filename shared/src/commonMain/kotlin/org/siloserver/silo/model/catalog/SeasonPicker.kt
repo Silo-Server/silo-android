@@ -126,7 +126,8 @@ object SeasonPicker {
         unavailable.filter { it.seasonNumber > 0 && (it.isMissing || it.isUpcoming) }.mapTo(HashSet()) { it.seasonNumber }
 
     /**
-     * [library] and [unavailable] merged in season order. Consecutive missing
+     * [library] and [unavailable] merged in season order, Specials first as
+     * the library lists them ([sortedForDisplay]). Consecutive missing
      * seasons (no library or upcoming season between them) of more than one
      * become one run entry, unless its key is in [unfolded], where a Fold
      * entry sits at each end of its seasons instead. Gaps in numbering alone
@@ -145,7 +146,11 @@ object SeasonPicker {
                     .distinctBy { it.seasonNumber }
                     .filter { it.seasonNumber > 0 && it.seasonNumber !in have && (it.isMissing || it.isUpcoming) }
                     .map { it.seasonNumber to SeasonPickerEntry.Unavailable(it) }
-            ).sortedBy { it.first }.map { it.second }
+            ).sortedWith(
+                compareByDescending<Pair<Int, SeasonPickerEntry>> { (_, entry) ->
+                    entry is SeasonPickerEntry.Library && entry.season.isSpecialsForDisplay()
+                }.thenBy { it.first },
+            ).map { it.second }
 
         val entries = mutableListOf<SeasonPickerEntry>()
         val run = mutableListOf<UnavailableSeason>()

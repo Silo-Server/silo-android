@@ -428,6 +428,36 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aListThatSettlesWhileThePageIsOffScreenWaitsForTheReturnRefresh() = runDetailTest {
+        // Back from a cast page, the picker's new list (which no longer lists
+        // season 5, as it gained a file) answers while the page is still coming
+        // back, before its return refresh has started.
+        val scenario = Scenario(suffix = "-unavailable-season-settles-off-screen")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+
+        scenario.seasonFiveInLibrary = true
+        viewModel.onRoutePaused()
+        viewModel.reconcileUnavailableSelection(emptySet())
+        delay(50)
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+
+        val seasonsBefore = scenario.seasonsRequests.get()
+        scenario.seasonsGate = CompletableDeferred()
+        viewModel.refreshOnReturn()
+        awaitCondition { scenario.seasonsRequests.get() > seasonsBefore }
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+        scenario.seasonsGate?.complete(Unit)
+        awaitCondition { viewModel.uiState.value.episodes.isNotEmpty() }
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeason)
+            assertEquals(listOf(scenario.seasonFiveEpisodeId), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
     fun aSeasonThatLeftTheLibraryLeavesTheRailWhileAnotherIsSelected() = runDetailTest {
         // Seasons 1, 2 and 5 are on the rail with season 1 selected. Season 5's
         // last file is removed while the viewer is away; back on the page the
