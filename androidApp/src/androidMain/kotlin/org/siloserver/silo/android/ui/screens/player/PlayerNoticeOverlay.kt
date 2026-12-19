@@ -73,6 +73,7 @@ fun PlayerNoticeOverlay(
     bufferingCountdownRun: Int = 0,
     /** False while the timer is frozen by a pause — the fill holds where it is. */
     bufferingTimerRunning: Boolean = true,
+    bufferingActionsEnabled: Boolean = true,
     onBufferingLower: () -> Unit = {},
     onBufferingKeep: () -> Unit = {},
     onBufferingRestore: () -> Unit = {},
@@ -101,6 +102,7 @@ fun PlayerNoticeOverlay(
             totalSeconds = BufferingQualityController.PROMPT_SECONDS,
             countdownRun = bufferingCountdownRun,
             timerRunning = bufferingTimerRunning,
+            actionsEnabled = bufferingActionsEnabled,
             onLower = onBufferingLower,
             onKeep = onBufferingKeep,
             onRestore = onBufferingRestore,
@@ -157,6 +159,7 @@ private fun BufferingQualityPillSlot(
     totalSeconds: Int,
     countdownRun: Int,
     timerRunning: Boolean,
+    actionsEnabled: Boolean,
     onLower: () -> Unit,
     onKeep: () -> Unit,
     onRestore: () -> Unit,
@@ -195,11 +198,13 @@ private fun BufferingQualityPillSlot(
                     BufferingPillAction(
                         label = stringResource(CommonR.string.bufferingQuality_prompt_lower),
                         primary = true,
+                        enabled = actionsEnabled,
                         onClick = onLower,
                     )
                     BufferingPillAction(
                         label = stringResource(CommonR.string.bufferingQuality_prompt_keep),
                         primary = false,
+                        enabled = actionsEnabled,
                         onClick = onKeep,
                     )
                 }
@@ -216,6 +221,7 @@ private fun BufferingQualityPillSlot(
                 BufferingPillAction(
                     label = stringResource(CommonR.string.bufferingQuality_restore),
                     primary = true,
+                    enabled = actionsEnabled,
                     onClick = onRestore,
                 )
             }
@@ -257,6 +263,7 @@ private fun BufferingPillCard(
 private fun BufferingPillAction(
     label: String,
     primary: Boolean,
+    enabled: Boolean,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(percent = 50)
@@ -266,7 +273,7 @@ private fun BufferingPillAction(
             .heightIn(min = 36.dp)
             .clip(shape)
             .background(if (primary) Color.White else Color.White.copy(alpha = 0.16f), shape)
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
     ) {
         Text(

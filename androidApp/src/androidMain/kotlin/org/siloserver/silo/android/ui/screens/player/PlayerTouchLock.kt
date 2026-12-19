@@ -24,8 +24,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.R as CommonR
@@ -63,11 +65,19 @@ internal fun PlayerTouchLock(onUnlock: () -> Unit) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .semantics { contentDescription = unlock }
+                    // An ordinary tap reveals the pill. An assistive action
+                    // explicitly named Unlock must unlock even after timeout.
+                    .clearAndSetSemantics {
+                        role = Role.Button
+                        contentDescription = unlock
+                        onClick {
+                            onUnlock()
+                            true
+                        }
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        role = Role.Button,
                     ) { prompt = true },
             )
         }

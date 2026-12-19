@@ -28,6 +28,7 @@ class PlayerOrientationPolicyTest {
         val portrait = pinned.rotate(landscape = true)
         assertTrue(portrait.locked)
         assertEquals(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, portrait.request)
+        assertEquals(PlayerRotation.fromPreference(true), portrait.rotate(landscape = false))
         assertEquals(free, portrait.toggleLock())
     }
 

@@ -92,6 +92,8 @@ import java.util.Locale
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.EpisodeLabel
 
+private val PlayButtonSize = 64.dp
+
 /**
  * Transport controls over the video, after iOS `MobilePlayerControls`:
  *
@@ -114,6 +116,8 @@ fun PlayerControls(
     isLoading: Boolean = false,
     position: Double,
     duration: Double,
+    showTotal: Boolean,
+    onToggleTime: () -> Unit,
     bufferedPosition: Double,
     audioLabel: String?,
     subtitleLabel: String?,
@@ -187,9 +191,10 @@ fun PlayerControls(
             .fillMaxSize()
             .playerScrim(boost = scrimBoost),
     ) {
-        // The transport belongs to the screen center, independent of cutouts
-        // and captions. Only a short screen needs room above the timeline.
-        val compactLandscape = !tabletopMode && maxHeight < 384.dp
+        // Short windows can trade edge padding for room to keep all three
+        // rows of touch targets and the play button at their full height.
+        val rowsHeight = PlayerChrome.TouchSize * 3 + PlayButtonSize
+        val edgePadding = ((maxHeight - rowsHeight) / 2).coerceIn(0.dp, 12.dp)
         val contentModifier = if (tabletopMode) {
             Modifier
                 .fillMaxSize()
@@ -220,7 +225,7 @@ fun PlayerControls(
                 .fillMaxSize()
                 .padding(horizontal = horizontalInset)
                 .then(verticalCutout)
-                .padding(horizontal = 18.dp, vertical = 12.dp)
+                .padding(horizontal = 18.dp, vertical = edgePadding)
         }
 
         val topBar: @Composable () -> Unit = {
@@ -263,11 +268,6 @@ fun PlayerControls(
                 topBar()
                 if (tabletopMode) {
                     transport()
-                } else if (compactLandscape) {
-                    Box(
-                        modifier = Modifier.weight(1f).padding(bottom = 48.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { transport() }
                 } else {
                     Spacer(Modifier.weight(1f))
                 }
@@ -297,9 +297,10 @@ fun PlayerControls(
                         playbackSpeed = playbackSpeed,
                     )
                     PlayerActionPillRow(
-                        position = position,
                         duration = duration,
-                        playbackSpeed = playbackSpeed,
+                        times = { timeModifier ->
+                            PlayerTimes(position, duration, playbackSpeed, showTotal, onToggleTime, timeModifier)
+                        },
                         canStack = canStack,
                         audioLabel = audioLabel,
                         subtitleLabel = subtitleLabel,
@@ -323,8 +324,12 @@ fun PlayerControls(
                 }
             }
         }
-        if (!tabletopMode && !compactLandscape) {
-            Box(modifier = Modifier.align(Alignment.Center)) { transport() }
+        if (!tabletopMode) {
+            // Center on the video. Move up only by the overlap with the
+            // timeline and the action row directly beneath it.
+            val bottomSpace = edgePadding + PlayerChrome.TouchSize * 2 + PlayButtonSize / 2
+            val y = minOf(0.dp, maxHeight / 2 - bottomSpace)
+            Box(modifier = Modifier.align(Alignment.Center).offset(y = y)) { transport() }
         }
     }
 }
@@ -469,7 +474,7 @@ private fun PlayerTransportControls(
             PlayerDisc(
                 contentDescription = stringResource(if (showPlay) CommonR.string.player_controls_play else CommonR.string.player_controls_pause),
                 onClick = onPlayPause,
-                size = 64.dp,
+                size = PlayButtonSize,
                 enabled = playPauseEnabled,
                 fill = if (isLoading) Color.Transparent else PlayerChrome.Paper,
                 contentColor = PlayerChrome.Ink,
@@ -513,9 +518,10 @@ private fun PlayerTimes(
     position: Double,
     duration: Double,
     speed: Double,
-    modifier: Modifier = Modifier,
+    showTotal: Boolean,
+    onToggleTime: () -> Unit,
+    modifier: Modifier,
 ) {
-    var showTotal by remember { mutableStateOf(false) }
     val known = duration.isFinite() && duration > 0
     val elapsed = formatClockTime(if (known) position.coerceIn(0.0, duration) else position)
     val right = if (showTotal && known) formatClockTime(duration) else remainingTimeLabel(position, duration)
@@ -529,7 +535,8 @@ private fun PlayerTimes(
             .clickable(
                 role = Role.Button,
                 onClickLabel = stringResource(CommonR.string.player_progress_toggleTime),
-            ) { showTotal = !showTotal },
+                onClick = onToggleTime,
+            ),
         contentAlignment = Alignment.CenterStart,
     ) {
         val full = listOfNotNull(pair, end).joinToString(" · ")
@@ -545,9 +552,8 @@ private fun PlayerTimes(
 
 @Composable
 private fun PlayerActionPillRow(
-    position: Double,
     duration: Double,
-    playbackSpeed: Double,
+    times: @Composable (Modifier) -> Unit,
     canStack: Boolean,
     audioLabel: String?,
     subtitleLabel: String?,
@@ -582,13 +588,13 @@ private fun PlayerActionPillRow(
             val showLabels = textOnly <= room
             val showIcons = !showLabels || full <= room
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (stacked) PlayerTimes(position, duration, playbackSpeed)
+                if (stacked) times(Modifier)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (!stacked) PlayerTimes(position, duration, playbackSpeed, modifier = Modifier.weight(1f))
+                    if (!stacked) times(Modifier.weight(1f))
                     if (audioLabel != null) {
                         PlayerActionPill(
                             icon = Icons.AutoMirrored.Rounded.VolumeUp,

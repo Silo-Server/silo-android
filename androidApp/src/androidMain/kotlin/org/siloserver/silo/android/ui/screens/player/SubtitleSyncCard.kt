@@ -51,7 +51,7 @@ private val SyncWarningColor = Color(0xFFFCD34D)
 @Composable
 fun SubtitleSyncCard(
     notice: SubtitleSyncNotice?,
-    onDismiss: () -> Unit,
+    onDismiss: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     // Keyed by the notice id, so one job's progress updates the card in place
@@ -68,7 +68,7 @@ fun SubtitleSyncCard(
 }
 
 @Composable
-private fun SubtitleSyncCardContent(notice: SubtitleSyncNotice, onDismiss: () -> Unit) {
+private fun SubtitleSyncCardContent(notice: SubtitleSyncNotice, onDismiss: (() -> Unit)?) {
     val running = notice.tone == SubtitleSyncNotice.Tone.Progress
     val accent = when (notice.tone) {
         SubtitleSyncNotice.Tone.Progress -> Color.White.copy(alpha = 0.15f)
@@ -83,7 +83,7 @@ private fun SubtitleSyncCardContent(notice: SubtitleSyncNotice, onDismiss: () ->
         modifier = Modifier
             .width(300.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }
-            .then(if (running) Modifier else Modifier.clickable(onClick = onDismiss)),
+            .then(if (running || onDismiss == null) Modifier else Modifier.clickable(onClick = onDismiss)),
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),

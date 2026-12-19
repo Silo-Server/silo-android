@@ -472,6 +472,12 @@ fun PlayerScreen(
     val roomCatchingUp by watchParty?.catchingUp.collectOrDefault(false)
     val roomOfferLowerQuality by watchParty?.offerLowerQuality.collectOrDefault(false)
     val roomSuspended by viewModel.roomSuspended.collectAsState()
+    // The room's countdown can cover this same item without a local Next Up.
+    // The controller listener can also outlive the item it started with.
+    var touchesLocked by remember(
+        uiState.contentId, uiState.showUpNext, uiState.error, castState.isConnected, roomSnapshot?.upNext != null,
+    ) { mutableStateOf(false) }
+    val clearTouchLock by rememberUpdatedState { touchesLocked = false }
 
     // Leaves the player the way Back does. With nothing behind the player
     // (launcher, deep link, or notification open) popBackStack can't land
@@ -1431,6 +1437,7 @@ fun PlayerScreen(
                     viewModel.onBufferingChanged(playbackState == Player.STATE_BUFFERING)
                     if (watchParty != null) sampleRoomEngine(controller)
                     if (playbackState == Player.STATE_ENDED) {
+                        clearTouchLock()
                         viewModel.onPlayingChanged(false)
                         // F2 fallback: surface (or upgrade) the Up Next card if
                         // no credits/prompt-seconds crossing fired first.
@@ -1900,11 +1907,6 @@ fun PlayerScreen(
             sessionState is SessionState.Reconnecting,
     )
 
-    // A touch lock never owns errors, completion, or the next playback item.
-    var touchesLocked by remember(uiState.contentId, uiState.showUpNext, uiState.error, castState.isConnected) {
-        mutableStateOf(false)
-    }
-
     // UI
     Box(
         modifier = Modifier
@@ -2182,16 +2184,6 @@ fun PlayerScreen(
                     Modifier.fillMaxSize()
                 }
                 PlayerClockScope(viewModel) { clock ->
-                    if (touchesLocked) {
-                        if (spinnerVisible && activeTabletopPaneLayout == null) {
-                            PlayerLoadingSpinner(modifier = Modifier.align(Alignment.Center))
-                        }
-                        PlayerTouchLock {
-                            touchesLocked = false
-                            viewModel.showControls()
-                        }
-                        return@PlayerClockScope
-                    }
                     PlayerOverlay(
                         state = uiState.withPlaybackClock(clock),
                         viewModel = viewModel,
@@ -2204,6 +2196,7 @@ fun PlayerScreen(
                         roomSeekOrigin = { live -> watchParty?.relativeSeekOrigin(live) ?: live },
                         orientationLockSupported = canRotate && rotation != null,
                         isOrientationLocked = rotation?.locked == true,
+                        landscape = landscape,
                         onToggleOrientationLock = {
                             if (canRotate && rotation != null) {
                                 val next = rotation.toggleLock()
@@ -2218,6 +2211,7 @@ fun PlayerScreen(
                                 viewModel.showControls()
                             }
                         },
+                        touchesLocked = touchesLocked,
                         onLockTouches = { touchesLocked = true },
                         onControlsReachChanged = { controlsReach = it },
                         alwaysShowControls = activeTabletopPaneLayout != null,
@@ -2302,7 +2296,7 @@ fun PlayerScreen(
         LaunchedEffect(roomOfferLowerQuality) {
             if (!roomOfferLowerQuality) lowerQualityDeclined = false
         }
-        if (!touchesLocked && roomOfferLowerQuality &&
+        if (roomOfferLowerQuality &&
             !lowerQualityDeclined &&
             uiState.versionSwitchMessage == null &&
             viewModel.lowerRoomQualityLabel() != null
@@ -2326,11 +2320,13 @@ fun PlayerScreen(
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    TextButton(onClick = {
+                    TextButton(enabled = !touchesLocked, onClick = {
                         lowerQualityDeclined = true
                         viewModel.lowerRoomQuality()
                     }) { Text(stringResource(CommonR.string.player_watchParty_lowerQuality)) }
-                    TextButton(onClick = { lowerQualityDeclined = true }) { Text(stringResource(CommonR.string.player_watchParty_lowerQualityDecline)) }
+                    TextButton(enabled = !touchesLocked, onClick = { lowerQualityDeclined = true }) {
+                        Text(stringResource(CommonR.string.player_watchParty_lowerQualityDecline))
+                    }
                 }
             }
         }
@@ -2360,7 +2356,7 @@ fun PlayerScreen(
 
         // Non-fatal quality/version-switch message: a dismissable pill over the
         // still-playing video, not a fatal full-screen error.
-        uiState.versionSwitchMessage?.takeUnless { touchesLocked }?.let { message ->
+        uiState.versionSwitchMessage?.let { message ->
             Surface(
                 color = Color(0xFFB45309).copy(alpha = 0.94f),
                 shape = RoundedCornerShape(12.dp),
@@ -2369,7 +2365,7 @@ fun PlayerScreen(
                     .statusBarsPadding()
                     .padding(top = 16.dp)
                     .widthIn(max = 360.dp)
-                    .clickable { viewModel.dismissVersionSwitchMessage() },
+                    .clickable(enabled = !touchesLocked) { viewModel.dismissVersionSwitchMessage() },
             ) {
                 Text(
                     text = message.text(),
@@ -2378,6 +2374,13 @@ fun PlayerScreen(
                     lineHeight = 17.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
+            }
+        }
+        // Cover the whole window, including the video pane on a folded phone.
+        if (touchesLocked && !isInPictureInPictureMode) {
+            PlayerTouchLock {
+                touchesLocked = false
+                viewModel.showControls()
             }
         }
     }
@@ -2465,10 +2468,10 @@ private fun PlaybackExecutionPlan?.validatedPassthroughCodecs(): List<String> {
 }
 
 /**
- * Pads the subtitle canvas's right side by its overlap with a docked player
- * menu whose left edge is [dockedMenuEdgePx] (root px), so cues re-center in
- * the picture that is still visible. Null clears the padding.
+ * Keep cues in the visible picture beside a docked menu and above the timeline.
+ * Both [dockedMenuEdgePx] and [controlsReach] are measured in root pixels.
  */
+@androidx.annotation.OptIn(UnstableApi::class)
 private fun padSubtitlesClearOfControls(
     manager: SubtitleManager,
     subtitleView: androidx.media3.ui.SubtitleView,

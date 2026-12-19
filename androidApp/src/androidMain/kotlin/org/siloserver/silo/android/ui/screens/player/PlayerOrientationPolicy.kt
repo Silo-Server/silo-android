@@ -33,7 +33,11 @@ internal data class PlayerRotation(
     val request: Int,
 ) {
     fun rotate(landscape: Boolean): PlayerRotation = copy(
-        request = if (landscape) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+        request = when {
+            landscape -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            locked -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        },
     )
 
     fun toggleLock(): PlayerRotation = if (locked) {
