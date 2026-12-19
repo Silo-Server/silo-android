@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -113,7 +114,7 @@ internal object PlayerChrome {
     val DiscSize = 40.dp
     val TouchSize = 48.dp
     val PanelRadius = 24.dp
-    val PanelWidth = 372.dp
+    val PanelWidth = 336.dp
 }
 
 /** Type for the player chrome. Inter throughout; timecodes use tabular figures. */
@@ -126,10 +127,9 @@ internal object PlayerType {
         letterSpacing = 0.09.em,
         color = PlayerChrome.Graphite,
     )
-    val HudTitle = base.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.01).em)
-    val Time = base.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
-    val PillLabel = base.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    val PillValue = base.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = PlayerChrome.Graphite)
+    val HudTitle = base.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.01).em)
+    val Time = base.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+    val PillLabel = base.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     val PanelTitle = base.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.01).em)
     val RowTitle = base.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium, lineHeight = 19.sp)
     val RowDetail = base.copy(fontSize = 11.5.sp, color = PlayerChrome.Graphite, lineHeight = 15.sp)
@@ -140,7 +140,6 @@ internal object PlayerType {
         letterSpacing = 0.1.em,
         color = PlayerChrome.Graphite,
     )
-    val Segment = base.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     val SmallButton = base.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
     val Chip = base.copy(
         fontSize = 9.sp,
@@ -240,14 +239,15 @@ internal fun PlayerIconDisc(
     modifier: Modifier = Modifier,
     size: Dp = PlayerChrome.DiscSize,
     iconSize: Dp = 22.dp,
-    enabled: Boolean = true,
+    active: Boolean = false,
 ) {
     PlayerDisc(
         contentDescription = contentDescription,
         onClick = onClick,
         modifier = modifier,
         size = size,
-        enabled = enabled,
+        stroke = if (active) PlayerChrome.Paper else PlayerChrome.DiscStroke,
+        fill = if (active) PlayerChrome.Smoke else PlayerChrome.Disc,
     ) {
         Icon(
             imageVector = icon,
@@ -258,56 +258,44 @@ internal fun PlayerIconDisc(
     }
 }
 
-/**
- * A labeled control on the bottom row: icon, what it opens, and what it is set
- * to now ("Chapters · Scene 10"). Compact mode keeps only the icon for narrow
- * windows, the way iOS falls back through `ViewThatFits`.
- */
+/** A pill on the video surface. Retain the spoken name even when only the icon fits. */
 @Composable
 internal fun PlayerActionPill(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    value: String? = null,
-    compact: Boolean = false,
-    enabled: Boolean = true,
+    showIcon: Boolean = true,
+    showLabel: Boolean = true,
+    active: Boolean = false,
+    stateDescription: String? = null,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(percent = 50)
     Row(
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .height(36.dp)
+            .heightIn(min = PlayerChrome.TouchSize)
+            .widthIn(min = PlayerChrome.TouchSize)
             .clip(shape)
-            .background(PlayerChrome.Disc)
-            .border(1.dp, PlayerChrome.DiscStroke, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.32f)
-            .padding(start = if (compact) 8.5.dp else 11.dp, end = if (compact) 8.5.dp else 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = if (compact) label else null,
-            tint = PlayerChrome.Paper,
-            modifier = Modifier.size(19.dp),
-        )
-        if (!compact) {
-            Text(text = label, style = PlayerType.PillLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!value.isNullOrBlank()) {
-                // The value gives way first when the pill is squeezed.
-                Text(
-                    text = value,
-                    style = PlayerType.PillValue,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .widthIn(max = 160.dp),
-                )
+            .background(if (active) PlayerChrome.Smoke else PlayerChrome.Disc)
+            .border(1.dp, if (active) PlayerChrome.Paper else PlayerChrome.DiscStroke, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                if (active) selected = true
+                stateDescription?.let { this.stateDescription = it }
             }
+            .padding(horizontal = if (showLabel) 14.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        if (showIcon) {
+            Icon(
+                imageVector = icon,
+                contentDescription = if (showLabel) null else label,
+                tint = PlayerChrome.Paper,
+                modifier = Modifier.size(20.dp),
+            )
         }
+        if (showLabel) Text(text = label, style = PlayerType.PillLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -365,56 +353,6 @@ internal fun PlayerPanelHeader(
                 tint = PlayerChrome.Paper,
                 modifier = Modifier.size(20.dp),
             )
-        }
-    }
-}
-
-internal data class PlayerSegment(val label: String, val count: Int? = null)
-
-/**
- * Pill segmented control. The selected segment inverts to Paper, the same
- * rule the TV uses for focus.
- */
-@Composable
-internal fun PlayerSegmentedControl(
-    segments: List<PlayerSegment>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(19.dp))
-            .background(PlayerChrome.Raised)
-            .padding(3.dp),
-    ) {
-        segments.forEachIndexed { index, segment ->
-            val selected = index == selectedIndex
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) PlayerChrome.Paper else Color.Transparent)
-                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) }),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val color = if (selected) PlayerChrome.Ink else PlayerChrome.Graphite
-                Text(text = segment.label, style = PlayerType.Segment.copy(color = color), maxLines = 1)
-                segment.count?.let { count ->
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = count.toString(),
-                        style = PlayerType.Segment.copy(
-                            color = color.copy(alpha = color.alpha * 0.55f),
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                        ),
-                    )
-                }
-            }
         }
     }
 }

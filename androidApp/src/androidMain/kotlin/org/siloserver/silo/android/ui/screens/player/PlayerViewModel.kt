@@ -1092,12 +1092,7 @@ class PlayerViewModel(
     // landscape-locked; "rotateFreely" is the persisted opt-out written by the
     // HUD lock toggle. Any other stored value (including the legacy "auto"
     // default) locks, matching iOS's landscapeLocked default on new clients.
-    // Display flow (HUD lock icon/label, toggle): never null — the eager `true`
-    // default just means the lock icon shows locked until the setting resolves.
-    val orientationLocked: StateFlow<Boolean> = playerSettingsStore.orientationModeFlow
-        .map { it != ORIENTATION_MODE_ROTATE_FREELY }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
-    // Apply flow: same resolution, but null until the persisted preference has
+    // Null until the persisted preference has
     // actually arrived. PlayerScreen keys its requestedOrientation effect on
     // this and does NOTHING while null — the factory-scoped VM's first frame
     // would otherwise report the eager locked default and snap rotateFreely
@@ -6163,6 +6158,10 @@ class PlayerViewModel(
     fun onTracksSheetOpened() {
         // Opening re-reads sync state so a job that finished meanwhile shows.
         subtitleSync.reload()
+        refreshSubtitleTools()
+    }
+
+    fun refreshSubtitleTools() {
         // Search needs a live session; downloaded playback never shows it.
         if (_uiState.value.sessionId != null && _uiState.value.mediaFileId != null) refreshSubtitleProviderStatus()
         if (aiStatusFetched) return
@@ -7391,6 +7390,11 @@ class PlayerViewModel(
         if (_uiState.value.showControls) {
             scheduleControlsHide()
         }
+    }
+
+    fun showControls() {
+        _uiState.update { it.copy(showControls = true) }
+        scheduleControlsHide()
     }
 
     /**

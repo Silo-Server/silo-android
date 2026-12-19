@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,10 +35,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Brightness6
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -72,9 +73,14 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.semantics.Role
+import org.siloserver.silo.android.ui.util.formatClockTime
+import org.siloserver.silo.common.i18n.isRightToLeftText
+import org.siloserver.silo.common.player.rememberPlayerEndTimeLabel
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -89,13 +95,8 @@ import org.siloserver.silo.model.catalog.EpisodeLabel
 /**
  * Transport controls over the video, after iOS `MobilePlayerControls`:
  *
- * - Top: back, eyebrow + title, then utility discs (Picture in Picture, Cast,
- *   rotation lock).
- * - Center, on the true center of the screen: skip back, a Paper play disc,
- *   skip forward.
- * - Bottom: elapsed and remaining time, the seek bar, and a row of labeled
- *   actions that also say what they are set to (Audio & Subtitles · English,
- *   Chapters · Scene 10, Quality · 1080p), with the full settings menu behind ⋯.
+ * The three player menus stay beside the times under the timeline. In
+ * portrait the controls stack in the space below the picture.
  *
  * While the seek bar is being scrubbed everything except the bar fades to 12%
  * so the bubble and the picture carry the moment.
@@ -114,12 +115,9 @@ fun PlayerControls(
     position: Double,
     duration: Double,
     bufferedPosition: Double,
-    hasChapters: Boolean,
-    hasTracks: Boolean,
-    // The plan's Quality menu; hidden only when there is no playback plan
-    // (offline downloads). Version, for a title with several files, lives in
-    // the settings menu behind ⋯.
-    hasQualityMenu: Boolean,
+    audioLabel: String?,
+    subtitleLabel: String?,
+    subtitlesActive: Boolean,
     chapters: List<org.siloserver.silo.model.catalog.VersionChapter> = emptyList(),
     markers: org.siloserver.silo.domain.player.MarkerTimeline = org.siloserver.silo.domain.player.MarkerTimeline.EMPTY,
     isOrientationLocked: Boolean,
@@ -143,10 +141,6 @@ fun PlayerControls(
     skipForwardSeconds: Int = PlayerViewModel.LEGACY_VIDEO_SEEK_INTERVALS.forwardSeconds,
     // "MOVIE · 2026" or "SEVERANCE · S2:E4" above the title.
     eyebrow: String = subtitle,
-    // Current values shown on the action pills.
-    tracksValue: String? = null,
-    chapterValue: String? = null,
-    qualityValue: String? = null,
     pictureInPictureAvailable: Boolean = false,
     onEnterPictureInPicture: () -> Unit = {},
     onBack: () -> Unit,
@@ -155,9 +149,7 @@ fun PlayerControls(
     onSkipForward: () -> Unit,
     onSkipBackward: () -> Unit,
     onToggleOrientationLock: () -> Unit,
-    onOpenChapters: () -> Unit,
-    onOpenTracks: () -> Unit,
-    onOpenQuality: () -> Unit,
+    onOpenTracks: (TrackPicker) -> Unit,
     onOpenSettings: () -> Unit,
     onSetPlaybackSpeed: (Double) -> Unit = {},
     onPlayNextEpisode: () -> Unit = {},
@@ -173,23 +165,12 @@ fun PlayerControls(
     // composable stays test-friendly and decoupled from the Cast SDK. The
     // modifier dresses it as a player disc.
     castSlot: @Composable (Modifier) -> Unit = {},
-    // Tabletop only: how far the time row and seek bar rise from the bottom of
-    // these controls, so a skip pill can sit above them. The lower pane spaces
-    // its rows to fit, so this is measured, not a constant.
-    onTabletopPillClearanceChanged: (Dp) -> Unit = {},
+    // The skip pill and subtitle canvas both need the timeline's actual position.
+    onBottomReachChanged: (Dp) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
     val density = LocalDensity.current
-    val latestClearanceReport by rememberUpdatedState(onTabletopPillClearanceChanged)
-    // [controls, bottom cluster]; either callback may land first, so each reports once both are known.
-    val clearanceCoordinates = remember { arrayOfNulls<LayoutCoordinates>(2) }
-    fun reportTabletopPillClearance() {
-        val controls = clearanceCoordinates[0]?.takeIf { it.isAttached } ?: return
-        val cluster = clearanceCoordinates[1]?.takeIf { it.isAttached } ?: return
-        val clusterTop = controls.localPositionOf(cluster, Offset.Zero).y
-        latestClearanceReport(with(density) { (controls.size.height - clusterTop).coerceAtLeast(0f).toDp() })
-    }
     val chromeAlpha by animateFloatAsState(
         targetValue = if (isScrubbing) 0.12f else 1f,
         animationSpec = tween(180),
@@ -201,21 +182,14 @@ fun PlayerControls(
         label = "playerScrimBoost",
     )
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .playerScrim(boost = scrimBoost)
-            .then(
-                if (tabletopMode) {
-                    Modifier.onGloballyPositioned {
-                        clearanceCoordinates[0] = it
-                        reportTabletopPillClearance()
-                    }
-                } else {
-                    Modifier
-                },
-            ),
+            .playerScrim(boost = scrimBoost),
     ) {
+        // The transport belongs to the screen center, independent of cutouts
+        // and captions. Only a short screen needs room above the timeline.
+        val compactLandscape = !tabletopMode && maxHeight < 384.dp
         val contentModifier = if (tabletopMode) {
             Modifier
                 .fillMaxSize()
@@ -225,20 +199,15 @@ fun PlayerControls(
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         } else {
-            // In landscape the safe-drawing insets are lopsided (camera cutout
-            // on one edge, nothing on the other), so padding by them directly
-            // pushes the toolbar and progress bar off the device's centre line.
-            // Apply the larger horizontal inset to BOTH sides: the controls stay
-            // clear of the camera and remain centred on the display.
-            //
-            // Deliberately NO vertical inset padding. PlayerScreen hides the
-            // system bars for the whole lifetime of this screen, so there is
-            // nothing at the top or bottom edge to avoid. Worse, when the
-            // activity forces landscape while the display stays at its portrait
-            // rotation, the window is handed the *portrait* inset set: on a
-            // Pixel 9 Pro that is a 68dp "status bar" on top and a 36dp
-            // "navigation bar" underneath, which dropped the toolbar a quarter
-            // of the way down the screen and lifted the seek bar off the bottom.
+            // Some phones keep reporting the portrait camera inset at
+            // the top when the player forces landscape. Respect the actual
+            // side insets symmetrically, and only reserve a vertical cutout
+            // for portrait windows and large displays.
+            val verticalCutout = if (maxHeight > maxWidth || maxHeight >= 600.dp) {
+                Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))
+            } else {
+                Modifier
+            }
             val layoutDirection = LocalLayoutDirection.current
             val safeDrawing = WindowInsets.safeDrawing
             val horizontalInset = with(density) {
@@ -250,7 +219,8 @@ fun PlayerControls(
             Modifier
                 .fillMaxSize()
                 .padding(horizontal = horizontalInset)
-                .padding(horizontal = 18.dp, vertical = 6.dp)
+                .then(verticalCutout)
+                .padding(horizontal = 18.dp, vertical = 12.dp)
         }
 
         val topBar: @Composable () -> Unit = {
@@ -282,60 +252,64 @@ fun PlayerControls(
                 modifier = Modifier.alpha(chromeAlpha),
             )
         }
-        val bottom: @Composable () -> Unit = {
-            Column(modifier = Modifier.padding(horizontal = 4.dp)) {
-                PlayerProgressBar(
-                    position = position,
-                    duration = duration,
-                    bufferedPosition = bufferedPosition,
-                    onSeek = onSeek,
-                    enabled = seekEnabled,
-                    chapters = chapters,
-                    markers = markers,
-                    onScrubbingChange = {
-                        isScrubbing = it
-                        onScrubbingChange(it)
-                    },
-                    thumbnail = scrubThumbnail,
-                    onScrubTarget = onScrubTarget,
-                    playbackSpeed = playbackSpeed,
-                )
-                PlayerActionPillRow(
-                    hasTracks = hasTracks,
-                    hasChapters = hasChapters,
-                    hasQualityMenu = hasQualityMenu,
-                    tracksValue = tracksValue,
-                    chapterValue = chapterValue,
-                    qualityValue = qualityValue,
-                    onOpenTracks = onOpenTracks,
-                    onOpenChapters = onOpenChapters,
-                    onOpenQuality = onOpenQuality,
-                    onOpenSettings = onOpenSettings,
-                    modifier = Modifier.alpha(chromeAlpha),
-                )
-            }
-        }
-
-        if (tabletopMode) {
-            BoxWithConstraints(modifier = contentModifier) {
-                // Compact/asymmetric foldables may expose a shallower lower
-                // pane. Keep brightness reachable everywhere, and add the
-                // wider volume/speed/next controls when they fit comfortably.
-                val showFullUtilityRow = maxWidth >= 600.dp && maxHeight >= 300.dp
-                Column(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    topBar()
+        BoxWithConstraints(modifier = contentModifier) {
+            val showFullUtilityRow = maxWidth >= 600.dp && maxHeight >= 300.dp
+            val canStack = !tabletopMode && maxHeight >= 480.dp
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = if (tabletopMode) Arrangement.SpaceBetween else Arrangement.Top,
+            ) {
+                topBar()
+                if (tabletopMode) {
                     transport()
+                } else if (compactLandscape) {
                     Box(
-                        modifier = Modifier.onGloballyPositioned {
-                            clearanceCoordinates[1] = it
-                            reportTabletopPillClearance()
+                        modifier = Modifier.weight(1f).padding(bottom = 48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { transport() }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp)
+                        .onGloballyPositioned { coordinates ->
+                            val reach = coordinates.findRootCoordinates().size.height - coordinates.positionInRoot().y
+                            onBottomReachChanged(with(density) { reach.coerceAtLeast(0f).toDp() })
                         },
-                    ) {
-                        bottom()
-                    }
+                ) {
+                    PlayerProgressBar(
+                        position = position,
+                        duration = duration,
+                        bufferedPosition = bufferedPosition,
+                        onSeek = onSeek,
+                        enabled = seekEnabled,
+                        chapters = chapters,
+                        markers = markers,
+                        onScrubbingChange = {
+                            isScrubbing = it
+                            onScrubbingChange(it)
+                        },
+                        thumbnail = scrubThumbnail,
+                        onScrubTarget = onScrubTarget,
+                        playbackSpeed = playbackSpeed,
+                    )
+                    PlayerActionPillRow(
+                        position = position,
+                        duration = duration,
+                        playbackSpeed = playbackSpeed,
+                        canStack = canStack,
+                        audioLabel = audioLabel,
+                        subtitleLabel = subtitleLabel,
+                        subtitlesActive = subtitlesActive,
+                        onOpenTracks = onOpenTracks,
+                        onOpenSettings = onOpenSettings,
+                        modifier = Modifier.alpha(chromeAlpha),
+                    )
+                }
+                if (tabletopMode) {
                     TabletopUtilityRow(
                         playbackSpeed = playbackSpeed,
                         playbackSpeedEnabled = playbackSpeedEnabled,
@@ -348,20 +322,9 @@ fun PlayerControls(
                     )
                 }
             }
-        } else {
-            Column(modifier = contentModifier) {
-                topBar()
-                Spacer(modifier = Modifier.weight(1f))
-                bottom()
-            }
-            // The insets are asymmetric in landscape, so a transport row inside
-            // the padded column lands off-centre. Anchor it to the true centre.
-            Box(
-                modifier = Modifier.align(Alignment.Center),
-                contentAlignment = Alignment.Center,
-            ) {
-                transport()
-            }
+        }
+        if (!tabletopMode && !compactLandscape) {
+            Box(modifier = Modifier.align(Alignment.Center)) { transport() }
         }
     }
 }
@@ -435,6 +398,16 @@ private fun PlayerTopBar(
                 modifier = Modifier.padding(top = 1.dp),
             )
         }
+        if (orientationLockSupported) {
+            PlayerIconDisc(
+                icon = if (isOrientationLocked) Icons.Rounded.ScreenLockRotation else Icons.Rounded.ScreenRotation,
+                contentDescription = stringResource(
+                    if (isOrientationLocked) CommonR.string.player_orientation_unlock else CommonR.string.player_orientation_lock,
+                ),
+                active = isOrientationLocked,
+                onClick = onToggleOrientationLock,
+            )
+        }
         if (pictureInPictureAvailable) {
             PlayerIconDisc(
                 icon = Icons.Rounded.PictureInPictureAlt,
@@ -443,19 +416,6 @@ private fun PlayerTopBar(
             )
         }
         castSlot(Modifier.playerDiscSurface())
-        if (orientationLockSupported) {
-            PlayerIconDisc(
-                icon = if (isOrientationLocked) Icons.Rounded.ScreenLockRotation else Icons.Rounded.ScreenRotation,
-                contentDescription = stringResource(
-                    if (isOrientationLocked) {
-                        CommonR.string.player_controls_landscapeLocked
-                    } else {
-                        CommonR.string.player_orientation_rotateFreely
-                    },
-                ),
-                onClick = onToggleOrientationLock,
-            )
-        }
     }
 }
 
@@ -487,13 +447,13 @@ private fun PlayerTransportControls(
     LeftToRight {
         Row(
             modifier = modifier,
-            horizontalArrangement = Arrangement.spacedBy(46.dp, Alignment.CenterHorizontally),
+            horizontalArrangement = Arrangement.spacedBy(48.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             PlayerDisc(
                 contentDescription = pluralStringResource(CommonR.plurals.player_controls_skipBack, skipBackSeconds, skipBackSeconds),
                 onClick = onSkipBackward,
-                size = 54.dp,
+                size = 52.dp,
                 enabled = seekEnabled,
             ) {
                 SeekIntervalIcon(
@@ -509,7 +469,7 @@ private fun PlayerTransportControls(
             PlayerDisc(
                 contentDescription = stringResource(if (showPlay) CommonR.string.player_controls_play else CommonR.string.player_controls_pause),
                 onClick = onPlayPause,
-                size = 70.dp,
+                size = 64.dp,
                 enabled = playPauseEnabled,
                 fill = if (isLoading) Color.Transparent else PlayerChrome.Paper,
                 contentColor = PlayerChrome.Ink,
@@ -525,7 +485,7 @@ private fun PlayerTransportControls(
                         tint = PlayerChrome.Ink,
                         // The play triangle's visual centre sits left of its box.
                         modifier = Modifier
-                            .size(44.dp)
+                            .size(36.dp)
                             .offset(x = if (showPlay) 2.dp else 0.dp),
                     )
                 }
@@ -533,7 +493,7 @@ private fun PlayerTransportControls(
             PlayerDisc(
                 contentDescription = pluralStringResource(CommonR.plurals.player_controls_skipForward, skipForwardSeconds, skipForwardSeconds),
                 onClick = onSkipForward,
-                size = 54.dp,
+                size = 52.dp,
                 enabled = seekEnabled,
             ) {
                 SeekIntervalIcon(
@@ -548,77 +508,117 @@ private fun PlayerTransportControls(
     }
 }
 
-/** How much of each action pill fits: label and value, label, or icon only. */
-private enum class ActionPillDensity { Full, Labels, Icons }
+@Composable
+private fun PlayerTimes(
+    position: Double,
+    duration: Double,
+    speed: Double,
+    modifier: Modifier = Modifier,
+) {
+    var showTotal by remember { mutableStateOf(false) }
+    val known = duration.isFinite() && duration > 0
+    val elapsed = formatClockTime(if (known) position.coerceIn(0.0, duration) else position)
+    val right = if (showTotal && known) formatClockTime(duration) else remainingTimeLabel(position, duration)
+    val end = rememberPlayerEndTimeLabel(if (known) duration - position else 0.0, speed)
+    // Keep the minus sign beside its digits when the clock label is RTL.
+    val pair = if (isRightToLeftText()) "\u2066$elapsed · $right\u2069" else "$elapsed · $right"
+    val measure = rememberTextMeasurer()
+    BoxWithConstraints(
+        modifier = modifier
+            .height(PlayerChrome.TouchSize)
+            .clickable(
+                role = Role.Button,
+                onClickLabel = stringResource(CommonR.string.player_progress_toggleTime),
+            ) { showTotal = !showTotal },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        val full = listOfNotNull(pair, end).joinToString(" · ")
+        val fits = measure.measure(full, PlayerType.Time, softWrap = false).size.width <= constraints.maxWidth
+        Text(
+            text = if (fits) full else pair,
+            style = PlayerType.Time,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
 
 @Composable
 private fun PlayerActionPillRow(
-    hasTracks: Boolean,
-    hasChapters: Boolean,
-    hasQualityMenu: Boolean,
-    tracksValue: String?,
-    chapterValue: String?,
-    qualityValue: String?,
-    onOpenTracks: () -> Unit,
-    onOpenChapters: () -> Unit,
-    onOpenQuality: () -> Unit,
+    position: Double,
+    duration: Double,
+    playbackSpeed: Double,
+    canStack: Boolean,
+    audioLabel: String?,
+    subtitleLabel: String?,
+    subtitlesActive: Boolean,
+    onOpenTracks: (TrackPicker) -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val density = when {
-            maxWidth >= 680.dp -> ActionPillDensity.Full
-            maxWidth >= 480.dp -> ActionPillDensity.Labels
-            else -> ActionPillDensity.Icons
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            // The left pills share what Quality and ⋯ leave, so a long track or
-            // chapter name ellipsizes instead of pushing them off the row.
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                PlayerActionPill(
-                    icon = Icons.Rounded.Subtitles,
-                    label = stringResource(CommonR.string.player_tracks_title),
-                    value = tracksValue.takeIf { density == ActionPillDensity.Full },
-                    compact = density == ActionPillDensity.Icons,
-                    enabled = hasTracks,
-                    onClick = onOpenTracks,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (hasChapters) {
+    val audio = stringResource(CommonR.string.player_tracks_audio)
+    val subtitles = stringResource(CommonR.string.player_tracks_subtitles)
+    val playback = stringResource(CommonR.string.player_hud_playback)
+    val labels = listOfNotNull(audio.takeIf { audioLabel != null }, subtitles.takeIf { subtitleLabel != null }, playback)
+    val measure = rememberTextMeasurer()
+    val density = LocalDensity.current
+    // Budget both clocks for the longest timestamp. A changing number of
+    // digits as playback advances must not move or hide a control.
+    val longest = if (duration.isFinite() && duration > 0) formatClockTime(duration) else "00:00:00"
+    val clockPx = measure.measure("$longest · −$longest", PlayerType.Time, softWrap = false).size.width
+    val timeWidth = with(density) { clockPx.toDp() } + 12.dp
+    LeftToRight {
+        BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+            val gap = 8.dp
+            val widths = labels.map { label ->
+                val px = measure.measure(label, PlayerType.PillLabel, softWrap = false).size.width
+                with(density) { px.toDp() } + 28.dp
+            }
+            val textOnly = widths.fold(0.dp) { sum, width -> sum + maxOf(width, PlayerChrome.TouchSize) }
+            val full = textOnly + 28.dp * labels.size
+            val available = maxWidth - gap * (labels.size - 1)
+            val stacked = canStack && timeWidth + full > available
+            val room = if (stacked) available else available - timeWidth
+            val showLabels = textOnly <= room
+            val showIcons = !showLabels || full <= room
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if (stacked) PlayerTimes(position, duration, playbackSpeed)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (!stacked) PlayerTimes(position, duration, playbackSpeed, modifier = Modifier.weight(1f))
+                    if (audioLabel != null) {
+                        PlayerActionPill(
+                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = audio,
+                            stateDescription = audioLabel,
+                            onClick = { onOpenTracks(TrackPicker.Audio) },
+                            showIcon = showIcons,
+                            showLabel = showLabels,
+                        )
+                    }
+                    if (subtitleLabel != null) {
+                        PlayerActionPill(
+                            icon = Icons.Rounded.Subtitles,
+                            label = subtitles,
+                            stateDescription = subtitleLabel,
+                            onClick = { onOpenTracks(TrackPicker.Subtitles) },
+                            showIcon = showIcons,
+                            showLabel = showLabels,
+                            active = subtitlesActive,
+                        )
+                    }
                     PlayerActionPill(
-                        icon = Icons.AutoMirrored.Rounded.FormatListBulleted,
-                        label = stringResource(CommonR.string.options_chapters),
-                        value = chapterValue.takeIf { density == ActionPillDensity.Full },
-                        compact = density == ActionPillDensity.Icons,
-                        onClick = onOpenChapters,
-                        modifier = Modifier.weight(1f, fill = false),
+                        icon = Icons.Rounded.Tune,
+                        label = playback,
+                        onClick = onOpenSettings,
+                        showIcon = showIcons,
+                        showLabel = showLabels,
                     )
                 }
             }
-            if (hasQualityMenu) {
-                PlayerActionPill(
-                    icon = Icons.Rounded.Tune,
-                    label = stringResource(CommonR.string.options_quality),
-                    value = qualityValue.takeIf { density != ActionPillDensity.Icons },
-                    compact = density == ActionPillDensity.Icons,
-                    onClick = onOpenQuality,
-                )
-            }
-            PlayerIconDisc(
-                icon = Icons.Rounded.MoreHoriz,
-                contentDescription = stringResource(CommonR.string.player_controls_settings),
-                onClick = onOpenSettings,
-                size = 36.dp,
-                iconSize = 21.dp,
-            )
         }
     }
 }

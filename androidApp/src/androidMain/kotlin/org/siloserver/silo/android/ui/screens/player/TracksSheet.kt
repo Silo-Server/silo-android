@@ -18,7 +18,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -33,18 +32,12 @@ import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.playback.SubtitleTimingActions
 import org.siloserver.silo.player.formatSubtitleTrackDisplayLabel
 
-/** Which list the Audio & Subtitles menu opens on. */
-enum class TracksTab { Subtitles, Audio }
+/** The two HUD buttons share track rows and actions, but open separate lists. */
+enum class TrackPicker { Subtitles, Audio }
 
-/**
- * Audio & Subtitles. A segmented switch picks the list; the subtitle list ends
- * in Find more / Translate / Timing. Docked beside the picture (landscape) a
- * choice applies while the panel stays open, so the viewer sees the new track
- * on screen; as a portrait sheet, which covers the picture, a choice closes it.
- */
 @Composable
 fun TracksSheet(
-    isVisible: Boolean,
+    picker: TrackPicker?,
     audioTracks: List<AudioTrack>,
     selectedAudioIndex: Int,
     subtitles: List<PlayerSubtitleInfo>,
@@ -60,22 +53,16 @@ fun TracksSheet(
     timingActions: SubtitleTimingActions? = null,
     onSyncSubtitle: (String) -> Unit = {},
     onResetTiming: (String) -> Unit = {},
-    initialTab: TracksTab = TracksTab.Subtitles,
     tabletopPaneHeight: Dp? = null,
 ) {
-    if (!isVisible) return
+    if (picker == null) return
 
     val controller = rememberPlayerMenuController(onDismiss)
-    val staysOpen = controller.presentation == PlayerMenuPresentation.Docked
     fun choose(select: () -> Unit) {
         select()
-        if (!staysOpen) controller.dismiss()
+        controller.dismiss()
     }
-    var tabOrdinal by rememberSaveable {
-        mutableIntStateOf(if (audioTracks.isEmpty()) TracksTab.Subtitles.ordinal else initialTab.ordinal)
-    }
-    var showTiming by rememberSaveable { mutableStateOf(false) }
-    val tab = TracksTab.entries[tabOrdinal]
+    var showTiming by rememberSaveable(picker) { mutableStateOf(false) }
     val trackStrings = trackLabelStrings()
 
     PlayerMenu(controller = controller, tabletopPaneHeight = tabletopPaneHeight) {
@@ -97,21 +84,14 @@ fun TracksSheet(
             return@PlayerMenu
         }
 
-        PlayerPanelHeader(title = stringResource(CommonR.string.player_tracks_title), onClose = { controller.dismiss() })
-        if (audioTracks.isNotEmpty()) {
-            PlayerSegmentedControl(
-                segments = listOf(
-                    PlayerSegment(stringResource(CommonR.string.player_tracks_subtitles), subtitles.size),
-                    PlayerSegment(stringResource(CommonR.string.player_tracks_audio), audioTracks.size),
-                ),
-                selectedIndex = tab.ordinal,
-                onSelect = { tabOrdinal = it },
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 8.dp),
-            )
-        }
-
-        when (tab) {
-            TracksTab.Subtitles -> {
+        PlayerPanelHeader(
+            title = stringResource(
+                if (picker == TrackPicker.Audio) CommonR.string.player_tracks_audio else CommonR.string.player_tracks_subtitles,
+            ),
+            onClose = { controller.dismiss() },
+        )
+        when (picker) {
+            TrackPicker.Subtitles -> {
                 PlayerMenuScrollColumn {
                     PlayerTrackRow(
                         title = stringResource(CommonR.string.player_tracks_subtitlesOff),
@@ -169,7 +149,7 @@ fun TracksSheet(
                     }
                 }
             }
-            TracksTab.Audio -> PlayerMenuScrollColumn {
+            TrackPicker.Audio -> PlayerMenuScrollColumn {
                 audioTracks.forEachIndexed { index, track ->
                     val presentation = audioTrackPresentation(track, index, trackStrings)
                     PlayerTrackRow(
