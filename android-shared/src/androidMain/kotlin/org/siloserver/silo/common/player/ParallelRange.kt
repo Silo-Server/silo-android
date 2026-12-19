@@ -57,26 +57,37 @@ private val openRange = Regex("bytes=([0-9]+)-")
 private val contentRange = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
 private val strongTag = Regex("\"[^\"]*\"")
 
-internal fun parallelRangeFactory(
-    base: OkHttpClient,
-    sessionAuthorization: (requestUrl: String) -> String? = { null },
-): HttpDataSource.Factory =
-    OkHttpDataSource.Factory(auxiliaryAwareCallFactory(parallelRangeClient(base, sessionAuthorization)))
+/**
+ * A single open owns its authorization lookup. A signed URL or explicit plan
+ * credential has none. A session lookup must return that identity's current
+ * bearer or throw, never fall back to the opening bearer.
+ */
+fun interface RangeDataSourceFactory {
+    fun createDataSource(sessionAuthorization: ((requestUrl: String) -> String)?): HttpDataSource
+}
+
+private class RangeAuthorization(val current: (String) -> String)
+
+internal fun parallelRangeFactory(base: OkHttpClient): RangeDataSourceFactory =
+    rangeDataSourceFactory(auxiliaryAwareCallFactory(parallelRangeClient(base)))
+
+internal fun rangeDataSourceFactory(calls: Call.Factory): RangeDataSourceFactory =
+    RangeDataSourceFactory { sessionAuthorization ->
+        val authorization = sessionAuthorization?.let(::RangeAuthorization)
+        OkHttpDataSource.Factory { request ->
+            // Bind the opening identity before the first GET, including when
+            // the token rotates while that response is in flight.
+            calls.newCall(request.newBuilder().tag(RangeAuthorization::class.java, authorization).build())
+        }.createDataSource()
+    }
 
 /**
  * HTTP/2 would put all requests on one TCP connection. Keep the player's network interceptors.
  *
- * A slice copies the headers of the request that opened the stream, and one
- * open can outlive the access token it carried. [sessionAuthorization] answers
- * the `Authorization` header the session would send to a URL now, or null when
- * its bearer does not belong there. A stream opened with exactly that header
- * takes the current answer on each later slice. Any other `Authorization`, such
- * as a credential the plan supplied, is copied unchanged.
+ * A slice inherits the opening request's headers. Only a session credential
+ * carries a [RangeAuthorization] tag that can replace its bearer.
  */
-internal fun parallelRangeClient(
-    base: OkHttpClient,
-    sessionAuthorization: (requestUrl: String) -> String? = { null },
-): OkHttpClient {
+internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
     val transport = http11Only(base).newBuilder()
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = CONNECTIONS })
         .build()
@@ -92,7 +103,7 @@ internal fun parallelRangeClient(
             val first = chain.proceed(original.slice(start, start + CHUNK - 1, null))
             if (first.code == 400 || first.code == 416 || first.code == 501) {
                 first.close()
-                return@add chain.proceed(original)
+                return@add chain.proceed(original.withCurrentAuthorization())
             }
             if (first.code != 206) return@add first
             val tag = first.header("ETag")
@@ -102,15 +113,13 @@ internal fun parallelRangeClient(
                 !first.matchesRange(original, start, minOf(size - 1, start + CHUNK - 1), size, tag)
             ) {
                 first.close()
-                return@add chain.proceed(original)
+                return@add chain.proceed(original.withCurrentAuthorization())
             }
             if (size - start <= CHUNK) return@add first
 
             // The extractor sees the complete requested suffix, never an artificial EOF at a chunk boundary.
             val body = checkNotNull(first.body)
-            val sent = original.header(AUTHORIZATION_HEADER)
-            val refreshed = sessionAuthorization.takeIf { sent != null && it.currentFor(original) == sent }
-            val source = RangeSource(transport, original, body, start, size, tag, refreshed).buffer()
+            val source = RangeSource(transport, original, body, start, size, tag).buffer()
             first.newBuilder()
                 .request(original)
                 .header("Content-Length", (size - start).toString())
@@ -124,19 +133,21 @@ internal fun parallelRangeClient(
     }.build()
 }
 
-/** The session's `Authorization` for [request]'s URL now. A cancelled read ends as the I/O failure its caller expects. */
-private fun ((requestUrl: String) -> String?).currentFor(request: Request): String? = try {
-    this(request.url.toString())
-} catch (_: InterruptedException) {
-    Thread.currentThread().interrupt()
-    throw InterruptedIOException("Range read interrupted")
+private fun Request.withCurrentAuthorization(): Request {
+    val authorization = tag(RangeAuthorization::class.java) ?: return this
+    val value = try {
+        authorization.current(url.toString())
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw InterruptedIOException("Range read interrupted")
+    }
+    return newBuilder().header(AUTHORIZATION_HEADER, value).build()
 }
 
-private fun Request.slice(start: Long, end: Long, tag: String?, authorization: String? = null) = newBuilder()
+private fun Request.slice(start: Long, end: Long, tag: String?) = newBuilder()
     .header("Range", "bytes=$start-$end")
     .header("Accept-Encoding", "identity")
     .apply { if (tag != null) header("If-Range", tag) }
-    .apply { if (authorization != null) header(AUTHORIZATION_HEADER, authorization) }
     .build()
 
 private fun Response.matchesRange(original: Request, start: Long, end: Long, size: Long, tag: String) =
@@ -152,8 +163,6 @@ private class RangeSource(
     start: Long,
     private val size: Long,
     private val tag: String,
-    /** The session's current `Authorization` for a URL, when the stream was opened with the session's own. */
-    private val sessionAuthorization: ((requestUrl: String) -> String?)?,
 ) : Source {
     private val queue = ArrayDeque<Piece>()
     private var next = start + CHUNK
@@ -163,8 +172,8 @@ private class RangeSource(
     private var current = Buffer()
     private var closed = false
 
-    private inner class Piece(private val offset: Long, private val end: Long, authorization: String?) : Callback {
-        val call = client.newCall(original.slice(offset, end, tag, authorization))
+    private inner class Piece(private val offset: Long, private val end: Long) : Callback {
+        val call = client.newCall(original.slice(offset, end, tag).withCurrentAuthorization())
         val data = Buffer()
         private val done = CountDownLatch(1)
         private var failure: IOException? = null
@@ -205,12 +214,16 @@ private class RangeSource(
     }
 
     private fun fill(limit: Int) {
-        if (queue.size >= limit || next >= size) return
-        // Null keeps the header the stream was opened with.
-        val authorization = sessionAuthorization?.currentFor(original)
         while (queue.size < limit && next < size) {
             val end = next + minOf(CHUNK.toLong(), size - next) - 1
-            val piece = Piece(next, end, authorization)
+            // Check each piece, even within one batch. A sign-out or token
+            // rotation can happen between any two enqueues.
+            val piece = try {
+                Piece(next, end)
+            } catch (e: Exception) {
+                close()
+                throw e
+            }
             queue.addLast(piece)
             next = end + 1
             piece.call.enqueue(piece)
@@ -238,13 +251,13 @@ private class RangeSource(
             val piece = queue.first
             try {
                 piece.await()
-                current = queue.removeFirst().data
-                fill(CONNECTIONS)
             } catch (e: IOException) {
                 cancelAhead()
                 if (e is EntityChangedException || Thread.currentThread().isInterrupted) throw e
                 throw RangeReadException(size, e)
             }
+            current = queue.removeFirst().data
+            fill(CONNECTIONS)
         }
         val n = current.read(sink, byteCount)
         if (n < 0) throw EOFException()

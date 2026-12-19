@@ -98,7 +98,7 @@ class DirectGatewayTransportTest {
             factory = Factory(transport),
             authSession = MediaAuthSession(tokens, client(), cleartextOriginConsent = refusesEveryOrigin),
             isResumableDirectPlayUri = { true },
-            rangeFactory = Factory(),
+            rangeFactory = RangeDataSourceFactory { error("Gateway requests must not use ranges") },
         )
         source.open(DataSpec(Uri.parse(gatewayStream)))
 

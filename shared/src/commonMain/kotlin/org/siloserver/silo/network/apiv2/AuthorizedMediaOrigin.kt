@@ -1,10 +1,17 @@
 package org.siloserver.silo.network.apiv2
 
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.isSameHttpOrigin
 
 private val sessionIdPattern = Regex("[A-Za-z0-9_-]+")
+
+/** A refresh can replace a token, never the stream's account, profile or login. */
+fun AuthScopeSnapshot.isSameMediaIdentityAs(current: AuthScopeSnapshot?): Boolean =
+    current != null && isSameIdentityAs(current) && accountId == current.accountId &&
+        profileId == current.profileId && credentialGenerationId == current.credentialGenerationId &&
+        isSameHttpOrigin(serverUrl, current.serverUrl)
 
 /**
  * The proxy origin one playback attempt may send the account's `Authorization`
@@ -42,10 +49,9 @@ class AuthorizedMediaOrigin private constructor(
         return name != path && name.isNotEmpty() && '/' !in name
     }
 
-    // The identity whose bearer this stream first sent, kept for the stream's
-    // life. Written from Media3 loader threads; two first requests that race
-    // both write the identity current at that moment.
-    @kotlin.concurrent.Volatile private var owner: AuthScopeSnapshot? = null
+    // Media3 loaders can race to read the first segment. Exactly one identity
+    // can win, even if an account switch falls between the two reads.
+    private val owner = MutableStateFlow<AuthScopeSnapshot?>(null)
 
     /**
      * Set once a request here answered 401 to a token the server had just
@@ -68,20 +74,16 @@ class AuthorizedMediaOrigin private constructor(
      * the end of a phone's borrowed identity on a TV, by a moment; the next
      * identity's bearer must not follow it.
      *
-     * [current] is null under a token manager that has one identity per
-     * server, where the server check is all there is to compare.
+     * Without a scoped identity the bearer must stay on the saved server.
      */
     fun authorizes(currentServerUrl: String, requestUrl: String, current: AuthScopeSnapshot? = null): Boolean {
-        if (!isSameHttpOrigin(serverUrl, currentServerUrl) || !covers(requestUrl)) return false
-        val pinned = owner
-        return when {
-            current == null -> pinned == null
-            pinned == null -> {
-                owner = current
-                true
-            }
-            else -> pinned.isSameIdentityAs(current)
-        }
+        if (current == null || !isSameHttpOrigin(serverUrl, currentServerUrl) ||
+            !isSameHttpOrigin(serverUrl, current.serverUrl) || !covers(requestUrl)
+        ) return false
+        val pinned = owner.value
+        if (pinned != null) return pinned.isSameMediaIdentityAs(current)
+        return owner.compareAndSet(null, current.copy(profileToken = null)) ||
+            owner.value?.isSameMediaIdentityAs(current) == true
     }
 
     override fun toString(): String = "AuthorizedMediaOrigin(<redacted>)"
@@ -93,16 +95,22 @@ class AuthorizedMediaOrigin private constructor(
          * not negotiate the feature ([sessionId] is null), or [streamUrl] is
          * not an absolute proxy URL of that session.
          *
-         * `https` only, or `http` when [serverUrl] is `http` too: such a
-         * server already receives the bearer in cleartext, but an `https` one
-         * is never downgraded.
+         * Consent to use an HTTP server does not extend to another origin.
+         * Keep [mounted]'s identity and refresh refusal on a remount.
          */
-        fun of(streamUrl: String, sessionId: String?, serverUrl: String): AuthorizedMediaOrigin? {
+        fun of(
+            streamUrl: String,
+            sessionId: String?,
+            serverUrl: String,
+            mounted: AuthorizedMediaOrigin? = null,
+        ): AuthorizedMediaOrigin? {
+            if (mounted != null && mounted.streamUrl == streamUrl && mounted.sessionId == sessionId &&
+                isSameHttpOrigin(mounted.serverUrl, serverUrl)
+            ) return mounted
             if (sessionId == null || !sessionIdPattern.matches(sessionId)) return null
             val issued = httpOrigin(streamUrl) ?: return null
             val server = httpOrigin(serverUrl) ?: return null
-            if (issued == server) return null
-            if (issued.scheme != "https" && server.scheme != "http") return null
+            if (issued == server || issued.scheme != "https") return null
             val path = mediaPath(streamUrl) ?: return null
             val root = "/stream/v3/$sessionId"
             if (path != root && path != "$root/master.m3u8") return null

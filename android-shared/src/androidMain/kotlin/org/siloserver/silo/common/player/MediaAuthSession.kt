@@ -13,6 +13,7 @@ import org.siloserver.silo.model.auth.RefreshResponse
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.apiv2.isSameMediaIdentityAs
 import org.siloserver.silo.network.isSameHttpOrigin
 import org.siloserver.silo.network.requiresApproval
 import java.io.IOException
@@ -41,14 +42,23 @@ class MediaAuthSession(
     suspend fun isTransportApproved(requestUrl: String): Boolean =
         DirectGatewayRoutes.approves(requestUrl) || cleartextOriginConsent?.requiresApproval(requestUrl) != true
 
-    suspend fun snapshot(): MediaAuthSnapshot {
-        tokenManager.snapshotCurrentScope()?.let { scope ->
+    suspend fun snapshot(): MediaAuthSnapshot = snapshotFor(null)
+
+    /** Check the opening identity before looking up a token and again before returning it. */
+    internal suspend fun snapshotFor(owner: AuthScopeSnapshot?): MediaAuthSnapshot {
+        val current = tokenManager.snapshotCurrentScope()
+        if (owner != null && !owner.isSameMediaIdentityAs(current)) {
+            throw IOException("Media session changed")
+        }
+        current?.let { scope ->
             if (cleartextOriginConsent?.requiresApproval(scope.serverUrl) == true) {
+                if (owner != null) throw IOException("Media transport no longer approved")
                 return MediaAuthSnapshot(null, null, null, scope.serverId, "", null)
             }
             val accessToken = tokenManager.getAccessTokenForScope(scope)
             val scopeAfter = tokenManager.snapshotCurrentScope()
             if (scopeAfter != scope || accessToken.isNullOrBlank()) {
+                if (owner != null) throw IOException("Media session changed")
                 return MediaAuthSnapshot(
                     accessToken = null,
                     profileId = null,

@@ -10,7 +10,11 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.test.core.app.ApplicationProvider
 import java.io.IOException
+import java.security.KeyStore
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,11 +32,13 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.siloserver.silo.common.network.TestCertificate
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
 import org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders
@@ -47,11 +53,28 @@ import org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders
 @Config(sdk = [30])
 class AuthorizedMediaOriginDataSourceTest {
     private val api = MockWebServer().apply { start() }
-    private val proxy = MockWebServer().apply { start() }
-    private val client: OkHttpClient = buildPlayerOkHttpClient()
-    private val tokens = TokenManagerImpl()
-    private val auth = MediaAuthSession(tokens, client)
+    private val certificate = TestCertificate("localhost")
+    private val proxy = MockWebServer().apply {
+        useHttps(certificate.serverSocketFactory(), false)
+        start()
+    }
+    private val client: OkHttpClient = run {
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            setCertificateEntry("proxy", certificate.certificate)
+        }
+        val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
+            .trustManagers.single() as X509TrustManager
+        val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+        buildPlayerOkHttpClient().newBuilder().sslSocketFactory(tls.socketFactory, trust)
+            .hostnameVerifier { host, _ -> host == proxy.hostName }.build()
+    }
     private val serverUrl = api.url("/").toString().trimEnd('/')
+    private var current = AuthScopeSnapshot("server-1", "profile-1", serverUrl, "profile-token", accountId = "account-1")
+    private val tokens = object : TokenManager by TokenManagerImpl() {
+        override suspend fun snapshotCurrentScope() = current
+    }
+    private val auth = MediaAuthSession(tokens, client)
     private val stream = proxy.url("/stream/v3/session-1").toString()
     private val session = mapOf(
         "Authorization" to "Bearer session",
@@ -110,7 +133,7 @@ class AuthorizedMediaOriginDataSourceTest {
     fun `a covered proxy request carries the bearer and no profile header`() {
         val scope = AuthorizedMediaOrigin.of("https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example")
         fun headers(requestUrl: String, explicit: Map<String, String> = emptyMap(), server: String = "https://silo.example") =
-            authenticatedHeadersFor(server, requestUrl, session, explicit, scope)
+            authenticatedHeadersFor(server, requestUrl, session, explicit, scope, current.copy(serverUrl = server))
 
         for (covered in listOf(
             "https://proxy.example/stream/v3/session-1",
@@ -138,6 +161,7 @@ class AuthorizedMediaOriginDataSourceTest {
         )
         // The scope belongs to the server whose plan named it.
         assertEquals(emptyMap(), headers("https://proxy.example/stream/v3/session-1", server = "https://other-silo.example"))
+        assertEquals(emptyMap(), headers("https://proxy.example/stream/v3/session-1", server = "https://proxy.example"))
         // Without a negotiated scope nothing crosses origins.
         assertEquals(
             emptyMap(),
@@ -149,7 +173,7 @@ class AuthorizedMediaOriginDataSourceTest {
     fun `only a 401 from a covered proxy request or the server is refreshed`() {
         val scope = AuthorizedMediaOrigin.of("https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example")
         fun refresh(requestUrl: String, code: Int = 401, server: String = "https://silo.example") =
-            shouldRefreshMediaRequest(server, requestUrl, code, scope)
+            shouldRefreshMediaRequest(server, requestUrl, code, scope, current.copy(serverUrl = server))
 
         assertTrue(refresh("https://proxy.example/stream/v3/session-1"))
         assertTrue(refresh("https://proxy.example/stream/v3/session-1/segment/seg-7.m4s"))
@@ -159,6 +183,7 @@ class AuthorizedMediaOriginDataSourceTest {
         assertFalse(refresh("https://proxy.example/stream/v3/session-2"))
         assertFalse(refresh("https://proxy.example/stream/direct/signed-token"))
         assertFalse(refresh("https://proxy.example/stream/v3/session-1", server = "https://other-silo.example"))
+        assertFalse(refresh("https://proxy.example/stream/v3/session-1", server = "https://proxy.example"))
         assertFalse(shouldRefreshMediaRequest("https://silo.example", "https://proxy.example/stream/v3/session-1", 401))
     }
 
@@ -316,6 +341,27 @@ class AuthorizedMediaOriginDataSourceTest {
     }
 
     @Test
+    fun `a cleartext proxy cannot inherit captured subtitle credentials`() {
+        MockWebServer().use { cleartext ->
+            val url = cleartext.url("/stream/v3/session-1").toString()
+            val subtitle = "$url/subtitles/0.ass?file_id=42"
+            val captured = ProxyAuxiliaryRequestHeaders(url, "session-1", setOf(subtitle), session) { true }
+            val scope = AuthorizedMediaOrigin.of(url, "session-1", serverUrl)
+            assertNull(scope)
+            val source = dataSource(scope) { scopedProxyRequestHeaders(it.toString(), captured, scope) }
+            for (target in listOf(url, subtitle)) {
+                cleartext.enqueue(ok())
+                try {
+                    assertFailsWith<IOException> { source.open(DataSpec(Uri.parse(target))) }
+                } finally {
+                    source.close()
+                }
+            }
+            assertEquals(0, cleartext.requestCount)
+        }
+    }
+
+    @Test
     fun `captured subtitle headers reach issued references but not an authorized stream`() {
         val playlist = "$stream/master.m3u8"
         val subtitle = "$stream/subtitles/0.ass?file_id=42&embedded_stream_index=0"
@@ -397,5 +443,15 @@ class AuthorizedMediaOriginDataSourceTest {
         assertNull(authorization(stream))
         mount("/api/v2/stream/session-1", "session-1")
         assertNull(authorization(stream))
+
+        // A subtitle remount keeps the original owner, even when the new
+        // login is on the same server and uses the same profile ID.
+        mount(stream, "session-1")
+        assertEquals("Bearer first-access", authorization(stream))
+        current = current.copy(accountId = "account-2")
+        runBlocking { tokens.saveTokens("other-access", "other-refresh", 3_600) }
+        mount(stream, "session-1")
+        assertNull(authorization(stream))
+        assertNull(authorization("$stream/segment/next.m4s"))
     }
 }

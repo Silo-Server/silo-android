@@ -168,9 +168,7 @@ val playerInfraModule = module {
             throughputMeter = get(),
             sidecarSubtitleHttpDataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER),
             appPackedPassthrough = get(),
-            rangeFactory = { sessionAuthorization ->
-                parallelRangeFactory(get(PLAYER_TRANSPORT_OKHTTP_QUALIFIER), sessionAuthorization)
-            },
+            rangeFactory = { parallelRangeFactory(get(PLAYER_TRANSPORT_OKHTTP_QUALIFIER)) },
             http11DataSourceFactory = get(PLAYER_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER),
             sidecarSubtitleHttp11DataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER),
             // Read as each stream mounts; the manager does not depend on the factory.
