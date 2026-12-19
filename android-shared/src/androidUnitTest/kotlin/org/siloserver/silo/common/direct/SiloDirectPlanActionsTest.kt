@@ -45,7 +45,11 @@ class SiloDirectPlanActionsTest {
 
     private class Tokens : TokenManager by TokenManagerImpl() {
         override val tokensSaved: MutableSharedFlow<Unit> = MutableSharedFlow()
-        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String = "bearer-1"
+        var lookups = 0
+        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String {
+            lookups++
+            return "bearer-1"
+        }
     }
 
     /**
@@ -184,10 +188,10 @@ class SiloDirectPlanActionsTest {
         return clients.last()
     }
 
-    private suspend fun TestScope.open(): RouteOpening.Opened {
+    private suspend fun TestScope.open(identity: AuthScopeSnapshot = own): RouteOpening.Opened {
         val binding = (playback.advise(own) as MediaTransportAdvice.Send).binding
         val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(serverPlan.replace("\"42\"", "42"))
-        val opened = assertIs<RouteOpening.Opened>(playback.open(decoded.copy(directSource = DirectPlanSource(serverPlan, binding, own)), "s1"))
+        val opened = assertIs<RouteOpening.Opened>(playback.open(decoded.copy(directSource = DirectPlanSource(serverPlan, binding, identity)), "s1"))
         runCurrent()
         return opened
     }
@@ -367,6 +371,18 @@ class SiloDirectPlanActionsTest {
             listOf("reading sample-1 REGULAR SAMPLE lanes=1 kbps=4000 bytes=500000 ms=1000 started=123 protocol=H1 lowerBound=false"),
             client.answers(),
         )
+    }
+
+    @Test
+    fun `a regular sample on an HTTP route fails before the bearer lookup even with a live HTTPS client`() = runTest {
+        val client = playing()
+        open(own.copy(serverUrl = "http://silo.example/base", profileToken = "profile-1"))
+        val lookupsBefore = tokens.lookups
+        client.raise(sample)
+        runCurrent()
+        assertEquals(lookupsBefore, tokens.lookups)
+        assertTrue(sampler.requests.isEmpty())
+        assertEquals(listOf("sampleFailed sample-1"), client.answers())
     }
 
     @Test

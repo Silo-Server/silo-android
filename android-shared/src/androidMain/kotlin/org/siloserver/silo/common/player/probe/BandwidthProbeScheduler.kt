@@ -567,6 +567,10 @@ class BandwidthProbeScheduler(
 
     private val _directDropped = MutableStateFlow<Map<String, DirectDrop>>(emptyMap())
 
+    // A second no-path result can leave exactly the same cutoff after a clock change.
+    // Track the order of drops and exemptions separately from the timestamps Settings sees.
+    private val directDropVersions = mutableMapOf<String, Long>()
+
     /**
      * By Direct client ([directClientKey]): what the last leg of it that found
      * no direct path dropped. The bundle keeps that client's readings from
@@ -1124,8 +1128,9 @@ class BandwidthProbeScheduler(
         val taken = withContext(NonCancellable) {
             val reading = reading(Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
                 ?: return@withContext false
+            val version = directDropVersions[opened.clientKey]
             if (!direct.recordDirect(opened.binding, reading)) return@withContext false
-            keepDirectReading(opened.clientKey, startedUnixMs)
+            keepDirectReading(opened.clientKey, startedUnixMs, version)
             true
         }
         // Cut short meanwhile: as anywhere else in the leg, it sets no outcome.
@@ -1150,6 +1155,7 @@ class BandwidthProbeScheduler(
      * as long as the app runs: only a leg gives the client a direct reading.
      */
     private fun dropDirectReadings(noPath: DirectProbeOpening.Unavailable) {
+        directDropVersions[noPath.clientKey] = (directDropVersions[noPath.clientKey] ?: 0L) + 1
         _directDropped.update { dropped ->
             val earlier = dropped[noPath.clientKey]
             val before = if (noPath.heldUnread) {
@@ -1167,8 +1173,12 @@ class BandwidthProbeScheduler(
      * The client [clientKey] names took the reading of a leg that began at
      * [startedUnixMs]: it is the one reading kept from that client's drop, if
      * it has one. A clock set back since the drop must not leave it behind it.
+     * A cancelled leg can finish recording after a new leg changed the drop.
+     * Only exempt the reading from the version in effect before recording.
      */
-    private fun keepDirectReading(clientKey: String, startedUnixMs: Long) {
+    private fun keepDirectReading(clientKey: String, startedUnixMs: Long, version: Long?) {
+        if (version == null || version != directDropVersions[clientKey]) return
+        directDropVersions[clientKey] = version + 1
         _directDropped.update { dropped ->
             dropped[clientKey]?.let { dropped + (clientKey to it.copy(keptStartedUnixMs = startedUnixMs)) } ?: dropped
         }

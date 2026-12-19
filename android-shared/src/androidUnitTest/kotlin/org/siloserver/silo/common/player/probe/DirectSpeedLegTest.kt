@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player.probe
 
 import java.lang.reflect.Proxy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -723,6 +724,45 @@ class DirectSpeedLegTest {
         runCurrent()
         assertNull(harness.drop)
         assertNull(harness.scheduler.directLeg.value, "the change forgot the leg, and the old test left none")
+    }
+
+    @Test
+    fun `an accepted reading that returns after a newer no-path result stays dropped even when the cutoff repeats`() = runTest {
+        var wall = WALL
+        val harness = Harness(this, wallClock = { wall })
+        harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT)
+        harness.scheduler.runNow()
+        val cutoff = assertNotNull(harness.dropped)
+
+        wall -= 3_600_000
+        val accepted = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        harness.direct.afterTakingDirect = {
+            accepted.complete(Unit)
+            finish.await()
+        }
+        val first = async { harness.scheduler.runNow() }
+        accepted.await()
+        val held = harness.direct.readings.single { it.transport == Reading.Transport.DIRECT }
+        try {
+            harness.network.state.value = WIFI.copy(networkId = 2)
+            runCurrent()
+            harness.direct.openings += DirectProbeOpening.Unavailable(ACCOUNT, heldStartedUnixMs = held.startedUnixMs)
+            harness.scheduler.runNow()
+            assertEquals(DirectLegOutcome.Unavailable, harness.scheduler.directLeg.value)
+            assertEquals(cutoff, harness.dropped, "the clock moved back, so the cutoff did not advance")
+        } finally {
+            finish.complete(Unit)
+        }
+        assertEquals(ProbeOutcome.Interrupted, first.await())
+        assertTrue(assertNotNull(harness.drop).drops(held.startedUnixMs))
+
+        // A new test after the drop can still keep a reading under that same cutoff.
+        wall += 30_000
+        harness.scheduler.runNow()
+        val fresh = assertIs<DirectLegOutcome.Measured>(harness.scheduler.directLeg.value)
+        assertEquals(fresh.startedUnixMs, harness.drop?.keptStartedUnixMs)
+        assertTrue(assertNotNull(harness.drop).drops(held.startedUnixMs))
     }
 
     @Test

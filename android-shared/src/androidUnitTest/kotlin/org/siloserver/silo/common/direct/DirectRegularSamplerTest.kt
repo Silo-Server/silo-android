@@ -35,13 +35,17 @@ import org.siloserver.silo.common.player.http11Only
 /** Contract v1 step 8 `regular_sample`, and `require_http11` on the app's own stack. */
 class DirectRegularSamplerTest {
     private val server = MockWebServer()
+    private val certificate by lazy { TestCertificate("127.0.0.1") }
+    private val client by lazy { trusting(certificate) }
 
     @AfterTest
     fun tearDown() = server.shutdown()
 
-    private fun start(): String {
+    private fun start(http2: Boolean = false): String {
+        server.useHttps(certificate.serverSocketFactory(), false)
+        server.protocols = if (http2) listOf(Protocol.HTTP_2, Protocol.HTTP_1_1) else listOf(Protocol.HTTP_1_1)
         server.start(InetAddress.getByName("127.0.0.1"), 0)
-        return "http://127.0.0.1:${server.port}"
+        return "https://127.0.0.1:${server.port}"
     }
 
     private fun bytes(count: Int) = Buffer().write(ByteArray(count))
@@ -51,7 +55,7 @@ class DirectRegularSamplerTest {
         val origin = start()
         server.enqueue(MockResponse().setResponseCode(206).setBody(bytes(50_000)))
         val sample = assertNotNull(
-            DirectRegularSampler(OkHttpClient()).sample(
+            DirectRegularSampler(client).sample(
                 "$origin/base/api/v2/stream/s1",
                 mapOf("Authorization" to "Bearer bearer-1", "X-Silo-Device-Id" to "device-1"),
                 maxBytes = 10_000,
@@ -72,10 +76,20 @@ class DirectRegularSamplerTest {
     }
 
     @Test
+    fun `a regular sample never sends credentials over HTTP`() = runBlocking {
+        server.start(InetAddress.getByName("127.0.0.1"), 0)
+        server.enqueue(MockResponse().setBody("ok"))
+        val headers = mapOf("Authorization" to "Bearer bearer-1", "X-Profile-Token" to "profile-1", "X-Silo-Device-Id" to "device-1")
+        val sampler = DirectRegularSampler(OkHttpClient())
+        assertNull(sampler.sample("http://127.0.0.1:${server.port}/s", headers, 1_000, 1_000, false))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test
     fun `a sample is timed from the first body byte, so the wait for it does not lower the reading`() = runBlocking {
         val origin = start()
         server.enqueue(MockResponse().setBody(bytes(20_000)).setBodyDelay(600, TimeUnit.MILLISECONDS))
-        val sample = assertNotNull(DirectRegularSampler(OkHttpClient()).sample("$origin/s", emptyMap(), 20_000, 5_000, false))
+        val sample = assertNotNull(DirectRegularSampler(client).sample("$origin/s", emptyMap(), 20_000, 5_000, false))
         assertEquals(20_000, sample.bytes)
         assertTrue(sample.ms < 400, "timed from the first byte, not the request: ${sample.ms} ms")
     }
@@ -96,7 +110,7 @@ class DirectRegularSamplerTest {
     fun `a sample stops at max_ms and keeps what arrived in it`() = runBlocking {
         val origin = start()
         server.enqueue(MockResponse().setBody(bytes(1_000_000)).throttleBody(16_384, 100, TimeUnit.MILLISECONDS))
-        val sample = assertNotNull(DirectRegularSampler(OkHttpClient()).sample("$origin/s", emptyMap(), 1_000_000, 400, false))
+        val sample = assertNotNull(DirectRegularSampler(client).sample("$origin/s", emptyMap(), 1_000_000, 400, false))
         assertTrue(sample.bytes in 1 until 1_000_000, "${sample.bytes}")
         assertTrue(sample.ms <= 400, "${sample.ms}")
     }
@@ -112,12 +126,12 @@ class DirectRegularSamplerTest {
             )
             val firstByte = CompletableDeferred<Unit>()
             val released = CompletableDeferred<Call>()
-            val client = OkHttpClient.Builder().eventListener(object : EventListener() {
+            val observed = client.newBuilder().eventListener(object : EventListener() {
                 override fun connectionReleased(call: Call, connection: Connection) {
                     released.complete(call)
                 }
             }).build()
-            val sampler = DirectRegularSampler(client, nowUnixMs = {
+            val sampler = DirectRegularSampler(observed, nowUnixMs = {
                 firstByte.complete(Unit)
                 1L
             })
@@ -134,7 +148,7 @@ class DirectRegularSamplerTest {
     @Test
     fun `an invalid plan header or URL yields no sample and sends no request`() = runBlocking {
         val origin = start()
-        val sampler = DirectRegularSampler(OkHttpClient())
+        val sampler = DirectRegularSampler(client)
         assertNull(sampler.sample("$origin/s", mapOf("bad name" to "value"), 1_000, 1_000, false))
         assertNull(sampler.sample("$origin/s", mapOf("X-Plan" to "bad\nvalue"), 1_000, 1_000, false))
         assertNull(sampler.sample("invalid", emptyMap(), 1_000, 1_000, false))
@@ -144,16 +158,17 @@ class DirectRegularSamplerTest {
     @Test
     fun `a failed, empty or unreachable GET is no sample`() = runBlocking {
         val origin = start()
+        val sampler = DirectRegularSampler(client)
         server.enqueue(MockResponse().setResponseCode(500).setBody("nope"))
-        assertNull(DirectRegularSampler(OkHttpClient()).sample("$origin/s", emptyMap(), 1_000, 1_000, false))
+        assertNull(sampler.sample("$origin/s", emptyMap(), 1_000, 1_000, false))
         server.enqueue(MockResponse().setResponseCode(200))
-        assertNull(DirectRegularSampler(OkHttpClient()).sample("$origin/s", emptyMap(), 1_000, 1_000, false))
+        assertNull(sampler.sample("$origin/s", emptyMap(), 1_000, 1_000, false))
         // Never follows a redirect off the saved address.
         server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", "$origin/elsewhere"))
-        assertNull(DirectRegularSampler(OkHttpClient()).sample("$origin/s", emptyMap(), 1_000, 1_000, false))
+        assertNull(sampler.sample("$origin/s", emptyMap(), 1_000, 1_000, false))
         assertEquals(3, server.requestCount)
         server.shutdown()
-        assertNull(DirectRegularSampler(OkHttpClient()).sample("$origin/s", emptyMap(), 1_000, 1_000, false))
+        assertNull(sampler.sample("$origin/s", emptyMap(), 1_000, 1_000, false))
     }
 
     @Test
@@ -161,19 +176,14 @@ class DirectRegularSamplerTest {
         fun plan(url: String) = """{"plan_id":"p","stream":{"url":"$url"}}"""
         assertEquals("https://silo.example/base/api/v2/stream/s1", regularMediaUrl(plan("/api/v2/stream/s1"), "https://silo.example/base"))
         assertEquals("https://silo.example/base/x", regularMediaUrl(plan("https://silo.example/base/x"), "https://silo.example/base"))
+        assertNull(regularMediaUrl(plan("/api/v2/stream/s1"), "http://silo.example/base"))
+        assertNull(regularMediaUrl(plan("http://silo.example/base/x"), "http://silo.example/base"))
         assertNull(regularMediaUrl(plan("https://proxy.example/x"), "https://silo.example/base"))
         assertNull(regularMediaUrl(plan("http://127.0.0.1:41234/d/T/x"), "https://silo.example/base"))
         assertNull(regularMediaUrl("""{"plan_id":"p"}""", "https://silo.example/base"))
     }
 
     // require_http11
-
-    private fun tlsServer(certificate: TestCertificate): String {
-        server.useHttps(certificate.serverSocketFactory(), false)
-        server.protocols = listOf(Protocol.HTTP_2, Protocol.HTTP_1_1)
-        server.start(InetAddress.getByName("127.0.0.1"), 0)
-        return "https://127.0.0.1:${server.port}"
-    }
 
     private fun trusting(certificate: TestCertificate): OkHttpClient {
         val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
@@ -191,20 +201,17 @@ class DirectRegularSamplerTest {
 
     @Test
     fun `the HTTP 1_1 transport never negotiates HTTP 2 where the default one does`() {
-        val certificate = TestCertificate("127.0.0.1")
-        val origin = tlsServer(certificate)
+        val origin = start(http2 = true)
         repeat(2) { server.enqueue(MockResponse().setBody("ok")) }
-        val base = trusting(certificate)
-        base.newCall(Request.Builder().url("$origin/a").build()).execute().use { assertEquals(Protocol.HTTP_2, it.protocol) }
-        http11Only(base).newCall(Request.Builder().url("$origin/b").build()).execute().use { assertEquals(Protocol.HTTP_1_1, it.protocol) }
+        client.newCall(Request.Builder().url("$origin/a").build()).execute().use { assertEquals(Protocol.HTTP_2, it.protocol) }
+        http11Only(client).newCall(Request.Builder().url("$origin/b").build()).execute().use { assertEquals(Protocol.HTTP_1_1, it.protocol) }
     }
 
     @Test
     fun `a sample honors require_http11 and records the protocol it negotiated`() = runBlocking {
-        val certificate = TestCertificate("127.0.0.1")
-        val origin = tlsServer(certificate)
+        val origin = start(http2 = true)
         repeat(2) { server.enqueue(MockResponse().setBody(bytes(4_096))) }
-        val sampler = DirectRegularSampler(trusting(certificate))
+        val sampler = DirectRegularSampler(client)
         assertEquals(Reading.HttpProtocol.H1, sampler.sample("$origin/s", emptyMap(), 1_000, 5_000, http11 = true)?.protocol)
         assertEquals(Reading.HttpProtocol.H2, sampler.sample("$origin/s", emptyMap(), 1_000, 5_000, http11 = false)?.protocol)
     }

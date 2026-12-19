@@ -20,6 +20,7 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import okhttp3.Call
 import okhttp3.ConnectionPool
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -206,14 +207,15 @@ internal fun isPlaylist(planJson: String): Boolean {
 
 /**
  * The media URL of the server's plan JSON [planJson] on the saved server URL
- * [serverUrl]: its `stream.url`, resolved against it. Null for one off that
- * origin or on loopback, which a regular sample never reads.
+ * [serverUrl]: its `stream.url`, resolved against it. Direct enrolls only
+ * over HTTPS. Check the route's own URL before looking up any credentials,
+ * even when the player has consent to use HTTP for ordinary playback.
  */
 internal fun regularMediaUrl(planJson: String, serverUrl: String): String? {
     val stream = streamOf(planJson) ?: return null
     val raw = (stream["url"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank) ?: return null
     val url = resolveRoutedDataSourceUrl(serverUrl, raw)
-    if (isLoopbackMediaUrl(url) || !isSameHttpOrigin(serverUrl, url)) return null
+    if (!isHttps(url) || isLoopbackMediaUrl(url) || !isSameHttpOrigin(serverUrl, url)) return null
     return url
 }
 
@@ -256,16 +258,17 @@ open class DirectRegularSampler(
     /** The sample, or null when the `GET` failed or read nothing. */
     open suspend fun sample(url: String, headers: Map<String, String>, maxBytes: Long, maxMs: Long, http11: Boolean): Sample? {
         if (maxBytes <= 0 || maxMs <= 0) return null
+        val target = url.toHttpUrlOrNull()?.takeIf { it.isHttps } ?: return null
         return withContext(Dispatchers.IO) {
             val call = try {
-                val request = Request.Builder().url(url).get()
+                val request = Request.Builder().url(target).get()
                     .apply { headers.forEach { (name, value) -> header(name, value) } }
                     .header("Range", "bytes=0-${maxBytes - 1}")
                     .header("Cache-Control", "no-store")
                     .build()
                 clientFor(maxMs, http11).newCall(request)
             } catch (_: IllegalArgumentException) {
-                // OkHttp rejected the URL, plan headers or timeout.
+                // OkHttp rejected the plan headers or timeout.
                 return@withContext null
             }
             // Cancellation must close the socket even while execute() or a body read is blocked.
