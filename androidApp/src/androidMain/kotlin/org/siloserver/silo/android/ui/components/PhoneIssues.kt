@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -60,11 +61,15 @@ internal fun PhoneIssues() {
                         } else item { IssueCopy(resources.getString(S.web_issues_list_noMatches)) }
                     }
                     items(list.items, key = { it.id }) { row ->
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Action(resources.reportTitle(row)) { owner.view(row.id) }
-                            IssueCopy(resources.getString(S.web_issues_list_rowDetail, resources.status(row.status),
-                                resources.category(row.category), RequestRowCopy.stamp(resources, row.updated).orEmpty()))
-                        }
+                        ListItem(
+                            headlineContent = { Text(resources.reportTitle(row)) },
+                            supportingContent = {
+                                Text(resources.getString(S.web_issues_list_rowDetail, resources.status(row.status),
+                                    resources.category(row.category), RequestRowCopy.stamp(resources, row.updated).orEmpty()))
+                            },
+                            modifier = Modifier.clip(MaterialTheme.shapes.medium)
+                                .clickable(enabled = !screen.busy) { owner.view(row.id) },
+                        )
                     }
                     if (list.cursor != null && screen.error == null) item {
                         Action(resources.getString(S.web_issues_list_loadMore), !screen.busy, click = owner::more)

@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -164,7 +165,7 @@ internal class TvOptionDialogWindowPositionProvider : PopupPositionProvider {
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun TvOptionDialogRow(
+internal fun TvOptionDialogRow(
     title: String,
     subtitle: String?,
     selected: Boolean,
@@ -172,14 +173,16 @@ private fun TvOptionDialogRow(
     icon: ImageVector?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitleMaxLines: Int = Int.MAX_VALUE,
+    filled: Boolean = false,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(10.dp)
     val content = when {
+        !enabled -> if (filled) TvPlayerChrome.Graphite else TvPlayerChrome.Faint
         isFocused -> TvPlayerChrome.Ink
-        enabled -> TvPlayerChrome.Paper
-        else -> TvPlayerChrome.Faint
+        else -> TvPlayerChrome.Paper
     }
 
     Surface(
@@ -189,13 +192,13 @@ private fun TvOptionDialogRow(
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             // The current choice keeps a soft fill at rest; focus inverts to Paper.
-            containerColor = if (selected) TvPlayerChrome.Selected else Color.Transparent,
+            containerColor = if (selected || filled) TvPlayerChrome.Selected else Color.Transparent,
             contentColor = content,
             focusedContainerColor = TvPlayerChrome.Paper,
             focusedContentColor = TvPlayerChrome.Ink,
             pressedContainerColor = TvPlayerChrome.Paper,
             pressedContentColor = TvPlayerChrome.Ink,
-            disabledContainerColor = Color.Transparent,
+            disabledContainerColor = if (filled) TvPlayerChrome.Selected else Color.Transparent,
             disabledContentColor = TvPlayerChrome.Faint,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
@@ -229,6 +232,8 @@ private fun TvOptionDialogRow(
                     Text(
                         text = it,
                         style = TvPlayerType.RowDetail,
+                        maxLines = subtitleMaxLines,
+                        overflow = TextOverflow.Ellipsis,
                         color = if (isFocused) TvPlayerChrome.InkMuted else TvPlayerChrome.Graphite,
                         modifier = Modifier.padding(top = 2.dp),
                     )

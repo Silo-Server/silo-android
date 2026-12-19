@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
@@ -93,7 +95,10 @@ fun TvTextInputDialog(
     }
     TvHideStockImeOnDispose()
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = !multiline),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -107,7 +112,8 @@ fun TvTextInputDialog(
             ) {
                 Column(
                     modifier = Modifier
-                        .width(320.dp)
+                        .width(if (multiline) TvDialogDefaults.Width else 320.dp)
+                        .then(if (multiline) Modifier.verticalScroll(rememberTvImeAwareFormScrollState()) else Modifier)
                         .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

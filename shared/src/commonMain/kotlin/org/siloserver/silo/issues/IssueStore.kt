@@ -109,7 +109,8 @@ class IssueSession internal constructor(
     private var operation: Job? = null
     private var previous: IssueSubmission? = null
     private var filter: String? = null
-    private var fromList = false
+    var fromList = false
+        private set
 
     fun owns(identity: AuthScopeSnapshot?) = owner.matches(identity, OwnerPolicy.PROFILE)
 

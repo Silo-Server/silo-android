@@ -5,7 +5,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -201,7 +201,8 @@ fun TvDialogButton(
     enabled: Boolean = true,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isFocused by interactionSource.collectIsFocusedAsState()
+    // A replacement action can already have focus before an interaction collector starts.
+    var isFocused by remember { mutableStateOf(false) }
     val destructive = style == TvDialogActionStyle.Destructive
     val (fill, textColor) = when {
         isFocused && destructive -> TvPlayerChrome.Stop to Color.White
@@ -222,6 +223,7 @@ fun TvDialogButton(
             )
             .clip(shape)
             .background(fill)
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -229,7 +231,7 @@ fun TvDialogButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .alpha(if (enabled) 1f else 0.4f)
+            .alpha(if (enabled) 1f else 0.6f)
             .padding(horizontal = 26.dp),
         contentAlignment = Alignment.Center,
     ) {
