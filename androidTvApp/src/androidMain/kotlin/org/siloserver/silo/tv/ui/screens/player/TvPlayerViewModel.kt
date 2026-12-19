@@ -1498,6 +1498,7 @@ class TvPlayerViewModel(
         // revision reports it back, so sync feedback knows the new cues show.
         val subtitleCueRevisions: Map<String, Int> = emptyMap(),
         val committedSubtitleIdentity: SubtitleIdentity = SubtitleIdentity.Off,
+        val subtitleSelectionConfirmed: Boolean = true,
         val pendingSubtitleIdentity: SubtitleIdentity? = null,
         val subtitleApplying: Boolean = false,
         val subtitleFailureMessage: String? = null,
@@ -1823,11 +1824,7 @@ class TvPlayerViewModel(
             }
         }
         viewModelScope.launch {
-            _uiState.collect { state ->
-                sendStagedSubtitleIfCommitted(
-                    state.contentId, state.committedSubtitleIdentity, state.pendingSubtitleIdentity, state.subtitleUrls,
-                )
-            }
+            _uiState.collect { state -> sendStagedSubtitleIfCommitted(state) }
         }
     }
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -1926,7 +1923,8 @@ class TvPlayerViewModel(
                 // must not end the playback that replaced it.
                 if (_uiState.value.sessionId == sessionId) leaveServerEndedSession(PlaybackServerEnd.PAUSED_TIMEOUT)
             },
-            onDirectUnavailable = { _uiState.value.sessionId?.let(::stopDirectUnavailable) },
+            // endSessionForDirect checks that the requesting session is still on screen.
+            onDirectUnavailable = { sessionId -> stopDirectUnavailable(sessionId) },
         ),
         settlementScope = TvSubtitleSettlementOwner.scope,
         persistencePort = object : TvSubtitlePersistencePort {
@@ -2024,6 +2022,7 @@ class TvPlayerViewModel(
             _uiState.update { state ->
                 state.copy(
                     committedSubtitleIdentity = snapshot.committedIdentity,
+                    subtitleSelectionConfirmed = snapshot.committedSelectionConfirmed,
                     pendingSubtitleIdentity = snapshot.pendingIdentity,
                     subtitleApplying = snapshot.subtitleApplying,
                     subtitleFailureMessage = snapshot.failureMessage,
@@ -4269,9 +4268,7 @@ class TvPlayerViewModel(
                         if (decision.reason == PlaybackSessionManager.REPLACEMENT_REQUIRED_REASON && decision.retryable &&
                             roomContext == null && replacementRestarts.take(state.contentId)
                         ) {
-                            // A replayed replan the device may no longer use: Retry stops the
-                            // session and starts a new attempt where it was, with no error.
-                            retry()
+                            _uiState.value.restartReplacementIfCurrent(failedSessionId, ::restartLoad)
                             return@launch
                         }
                         val terminalMessage = serverTerminalUserMessage(decision.message)
@@ -5313,7 +5310,7 @@ class TvPlayerViewModel(
                             leaveServerEndedSession(PlaybackServerEnd.PAUSED_TIMEOUT)
                         } else if (result.isDirectUnavailable()) {
                             // A Direct-only device: no recovery over the regular path.
-                            _uiState.value.sessionId?.let(::stopDirectUnavailable)
+                            before.sessionId?.let(::stopDirectUnavailable)
                         } else if (result.error == "seek_reanchor_not_supported") {
                             handleSeekRecoveryFailure(
                                 request,
@@ -5424,7 +5421,7 @@ class TvPlayerViewModel(
                     return
                 }
                 if (result.isDirectUnavailable()) {
-                    _uiState.value.sessionId?.let(::stopDirectUnavailable)
+                    before.sessionId?.let(::stopDirectUnavailable)
                     return
                 }
                 val message = if (result.error == "seek_reanchor_not_supported") {
@@ -6416,7 +6413,7 @@ class TvPlayerViewModel(
                     ?: state.playbackPlan?.selectedTracks?.audioIndex
                 )?.let { activeVersion?.audioTracks?.getOrNull(it) },
             hasExplicitAudioSelection = manualAudioSelectionApplied,
-            hasExplicitSubtitleSelection = manualSubtitleSelectionApplied,
+            hasExplicitSubtitleSelection = manualSubtitleSelectionApplied && state.subtitleSelectionConfirmed,
         )
         val handoff = carryEpisodeIntent(
             captured = captured,
@@ -7099,7 +7096,7 @@ class TvPlayerViewModel(
             owner = trackChoiceOwner,
             identity = identity,
         )
-        if (state.pendingSubtitleIdentity == null && identity.playsAs(state.committedSubtitleIdentity)) {
+        if (state.canSaveSubtitlePreference && identity.playsAs(state.committedSubtitleIdentity)) {
             stagedSubtitleWrite.set(null)
             saveSeriesSubtitle(write)
         } else {
@@ -7182,18 +7179,20 @@ class TvPlayerViewModel(
      * Sends a staged subtitle pick once the item on screen has committed it,
      * whichever path got it there (a local mount, a replan, a restart).
      */
-    private fun sendStagedSubtitleIfCommitted(contentId: String, committed: SubtitleIdentity, pending: SubtitleIdentity?, rows: List<org.siloserver.silo.model.playback.PlayerSubtitleInfo>) {
+    private fun sendStagedSubtitleIfCommitted(state: UiState) {
         val write = stagedSubtitleWrite.get() ?: return
-        if (pending != null || write.contentId != contentId) return
-        if (!stagedSubtitleCommitted(write, committed, rows)) return
+        if (!state.canSaveSubtitlePreference || write.contentId != state.contentId) return
+        if (!stagedSubtitleCommitted(write, state.committedSubtitleIdentity, state.subtitleUrls)) return
         if (stagedSubtitleWrite.compareAndSet(write, null)) saveSeriesSubtitle(write)
     }
 
     /** Sends the staged picks [committed] made final; each goes out once. */
     private fun sendCommittedSeriesWrites(committed: org.siloserver.silo.model.playback.CommittedSubtitle) {
-        stagedSubtitleWrite.get()
-            ?.takeIf { it.identity.playsAs(committed.identity) && stagedSubtitleWrite.compareAndSet(it, null) }
-            ?.let(::saveSeriesSubtitle)
+        if (_uiState.value.subtitleSelectionConfirmed) {
+            stagedSubtitleWrite.get()
+                ?.takeIf { it.identity.playsAs(committed.identity) && stagedSubtitleWrite.compareAndSet(it, null) }
+                ?.let(::saveSeriesSubtitle)
+        }
         if (committed.audioPreferenceSpecified) {
             val state = _uiState.value
             stagedAudioWrite.get()
@@ -9003,6 +9002,7 @@ class TvPlayerViewModel(
 
     /** Loads the current content again from [resumeAt], stopping the session it had first. */
     private fun restartLoad(resumeAt: Double?, preservePaused: Boolean? = null) {
+        val restartPlayIntentRevision = playIntentRevision
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
         val staleSessionId = _uiState.value.sessionId
@@ -9020,7 +9020,12 @@ class TvPlayerViewModel(
             // eats the cancellation, so check the flag before loading.
             coroutineContext.ensureActive()
             // Retry resumes exactly where it failed — no skip-back nudge.
-            loadContent(startPositionOverride = resumeAt, suppressResumeRewind = true, retry = true, preservePaused = preservePaused)
+            loadContent(
+                startPositionOverride = resumeAt,
+                suppressResumeRewind = true,
+                retry = true,
+                preservePaused = if (playIntentRevision != restartPlayIntentRevision) _uiState.value.isPaused else preservePaused,
+            )
         }
     }
 
@@ -9137,6 +9142,17 @@ internal fun TvPlayerViewModel.UiState.withoutPlaybackClock(): TvPlayerViewModel
 
 internal fun TvPlayerViewModel.UiState.toPlaybackClock(): PlaybackClock =
     PlaybackClock(position = position, duration = duration)
+
+/** A replacement requested by the server keeps the viewer's current play or pause intent. */
+internal fun TvPlayerViewModel.UiState.restartReplacementIfCurrent(
+    failedSessionId: String,
+    restart: (resumeAt: Double?, preservePaused: Boolean) -> Unit,
+) {
+    if (sessionId == failedSessionId) restart(position.takeIf { it > 0.0 }, isPaused)
+}
+
+internal val TvPlayerViewModel.UiState.canSaveSubtitlePreference: Boolean
+    get() = subtitleSelectionConfirmed && pendingSubtitleIdentity == null
 
 /** A rollback uses its predecessor's recorded source position, a live reopen the current one. */
 internal fun TvPlayerViewModel.UiState.onReopenedRoute(
