@@ -74,6 +74,9 @@
 
                 <data android:scheme="silo" />
                 <data android:host="device" />
+                <!-- Setup link: silo://connect?server=… names a server and
+                     opens the connect screen with it filled in. -->
+                <data android:host="connect" />
                 <data android:host="invite" />
                 <data android:host="item" />
                 <data android:host="play" />

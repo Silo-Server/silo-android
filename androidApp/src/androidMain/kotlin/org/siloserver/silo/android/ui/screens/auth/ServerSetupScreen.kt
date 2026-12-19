@@ -26,7 +26,9 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.QrCodeScanner
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -46,6 +48,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +67,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.components.marquee.MarqueeButton
+import org.siloserver.silo.android.ui.components.marquee.MarqueeButtonKind
 import org.siloserver.silo.android.ui.components.marquee.MarqueeErrorHaptic
 import org.siloserver.silo.android.ui.components.marquee.MarqueeErrorText
 import org.siloserver.silo.android.ui.components.marquee.MarqueeHeadline
@@ -89,9 +93,9 @@ import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ServerRegistry
 
 /**
- * First screen when no server is configured: the address field over the
- * brand light, recent servers below it, and protocol and port under
- * "Advanced options" (silo-apple `ServerSetupView`).
+ * First screen when no server is configured (silo-apple `ServerSetupView`):
+ * Scan setup code and Paste, servers found nearby and recent ones, then the
+ * address field, with protocol and port under "Advanced options".
  *
  * After validating the server:
  * - If the server needs setup, navigates to [onNavigateToSetup].
@@ -149,6 +153,7 @@ fun ServerSetupScreen(
     }
     MarqueeErrorHaptic(state.error)
     MarqueeErrorHaptic(state.discoveryError)
+    MarqueeErrorHaptic(state.handoffError)
 
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
 
@@ -169,45 +174,44 @@ fun ServerSetupScreen(
         frostStart = 0.30f,
         topBar = { MarqueeWordmark() },
     ) {
-        MarqueeHeadline(title = stringResource(CommonR.string.setup_connectHeadline), lead = stringResource(CommonR.string.setup_body))
-
-        MarqueeTextField(
-            value = state.serverUrl,
-            onValueChange = viewModel::onServerUrlChanged,
-            icon = Icons.Outlined.Language,
-            placeholder = stringResource(CommonR.string.setup_placeholder),
-            keyboardType = KeyboardType.Uri,
-            imeAction = ImeAction.Go,
-            onImeAction = viewModel::onConnectClick,
-            showsClearButton = true,
-            isError = state.error != null,
-            modifier = Modifier
-                .padding(top = 20.dp)
-                .onFocusChanged { fieldFocused = it.hasFocus },
+        MarqueeHeadline(
+            title = stringResource(CommonR.string.setup_connectHeadline),
+            lead = stringResource(CommonR.string.setup_scanOrPasteBody),
         )
 
-        state.error?.let { error ->
-            MarqueeErrorText(error.text(), Modifier.padding(top = 10.dp, start = 4.dp))
-        }
-        if (state.usesCleartext && state.error == null) {
-            Text(
-                stringResource(CommonR.string.setup_cleartext_warning),
-                color = MarqueeColors.Warning,
-                fontSize = 12.sp,
-                modifier = Modifier.padding(top = 10.dp, start = 4.dp),
+        // A code or link brings the server without typing (silo-apple
+        // `ServerSetupView`): Scan setup code, then Paste, then the found and
+        // recent servers, and the address field last.
+        val context = LocalContext.current
+        val scan = rememberSetupCodeScanner(
+            onResult = viewModel::onScanned,
+            onUnavailable = viewModel::onScanUnavailable,
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(top = 20.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            MarqueeButton(
+                text = stringResource(CommonR.string.setup_scan_button),
+                onClick = scan,
+                kind = MarqueeButtonKind.Glass,
+                fullWidth = false,
+                enabled = !state.isLoading,
+                icon = Icons.Outlined.QrCodeScanner,
+                modifier = Modifier.weight(1f),
+            )
+            MarqueeButton(
+                text = stringResource(CommonR.string.setup_paste_label),
+                onClick = { viewModel.onPasted(readClipboardText(context)) },
+                kind = MarqueeButtonKind.Glass,
+                fullWidth = false,
+                enabled = !state.isLoading,
+                icon = Icons.Outlined.ContentPaste,
             )
         }
-
-        AdvancedOptions(
-            expanded = showAdvanced,
-            onToggle = { showAdvanced = !showAdvanced },
-            enabled = !state.isLoading,
-            scheme = state.selectedScheme,
-            onSchemeSelected = viewModel::onSchemeSelected,
-            port = state.port,
-            onPortChanged = viewModel::onPortChanged,
-            modifier = Modifier.padding(top = 12.dp),
-        )
+        state.handoffError?.let { error ->
+            MarqueeErrorText(error.text(), Modifier.padding(top = 10.dp, start = 4.dp))
+        }
 
         // Found servers and recents are for picking before typing; while the
         // address field has the keyboard, the field and Continue need the room.
@@ -252,6 +256,44 @@ fun ServerSetupScreen(
                 },
             )
         }
+
+        MarqueeTextField(
+            value = state.serverUrl,
+            onValueChange = viewModel::onServerUrlChanged,
+            icon = Icons.Outlined.Language,
+            placeholder = stringResource(CommonR.string.setup_placeholder),
+            keyboardType = KeyboardType.Uri,
+            imeAction = ImeAction.Go,
+            onImeAction = viewModel::onConnectClick,
+            showsClearButton = true,
+            isError = state.error != null,
+            modifier = Modifier
+                .padding(top = 22.dp)
+                .onFocusChanged { fieldFocused = it.hasFocus },
+        )
+
+        state.error?.let { error ->
+            MarqueeErrorText(error.text(), Modifier.padding(top = 10.dp, start = 4.dp))
+        }
+        if (state.usesCleartext && state.error == null) {
+            Text(
+                stringResource(CommonR.string.setup_cleartext_warning),
+                color = MarqueeColors.Warning,
+                fontSize = 12.sp,
+                modifier = Modifier.padding(top = 10.dp, start = 4.dp),
+            )
+        }
+
+        AdvancedOptions(
+            expanded = showAdvanced,
+            onToggle = { showAdvanced = !showAdvanced },
+            enabled = !state.isLoading,
+            scheme = state.selectedScheme,
+            onSchemeSelected = viewModel::onSchemeSelected,
+            port = state.port,
+            onPortChanged = viewModel::onPortChanged,
+            modifier = Modifier.padding(top = 12.dp),
+        )
 
         MarqueeButton(
             text = stringResource(if (state.isLoading) CommonR.string.setup_connecting else CommonR.string.setup_continue),

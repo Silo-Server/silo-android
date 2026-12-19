@@ -80,6 +80,8 @@ import org.siloserver.silo.common.startup.warmPlaybackStartup
 import org.siloserver.silo.common.startup.warmProfileSelectionStartup
 import org.siloserver.silo.common.ui.components.StartupSplashVideo
 import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.common.onboarding.serverAddressOrNull
+import org.siloserver.silo.common.onboarding.setupLinkAddressOrNull
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.requiresApproval
 import org.siloserver.silo.repository.AuthRepository
@@ -454,8 +456,14 @@ class MainActivity : ComponentActivity() {
         val partyLink = watchPartyAppLinkOrNull(intent?.dataString)
             ?.takeIf { get<WatchPartyExperiment>(WatchPartyExperiment::class.java).enabled.value }
         val partyRoute = partyLink?.let(::watchPartyInviteRoute)
+        // A setup link (silo://connect?server=…) opens the connect screen with
+        // its server filled in; Continue there is the confirmation. A link to
+        // the server already in use has nothing to set up.
+        val setupRoute = setupLinkAddressOrNull(intent?.dataString)
+            ?.takeIf { address -> address != serverAddressOrNull(get<TokenManager>(TokenManager::class.java).getServerUrl()) }
+            ?.let { address -> Route.ServerSetupPrefilled(address).route }
 
-        val route = notificationRoute ?: contentRoute ?: deviceRoute ?: inviteRoute ?: partyRoute ?: return
+        val route = notificationRoute ?: contentRoute ?: deviceRoute ?: inviteRoute ?: partyRoute ?: setupRoute ?: return
         if (route == consumedExternalRoute) return
 
         val scope = when {
@@ -473,7 +481,8 @@ class MainActivity : ComponentActivity() {
             // when the invitation's server is the active one, under whoever is
             // signed in by then; a newer link still replaces it.
             // An invite claim carries its own target server and is designed to
-            // work before authentication, so it must NOT be pinned either.
+            // work before authentication, so it must NOT be pinned either; nor
+            // must a setup link, which names its server the same way.
             else -> ExternalRouteScope.Unscoped
         }
 

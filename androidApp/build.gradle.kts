@@ -150,6 +150,7 @@ kotlin {
             // Google Cast (Chromecast) — phone app only. TV app must not depend
             // on this; it uses the separate NSD/mDNS SiloCast device-remote.
             implementation(libs.play.services.cast.framework)
+            implementation(libs.play.services.code.scanner)
             implementation(libs.androidx.mediarouter)
             implementation(libs.androidx.window)
             implementation("androidx.palette:palette-ktx:1.0.0")

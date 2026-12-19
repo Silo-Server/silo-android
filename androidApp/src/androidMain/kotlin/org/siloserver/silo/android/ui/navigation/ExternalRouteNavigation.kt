@@ -288,6 +288,22 @@ private val preAuthenticationDestinationRoutes = setOf(
 )
 
 /**
+ * Screens where nobody is signed in. A setup link (silo://connect) opens only
+ * over these: any app can send one, and a signed-in user must not be pulled
+ * off what they're doing (ending an audiobook on the way) by a link they
+ * didn't confirm.
+ */
+private val signedOutDestinationRoutes = setOf(
+    Route.Login.route,
+    Route.ServerSetup.route,
+    Route.ServerSetupPrefilled.ROUTE,
+    Route.ServerList.route,
+    Route.Setup.route,
+    Route.Signup.route,
+    Route.InviteClaim.ROUTE,
+)
+
+/**
  * Waits until [pendingExternalRoute] is allowed from the current graph, then
  * delivers it exactly once. [first] ends the back-stack subscription before
  * [navigate] can emit the destination it just added; navigating from inside a
@@ -307,6 +323,18 @@ internal suspend fun consumeExternalRouteOnce(
 ) {
     val request = pendingExternalRoute ?: return
     val route = request.route.takeIf { it.isNotBlank() } ?: return
+    if (route.startsWith(Route.ServerSetupPrefilled.ROUTE_PREFIX)) {
+        // Delivered now or never: one that waited would fire at some later,
+        // unrelated moment, such as after a sign-out.
+        val currentRoute = currentDestinationRoutes.first()
+        if (currentRoute in signedOutDestinationRoutes && !isAlreadyAtRoute(route)) {
+            navigate(route)
+        }
+        onConsumed(request)
+        return
+    }
+    // An invitation names its own server and is for people who aren't
+    // signed in yet.
     val isPreAuthenticationTarget = route.startsWith("invite_claim")
 
     currentDestinationRoutes.first { currentRoute ->
