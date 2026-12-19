@@ -30,6 +30,7 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -880,6 +881,65 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
+    fun `rollback resumes the reconnecting predecessor's health probe and progress reporter`() = runTest {
+        val manager = FakeSessionManager().apply {
+            progressResults = ArrayDeque(listOf(ApiResult.NetworkError(RuntimeException("offline"))))
+        }
+        val health = FakeHealthApi()
+        val lifecycle = newLifecycle(manager, healthApi = health)
+        val visible = makeSession("visible")
+        lifecycle.adoptActiveSession(defaultStartParams(), visible)
+        lifecycle.reportOwnedPosition(42.5, 120.0, isPaused = false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 1)
+        val outage = lifecycle.state.value
+        assertTrue(outage is SessionState.Reconnecting)
+        val notice = assertNotNull(lifecycle.notice.value)
+
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("staged"), deferPublication = true)
+        advanceTimeBy(2 * PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS)
+        assertEquals(0, health.callCount)
+        assertEquals(
+            VideoRollbackResult.ROLLED_BACK,
+            lifecycle.settlePendingRollbackIfCurrent("staged") { VideoRollbackResult.ROLLED_BACK },
+        )
+        assertEquals(outage, lifecycle.state.value)
+        assertEquals(notice, lifecycle.notice.value)
+        assertTrue(lifecycle.ownsSession("visible"))
+
+        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS + 1)
+        assertEquals(1, health.callCount)
+        assertEquals(SessionState.Active(visible), lifecycle.state.value)
+        assertNull(lifecycle.notice.value)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS)
+        assertEquals(2, manager.progressCallCount)
+        assertEquals("visible", manager.lastProgressSessionId)
+        assertEquals(42.5, manager.lastProgressPosition)
+        lifecycle.stop()
+    }
+
+    @Test
+    fun `rollback after an outage deadline does not grant another recovery window`() = runTest {
+        val manager = FakeSessionManager().apply {
+            progressDefault = ApiResult.NetworkError(RuntimeException("offline"))
+        }
+        val health = FakeHealthApi()
+        val lifecycle = newLifecycle(manager, healthApi = health)
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("visible"))
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 1)
+        assertTrue(lifecycle.state.value is SessionState.Reconnecting)
+        lifecycle.adoptActiveSession(
+            defaultStartParams(), makeSession("staged"), manageProgress = false, deferPublication = true,
+        )
+        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_TIMEOUT_MS)
+        assertTrue(lifecycle.rollbackCurrentPendingPublication { true })
+        runCurrent()
+        assertTrue(lifecycle.state.value is SessionState.Failed)
+        assertEquals(0, health.callCount)
+        assertTrue(lifecycle.stop("visible"))
+        assertEquals("visible", manager.lastStoppedSessionId)
+    }
+
+    @Test
     fun `a terminal stop rolls back a reconnecting replacement and stops the visible session`() = runTest {
         val manager = FakeSessionManager().apply {
             progressDefault = ApiResult.NetworkError(RuntimeException("offline"))
@@ -1134,6 +1194,7 @@ class PlaybackSessionLifecycleTest {
         personalDataRepository = personalRepo,
         scope = scope,
         playbackSessions = playbackSessions,
+        nowMs = { testScheduler.currentTime },
     )
 
     /**

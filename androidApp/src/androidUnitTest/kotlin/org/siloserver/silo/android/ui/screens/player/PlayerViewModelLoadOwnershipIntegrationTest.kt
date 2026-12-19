@@ -2581,7 +2581,7 @@ class MobileStartupAdoptedOwnerCleanupTest {
             }
             var held = false
             tokens.beforeSnapshot = {
-                if (!held && field("lastAdoptedSessionId") == "rejected") {
+                if (!held && lifecycle.ownsSession("rejected")) {
                     held = true
                     entered.complete(Unit)
                     release.await()
@@ -2624,14 +2624,15 @@ class MobileStartupAdoptedOwnerCleanupTest {
             assertTrue(manager.stopContextsActive.all { it })
             assertFalse(oldReporter.isActive)
             if (replace) {
-                assertEquals("newer", field("lastAdoptedSessionId"))
+                assertTrue(lifecycle.ownsSession("newer"))
                 assertTrue(lifecycle.state.value is org.siloserver.silo.common.player.SessionState.Active)
                 assertTrue(field("reporterJob") === newerReporter)
                 assertTrue((newerReporter as kotlinx.coroutines.Job).isActive)
                 assertTrue(field("lastStartParams") != null)
             } else {
                 assertEquals(org.siloserver.silo.common.player.SessionState.Idle, lifecycle.state.value)
-                for (name in listOf("lastAdoptedSessionId", "lastStartParams", "reporterJob", "recoveryJob", "recoveringFromMissingSession", "pendingActiveSessionPublication")) {
+                assertFalse(lifecycle.ownsSession("rejected"))
+                for (name in listOf("lastStartParams", "reporterJob", "recoveryJob", "recoveringFromMissingSession", "pendingActiveSessionPublication")) {
                     assertNull(field(name), name)
                 }
             }
