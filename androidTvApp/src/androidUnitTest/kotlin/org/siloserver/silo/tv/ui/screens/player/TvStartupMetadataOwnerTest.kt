@@ -119,7 +119,7 @@ class TvStartupMetadataOwnerTest {
                 // Route telemetry also snapshots tokens; pause only the startup transaction.
                 if (currentCoroutineContext()[CoroutineName] === startupCoroutine &&
                     stage in listOf("final", "cancel", "newer", "predecessor") &&
-                    !held && field("lastAdoptedSessionId") == "allocated") {
+                    !held && lifecycle.ownsSession("allocated")) {
                     held = true; entered.complete(Unit); release.await()
                 }
             }
@@ -166,16 +166,17 @@ class TvStartupMetadataOwnerTest {
                 else { release.complete(Unit); assertIs<VideoPlaybackStartResult.Error>(start.await()) }
                 assertFalse(oldReporter.isActive)
                 if (stage == "newer") {
-                    assertEquals("newer", field("lastAdoptedSessionId"))
+                    assertTrue(lifecycle.ownsSession("newer"))
                     assertTrue((field("reporterJob") as Job).isActive)
                 } else if (stage == "predecessor") {
-                    assertEquals("predecessor", field("lastAdoptedSessionId"))
+                    assertTrue(lifecycle.ownsSession("predecessor"))
                     assertEquals("predecessor", (lifecycle.state.value as SessionState.Active).session.sessionId)
                     assertTrue((field("reporterJob") as Job).isActive)
                     assertNull(field("pendingActiveSessionPublication"))
                 } else {
                     assertEquals(SessionState.Idle, lifecycle.state.value)
-                    for (name in listOf("reporterJob", "recoveryJob", "lastStartParams", "lastAdoptedSessionId", "pendingActiveSessionPublication")) assertNull(field(name), name)
+                    assertFalse(lifecycle.ownsSession("allocated"))
+                    for (name in listOf("reporterJob", "recoveryJob", "lastStartParams", "pendingActiveSessionPublication")) assertNull(field(name), name)
                 }
                 assertEquals(listOf("allocated"), stops)
             } else {

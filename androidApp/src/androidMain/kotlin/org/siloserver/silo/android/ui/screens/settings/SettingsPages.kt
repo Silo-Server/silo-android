@@ -56,6 +56,7 @@ import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
+import org.siloserver.silo.common.settings.ConnectionPathUiState
 import org.siloserver.silo.common.settings.profileLaunchDescription
 import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.shownIn
@@ -457,6 +458,7 @@ private fun SettingsPlaybackHost(
     val state by viewModel.uiState.collectAsState()
     val seekIntervals by viewModel.seekIntervals.state.collectAsState()
     val connectionSpeed = viewModel.connectionSpeed?.state?.collectAsState()?.value
+    val connectionPath = viewModel.connectionPath?.state?.collectAsState()?.value ?: ConnectionPathUiState()
     val context = LocalContext.current
 
     LaunchedEffect(viewModel) { viewModel.connectionSpeed?.follow() }
@@ -478,6 +480,7 @@ private fun SettingsPlaybackHost(
                 learnedLimit = state.learnedLimit.shownIn(state.bufferingQualityMode),
                 learnedLimitResetFailed = state.learnedLimitResetFailed,
                 connectionSpeed = connectionSpeed?.shownIn(state.bufferingQualityMode, state.learnedLimit),
+                connectionPath = connectionPath,
                 deviceOverrides = state.deviceOverrides,
                 onResolutionSelected = viewModel::setPreferredQuality,
                 onMaxBitrateSelected = viewModel::setMaxBitrateKbps,
@@ -485,6 +488,7 @@ private fun SettingsPlaybackHost(
                 onBufferingQualityModeChanged = viewModel::setBufferingQualityMode,
                 onResetLearnedLimit = viewModel::resetLearnedLimit,
                 onTestSpeed = { viewModel.connectionSpeed?.testSpeed() },
+                onDirectOnlyChanged = { viewModel.connectionPath?.set(it) },
             )
         }
 

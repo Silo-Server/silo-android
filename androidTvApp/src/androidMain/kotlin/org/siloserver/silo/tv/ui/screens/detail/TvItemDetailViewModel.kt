@@ -951,6 +951,8 @@ class TvItemDetailViewModel(
                         }
                         return@launch
                     }
+                    // Lets Silo Direct get ready before a Play.
+                    org.siloserver.silo.common.direct.SiloDirect.detailOpened(detail.type)
                     _uiState.update {
                         it.copy(
                             isLoading = false,

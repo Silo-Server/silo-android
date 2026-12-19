@@ -16,6 +16,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.siloserver.silo.cast.SiloCastHandoffOffer
+import org.siloserver.silo.common.direct.DirectAccount
+import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.direct.WithdrawAnswer
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.network.AndroidServerRegistry
@@ -37,6 +40,7 @@ import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -51,17 +55,54 @@ import kotlin.test.assertTrue
 class TvSignOutTest {
     /** Holds the server's logout answer while set. */
     private var logoutGate: CompletableDeferred<Unit>? = null
+    private var logoutStatus = HttpStatusCode.NoContent
     /** What reached the server and the borrowed identity's owner, in order. */
     private val events = mutableListOf<String>()
     private val http = HttpClient(
         MockEngine {
             events += "logout"
             logoutGate?.await()
-            respond("", HttpStatusCode.NoContent)
+            respond("", logoutStatus)
         },
     )
 
-    @AfterTest fun tearDown() = http.close()
+    @AfterTest fun tearDown() {
+        http.close()
+        SiloDirect.install(null)
+    }
+
+    @Test
+    fun theSiloDirectEnrollmentIsWithdrawnAndClosedBeforeTheLogout() = runTest {
+        val tv = Tv(this)
+        val home = tv.signIn("home")
+        val account = DirectAccount(home, tv.registry.activeAccountId.value, "https://home.example", "device", "server", "user", "profile", true)
+        SiloDirect.install(directWithClient(account, events))
+        runCurrent()
+
+        assertIs<TvSignOutResult.SignedOut>(tv.signOut(removeServer = false))
+
+        assertEquals(listOf("withdraw", "close", "logout"), events)
+    }
+
+    @Test
+    fun unacknowledgedWithdrawalAndLogoutStillEndTheLocalLogin() = runTest {
+        val tv = Tv(this)
+        val home = tv.signIn("home")
+        tv.tokens.setProfileId("profile")
+        val account = DirectAccount(home, tv.registry.activeAccountId.value, "https://home.example", "device", "server", "user", "profile", true)
+        val direct = directWithClient(account, events, WithdrawAnswer.REFUSED)
+        SiloDirect.install(direct)
+        runCurrent()
+        logoutStatus = HttpStatusCode.ServiceUnavailable
+
+        assertIs<TvSignOutResult.SignedOut>(tv.signOut(removeServer = false))
+        runCurrent()
+        assertFalse(direct.state.value.hasClient)
+        assertNull(tv.tokens.loginSessionId(home))
+        assertNull(tv.tokens.getAccessToken())
+        assertNull(tv.tokens.getRefreshToken())
+        assertEquals(listOf("withdraw", "close", "logout"), events)
+    }
 
     @Test
     fun signOutKeepsTheServerAndGoesToItsSignIn() = runTest {
@@ -204,14 +245,28 @@ class TvSignOutTest {
     fun aFailedLocalWriteRefusesAndTheNextTrySucceeds() = runTest {
         val tv = Tv(this)
         val home = tv.signIn("home")
+        tv.tokens.setProfileId("profile")
+        val account = DirectAccount(home, tv.registry.activeAccountId.value, "https://home.example", "device", "server", "user", "profile", true)
+        val direct = directWithClient(account, events)
+        SiloDirect.install(direct)
+        runCurrent()
+        val loginId = assertNotNull(tv.tokens.loginSessionId(home))
+        logoutStatus = HttpStatusCode.ServiceUnavailable
         tv.failCommits = true
 
         assertEquals(TvSignOutResult.Refused(TvSignOut.LOCAL_SIGN_OUT_FAILED), tv.signOut(removeServer = false))
+        runCurrent()
+        assertEquals(loginId, tv.tokens.loginSessionId(home))
+        assertEquals(listOf("withdraw", "close", "logout"), events)
+        assertTrue(direct.state.value.hasClient, "the retained login regained Direct without a registry update")
         assertEquals(setOf(home), tv.savedServers())
 
+        logoutStatus = HttpStatusCode.NoContent
         tv.failCommits = false
         assertEquals(TvSignOutResult.SignedOut(TvServerSwitchDestination.Login), tv.signOut(removeServer = false))
         assertNull(tv.tokens.loginSessionId(home))
+        assertFalse(direct.state.value.hasClient)
+        assertEquals(listOf("withdraw", "close", "logout", "withdraw", "close", "logout"), events)
     }
 
     @Test

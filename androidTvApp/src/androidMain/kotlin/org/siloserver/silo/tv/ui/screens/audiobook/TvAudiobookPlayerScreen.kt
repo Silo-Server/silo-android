@@ -122,6 +122,9 @@ fun TvAudiobookPlayerScreen(
     val context = LocalContext.current
 
     var controller by remember { mutableStateOf<MediaController?>(null) }
+    // The activity can show a refused start without ever owning the shared player.
+    fun Player.holdsBook(): Boolean = currentMediaItem?.mediaId == viewModel.mediaId
+    fun bookController(): MediaController? = controller?.takeIf { it.holdsBook() }
     var activePanel by remember { mutableStateOf(AudiobookPanel.None) }
     var exitRequested by remember { mutableStateOf(false) }
     val playPauseFocus = remember { FocusRequester() }
@@ -144,7 +147,7 @@ fun TvAudiobookPlayerScreen(
         )
         onDispose {
             controller?.let { c ->
-                runCatching { c.pause(); c.stop(); c.clearMediaItems() }
+                if (c.holdsBook()) runCatching { c.pause(); c.stop(); c.clearMediaItems() }
                 c.release()
             }
             controller = null
@@ -158,11 +161,12 @@ fun TvAudiobookPlayerScreen(
     LaunchedEffect(controller, state.streamUrl) {
         if (exitRequested) return@LaunchedEffect
         val c = controller ?: return@LaunchedEffect
-        val url = state.streamUrl ?: return@LaunchedEffect
+        val url = viewModel.uiState.value.streamUrl ?: return@LaunchedEffect
         // Prepare each distinct stream once; a re-run with the same url (e.g.
         // controller rebind) must not reset the resume position to 0:00.
-        if (url == preparedUrl) return@LaunchedEffect
+        if (url == preparedUrl && c.holdsBook()) return@LaunchedEffect
         val mediaItem = MediaItem.Builder()
+            .setMediaId(viewModel.mediaId)
             .setUri(url)
             .setMediaMetadata(
                 MediaMetadata.Builder()
@@ -206,17 +210,17 @@ fun TvAudiobookPlayerScreen(
         } else {
             val listener = object : Player.Listener {
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
-                    viewModel.onPlayingChanged(isPlaying)
+                    if (c.holdsBook()) viewModel.onPlayingChanged(isPlaying)
                 }
 
                 // Pause intent — distinct from transient buffering. Without
                 // this a seek's rebuffer would latch the book paused.
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                    viewModel.onPauseStateChanged(!playWhenReady)
+                    if (c.holdsBook()) viewModel.onPauseStateChanged(!playWhenReady)
                 }
 
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    viewModel.onPlayerError(error)
+                    if (c.holdsBook()) viewModel.onPlayerError(error)
                 }
             }
             c.addListener(listener)
@@ -229,7 +233,7 @@ fun TvAudiobookPlayerScreen(
     // stream identity, not just engine time.
     LaunchedEffect(controller) {
         while (true) {
-            controller?.let {
+            bookController()?.let {
                 viewModel.onPositionChanged(
                     it.currentPosition / 1000.0,
                     it.currentMediaItem?.localConfiguration?.uri?.toString(),
@@ -238,14 +242,15 @@ fun TvAudiobookPlayerScreen(
             delay(250)
         }
     }
-    LaunchedEffect(controller, state.isPaused) { controller?.playWhenReady = !state.isPaused }
-    LaunchedEffect(controller, state.playbackSpeed) {
-        controller?.playbackParameters = PlaybackParameters(state.playbackSpeed)
+    LaunchedEffect(controller, state.isPaused, preparedUrl) { bookController()?.playWhenReady = !state.isPaused }
+    LaunchedEffect(controller, state.playbackSpeed, preparedUrl) {
+        bookController()?.playbackParameters = PlaybackParameters(state.playbackSpeed)
     }
     val pendingSeek by viewModel.pendingSeekToSeconds.collectAsState()
-    LaunchedEffect(controller, pendingSeek) {
+    LaunchedEffect(controller, pendingSeek, preparedUrl) {
         val seconds = pendingSeek ?: return@LaunchedEffect
-        controller?.seekTo((seconds * 1000).toLong())
+        val c = bookController() ?: return@LaunchedEffect
+        c.seekTo((seconds * 1000).toLong())
         viewModel.consumePendingSeek()
     }
 
@@ -370,9 +375,20 @@ fun TvAudiobookPlayerScreen(
                 }
                 state.error != null -> TvErrorScreen(
                     message = state.errorText().orEmpty(),
-                    onRetry = if (state.canRetryPlayback) viewModel::retryPlayback else null,
-                    secondaryActionLabel = stringResource(CommonR.string.common_back),
-                    onSecondaryAction = exitPlayer,
+                    // The first button receives focus. Never change the path by
+                    // accident when a stop arrives under a remote press.
+                    onRetry = when {
+                        state.offerSwitchToAutomatic -> exitPlayer
+                        state.canRetryPlayback -> viewModel::retryPlayback
+                        else -> null
+                    },
+                    retryLabel = stringResource(
+                        if (state.offerSwitchToAutomatic) CommonR.string.common_back else CommonR.string.common_retry,
+                    ),
+                    secondaryActionLabel = stringResource(
+                        if (state.offerSwitchToAutomatic) CommonR.string.player_error_switchToAutomatic else CommonR.string.common_back,
+                    ),
+                    onSecondaryAction = if (state.offerSwitchToAutomatic) viewModel::switchToAutomatic else exitPlayer,
                     // Requesting focus here lands on the screen's first button,
                     // so the remote has somewhere to start.
                     modifier = Modifier

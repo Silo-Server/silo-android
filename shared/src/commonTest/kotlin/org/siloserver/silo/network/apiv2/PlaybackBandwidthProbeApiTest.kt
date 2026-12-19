@@ -146,4 +146,50 @@ class PlaybackBandwidthProbeApiTest {
             SiloJson.parseToJsonElement(sent.body),
         )
     }
+
+    @Test
+    fun theReceiptOfTheHostThatServedTheBytesIsKept() = runTest {
+        val probe = "https://silo.example/api/v2/playback/bandwidth-probe?size=100"
+        val proxy = "https://node.example:8443/stream/bandwidth-probe/opaque?size=100"
+        suspend fun PlaybackV2Api.receipt() =
+            bandwidthProbe(scope, probe) { assertIs<BandwidthProbeResponseV2.Body>(it).connectionReceipt }
+
+        val served = api(mutableListOf()) { Triple(HttpStatusCode.OK, "bytes", mapOf("Silo-Connection-Receipt" to "receipt-api")) }
+        assertEquals("receipt-api", served.receipt())
+
+        // A proxy that serves the bytes sends its own; the redirect's is not the measured host's.
+        val redirected = api(mutableListOf()) { url ->
+            if (url == probe) {
+                Triple(HttpStatusCode.TemporaryRedirect, "", mapOf(HttpHeaders.Location to proxy, "Silo-Connection-Receipt" to "receipt-api"))
+            } else {
+                Triple(HttpStatusCode.OK, "bytes", mapOf("Silo-Connection-Receipt" to "receipt-proxy"))
+            }
+        }
+        assertEquals("receipt-proxy", redirected.receipt())
+
+        val longest = "r".repeat(2_048)
+        for ((header, kept) in listOf(null to null, longest to longest, longest + "r" to null)) {
+            val api = api(mutableListOf()) {
+                Triple(HttpStatusCode.OK, "bytes", header?.let { mapOf("Silo-Connection-Receipt" to it) }.orEmpty())
+            }
+            assertEquals(kept, api.receipt(), "${header?.length}")
+        }
+    }
+
+    @Test
+    fun aResultReturnsTheReceiptItsDownloadCarried() = runTest {
+        val seen = mutableListOf<Seen>()
+        val api = api(seen) { Triple(HttpStatusCode.NoContent, "", emptyMap()) }
+
+        api.reportBandwidthProbe(
+            scope,
+            PlaybackBandwidthProbeResultV2(48_000, 12_000_000, 2_000, "wifi", connectionReceipt = "receipt-api"),
+        )
+        assertEquals(
+            SiloJson.parseToJsonElement(
+                """{"kbps":48000,"bytes":12000000,"duration_ms":2000,"transport":"wifi","connection_receipt":"receipt-api"}""",
+            ),
+            SiloJson.parseToJsonElement(seen.single().body),
+        )
+    }
 }

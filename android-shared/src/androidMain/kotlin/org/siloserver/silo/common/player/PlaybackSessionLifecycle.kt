@@ -9,6 +9,7 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackSessionRecording
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackSessionRecorder
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.player.PlaybackSessionManager.VideoRollbackResult
 import org.siloserver.silo.model.personal.SyncProgressItem
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
@@ -37,6 +38,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Wraps [PlaybackSessionManager] with a unified state machine that handles
@@ -67,6 +70,7 @@ class PlaybackSessionLifecycle(
     private val personalDataRepository: PersonalDataRepository,
     private val scope: CoroutineScope,
     private val playbackSessions: DiagnosticsPlaybackSessionRecorder = DiagnosticsPlaybackSessionRecorder.None,
+    private val nowMs: () -> Long = System::currentTimeMillis,
 ) {
 
     private val _state = MutableStateFlow<SessionState>(SessionState.Idle)
@@ -91,8 +95,7 @@ class PlaybackSessionLifecycle(
      * Mutex protects the small set of mutable transitions we make from
      * different coroutine paths (start, recovery, outage). State transitions
      * still publish through StateFlow which is itself thread-safe — the lock
-     * just keeps `lastReportedPosition` and `lastStartParams` and the various
-     * `Job` references in agreement.
+     * keeps adoptions, outage transitions, rollbacks and stops in order.
      */
     private val mutex = Mutex()
 
@@ -103,11 +106,6 @@ class PlaybackSessionLifecycle(
 
     /** The playing session's start pinned its file (`allow_alternate_versions: false`). */
     val sessionPinsVersion: Boolean get() = lastStartParams?.allowAlternateVersions == false
-    @Volatile private var lastReportedPosition: Double? = null
-    @Volatile private var lastReportedDuration: Double = 0.0
-    /** Durable content-time coordinate; differs from session time for multipart audio. */
-    @Volatile private var lastPersistencePosition: Double? = null
-    @Volatile private var lastPersistenceDuration: Double = 0.0
     @Volatile private var recoveringFromMissingSession: String? = null
     @Volatile private var flushProgressOnStop: Boolean = true
     @Volatile private var stopActiveSessionOnStop: Boolean = true
@@ -124,24 +122,40 @@ class PlaybackSessionLifecycle(
     /** Session [pendingStopJob] is stopping; guarded by `pendingStopLock`. */
     private var pendingStopSessionId: String? = null
 
+    /**
+     * [reportPosition] runs outside the lifecycle mutex. Keep each sample and
+     * its owner together so a rollback takes position and pause from the same
+     * callback. The full session also lets a restored outage resume its probe.
+     */
+    private data class SessionProgress(
+        val session: PlaybackSessionResponse? = null,
+        val position: Double? = null,
+        val duration: Double = 0.0,
+        /** Content time differs from session time for multipart audio. */
+        val persistencePosition: Double? = position,
+        val persistenceDuration: Double = duration,
+        val isPaused: Boolean = false,
+        val sampled: Boolean = false,
+    ) {
+        fun sharesTimelineWith(other: SessionProgress): Boolean {
+            val prior = other.session ?: return false
+            val current = session ?: return false
+            val before = prior.playbackPlan?.timeline
+            val after = current.playbackPlan?.timeline
+            // As in PlaybackPlanV3.inPlaceMismatch, a different start point
+            // can still describe the same source timeline.
+            return prior.sessionId == current.sessionId &&
+                prior.mediaFileId == current.mediaFileId &&
+                before?.streamOriginSeconds == after?.streamOriginSeconds &&
+                before?.timelineOffsetSeconds == after?.timelineOffsetSeconds
+        }
+    }
+
     private data class ActiveSessionSnapshot(
         val state: SessionState,
-        /**
-         * The ownership token as it stood, captured rather than derived.
-         *
-         * [SessionState] carries a session id only while Active, but
-         * Reconnecting and Failed deliberately keep owning theirs — so
-         * reconstructing the token from the restored state alone erases
-         * ownership exactly for the states that exist to survive an outage.
-         */
-        val lastAdoptedSessionId: String?,
+        val progress: SessionProgress,
         val notice: PlayerNotice?,
         val lastStartParams: StartParams?,
-        val lastReportedPosition: Double?,
-        val lastReportedDuration: Double,
-        val lastPersistencePosition: Double?,
-        val lastPersistenceDuration: Double,
-        val lastIsPaused: Boolean,
         val recoveringFromMissingSession: String?,
         val flushProgressOnStop: Boolean,
         val stopActiveSessionOnStop: Boolean,
@@ -166,8 +180,8 @@ class PlaybackSessionLifecycle(
      * with nothing replacing it and progress reporting for that episode is dead
      * for the rest of playback.
      */
-    @Volatile
-    private var lastAdoptedSessionId: String? = null
+    private val progress = AtomicReference(SessionProgress())
+    private val lastAdoptedSessionId: String? get() = progress.get().session?.sessionId
 
     /**
      * Bumped by every [stop] that actually tears down.
@@ -270,17 +284,19 @@ class PlaybackSessionLifecycle(
             } else {
                 params
             }
-            lastReportedPosition = params.startPosition ?: session.position
-            lastReportedDuration = session.durationSeconds ?: 0.0
-            lastPersistencePosition = params.startPosition ?: session.position
-            lastPersistenceDuration = session.durationSeconds ?: 0.0
-            lastIsPaused = session.isPaused
             recoveringFromMissingSession = null
             flushProgressOnStop = manageProgress
             stopActiveSessionOnStop = stopSessionOnStop
             this.diagnosticsRecording = diagnosticsRecording
             diagnosticsRecording.record(session.sessionId)
-            lastAdoptedSessionId = session.sessionId
+            progress.set(
+                SessionProgress(
+                    session = session,
+                    position = params.startPosition ?: session.position,
+                    duration = session.durationSeconds ?: 0.0,
+                    isPaused = session.isPaused,
+                ),
+            )
             _state.value = SessionState.Active(session)
             if (manageProgress && !reuseProgressReporter) {
                 startProgressReporter()
@@ -352,14 +368,33 @@ class PlaybackSessionLifecycle(
         }
         if (!settleManager()) return@withLock false
 
-        pendingActiveSessionPublication = null
-        if (!confirm) {
-            cancelRecoveryJobs()
-            reporterJob?.cancel()
-            reporterJob = null
-            restoreActiveSessionSnapshot(pending.predecessor)
+        if (confirm) {
+            pendingActiveSessionPublication = null
+        } else {
+            restorePredecessor(pending)
         }
         true
+    }
+
+    /**
+     * A same-session rollback can leave the replacement playing if only its
+     * route is live. Keep its session and reporter in that case. A refusal
+     * leaves the pending publication intact for a retry.
+     */
+    suspend fun settlePendingRollbackIfCurrent(
+        sessionId: String,
+        settleManager: suspend () -> VideoRollbackResult,
+    ): VideoRollbackResult = mutex.withLock {
+        val pending = pendingActiveSessionPublication
+            ?.takeIf { it.replacementSessionId == sessionId && ownsSession(sessionId) }
+            ?: return@withLock VideoRollbackResult.NOT_PENDING
+        val result = settleManager()
+        when (result) {
+            VideoRollbackResult.NOT_PENDING -> Unit
+            VideoRollbackResult.ROLLED_BACK -> restorePredecessor(pending)
+            VideoRollbackResult.COMMIT_RETAINED -> pendingActiveSessionPublication = null
+        }
+        result
     }
 
     /**
@@ -382,25 +417,68 @@ class PlaybackSessionLifecycle(
         }
         if (!settleManager(sessionId)) return@withLock false
 
+        restorePredecessor(pending)
+        true
+    }
+
+    private fun restorePredecessor(
+        pending: PendingActiveSessionPublication,
+        restartJobs: Boolean = true,
+    ) {
         pendingActiveSessionPublication = null
         cancelRecoveryJobs()
         reporterJob?.cancel()
         reporterJob = null
-        restoreActiveSessionSnapshot(pending.predecessor)
-        true
+        restoreActiveSessionSnapshot(pending.predecessor, restartJobs)
+    }
+
+    /** May be read by the adoption predicate while it already holds the lifecycle mutex. */
+    fun ownsSession(sessionId: String): Boolean = lastAdoptedSessionId == sessionId
+
+    /**
+     * Whether this lifecycle still owns [sessionId]: presents it, holds its
+     * ownership token, or has it as an unsettled replacement. False after a
+     * [stop] that tore it down.
+     */
+    suspend fun holdsSession(sessionId: String): Boolean = mutex.withLock {
+        ownsSession(sessionId) ||
+            (_state.value as? SessionState.Active)?.session?.sessionId == sessionId ||
+            pendingActiveSessionPublication?.replacementSessionId == sessionId
+    }
+
+    /**
+     * Restore [sessionId] for the terminal stop while holding [mutex]. The
+     * replacement remains ours during an outage. If the manager already
+     * settled it, stop a distinct replacement here. An in-place replacement
+     * shares the visible session's one stop and final progress sample.
+     */
+    private suspend fun rollbackStagedOverLocked(sessionId: String) {
+        val pending = pendingActiveSessionPublication
+            ?.takeIf { it.predecessor.progress.session?.sessionId == sessionId && ownsSession(it.replacementSessionId) }
+            ?: return
+        val replacement = pending.replacementSessionId
+        if (!prepareStagedStop(pending) && replacement != sessionId) {
+            withContext(NonCancellable) { sessionManager.stopSession(replacement) }
+        }
+        restorePredecessor(pending, restartJobs = false)
+    }
+
+    private suspend fun prepareStagedStop(pending: PendingActiveSessionPublication): Boolean {
+        // stopSession retires both plans for a shared ID. Rolling back in the
+        // manager first could reopen a route just as playback ends.
+        val prior = pending.predecessor
+        if (prior.stopActiveSessionOnStop && prior.progress.session?.sessionId == pending.replacementSessionId) {
+            return true
+        }
+        return sessionManager.rollbackUnpublishedVideoSession(pending.replacementSessionId)
     }
 
     private fun captureActiveSessionSnapshot(): ActiveSessionSnapshot =
         ActiveSessionSnapshot(
             state = _state.value,
-            lastAdoptedSessionId = lastAdoptedSessionId,
+            progress = progress.get(),
             notice = _notice.value,
             lastStartParams = lastStartParams,
-            lastReportedPosition = lastReportedPosition,
-            lastReportedDuration = lastReportedDuration,
-            lastPersistencePosition = lastPersistencePosition,
-            lastPersistenceDuration = lastPersistenceDuration,
-            lastIsPaused = lastIsPaused,
             recoveringFromMissingSession = recoveringFromMissingSession,
             flushProgressOnStop = flushProgressOnStop,
             stopActiveSessionOnStop = stopActiveSessionOnStop,
@@ -410,33 +488,32 @@ class PlaybackSessionLifecycle(
 
     private fun restoreActiveSessionSnapshot(
         snapshot: ActiveSessionSnapshot,
-        restartReporter: Boolean = true,
+        restartJobs: Boolean,
     ) {
+        // Only a real player callback may supersede the predecessor's sample.
+        // Staging seeds progress from the start request, which can be older.
+        progress.updateAndGet { staged ->
+            if (staged.sampled && staged.sharesTimelineWith(snapshot.progress) &&
+                lastStartParams?.contentId == snapshot.lastStartParams?.contentId
+            ) {
+                staged.copy(session = snapshot.progress.session)
+            } else {
+                snapshot.progress
+            }
+        }
         lastStartParams = snapshot.lastStartParams
-        lastReportedPosition = snapshot.lastReportedPosition
-        lastReportedDuration = snapshot.lastReportedDuration
-        lastPersistencePosition = snapshot.lastPersistencePosition
-        lastPersistenceDuration = snapshot.lastPersistenceDuration
-        lastIsPaused = snapshot.lastIsPaused
         recoveringFromMissingSession = snapshot.recoveringFromMissingSession
         flushProgressOnStop = snapshot.flushProgressOnStop
         stopActiveSessionOnStop = snapshot.stopActiveSessionOnStop
         diagnosticsRecording = snapshot.diagnosticsRecording
         _notice.value = snapshot.notice
-        // Restore the token the snapshot captured, rather than deriving it from
-        // the restored state. Deriving gets both ends wrong: reading it only
-        // from Active leaves a rolled-back first deferred adoption naming the
-        // discarded replacement, while clearing everything that is not Active
-        // erases ownership for Reconnecting and Failed — which hold a session
-        // precisely so an outage does not lose it. A predecessor restored as
-        // Reconnecting would then have no id for stop() to name, and its
-        // transcode would run until the server expired it.
-        lastAdoptedSessionId = snapshot.lastAdoptedSessionId
         _state.value = snapshot.state
-        if (
-            restartReporter &&
-            snapshot.reporterWasActive &&
-            snapshot.state is SessionState.Active
+        if (!restartJobs) return
+        if (snapshot.state is SessionState.Reconnecting) {
+            startOutageProbeLocked(snapshot.state)
+        }
+        if (snapshot.reporterWasActive &&
+            (snapshot.state is SessionState.Active || snapshot.state is SessionState.Reconnecting)
         ) {
             startProgressReporter()
         }
@@ -473,54 +550,21 @@ class PlaybackSessionLifecycle(
         /** Content-level duration paired with [persistencePositionSec]. */
         persistenceDurationSec: Double = durationSec,
     ) {
-        if (expectedSessionId != lastAdoptedSessionId) return
-        if (positionSec.isFinite() && positionSec >= 0) {
-            lastReportedPosition = positionSec
+        progress.updateAndGet { current ->
+            if (expectedSessionId != current.session?.sessionId) return@updateAndGet current
+            val position = positionSec.takeIf { it.isFinite() && it >= 0 }
+            current.copy(
+                position = position ?: current.position,
+                duration = durationSec.takeIf { it.isFinite() && it > 0 } ?: current.duration,
+                persistencePosition = persistencePositionSec.takeIf { it.isFinite() && it >= 0 }
+                    ?: current.persistencePosition,
+                persistenceDuration = persistenceDurationSec.takeIf { it.isFinite() && it > 0 }
+                    ?: current.persistenceDuration,
+                isPaused = isPaused,
+                sampled = current.sampled || position != null,
+            )
         }
-        if (durationSec.isFinite() && durationSec > 0) {
-            lastReportedDuration = durationSec
-        }
-        if (persistencePositionSec.isFinite() && persistencePositionSec >= 0) {
-            lastPersistencePosition = persistencePositionSec
-        }
-        if (persistenceDurationSec.isFinite() && persistenceDurationSec > 0) {
-            lastPersistenceDuration = persistenceDurationSec
-        }
-        lastIsPaused = isPaused
     }
-
-    @Volatile private var lastIsPaused: Boolean = false
-
-    /**
-     * Tear down. Cancels reporter and recovery jobs, flushes a final progress
-     * snapshot to PersonalData so position survives a server-side reset, and
-     * stops the active session.
-     */
-    /**
-     * True while [sessionId] is still the session this lifecycle is presenting.
-     *
-     * A recovery run that resumes after cancellation, or after a newer session
-     * has been adopted, would otherwise republish stale state — a pre-outage
-     * Active over a freshly adopted session, or a terminal Failed over content
-     * that is playing fine.
-     */
-    private fun ownsRecoveredSession(sessionId: String): Boolean =
-        when (val current = _state.value) {
-            is SessionState.Active -> current.session.sessionId == sessionId
-            // Still recovering the same session: no newer one has been adopted.
-            //
-            // A pending publication for *this* session is not evidence that
-            // ownership moved — a subtitle commit defers publication for up to
-            // MAX_LOCAL_MOUNT_WAIT_MS (30s), which outlasts the 10s progress
-            // interval, so a progress-report NetworkError inside that window
-            // enters Reconnecting with a pending publication of our own. Reading
-            // that as "someone else owns this now" left the outage banner up
-            // forever: beginOutageRecovery's Reconnecting guard blocks every
-            // later attempt, and settlePendingPublicationIfCurrent requires
-            // Active, so nothing could ever clear it again.
-            else -> lastStartParams != null &&
-                (pendingActiveSessionPublication?.replacementSessionId ?: sessionId) == sessionId
-        }
 
     /**
      * Stops the session this caller believes is playing.
@@ -538,10 +582,17 @@ class PlaybackSessionLifecycle(
     suspend fun retireUnpublishedSession(sessionId: String): Boolean =
         stopOwnedSession(sessionId, unpublished = true)
 
-    private suspend fun stopOwnedSession(expectedSessionId: String?, unpublished: Boolean): Boolean {
+    private suspend fun stopOwnedSession(
+        expectedSessionId: String?,
+        unpublished: Boolean,
+        endStaged: Boolean = false,
+    ): Boolean {
         DiagnosticsPlaybackLogger.sessionEvent("session stop requested")
         return mutex.withLock {
             if (expectedSessionId != null) {
+                // Keep the lock through the epoch change so no queued start
+                // can adopt over the restored session before we stop it.
+                if (endStaged) rollbackStagedOverLocked(expectedSessionId)
                 // Read the ownership token, not the presented state: a session
                 // being reconnected or restarted is still owned, and answering
                 // "no id" there let a stale stop cancel a live recovery.
@@ -560,18 +611,15 @@ class PlaybackSessionLifecycle(
             reporterJob = null
 
             val pending = pendingActiveSessionPublication
-            val pendingSessionId =
-                (_state.value as? SessionState.Active)?.session?.sessionId
             if (
                 !unpublished && pending != null &&
-                pendingSessionId != null &&
-                pending.replacementSessionId == pendingSessionId &&
-                sessionManager.rollbackUnpublishedVideoSession(pendingSessionId)
+                ownsSession(pending.replacementSessionId) &&
+                prepareStagedStop(pending)
             ) {
                 pendingActiveSessionPublication = null
                 restoreActiveSessionSnapshot(
                     snapshot = pending.predecessor,
-                    restartReporter = false,
+                    restartJobs = false,
                 )
             }
 
@@ -581,8 +629,8 @@ class PlaybackSessionLifecycle(
             // never told the server to stop. The transcode then ran on until it
             // timed out, holding a stream slot the viewer had already walked
             // away from.
-            val sessionId = (_state.value as? SessionState.Active)?.session?.sessionId
-                ?: lastAdoptedSessionId
+            val finalSample = progress.get()
+            val sessionId = finalSample.session?.sessionId
             val flushPosition = flushProgressOnStop && lastStartParams?.preparingParty != true
             val sequencedStopWithFinalSample =
                 sessionId != null &&
@@ -597,7 +645,7 @@ class PlaybackSessionLifecycle(
             // flush-only stops that leave the server session open) keep
             // flushFinalProgress().
             if (!unpublished && flushPosition && !sequencedStopWithFinalSample) {
-                flushFinalProgress()
+                flushFinalProgress(finalSample)
             }
 
             // A failed stop stays in the playback journal, which retries it before the next
@@ -606,8 +654,8 @@ class PlaybackSessionLifecycle(
                 val stopResult = if (sequencedStopWithFinalSample) {
                     sessionManager.stopSession(
                         sessionId = sessionId,
-                        finalPosition = lastReportedPosition,
-                        finalIsPaused = lastIsPaused,
+                        finalPosition = finalSample.position,
+                        finalIsPaused = finalSample.isPaused,
                     )
                 } else {
                     sessionManager.stopSession(sessionId)
@@ -620,16 +668,12 @@ class PlaybackSessionLifecycle(
                 }
             }
             lastStartParams = null
-            lastReportedPosition = null
-            lastReportedDuration = 0.0
-            lastPersistencePosition = null
-            lastPersistenceDuration = 0.0
+            progress.set(SessionProgress())
             recoveringFromMissingSession = null
             flushProgressOnStop = true
             stopActiveSessionOnStop = true
             pendingActiveSessionPublication = null
             _notice.value = null
-            lastAdoptedSessionId = null
             _state.value = SessionState.Idle
             DiagnosticsPlaybackLogger.sessionEvent("session stopped")
             true
@@ -648,8 +692,14 @@ class PlaybackSessionLifecycle(
     suspend fun stopTerminalSessionIfCurrent(
         expectedSessionId: String,
         isCurrent: () -> Boolean,
+        /**
+         * For a screen's own Direct stop or restart, roll back any replacement
+         * staged over [expectedSessionId] and stop the visible session under
+         * the same lock.
+         */
+        endStaged: Boolean = false,
     ): Boolean {
-        stop(expectedSessionId = expectedSessionId)
+        stopOwnedSession(expectedSessionId, unpublished = false, endStaged = endStaged)
         currentCoroutineContext().ensureActive()
         return isCurrent()
     }
@@ -724,7 +774,7 @@ class PlaybackSessionLifecycle(
         // has already started. Preserve that fact in its rollback snapshot.
         val pending = pendingActiveSessionPublication
         val prior = pending?.predecessor
-        if (prior?.lastAdoptedSessionId == sessionId && prior.lastStartParams?.preparingParty == true) {
+        if (prior?.progress?.session?.sessionId == sessionId && prior.lastStartParams?.preparingParty == true) {
             pendingActiveSessionPublication = pending.copy(
                 predecessor = prior.copy(lastStartParams = prior.lastStartParams.copy(preparingParty = false)),
             )
@@ -740,11 +790,12 @@ class PlaybackSessionLifecycle(
                 delay(PROGRESS_REPORT_INTERVAL_MS)
                 val sess = (_state.value as? SessionState.Active)?.session ?: continue
                 if (lastStartParams?.preparingParty == true) continue
-                val pos = lastReportedPosition ?: continue
+                val sample = progress.get().takeIf { it.session?.sessionId == sess.sessionId } ?: continue
+                val pos = sample.position ?: continue
                 val result = sessionManager.reportProgress(
                     sessionId = sess.sessionId,
                     position = pos,
-                    isPaused = lastIsPaused,
+                    isPaused = sample.isPaused,
                 )
                 // The API wrapper represents CancellationException as a
                 // NetworkError. Never interpret cancellation of this reporter
@@ -845,10 +896,11 @@ class PlaybackSessionLifecycle(
     private fun handleSessionMissing(staleSessionId: String) {
         // Debounce: a flurry of 404s should only trigger one renewal.
         val params = lastStartParams ?: return
-        val resumePosition = lastReportedPosition ?: params.startPosition ?: 0.0
-        val persistencePosition = lastPersistencePosition ?: resumePosition
-        val persistenceDuration = lastPersistenceDuration.takeIf { it > 0.0 }
-            ?: lastReportedDuration
+        val sample = progress.get().takeIf { it.session?.sessionId == staleSessionId } ?: return
+        val resumePosition = sample.position ?: params.startPosition ?: 0.0
+        val persistencePosition = sample.persistencePosition ?: resumePosition
+        val persistenceDuration = sample.persistenceDuration.takeIf { it > 0.0 }
+            ?: sample.duration
         val job = synchronized(recoveryJobLock) {
             if (recoveringFromMissingSession == staleSessionId) return
             recoveringFromMissingSession = staleSessionId
@@ -883,83 +935,64 @@ class PlaybackSessionLifecycle(
 
     // ---- Internal: server-outage recovery -----------------------------------
 
-    private fun beginOutageRecovery(currentSession: PlaybackSessionResponse) {
-        val job = synchronized(recoveryJobLock) {
-            if (outageJob?.isActive == true) return
-            if (_state.value is SessionState.Reconnecting) return
-
-            val deadline = nowMs() + OUTAGE_TIMEOUT_MS
-            _state.value = SessionState.Reconnecting(deadlineEpochMs = deadline, tone = NoticeTone.Warning)
+    private suspend fun beginOutageRecovery(currentSession: PlaybackSessionResponse) {
+        mutex.withLock {
+            // The progress reply may have waited behind a stop or replan.
+            if (_state.value !is SessionState.Active || !ownsSession(currentSession.sessionId)) return
+            val reconnecting = SessionState.Reconnecting(deadlineEpochMs = nowMs() + OUTAGE_TIMEOUT_MS)
+            _state.value = reconnecting
             DiagnosticsPlaybackLogger.sessionEvent("session reconnecting")
             _notice.value = PlayerNotice(
                 message = OUTAGE_RECONNECT_MESSAGE,
                 tone = NoticeTone.Warning,
-                expiresAtEpochMs = deadline,
+                expiresAtEpochMs = reconnecting.deadlineEpochMs,
                 messageRes = R.string.player_notice_reconnecting,
             )
+            startOutageProbeLocked(reconnecting)
+        }
+    }
 
-            val diagnosticsRecording = this.diagnosticsRecording
-            // Ownership token for this recovery run. The probe cannot be aborted
-            // mid-flight, so the loop can resume after cancellation and after a new
-            // session has been adopted; every publication below is gated on this
-            // still being the session we set out to recover.
-            val recoveredSessionId = currentSession.sessionId
-            scope.launch(start = CoroutineStart.LAZY) {
-                // Track elapsed via accumulating delay sums. We can't rely on
-                // System.currentTimeMillis() here because tests run with a virtual
-                // clock — `delay()` advances virtual time but the wall clock does
-                // not. Counting our own delays is correct in both regimes.
-                var elapsed = 0L
+    /** A rollback resumes the interrupted outage within its original deadline. */
+    private fun startOutageProbeLocked(reconnecting: SessionState.Reconnecting) {
+        val session = checkNotNull(progress.get().session)
+        outageJob = scope.launch {
+            val remaining = (reconnecting.deadlineEpochMs - nowMs()).coerceIn(0L, OUTAGE_TIMEOUT_MS)
+            val recovered = withTimeoutOrNull(remaining) {
                 var delayMs = OUTAGE_INITIAL_DELAY_MS
-                while (isActive && elapsed < OUTAGE_TIMEOUT_MS) {
-                    val step = delayMs.coerceAtMost(OUTAGE_TIMEOUT_MS - elapsed)
-                    delay(step)
-                    elapsed += step
-                    if (elapsed >= OUTAGE_TIMEOUT_MS) break
-                    // Leave via return, not break: falling out of the loop reaches
-                    // the terminal Failed publication below, which a cancelled
-                    // recovery must never perform.
-                    if (!isActive) return@launch
-                    val probe = healthApi.checkHealth()
-                    // A probe that completed after we were cancelled must not
-                    // publish anything.
-                    currentCoroutineContext().ensureActive()
-                    if (probe is ApiResult.Success) {
-                        // Only a decoded health payload is authoritative. Reverse
-                        // proxies/tunnels can still produce HTTP errors, or even
-                        // an HTML 200 page, while the Silo origin is down.
-                        if (!ownsRecoveredSession(recoveredSessionId)) return@launch
-                        Log.i(TAG, "Health probe succeeded; resuming playback session")
-                        DiagnosticsPlaybackLogger.sessionEvent("session reconnected")
-                        diagnosticsRecording.record(currentSession.sessionId)
-                        lastAdoptedSessionId = currentSession.sessionId
-                        _state.value = SessionState.Active(currentSession)
-                        _notice.value = null
-                        return@launch
-                    }
-                    // Error or NetworkError — back off and try again.
+                while (isActive) {
+                    delay(delayMs)
+                    // Only a decoded health payload is authoritative. A proxy
+                    // can return an HTML 200 while the origin is down.
+                    if (healthApi.checkHealth() is ApiResult.Success) return@withTimeoutOrNull true
                     delayMs = (delayMs * 2).coerceAtMost(OUTAGE_MAX_DELAY_MS)
                 }
-                // Timed out before the server came back.
+                false
+            } == true
+            // A late reply must not revive a stopped or superseded session,
+            // including an earlier probe for this very same restored session.
+            mutex.withLock {
                 currentCoroutineContext().ensureActive()
-                if (!ownsRecoveredSession(recoveredSessionId)) return@launch
-                Log.w(TAG, "Outage recovery exhausted for playback session")
-                DiagnosticsPlaybackLogger.sessionEvent("session reconnect failed")
-                _state.value = SessionState.Failed(OUTAGE_TIMEOUT_MESSAGE, R.string.player_error_serverTimedOut)
-                _notice.value = PlayerNotice(
-                    message = OUTAGE_TIMEOUT_MESSAGE,
-                    tone = NoticeTone.Warning,
-                    expiresAtEpochMs = null,
-                    messageRes = R.string.player_error_serverTimedOut,
-                )
-            }.also { outageJob = it }
-        }
-        job.invokeOnCompletion {
-            synchronized(recoveryJobLock) {
-                if (outageJob === job) outageJob = null
+                if (_state.value != reconnecting || !ownsSession(session.sessionId)) return@withLock
+                outageJob = null
+                if (recovered) {
+                    Log.i(TAG, "Health probe succeeded; resuming playback session")
+                    DiagnosticsPlaybackLogger.sessionEvent("session reconnected")
+                    diagnosticsRecording.record(session.sessionId)
+                    _state.value = SessionState.Active(session)
+                    _notice.value = null
+                } else {
+                    Log.w(TAG, "Outage recovery exhausted for playback session")
+                    DiagnosticsPlaybackLogger.sessionEvent("session reconnect failed")
+                    _state.value = SessionState.Failed(OUTAGE_TIMEOUT_MESSAGE, R.string.player_error_serverTimedOut)
+                    _notice.value = PlayerNotice(
+                        message = OUTAGE_TIMEOUT_MESSAGE,
+                        tone = NoticeTone.Warning,
+                        expiresAtEpochMs = null,
+                        messageRes = R.string.player_error_serverTimedOut,
+                    )
+                }
             }
         }
-        job.start()
     }
 
     // ---- Internal: snapshot & helpers ---------------------------------------
@@ -988,19 +1021,18 @@ class PlaybackSessionLifecycle(
         }
     }
 
-    private suspend fun flushFinalProgress() {
-        val sessionId = lastAdoptedSessionId
+    private suspend fun flushFinalProgress(sample: SessionProgress) {
+        val sessionId = sample.session?.sessionId
         if (sessionId != null && sessionManager.isSequenced(sessionId)) {
-            val position = lastReportedPosition ?: return
-            sessionManager.reportProgress(sessionId, position, lastIsPaused)
+            val position = sample.position ?: return
+            sessionManager.reportProgress(sessionId, position, sample.isPaused)
             return
         }
         val params = lastStartParams ?: return
         syncProgressSnapshot(
             contentId = params.contentId,
-            position = lastPersistencePosition ?: lastReportedPosition,
-            duration = lastPersistenceDuration.takeIf { it > 0.0 }
-                ?: lastReportedDuration,
+            position = sample.persistencePosition ?: sample.position,
+            duration = sample.persistenceDuration.takeIf { it > 0.0 } ?: sample.duration,
         )
     }
 
@@ -1008,9 +1040,9 @@ class PlaybackSessionLifecycle(
         synchronized(recoveryJobLock) {
             recoveryJob?.cancel()
             recoveryJob = null
-            outageJob?.cancel()
-            outageJob = null
         }
+        outageJob?.cancel()
+        outageJob = null
     }
 
     private fun isPlaybackSessionMissing(
@@ -1024,8 +1056,6 @@ class PlaybackSessionLifecycle(
                 (sequenced && error.error == "not_found")
             )
     }
-
-    private fun nowMs(): Long = System.currentTimeMillis()
 
     companion object {
         private const val TAG = "PlaybackSessionLifecycle"

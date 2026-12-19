@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player
 
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackSessionRecorder
+import org.siloserver.silo.common.player.PlaybackSessionManager.VideoRollbackResult
 import org.siloserver.silo.model.personal.SyncProgressItem
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
@@ -18,6 +19,7 @@ import org.siloserver.silo.repository.PlaybackRepository
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -28,6 +30,7 @@ import kotlinx.coroutines.yield
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -423,6 +426,70 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
+    fun `a terminal stop rejects a queued adoption while rolling back a staged replacement`() = runTest {
+        val stoppingReplacement = CompletableDeferred<Unit>()
+        val releaseReplacement = CompletableDeferred<Unit>()
+        val stopped = mutableListOf<String>()
+        val manager = object : FakeSessionManager() {
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> {
+                stopped += sessionId
+                if (sessionId == "staged") {
+                    stoppingReplacement.complete(Unit)
+                    releaseReplacement.await()
+                }
+                return ApiResult.Success(Unit)
+            }
+        }
+        val lifecycle = newLifecycle(manager)
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("visible"))
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("staged"), deferPublication = true)
+        val epoch = lifecycle.acquireOwnershipEpoch()
+        val stop = async {
+            lifecycle.stopTerminalSessionIfCurrent("visible", isCurrent = { true }, endStaged = true)
+        }
+        stoppingReplacement.await()
+        // Queue the adoption on the lifecycle mutex before allowing rollback to finish.
+        val adoption = async(start = CoroutineStart.UNDISPATCHED) {
+            lifecycle.adoptActiveSessionIfCurrent(
+                params = defaultStartParams(),
+                session = makeSession("queued"),
+                deferPublication = true,
+                expectedOwnershipEpoch = epoch,
+            )
+        }
+        assertFalse(adoption.isCompleted)
+        releaseReplacement.complete(Unit)
+        assertTrue(stop.await())
+        assertFalse(adoption.await())
+        assertEquals(listOf("staged", "visible", "queued"), stopped)
+        assertEquals(SessionState.Idle, lifecycle.state.value)
+        assertFalse(lifecycle.settlePendingPublicationIfCurrent("queued", confirm = true) { true })
+    }
+
+    @Test
+    fun `a refused rollback can retry and retain a same-session replacement`() = runTest {
+        val lifecycle = newLifecycle(FakeSessionManager())
+        val original = makeSession("same")
+        val replacement = original.copy(streamUrl = "/replacement")
+        lifecycle.adoptActiveSession(defaultStartParams(), original)
+        lifecycle.adoptActiveSession(defaultStartParams(), replacement, deferPublication = true)
+        assertEquals(
+            VideoRollbackResult.NOT_PENDING,
+            lifecycle.settlePendingRollbackIfCurrent("same") { VideoRollbackResult.NOT_PENDING },
+        )
+        assertEquals(
+            VideoRollbackResult.COMMIT_RETAINED,
+            lifecycle.settlePendingRollbackIfCurrent("same") { VideoRollbackResult.COMMIT_RETAINED },
+        )
+        assertEquals(SessionState.Active(replacement), lifecycle.state.value)
+        assertFalse(lifecycle.settlePendingPublicationIfCurrent("same", confirm = true) { true })
+    }
+
+    @Test
     fun `epoch adoption can defer publication for the first session`() = runTest {
         val sessionMgr = FakeSessionManager()
         val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
@@ -814,6 +881,89 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
+    fun `rollback resumes the reconnecting predecessor's health probe and progress reporter`() = runTest {
+        val manager = FakeSessionManager().apply {
+            progressResults = ArrayDeque(listOf(ApiResult.NetworkError(RuntimeException("offline"))))
+        }
+        val health = FakeHealthApi()
+        val lifecycle = newLifecycle(manager, healthApi = health)
+        val visible = makeSession("visible")
+        lifecycle.adoptActiveSession(defaultStartParams(), visible)
+        lifecycle.reportOwnedPosition(42.5, 120.0, isPaused = false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 1)
+        val outage = lifecycle.state.value
+        assertTrue(outage is SessionState.Reconnecting)
+        val notice = assertNotNull(lifecycle.notice.value)
+
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("staged"), deferPublication = true)
+        advanceTimeBy(2 * PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS)
+        assertEquals(0, health.callCount)
+        assertEquals(
+            VideoRollbackResult.ROLLED_BACK,
+            lifecycle.settlePendingRollbackIfCurrent("staged") { VideoRollbackResult.ROLLED_BACK },
+        )
+        assertEquals(outage, lifecycle.state.value)
+        assertEquals(notice, lifecycle.notice.value)
+        assertTrue(lifecycle.ownsSession("visible"))
+
+        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS + 1)
+        assertEquals(1, health.callCount)
+        assertEquals(SessionState.Active(visible), lifecycle.state.value)
+        assertNull(lifecycle.notice.value)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS)
+        assertEquals(2, manager.progressCallCount)
+        assertEquals("visible", manager.lastProgressSessionId)
+        assertEquals(42.5, manager.lastProgressPosition)
+        lifecycle.stop()
+    }
+
+    @Test
+    fun `rollback after an outage deadline does not grant another recovery window`() = runTest {
+        val manager = FakeSessionManager().apply {
+            progressDefault = ApiResult.NetworkError(RuntimeException("offline"))
+        }
+        val health = FakeHealthApi()
+        val lifecycle = newLifecycle(manager, healthApi = health)
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("visible"))
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 1)
+        assertTrue(lifecycle.state.value is SessionState.Reconnecting)
+        lifecycle.adoptActiveSession(
+            defaultStartParams(), makeSession("staged"), manageProgress = false, deferPublication = true,
+        )
+        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_TIMEOUT_MS)
+        assertTrue(lifecycle.rollbackCurrentPendingPublication { true })
+        runCurrent()
+        assertTrue(lifecycle.state.value is SessionState.Failed)
+        assertEquals(0, health.callCount)
+        assertTrue(lifecycle.stop("visible"))
+        assertEquals("visible", manager.lastStoppedSessionId)
+    }
+
+    @Test
+    fun `a terminal stop rolls back a reconnecting replacement and stops the visible session`() = runTest {
+        val manager = FakeSessionManager().apply {
+            progressDefault = ApiResult.NetworkError(RuntimeException("offline"))
+        }
+        val health = FakeHealthApi()
+        val lifecycle = newLifecycle(manager, healthApi = health)
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("visible"))
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("staged"), deferPublication = true)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 1)
+        assertTrue(lifecycle.state.value is SessionState.Reconnecting)
+        assertTrue(lifecycle.ownsSession("staged"))
+
+        lifecycle.stopTerminalSessionIfCurrent("unrelated", isCurrent = { false }, endStaged = true)
+        assertEquals(0, manager.stopCallCount)
+        assertTrue(lifecycle.stopTerminalSessionIfCurrent("visible", isCurrent = { true }, endStaged = true))
+        assertEquals(2, manager.stopCallCount)
+        assertEquals("visible", manager.lastStoppedSessionId)
+        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS + 1)
+        assertEquals(0, health.callCount)
+        assertEquals(SessionState.Idle, lifecycle.state.value)
+        assertNull(lifecycle.notice.value)
+    }
+
+    @Test
     fun `stop clears state to Idle and cancels all jobs`() = runTest {
         val sessionMgr = FakeSessionManager().apply {
             progressDefault = ApiResult.Success(Unit)
@@ -1044,6 +1194,7 @@ class PlaybackSessionLifecycleTest {
         personalDataRepository = personalRepo,
         scope = scope,
         playbackSessions = playbackSessions,
+        nowMs = { testScheduler.currentTime },
     )
 
     /**

@@ -71,6 +71,33 @@ const val PLAN_ACTIVE_QUALITY_V1_FEATURE = "plan_active_quality_v1"
 const val PAUSED_TIMEOUT_V1_FEATURE = "paused_timeout_v1"
 
 /**
+ * The attempt's media URLs carry no credential: no `st` query, no `/st/{st}/`
+ * path segment, no token in a node path. Progressive is
+ * `/api/v2/stream/{session_id}`, HLS is
+ * `/api/v2/playback/transcode/{session_id}/master.m3u8` with relative segment
+ * URIs, and every media request carries the account's `Authorization` header.
+ * Sent only to a server that advertises it ([gatedForHeaderAuthenticatedMedia])
+ * and attempt-sticky: every replan repeats the start's choice
+ * ([echoingStartMediaAuthentication]). Phone and TV video starts send it
+ * ([playbackClientFeaturesV3]). Cast and audiobook starts do not: a Cast
+ * receiver gets only a URL, and the audiobook player mounts no per-stream
+ * header scope.
+ */
+const val HEADER_AUTHENTICATED_MEDIA_V1_FEATURE = "header_authenticated_media_v1"
+
+/**
+ * Extends [HEADER_AUTHENTICATED_MEDIA_V1_FEATURE], which it requires: the plan
+ * may name an absolute, credential-free URL on a proxy origin the server
+ * designates, `{proxy}/stream/v3/{session_id}` or
+ * `{proxy}/stream/v3/{session_id}/master.m3u8`, and the client sends the same
+ * `Authorization` header there
+ * ([org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin]). Without it a
+ * header-authenticated attempt is served by the API origin alone. Sent and
+ * repeated under the same rules.
+ */
+const val AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE = "authorized_media_origins_v1"
+
+/**
  * The server keeps learned bandwidth limits and accepts
  * `bandwidth_estimate_source` and `learned_limit` on start and replan. The
  * server advertises it in the `/api/v2` capability `features`; only then does
@@ -206,9 +233,17 @@ fun playbackClientFeaturesV3(
     context: ClientPlaybackContext,
     /** Whether to send [PAUSED_TIMEOUT_V1_FEATURE]: true only for this device's own video player. */
     pausedTimeout: Boolean = false,
+    /**
+     * Whether to ask for credential-free media URLs
+     * ([HEADER_AUTHENTICATED_MEDIA_V1_FEATURE] and
+     * [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE]): true only for this device's own
+     * video player, whose every media request can carry the account header.
+     */
+    headerAuthenticatedMedia: Boolean = false,
 ): List<String> = buildList {
     addAll(PLAYBACK_START_CLIENT_FEATURES_V3)
     if (pausedTimeout) add(PAUSED_TIMEOUT_V1_FEATURE)
+    if (headerAuthenticatedMedia) addAll(MEDIA_AUTHENTICATION_FEATURES)
     if (!context.deliveries[DELIVERY_CLASS_ORIGINAL_HTTP]?.subtitles?.nativeEmbedded.isNullOrEmpty()) {
         add(EMBEDDED_SUBTITLES_V1_FEATURE)
     }
@@ -254,6 +289,50 @@ private fun List<String>.gatedForHlsSubtitleRenditions(serverFeatures: Collectio
     val wanted = HLS_SUBTITLE_RENDITION_EXTENSIONS.filter { renditions && it in serverFeatures }
     val gated = kept + wanted
     return if (gated == this) this else gated
+}
+
+/** In the order the client lists them: the second requires the first. */
+private val MEDIA_AUTHENTICATION_FEATURES = listOf(
+    HEADER_AUTHENTICATED_MEDIA_V1_FEATURE,
+    AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE,
+)
+
+/**
+ * The start request to send to a server advertising [serverFeatures]: it lists
+ * [HEADER_AUTHENTICATED_MEDIA_V1_FEATURE] only when the server advertises it,
+ * and [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE] only when the server advertises
+ * that too and the request keeps the first. Against any other server the
+ * attempt stays on signed URLs. Pure and idempotent.
+ */
+fun PlaybackStartRequestV3.gatedForHeaderAuthenticatedMedia(
+    serverFeatures: Collection<String>,
+): PlaybackStartRequestV3 {
+    val negotiated = MEDIA_AUTHENTICATION_FEATURES
+        .filter { it in clientFeatures && it in serverFeatures }
+        .takeIf { HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in it }
+        .orEmpty()
+    return copy(clientFeatures = clientFeatures.withMediaAuthentication(negotiated))
+}
+
+/**
+ * The replan request for an attempt whose start sent [startClientFeatures]: it
+ * lists each of [HEADER_AUTHENTICATED_MEDIA_V1_FEATURE] and
+ * [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE] exactly when the start did, whatever
+ * this request listed. The server holds the start's choice for the whole
+ * attempt and a replan must repeat it. Pure and idempotent.
+ */
+fun PlaybackReplanRequestV3.echoingStartMediaAuthentication(
+    startClientFeatures: Collection<String>,
+): PlaybackReplanRequestV3 = copy(
+    clientFeatures = clientFeatures.withMediaAuthentication(
+        MEDIA_AUTHENTICATION_FEATURES.filter { it in startClientFeatures },
+    ),
+)
+
+/** This list with exactly [negotiated] of the media authentication features, last and in their own order. */
+private fun List<String>.withMediaAuthentication(negotiated: List<String>): List<String> {
+    val result = filterNot { it in MEDIA_AUTHENTICATION_FEATURES } + negotiated
+    return if (result == this) this else result
 }
 
 @Serializable
@@ -382,7 +461,125 @@ data class PlaybackPlanV3(
     @SerialName("subtitle_fidelity_policy") val subtitleFidelityPolicy: String? = null,
     /** Present only when a learned limit lowered this plan. */
     @SerialName("bandwidth_limit") val bandwidthLimit: PlaybackBandwidthLimitV3? = null,
+    /**
+     * The path that carries this plan's media, [MEDIA_TRANSPORT_DIRECT] or
+     * [MEDIA_TRANSPORT_REGULAR]; null from a server that predates the field,
+     * which means regular.
+     */
+    @SerialName("media_transport") val mediaTransport: String? = null,
+    /**
+     * The plan as the server sent it, for Silo Direct to open, when its
+     * attempt's start asked the bundle for a transport. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it.
+     */
+    @Transient val directSource: DirectPlanSource? = null,
+    /**
+     * The identity that sent this plan's attempt, when a Direct-only device
+     * sent it with no answer from Silo Direct: with no client, on its active
+     * Local route ([org.siloserver.silo.repository.MediaTransportAdvice.LocalOnly]),
+     * or answered not eligible (no account yet, or one not this start's) while
+     * the device followed rule 5 at both reads of the setting. The plan plays
+     * only on a URL that route covers, and a Watch Party start's request and
+     * stream may take that route. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it.
+     */
+    @Transient val localOnlyScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
+    /**
+     * The identity that sent this plan's attempt as a regular start Silo
+     * Direct gave no answer to, while the device was Automatic at either read
+     * of the setting: a Watch Party start, which does not ask there or drops
+     * the answer when the device is Automatic once it came, or an ordinary one
+     * answered not eligible (no client for the account, the client's call
+     * failed, or a server without header-authenticated media). Once the device
+     * is Direct only, Silo rule 5
+     * judges the plan as it judges one that asked. A party stream stays on the
+     * saved address all the same. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it.
+     */
+    @Transient val unansweredScope: org.siloserver.silo.network.AuthScopeSnapshot? = null,
 )
+
+/**
+ * A plan's `playback_plan` object exactly as the server sent it ([json]), the
+ * Silo Direct client whose transport advice its attempt used ([binding]), and
+ * the identity that sent the attempt ([scope]), whose bearer alone authorizes
+ * the plan's route. The player side opens it through that client when it
+ * adopts the plan, and again when it returns to it after a newer plan of the
+ * session replaced its route.
+ */
+data class DirectPlanSource(
+    val json: String,
+    val binding: MediaTransportBinding,
+    val scope: org.siloserver.silo.network.AuthScopeSnapshot,
+    /**
+     * The `media_transport` the request that produced this plan sent, which
+     * may differ from the plan's own: a server that cannot serve a `direct`
+     * request answers it with a `regular` plan. What that request carried
+     * (a stored probe reading or none) follows from it.
+     */
+    val sentTransport: String? = null,
+    /**
+     * The attempt's start was sent while the device was Automatic at either
+     * read of the setting, before the advice or after it (never a Watch Party
+     * start's, which keeps an answer only while the device follows rule 5 at
+     * both): only a change of the setting brings its plans under Silo rule 5,
+     * as a plan with [PlaybackPlanV3.unansweredScope]'s.
+     */
+    val sentAutomatic: Boolean = false,
+) {
+    // The JSON holds the media URLs; no log line shows it.
+    override fun toString(): String = "DirectPlanSource(<redacted>)"
+}
+
+/**
+ * Names the Silo Direct client that answered a transport question. Opaque to
+ * this module: the player side hands it back to open a plan through that
+ * client and no other.
+ */
+interface MediaTransportBinding {
+    /**
+     * Whether that client is still the one served. Once it is not (sign-out,
+     * a change of address, device ID or `server_id`), its routes are gone and
+     * nothing opens through it again: the next replan asks for a transport.
+     */
+    val isLive: Boolean
+}
+
+/** `media_transport` values (contract v1 step 6). */
+const val MEDIA_TRANSPORT_DIRECT = "direct"
+const val MEDIA_TRANSPORT_REGULAR = "regular"
+
+/**
+ * This start as it goes out with [transport]: a `direct` start lists no
+ * [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE], since a Direct-started attempt never
+ * gets a proxy origin, and never carries the stored probe reading as its
+ * estimate. Pure and idempotent.
+ */
+fun PlaybackStartRequestV3.withMediaTransport(transport: String): PlaybackStartRequestV3 {
+    if (transport != MEDIA_TRANSPORT_DIRECT) return copy(mediaTransport = transport)
+    val probe = bandwidthEstimateSource == BANDWIDTH_ESTIMATE_SOURCE_PROBE
+    return copy(
+        mediaTransport = transport,
+        clientFeatures = clientFeatures.filterNot { it == AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE },
+        bandwidthEstimateKbps = bandwidthEstimateKbps.takeUnless { probe },
+        bandwidthEstimateSource = bandwidthEstimateSource.takeUnless { probe },
+    )
+}
+
+/**
+ * This replan as it goes out with [transport]: a `direct` one never carries
+ * the stored probe reading. Its features echo the start's
+ * ([echoingStartMediaAuthentication]). Pure and idempotent.
+ */
+fun PlaybackReplanRequestV3.withMediaTransport(transport: String): PlaybackReplanRequestV3 {
+    if (transport != MEDIA_TRANSPORT_DIRECT) return copy(mediaTransport = transport)
+    val probe = bandwidthEstimateSource == BANDWIDTH_ESTIMATE_SOURCE_PROBE
+    return copy(
+        mediaTransport = transport,
+        bandwidthEstimateKbps = bandwidthEstimateKbps.takeUnless { probe },
+        bandwidthEstimateSource = bandwidthEstimateSource.takeUnless { probe },
+    )
+}
 
 /** A learned bandwidth limit that lowered Auto for this plan. */
 @Serializable
@@ -454,9 +651,28 @@ data class PlaybackStreamV3(
     @SerialName("header_refresh") val headerRefresh: PlaybackHeaderRefreshMode = PlaybackHeaderRefreshMode.SESSION,
     @SerialName("header_refresh_url") val headerRefreshUrl: String? = null,
     @kotlinx.serialization.Transient val auxiliaryRequestHeaders: org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders? = null,
+    /**
+     * Whether the attempt's start negotiated
+     * [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE], so [url] may be on a proxy origin
+     * that takes the account's `Authorization` header. Not on the wire:
+     * [org.siloserver.silo.repository.SequencedPlayback] sets it on every
+     * decision it returns for the attempt.
+     */
+    @kotlinx.serialization.Transient val authorizedMediaOrigins: Boolean = false,
+    /** Identity that requested the negotiated plan, without its PIN proof. Never supplied by the server. */
+    @kotlinx.serialization.Transient val authorizedMediaOwner: org.siloserver.silo.network.AuthScopeSnapshot? = null,
 ) {
     val effectiveRequestHeaders: Map<String, String> get() = auxiliaryRequestHeaders ?: headers
 }
+
+/**
+ * The session a proxy-origin stream URL of this plan must name before the
+ * player sends the account's `Authorization` header to it, or null when the
+ * attempt did not negotiate [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE] and the
+ * header stays on the server's own origin.
+ */
+val PlaybackPlanV3.authorizedMediaOriginSessionId: String?
+    get() = sessionId?.takeIf { stream.authorizedMediaOrigins && it.isNotBlank() }
 
 @Serializable
 data class PlaybackTimelineV3(
@@ -579,6 +795,11 @@ data class PlaybackSubtitleInventoryItemV3(
      */
     val unplayable: Boolean = false,
     val url: String? = null,
+    /**
+     * Not read on Android yet. A font bundle is media (Silo rule 4): whoever
+     * reads this fetches it as the player fetches [url], so on a Direct-only
+     * device only over Silo Direct or the Local route its stream is on (rule 5).
+     */
     @SerialName("font_bundle_url") val fontBundleUrl: String? = null,
     /**
      * Opaque name of this track for the subtitle sync operations, present on
@@ -707,6 +928,15 @@ data class PlaybackStartRequestV3(
      */
     @SerialName("allow_alternate_versions") val allowAlternateVersions: Boolean? = null,
     @SerialName("watch_party_preparation") val watchPartyPreparation: WatchPartyPreparation? = null,
+    /** Set only by [withMediaTransport], at encode; absent otherwise. */
+    @SerialName("media_transport") val mediaTransport: String? = null,
+    /**
+     * A Watch Party start, with or without a [watchPartyPreparation]: on an
+     * Automatic device it never asks Silo Direct for a transport, so it and
+     * its replans go out as they did before Silo Direct; on a Direct-only
+     * device it asks as any start does (Silo rule 5). Not on the wire.
+     */
+    @Transient val watchParty: Boolean = false,
 )
 
 @Serializable
@@ -768,6 +998,8 @@ data class PlaybackReplanRequestV3(
     val failure: PlaybackFailureV3? = null,
     @SerialName("client_capabilities") val capabilities: ClientCodecCapabilities,
     @SerialName("client_playback_context") val clientPlaybackContext: ClientPlaybackContext,
+    /** Set only by [withMediaTransport], at encode; absent otherwise. */
+    @SerialName("media_transport") val mediaTransport: String? = null,
 )
 
 @Serializable

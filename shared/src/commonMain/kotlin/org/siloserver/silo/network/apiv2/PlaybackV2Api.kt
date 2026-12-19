@@ -24,6 +24,22 @@ private val PROBE_REDIRECT_STATUSES = setOf(301, 302, 303, 307, 308)
 /** The wait a 429 implies when its `Retry-After` is missing or unreadable (an HTTP date, say). */
 private const val DEFAULT_PROBE_RETRY_AFTER_SECONDS = 30
 private const val PROBE_GROUP = "Silo-Probe-Group"
+private const val CONNECTION_RECEIPT = "Silo-Connection-Receipt"
+
+/** The longest `connection_receipt` the server accepts. */
+private const val MAX_CONNECTION_RECEIPT_CHARS = 2_048
+
+/**
+ * A probe response's `Silo-Connection-Receipt` as the result returns it, or
+ * null without one. One too long for the result is dropped: the server would
+ * refuse the whole result for it.
+ */
+fun probeConnectionReceipt(header: String?): String? =
+    header?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_CONNECTION_RECEIPT_CHARS }
+
+/** A probe 429's `Retry-After` in seconds; a value under 1 second waits 1 second. */
+fun probeRetryAfterSeconds(header: String?): Int =
+    header?.trim()?.toLongOrNull()?.coerceIn(1L, Int.MAX_VALUE.toLong())?.toInt() ?: DEFAULT_PROBE_RETRY_AFTER_SECONDS
 
 /** Reopens the exact endpoint that served the baseline, with the same credential policy. */
 fun interface ParallelProbeDownload {
@@ -95,6 +111,14 @@ data class PlaybackBandwidthProbeResultV2(
      * on this connection clears the limit, as Settings → Reset does.
      */
     val manual: Boolean? = null,
+    /**
+     * The `Silo-Connection-Receipt` the probe download answered with, returned
+     * as received: it names the connection that carried the bytes, so the
+     * server files the reading under it. A device enrolled for direct
+     * connections must send one or the result is refused. Null, and so
+     * omitted, when the download carried none.
+     */
+    @SerialName("connection_receipt") val connectionReceipt: String? = null,
 )
 
 /** How a bandwidth probe download answered ([PlaybackV2Api.bandwidthProbe]). */
@@ -112,8 +136,25 @@ sealed interface BandwidthProbeResponseV2 {
     /** HTTP 200: [read] fills a buffer with the next bytes and returns the count, or -1 at the end. */
     class Body(
         val parallel: ParallelProbeDownload? = null,
+        /** The `Silo-Connection-Receipt` of the host that serves these bytes, to return with the result; null without one. */
+        val connectionReceipt: String? = null,
+        /** The HTTP version the request negotiated; null when the stack names none of [ProbeHttpProtocol]. */
+        val protocol: ProbeHttpProtocol? = null,
         val read: suspend (ByteArray) -> Int,
     ) : BandwidthProbeResponseV2
+}
+
+/** The HTTP version a probe download negotiated, as Silo Direct readings name it. */
+enum class ProbeHttpProtocol { H1, H2, H3 }
+
+/** This response's [ProbeHttpProtocol], or null for a version that is none of them (SPDY). */
+internal fun HttpProtocolVersion.probeProtocol(): ProbeHttpProtocol? = when {
+    name == "QUIC" -> ProbeHttpProtocol.H3
+    name != "HTTP" -> null
+    major == 1 -> ProbeHttpProtocol.H1
+    major == 2 -> ProbeHttpProtocol.H2
+    major == 3 -> ProbeHttpProtocol.H3
+    else -> null
 }
 
 /**
@@ -320,15 +361,15 @@ class PlaybackV2Api(
             HttpStatusCode.OK -> {
                 val body = response.bodyAsChannel()
                 val supported = parallel?.takeIf { response.headers[PROBE_GROUP] == "supported" }
-                read(BandwidthProbeResponseV2.Body(supported) { buffer -> body.readAvailable(buffer, 0, buffer.size) })
+                val receipt = probeConnectionReceipt(response.headers[CONNECTION_RECEIPT])
+                read(
+                    BandwidthProbeResponseV2.Body(supported, receipt, response.version.probeProtocol()) { buffer ->
+                        body.readAvailable(buffer, 0, buffer.size)
+                    },
+                )
             }
-            // A value under 1 second waits 1 second.
             HttpStatusCode.TooManyRequests -> read(
-                BandwidthProbeResponseV2.RateLimited(
-                    response.headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()
-                        ?.coerceIn(1L, Int.MAX_VALUE.toLong())?.toInt()
-                        ?: DEFAULT_PROBE_RETRY_AFTER_SECONDS,
-                ),
+                BandwidthProbeResponseV2.RateLimited(probeRetryAfterSeconds(response.headers[HttpHeaders.RetryAfter])),
             )
             else -> read(BandwidthProbeResponseV2.Unavailable(response.status.value))
         }
@@ -354,23 +395,32 @@ class PlaybackV2Api(
      * when [allowsLocalRoute]: when the stream's media may take it too.
      */
     suspend fun start(scope: AuthScopeSnapshot, body: JsonObject, allowsLocalRoute: Boolean = false,
-        captureHeaders: (Map<String, String>) -> Unit = {}): ApiResult<JsonObject> =
+        captureHeaders: (Map<String, String>) -> Unit = {},
+        /** The `Retry-After` seconds of the answer, null without a readable one. */
+        captureRetryAfter: (Long?) -> Unit = {}): ApiResult<JsonObject> =
         exchange<JsonObject, JsonObject>(HttpStatusCode.Created, {
             client.post("/api/v2/playback/start") {
                 authScope(scope); requireSiloAuth(); singleAttempt()
                 if (!allowsLocalRoute) stayOnSavedAddress()
                 contentType(ContentType.Application.Json); setBody(body)
-            }.also { captureHeaders(it.identityHeaders()) }
+            }.also { captureHeaders(it.identityHeaders()); captureRetryAfter(it.retryAfterSeconds()) }
         }) { it }
 
-    suspend fun replan(scope: AuthScopeSnapshot, sessionId: String, body: JsonObject, captureHeaders: (Map<String, String>) -> Unit = {}): ApiResult<JsonObject> =
+    suspend fun replan(scope: AuthScopeSnapshot, sessionId: String, body: JsonObject,
+        captureHeaders: (Map<String, String>) -> Unit = {},
+        /** As on [start]. */
+        captureRetryAfter: (Long?) -> Unit = {}): ApiResult<JsonObject> =
         exchange<JsonObject, JsonObject>(HttpStatusCode.OK, {
             client.post {
                 url { path("", "api", "v2", "playback", sessionId, "replan") }
                 authScope(scope); requireSiloAuth(); singleAttempt()
                 contentType(ContentType.Application.Json); setBody(body)
-            }.also { captureHeaders(it.identityHeaders()) }
+            }.also { captureHeaders(it.identityHeaders()); captureRetryAfter(it.retryAfterSeconds()) }
         }) { it }
+
+    // Delta-seconds only: a `Retry-After` given as an HTTP date reads as none, so that 503 is
+    // not retried. The server sends seconds; this is left as it is on purpose.
+    private fun HttpResponse.retryAfterSeconds(): Long? = headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
 
     /** HTTP 202 `{event_id, outcome: "accepted"}`; the receipt must echo the sent `event_id`. */
     suspend fun routeEvent(scope: AuthScopeSnapshot, body: JsonObject): ApiResult<Unit> =

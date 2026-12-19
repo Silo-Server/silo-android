@@ -3,6 +3,7 @@ package org.siloserver.silo.android.auth
 import org.siloserver.silo.android.push.AndroidPushRegistrar
 import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.android.push.tolerateFailure
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
@@ -16,6 +17,7 @@ import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.AuthRepository
+import org.siloserver.silo.repository.SignOutTarget
 
 /**
  * The one sign-out of the active server's account, shared by Settings, the
@@ -51,6 +53,13 @@ class SignOutTeardown(
     /** Undoes that removal when the sign-out then stops ([AndroidPushRegistrar.restoreRegistration]). */
     private val restorePush: suspend (PushRemoval) -> Unit = {},
     private val advisoryAgeStore: AdvisoryAgeStore? = null,
+    /**
+     * Runs the credential discard of the account leaving after withdrawing its
+     * Silo Direct enrollment and closing its client
+     * ([SiloDirect.signingOut]).
+     */
+    private val directSignOut: suspend (String, String?, SignOutTarget, suspend () -> Boolean) -> Boolean =
+        SiloDirect::signingOut,
 ) {
     /**
      * Push settings still waiting to sync. Call before switching servers so
@@ -77,7 +86,8 @@ class SignOutTeardown(
         val signedOutOf = serverRegistry.activeServerId.value
         val signedOutAccount = serverRegistry.activeAccountId.value
         val target = authRepository.captureSignOutTarget()
-        fun stillActive() = serverRegistry.activeServerId.value == signedOutOf &&
+        suspend fun stillActive() = authRepository.isSignOutLoginUnchanged(target, signedOutOf, signedOutAccount) &&
+            serverRegistry.activeServerId.value == signedOutOf &&
             serverRegistry.activeAccountId.value == signedOutAccount
         if (flushFirst) flushPendingSettings()
         if (!stillActive()) return false
@@ -94,7 +104,13 @@ class SignOutTeardown(
             removal?.let { tolerateFailure { restorePush(it) } }
             return false
         }
-        if (!authRepository.logout(target)) return false
+        // Silo Direct's order: withdraw, close, then discard the credentials.
+        val loggedOut = if (signedOutOf != null) {
+            directSignOut(signedOutOf, signedOutAccount, target) { authRepository.logout(target) }
+        } else {
+            authRepository.logout(target)
+        }
+        if (!loggedOut) return false
         nativeSignIn.discardPending()
         if (signedOutOf != null) nativeSignIn.requestAccountChoice(signedOutOf, autoStart = startSignIn)
         libraryPlaybackPrefsStore.clear()

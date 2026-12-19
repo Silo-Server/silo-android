@@ -90,6 +90,9 @@ private fun StatsRow(label: String, value: String, separator: Boolean) {
 internal fun PlayerStatsSnapshot.mobileStatsRows(): List<Pair<String, String>> = buildList {
     backendDisplayName?.let { add(stringResource(CommonR.string.player_stats_backend) to it) }
     backendRoute?.let { add(stringResource(CommonR.string.player_hud_route) to it) }
+    connectionPath?.let {
+        add(stringResource(CommonR.string.settingsManifest_playback_connection_path_label) to stringResource(it.label))
+    }
     subtitleRendering?.let { add(stringResource(CommonR.string.player_stats_subtitles) to it) }
     // The view model stores "Yes" or "No"; only the shown word is translated.
     hardContainers?.let {

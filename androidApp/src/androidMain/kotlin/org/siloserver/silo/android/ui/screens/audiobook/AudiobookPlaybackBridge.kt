@@ -29,7 +29,7 @@ import org.siloserver.silo.common.player.SiloPlaybackService
  * the session is active, so playback continues whether the full player or the
  * mini player is showing.
  *
- * The view model never touches Media3. It publishes the stream, pause intent,
+ * The view model publishes the stream, pause intent,
  * speed and seeks; this applies them to a [MediaController] and reports the
  * engine's state back. The service's one player also plays video, so a single
  * MediaSession owns foreground audio at any time.
@@ -44,7 +44,7 @@ fun AudiobookPlaybackBridge(session: ActiveAudiobook) {
     var controller by remember { mutableStateOf<MediaController?>(null) }
     // The engine is shared with video and with later books, so the bridge
     // reads and commands it only while it holds this session's item.
-    fun Player.holdsBook(): Boolean = currentMediaItem?.mediaId == session.mediaId
+    fun Player.holdsBook(): Boolean = currentMediaItem?.mediaId == viewModel.mediaId
     fun bookController(): MediaController? = controller?.takeIf { it.holdsBook() }
     DisposableEffect(context) {
         val token = SessionToken(context, ComponentName(context, SiloPlaybackService::class.java))
@@ -78,15 +78,15 @@ fun AudiobookPlaybackBridge(session: ActiveAudiobook) {
     // here too: if the VM resolved a saved position, start the item there.
     LaunchedEffect(controller, state.streamUrl) {
         val c = controller ?: return@LaunchedEffect
-        val url = state.streamUrl ?: return@LaunchedEffect
+        val url = viewModel.uiState.value.streamUrl ?: return@LaunchedEffect
         // Prepare each distinct stream exactly once. The effect can re-run with
         // the same url (e.g. the controller rebinding); without this guard the
         // second pass — after the resume position was already consumed — would
         // setMediaItem with startMs=0 and reset the book back to 0:00.
-        if (url == session.preparedUrl) return@LaunchedEffect
+        if (url == session.preparedUrl && c.holdsBook()) return@LaunchedEffect
         val mediaItem = MediaItem.Builder()
             .setUri(url)
-            .setMediaId(session.mediaId)
+            .setMediaId(viewModel.mediaId)
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     // Tags the item so session seeks (headset, lock screen)

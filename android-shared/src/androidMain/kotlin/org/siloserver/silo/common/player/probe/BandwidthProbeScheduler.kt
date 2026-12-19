@@ -8,6 +8,7 @@ import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -27,13 +28,18 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.siloserver.direct.Reading
 import org.siloserver.silo.common.diagnostics.SiloLog
+import org.siloserver.silo.common.direct.DirectProbeOpening
+import org.siloserver.silo.common.direct.DirectSpeedComparison
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
 import org.siloserver.silo.common.player.PlaybackThroughputMeter
 import org.siloserver.silo.common.player.usesCellularQuality
+import org.siloserver.silo.domain.player.SpeedTestLimits
 import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
 import org.siloserver.silo.domain.player.SpeedTestResult
@@ -118,6 +124,31 @@ data class BandwidthEstimate(
 
 /** The rate this device's playback received data at, which the server kept. Always a lower bound. */
 data class PlaybackSample(val kbps: Int, val measuredAtEpochMs: Long)
+
+/** What the last Direct leg of a **Test speed** on this network came to, for Settings. */
+sealed interface DirectLegOutcome {
+    /** No direct path to measure. A leg that had a path and failed is not this. */
+    data object Unavailable : DirectLegOutcome
+
+    /** Measured: the bundle holds the reading that began at [startedUnixMs], taken on [transport]. */
+    data class Measured(val startedUnixMs: Long, val transport: String) : DirectLegOutcome
+}
+
+/**
+ * What a leg that found no direct path dropped for one Direct client: its
+ * readings that began before [beforeUnixMs] (epoch milliseconds) no longer
+ * stand; [EVERY], and from then on, when what the client held could not be
+ * read. The reading that began at [keptStartedUnixMs], measured and taken by
+ * its client since, does stand: a clock set back can date it before the drop.
+ */
+data class DirectDrop(val beforeUnixMs: Long, val keptStartedUnixMs: Long? = null) {
+    fun drops(startedUnixMs: Long): Boolean = startedUnixMs < beforeUnixMs && startedUnixMs != keptStartedUnixMs
+
+    companion object {
+        /** A [beforeUnixMs] that drops every reading, whenever it began. */
+        const val EVERY = Long.MAX_VALUE
+    }
+}
 
 /** What a probe request came to. */
 sealed interface ProbeOutcome {
@@ -414,6 +445,14 @@ class PlaybackV2BandwidthProbeServer(
  *   of unknown type ([linkTypeUnknown]), where Test speed still runs. A check
  *   still reads the server's readings while media plays, since the next start
  *   needs them; media starting cancels a running test, not that read.
+ * - **Silo Direct** ([direct]): a Test speed whose identity has a Direct
+ *   client, off the Local route, measures the direct connection after the
+ *   regular one ([DIRECT_LEG_BYTES]), each leg for at most
+ *   [DIRECT_LEG_MAX_MS], and POSTs it with its receipt, only when it has one.
+ *   Every finished test goes to the bundle as a reading when a client serves
+ *   its identity and the stack named its HTTP version, a regular one only off
+ *   the server's Local route, and the Direct one only to the client that
+ *   opened its probe; an automatic test asks the bundle nothing else.
  * - **Reporting**: only the single connection result is POSTed with its transport,
  *   and `lower_bound` when it is one. It is kept for starts once the server
  *   stored it, or when the POST got no answer; a result the server refused
@@ -437,8 +476,13 @@ class BandwidthProbeScheduler(
     private val profileSwitches: Flow<Unit> = emptyFlow(),
     private val localRoute: StateFlow<LocalRoute?> = MutableStateFlow(null),
     private val probe: BandwidthProbe = BandwidthProbe(),
+    private val direct: DirectSpeedTests = DirectSpeedTests.None,
+    private val directDownload: DirectProbeDownload = DirectProbeDownload { _, read ->
+        read(BandwidthProbeResponseV2.Unavailable(0))
+    },
     private val elapsedClock: () -> Long = { SystemClock.elapsedRealtime() },
     private val wallClock: () -> Long = { System.currentTimeMillis() },
+    private val log: (String) -> Unit = { SiloLog.i(DiagnosticsLogCategory.PLAYBACK, TAG, it) },
 ) : PlaybackBandwidthEstimates {
 
     /** The readings for one server, network and route, with the schedule they are judged by. */
@@ -465,6 +509,14 @@ class BandwidthProbeScheduler(
         /** The single connection result is complete. Only the optional downloads can still be stopped. */
         var reporting = false
         var comparison: Job? = null
+        var comparisonsStopped = false
+            private set
+
+        // A baseline report can still be in flight before the Direct leg has a job.
+        fun stopComparisons() {
+            comparisonsStopped = true
+            comparison?.cancel()
+        }
     }
 
     private val context = requireNotNull(scope.coroutineContext[ContinuationInterceptor]) {
@@ -507,6 +559,31 @@ class BandwidthProbeScheduler(
     // never enter Cached, the server report or the learned-limit logic.
     private val _parallelMeasurement = MutableStateFlow<BandwidthEstimate?>(null)
     val parallelMeasurement = _parallelMeasurement.asStateFlow()
+
+    private val _directLeg = MutableStateFlow<DirectLegOutcome?>(null)
+
+    /** The last Direct leg's outcome on the active server and network; null once either changes. */
+    val directLeg: StateFlow<DirectLegOutcome?> = _directLeg.asStateFlow()
+
+    private val _directDropped = MutableStateFlow<Map<String, DirectDrop>>(emptyMap())
+
+    // A second no-path result can leave exactly the same cutoff after a clock change.
+    // Track the order of drops and exemptions separately from the timestamps Settings sees.
+    private val directDropVersions = mutableMapOf<String, Long>()
+
+    /**
+     * By Direct client ([directClientKey]): what the last leg of it that found
+     * no direct path dropped. The bundle keeps that client's readings from
+     * before then, which no longer stand. The client is its account's, so this
+     * holds across networks and profiles, and another account has its own.
+     */
+    val directDropped: StateFlow<Map<String, DirectDrop>> = _directDropped.asStateFlow()
+
+    /** The bundle's direct and regular readings, or null without a Direct client. Reads the bundle now. */
+    fun directComparison(): DirectSpeedComparison? = direct.comparison()
+
+    /** What names the client [directComparison] reads, or null without one. */
+    fun directClientKey(): String? = direct.clientKey()
 
     /** The network as the probe sees it, for Settings. */
     val networkUpdates: Flow<PlaybackNetworkSnapshot> get() = network.updates
@@ -634,7 +711,7 @@ class BandwidthProbeScheduler(
         checkJob = null
         cancelRetestWakeup()
         // A result already measured still goes to the server.
-        if (inFlight?.reporting == true) inFlight?.comparison?.cancel()
+        if (inFlight?.reporting == true) inFlight?.stopComparisons()
         else cancelInFlight(ProbeOutcome.Interrupted)
     }
 
@@ -664,6 +741,7 @@ class BandwidthProbeScheduler(
     /** Another profile on the same server: its target and credentials apply now. */
     private fun onProfileSwitched() {
         _parallelMeasurement.value = null
+        _directLeg.value = null
         cancelInFlight(ProbeOutcome.Interrupted)
         if (activeServer.value != null) check()
     }
@@ -679,6 +757,7 @@ class BandwidthProbeScheduler(
         cancelRetestWakeup()
         _lastMeasurement.value = null
         _parallelMeasurement.value = null
+        _directLeg.value = null
     }
 
     private fun cancelInFlight(reason: ProbeOutcome) {
@@ -694,7 +773,7 @@ class BandwidthProbeScheduler(
      */
     private fun cancelTest(reason: ProbeOutcome) {
         val run = inFlight ?: return
-        if (run.reporting) run.comparison?.cancel()
+        if (run.reporting) run.stopComparisons()
         else if (run.testing || run.manual) cancelInFlight(reason)
     }
 
@@ -816,7 +895,9 @@ class BandwidthProbeScheduler(
             return ProbeOutcome.Interrupted
         }
         val snapshot = network.snapshot()
-        val networkKey = networkKey(snapshot, localRoute.value)
+        // The re-checks of networkKey below prove this route held through the measurement.
+        val route = localRoute.value
+        val networkKey = networkKey(snapshot, route)
         if (!manual) {
             gate(manual = false)?.takeIf { it != ProbeOutcome.PlaybackActive }?.let { return it }
             val stored = when (val lookup = server.storedReading(target)) {
@@ -835,9 +916,7 @@ class BandwidthProbeScheduler(
             )
             if (provesTheLink(entry)) {
                 scheduleRetestWakeup(entry.retestAfterEpochMs, target.automatic)
-                SiloLog.i(
-                    DiagnosticsLogCategory.PLAYBACK,
-                    TAG,
+                log(
                     "bandwidth probe: current reading proves the link (probe ${entry.probe?.describe()}, " +
                         "sample ${entry.sample?.kbps} kbps, target ${target.targetKbps} kbps)",
                 )
@@ -875,8 +954,13 @@ class BandwidthProbeScheduler(
             target.parallel -> SpeedTestMode.BASELINE
             else -> SpeedTestMode.ACCURATE
         }
+        // Only Test speed asks: an automatic test never wakes the Direct engine.
+        val directLeg = manual && direct.runsDirectLeg(target.scope)
+        // With a Direct leg after it, the regular leg reads no longer than that one will.
+        val limits = SpeedTestLimits(mode.requestBytes, minOf(mode.maxMs, DIRECT_LEG_MAX_MS)).takeIf { directLeg }
+        val startedUnixMs = wallClock()
         val readings = when (
-            val result = probe.measure(mode, target.targetKbps) { read -> server.download(target, mode, read) }
+            val result = probe.measure(mode, target.targetKbps, limits) { read -> server.download(target, mode, read) }
         ) {
             // SpeedTestMeter keeps it within the bounds a start may carry.
             is BandwidthProbeResult.Measured -> result
@@ -932,12 +1016,15 @@ class BandwidthProbeScheduler(
                     }
                 }
             }
-            reportBaseline(target, networkKey, manual, estimate, measured)
+            reportBaseline(target, networkKey, manual, estimate, measured, readings.connectionReceipt)
         }
         run.reporting = false
-        SiloLog.i(
-            DiagnosticsLogCategory.PLAYBACK,
-            TAG,
+        // Over the Local route the test measured the LAN, not the regular path the bundle compares with Direct.
+        if (route?.serverId != target.serverId) {
+            reading(Reading.Transport.REGULAR, if (manual) Reading.Source.MANUAL else Reading.Source.QUICK, readings, startedUnixMs)
+                ?.let { direct.record(target.scope, it) }
+        }
+        log(
             "bandwidth probe: ${mode.name.lowercase()} test ${estimate.describe()} over ${measured.durationMs} ms " +
                 "on ${estimate.transport}$comparison" + when (report) {
                     ProbeReport.STORED -> ""
@@ -945,11 +1032,199 @@ class BandwidthProbeScheduler(
                     ProbeReport.UNSENT -> " (report failed)"
                 },
         )
+        if (directLeg && !run.comparisonsStopped) {
+            // Like the comparison: media starting or Silo leaving the
+            // foreground stops this leg, not the result already measured.
+            run.reporting = true
+            var directRetryAt: Long? = null
+            coroutineScope { run.comparison = launch { directRetryAt = measureDirect(target, networkKey, estimate.transport) } }
+            run.reporting = false
+            retryAt = listOfNotNull(retryAt, directRetryAt).maxOrNull()
+        }
         val remainingMs = retryAt?.let { it - elapsedClock() }?.takeIf { it > 0 }
         return ProbeOutcome.Measured(
             estimate,
             saved = report == ProbeReport.STORED,
             retryAfterSeconds = remainingMs?.let { ((it + 999) / 1_000).toInt() },
+        )
+    }
+
+    /**
+     * The Direct leg of a Test speed, after the regular one: opens the
+     * bundle's probe, downloads it at once, POSTs the result with its
+     * receipt (nothing without one) and records the reading. Its outcome is
+     * [directLeg]'s; it does not touch the regular readings.
+     *
+     * A leg the server refused (`429`) leaves [directLeg] as it was, sends and
+     * records nothing, and returns when its wait ends ([elapsedClock]); else null.
+     * Only a leg that finds no path says "unavailable": one that had a path and
+     * failed, measured nothing, or was not stored keeps the reading from before.
+     */
+    private suspend fun measureDirect(target: BandwidthProbeTarget, networkKey: String, transport: String): Long? {
+        // A leg answers for the connection it began on: after a change of network, route or server it keeps nothing.
+        val stillOnIt = { networkKey(network.snapshot(), localRoute.value) == networkKey && activeServer.value == target.serverId }
+        val opened = when (val opening = direct.openProbe(target.scope, DIRECT_LEG_BYTES)) {
+            DirectProbeOpening.NoLeg -> return null
+            // Not opened, and not for want of a path: the row stays as it was.
+            DirectProbeOpening.Failed -> {
+                log("bandwidth probe: direct leg not opened")
+                return null
+            }
+            is DirectProbeOpening.Unavailable -> {
+                if (!stillOnIt()) return null
+                dropDirectReadings(opening)
+                directLegEnded(DirectLegOutcome.Unavailable, "unavailable")
+                return null
+            }
+            is DirectProbeOpening.Opened -> opening
+        }
+        val startedUnixMs = wallClock()
+        val limits = SpeedTestLimits(DIRECT_LEG_BYTES, DIRECT_LEG_MAX_MS)
+        val result = probe.measure(SpeedTestMode.ACCURATE, null, limits, DIRECT_PROBE_READ_WITHIN_MS) { read ->
+            directDownload.download(opened.probe, read)
+        }
+        if (!stillOnIt()) return null
+        val readings = when (result) {
+            is BandwidthProbeResult.Measured -> result
+            // A refused test says nothing of the direct path: the row keeps what it showed.
+            is BandwidthProbeResult.RateLimited -> {
+                log("bandwidth probe: direct leg rate limited")
+                return noteRateLimit(target.serverId, result.retryAfterSeconds)
+            }
+            // The class alone: a failure's message can name the probe URL.
+            is BandwidthProbeResult.NetworkError ->
+                return directLegKeptNothing("failed (${result.cause?.let { it::class.simpleName }})")
+            else -> return directLegKeptNothing("measured nothing (${result::class.simpleName})")
+        }
+        val measured = readings.measurement
+        val receipt = readings.connectionReceipt
+        // Without the receipt the server would file it under the regular connection.
+        val report = receipt?.let {
+            try {
+                server.report(
+                    target,
+                    PlaybackBandwidthProbeResultV2(
+                        kbps = measured.kbps,
+                        bytes = measured.bytes,
+                        durationMs = measured.durationMs,
+                        transport = transport,
+                        lowerBound = true.takeIf { measured.lowerBound },
+                        manual = true,
+                        connectionReceipt = it,
+                    ),
+                )
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (_: Exception) {
+                ProbeReport.UNSENT
+            }
+        }
+        // What the server would not store is not kept as the direct reading either.
+        if (report == ProbeReport.REFUSED) {
+            return directLegKeptNothing("${measured.kbps} kbps over ${measured.durationMs} ms, report refused, not kept")
+        }
+        // Only the client that opened the probe: a replaced or closed one gets nothing. Taken and kept in one
+        // step: a leg cut short between the two would leave a reading its client took outside the kept one.
+        val taken = withContext(NonCancellable) {
+            val reading = reading(Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
+                ?: return@withContext false
+            val version = directDropVersions[opened.clientKey]
+            if (!direct.recordDirect(opened.binding, reading)) return@withContext false
+            keepDirectReading(opened.clientKey, startedUnixMs, version)
+            true
+        }
+        // Cut short meanwhile: as anywhere else in the leg, it sets no outcome.
+        currentCoroutineContext().ensureActive()
+        if (!taken) return directLegKeptNothing("reading not recorded")
+        directLegEnded(
+            DirectLegOutcome.Measured(startedUnixMs, transport),
+            "${measured.kbps} kbps" + (if (measured.lowerBound) " (lower bound)" else "") +
+                " over ${measured.durationMs} ms, report ${report?.name?.lowercase() ?: "not sent: no receipt"}",
+        )
+        return null
+    }
+
+    /**
+     * A leg found no path for the client that opened its probe, which
+     * [noPath] names: that client's direct readings no longer stand. The
+     * bundle cannot drop them, so they are dropped by their start: every one
+     * from before now. The drop never moves earlier, and it passes the reading
+     * kept from the earlier drop and the one the client holds, so a clock set
+     * back since brings none of them back. When what the client holds could
+     * not be read, every reading is dropped but the one a later leg keeps, for
+     * as long as the app runs: only a leg gives the client a direct reading.
+     */
+    private fun dropDirectReadings(noPath: DirectProbeOpening.Unavailable) {
+        directDropVersions[noPath.clientKey] = (directDropVersions[noPath.clientKey] ?: 0L) + 1
+        _directDropped.update { dropped ->
+            val earlier = dropped[noPath.clientKey]
+            val before = if (noPath.heldUnread) {
+                DirectDrop.EVERY
+            } else {
+                listOfNotNull(
+                    wallClock(), earlier?.beforeUnixMs, earlier?.keptStartedUnixMs?.plus(1), noPath.heldStartedUnixMs?.plus(1),
+                ).max()
+            }
+            dropped + (noPath.clientKey to DirectDrop(before))
+        }
+    }
+
+    /**
+     * The client [clientKey] names took the reading of a leg that began at
+     * [startedUnixMs]: it is the one reading kept from that client's drop, if
+     * it has one. A clock set back since the drop must not leave it behind it.
+     * A cancelled leg can finish recording after a new leg changed the drop.
+     * Only exempt the reading from the version in effect before recording.
+     */
+    private fun keepDirectReading(clientKey: String, startedUnixMs: Long, version: Long?) {
+        if (version == null || version != directDropVersions[clientKey]) return
+        directDropVersions[clientKey] = version + 1
+        _directDropped.update { dropped ->
+            dropped[clientKey]?.let { dropped + (clientKey to it.copy(keptStartedUnixMs = startedUnixMs)) } ?: dropped
+        }
+    }
+
+    /** Ends a leg with [outcome], which [directLeg] then gives. */
+    private fun directLegEnded(outcome: DirectLegOutcome, said: String) {
+        _directLeg.value = outcome
+        log("bandwidth probe: direct leg $said")
+    }
+
+    /**
+     * Ends a leg that had a path and brought no reading to keep: the download
+     * failed, measured nothing, or the server or bundle declined the result.
+     * That is no evidence the path is missing, so the row keeps the reading it had.
+     * Only an "unavailable" left by an earlier leg goes, since this leg had a
+     * path; what that leg dropped stays dropped.
+     */
+    private fun directLegKeptNothing(said: String): Long? {
+        if (_directLeg.value == DirectLegOutcome.Unavailable) _directLeg.value = null
+        log("bandwidth probe: direct leg $said")
+        return null
+    }
+
+    /**
+     * A finished test as the bundle's reading; null when the stack did not
+     * name its HTTP version, which is then not recorded.
+     */
+    private fun reading(
+        transport: Reading.Transport,
+        source: Reading.Source,
+        readings: BandwidthProbeResult.Measured,
+        startedUnixMs: Long,
+    ): Reading? {
+        val protocol = readings.protocol ?: return null
+        val measured = readings.measurement
+        return Reading(
+            transport = transport,
+            kbps = measured.kbps.toLong(),
+            bytes = measured.bytes,
+            ms = measured.durationMs.toLong(),
+            startedUnixMs = startedUnixMs,
+            lanes = 1,
+            source = source,
+            protocol = protocol.toReadingProtocol(),
+            lowerBound = measured.lowerBound,
         )
     }
 
@@ -959,6 +1234,7 @@ class BandwidthProbeScheduler(
         manual: Boolean,
         estimate: BandwidthEstimate,
         measured: SpeedTestResult,
+        connectionReceipt: String?,
     ): ProbeReport {
         val report = try {
             server.report(
@@ -970,6 +1246,7 @@ class BandwidthProbeScheduler(
                     transport = estimate.transport,
                     lowerBound = true.takeIf { estimate.lowerBound },
                     manual = true.takeIf { manual },
+                    connectionReceipt = connectionReceipt,
                 ),
             )
         } catch (cancellation: CancellationException) {

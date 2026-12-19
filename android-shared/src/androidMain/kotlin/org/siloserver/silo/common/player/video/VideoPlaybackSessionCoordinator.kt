@@ -22,6 +22,7 @@ class VideoPlaybackSessionCoordinator(
                     playbackPlan = result.playbackPlan,
                     playbackPlanV3 = result.playbackPlanV3,
                     requestHeaders = result.requestHeaders,
+                    authorizedMediaOriginSessionId = result.authorizedMediaOriginSessionId,
                     delivery = result.delivery,
                     container = result.container,
                     title = result.title,
@@ -67,6 +68,7 @@ class VideoPlaybackSessionCoordinator(
                     diagnosticsCode = result.diagnosticsCode,
                     terminalReason = result.terminalReason,
                     messageRes = result.messageRes,
+                    directUnavailable = result.directUnavailable,
                 )
             }
             is VideoPlaybackStartResult.ServerUnreachable -> {

@@ -148,6 +148,12 @@ data class VideoPlayerMediaSpec(
     val durationSeconds: Double = 0.0,
     val audioPassthroughCodecs: List<String> = emptyList(),
     val requestHeaders: Map<String, String> = emptyMap(),
+    /**
+     * The plan's session when its attempt may send the account header to a
+     * proxy origin ([org.siloserver.silo.model.playback.authorizedMediaOriginSessionId]),
+     * else null. Belongs to the same plan as [streamUrl].
+     */
+    val authorizedMediaOriginSessionId: String? = null,
     val expectedDynamicRange: String? = null,
     val expectedColorRange: String? = null,
     val transformations: List<String> = emptyList(),
@@ -159,9 +165,10 @@ data class VideoPlayerMediaSpec(
      */
     val activeClaims: List<String> = emptyList(),
     /**
-     * Whether this stream may take the active server's local route. False for
-     * Watch Party playback, which stays on the saved address it can always
-     * remount from.
+     * Whether this stream may take the active server's local route
+     * ([streamMayTakeLocalRoute]). False for Watch Party playback, which stays
+     * on the saved address it can always remount from, except a Direct-only
+     * member's, which plays a regular plan only on that route (Silo rule 5).
      */
     val allowsLocalRoute: Boolean = false,
     /**

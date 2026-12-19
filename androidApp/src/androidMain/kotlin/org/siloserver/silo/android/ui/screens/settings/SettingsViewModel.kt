@@ -2,6 +2,9 @@ package org.siloserver.silo.android.ui.screens.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.settings.ConnectionPathSettingsModel
+import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.auth.SignOutTeardown
 import org.siloserver.silo.common.settings.AdvisoryAgeState
@@ -243,18 +246,34 @@ class SettingsViewModel(
     val seekIntervals = SeekIntervalSettingsModel(seekIntervalStore, audiobookSettingsStore, viewModelScope)
 
     /**
-     * Playback → Connection: the measured speed, **Test speed** and Auto's
+     * Playback → Connection: the measured speed, **Test speed**, the Silo
+     * Direct speed while the account has a Direct client, and Auto's
      * budget. Null without the probe; hidden unless the server measures speed.
      * On cellular and metered networks the phone's Cellular quality applies.
      */
     val connectionSpeed: ConnectionSpeedSettingsModel? = bandwidthProbe?.let { probe ->
         playbackConnection?.let { connection ->
-            ConnectionSpeedSettingsModel(probe, connection, viewModelScope, hasCellularQuality = true)
+            ConnectionSpeedSettingsModel(
+                probe,
+                connection,
+                viewModelScope,
+                hasCellularQuality = true,
+                directClient = SiloDirect.hasClient,
+            )
         }
     }.also { model ->
         model?.settings?.onEach { settings ->
             _uiState.update { it.copy(learnedLimit = settings?.connection?.learnedLimit) }
         }?.launchIn(viewModelScope)
+    }
+
+    /**
+     * Playback → Connection path: Silo Direct's setting of the active saved
+     * account on this device. Null without the registry; hidden unless the
+     * server offers the account Direct or the stored value is Direct only.
+     */
+    val connectionPath: ConnectionPathSettingsModel? = serverRegistry?.let { registry ->
+        ConnectionPathSettingsModel(playerSettingsStore, registry.activeAccountIds(), SiloDirect.states, viewModelScope)
     }
 
     init {

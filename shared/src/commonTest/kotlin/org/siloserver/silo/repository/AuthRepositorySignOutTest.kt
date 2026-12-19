@@ -13,8 +13,38 @@ import org.siloserver.silo.network.api.AuthApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 class AuthRepositorySignOutTest {
+    @Test
+    fun aLoginReplacedDuringCaptureCannotBeSignedOutByTheOldRequest() = runTest {
+        var scope = AuthScopeSnapshot("home", "profile", "https://home.example", null, accountId = "account")
+        var discarded = false
+        val tokens = object : TokenManager by TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = scope
+            override suspend fun loginSessionId(serverId: String): String {
+                scope = scope.copy(credentialEpoch = 2)
+                return "replacement"
+            }
+            override suspend fun signOutServer(serverId: String?, loginId: String?): Boolean {
+                discarded = true
+                return true
+            }
+        }
+        var requests = 0
+        val client = HttpClient(MockEngine { requests++; respond("", HttpStatusCode.NoContent) })
+        try {
+            val repository = AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), tokens)
+            val leaving = repository.captureSignOutTarget()
+            assertFalse(leaving.isSavedLogin("home", "account", "replacement"))
+            assertFalse(repository.logout(leaving))
+            assertFalse(discarded)
+            assertEquals(0, requests)
+        } finally {
+            client.close()
+        }
+    }
+
     @Test
     fun signOutEndsTheServerSessionItBeganOnEvenAfterASwitch() = runTest {
         val home = AuthScopeSnapshot("home", "profile", "https://home.example", "pin", identityGeneration = 1)
