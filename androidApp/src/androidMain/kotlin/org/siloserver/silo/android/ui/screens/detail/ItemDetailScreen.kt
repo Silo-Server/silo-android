@@ -924,6 +924,8 @@ fun ItemDetailScreen(
                                 viewModel.setEpisodeWatched(episodeContentId, watched)
                             },
                             onSeasonSelected = { viewModel.selectSeason(it) },
+                            onUnavailableSeasonSelected = { viewModel.selectSeason(it, unavailable = true) },
+                            onUnavailableSeasonsSettled = viewModel::reconcileUnavailableSelection,
                             onSeasonWatchedChange = { season, watched ->
                                 viewModel.setSeasonWatched(season, watched)
                             },

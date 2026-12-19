@@ -58,6 +58,20 @@ sealed interface EpisodeRailEntry {
         override val key: String get() = if (atEnd) run.key + ":end" else run.key
         override val seasonNumber: Int get() = run.seasonNumber
     }
+
+    /**
+     * Where a continuous rail crosses from one library season to the next
+     * over [seasons] the library has none of (TV only): one marker for the
+     * whole gap, which selects them as their season picker entry does.
+     * Counted as its first season, so it joins neither neighbour's run.
+     */
+    data class SeasonGap(val seasons: List<UnavailableSeason>) : EpisodeRailEntry {
+        override val key: String get() = "season-gap:${seasons.first().contentId}"
+        override val seasonNumber: Int get() = seasons.first().seasonNumber
+
+        /** The picker's run of these seasons; null for a single season. */
+        val run: MissingSeasonRun? get() = MissingSeasonRun(seasons).takeIf { seasons.size > 1 }
+    }
 }
 
 /**
@@ -107,6 +121,16 @@ object EpisodeGaps {
         if (still != null) return GapImage(still, episode.stillThumbhash)
         return listOfNotNull(seasonPoster, seriesPoster).firstOrNull { !it.url.isNullOrBlank() }
     }
+
+    /**
+     * The art a skipped-seasons marker tries in turn, each one when the one
+     * before fails to load: [first]'s poster, then the series poster. Empty,
+     * or all failed, leaves the plain card.
+     */
+    fun markerArtwork(first: UnavailableSeason, seriesPoster: GapImage?): List<GapImage> =
+        listOfNotNull(GapImage(first.posterUrl, first.posterThumbhash), seriesPoster)
+            .filter { !it.url.isNullOrBlank() }
+            .distinctBy { it.url }
 
     /**
      * Groups missing episodes into cards: a run of more than three missing
@@ -203,12 +227,24 @@ object EpisodeGaps {
      * (season number → its fileless episodes) as [rail] places them. A
      * season's leading gaps so sit before its first real episode, in episode
      * order. With no real episodes at all, the one season's gaps are the rail.
+     *
+     * Where the rail crosses from one season to a later one over seasons
+     * [missingSeasons] lists as missing, a [EpisodeRailEntry.SeasonGap] sits
+     * between them, after the first season's trailing gaps: one per run of
+     * missing seasons, split where the picker splits its runs: at any other
+     * listed season (an upcoming one) and at any of [librarySeasons], the
+     * library's seasons as the picker has them, whose episodes may not have
+     * reached the rail yet. A season in [librarySeasons] is never marked
+     * missing. Upcoming seasons get none, and nothing
+     * marks the seasons before the first or after the last one shown.
      */
     fun seasonsRail(
         episodes: List<EpisodeListItem>,
         unavailable: Map<Int, List<EpisodeListItem>>,
         today: String,
         unfolded: Set<String>,
+        missingSeasons: List<UnavailableSeason> = emptyList(),
+        librarySeasons: Set<Int> = emptySet(),
     ): List<EpisodeRailEntry> {
         if (episodes.isEmpty()) return unavailable.values.singleOrNull()?.let { rail(emptyList(), it, today, unfolded) }.orEmpty()
         val runs = mutableListOf<MutableList<EpisodeListItem>>()
@@ -216,7 +252,33 @@ object EpisodeGaps {
             if (runs.lastOrNull()?.last()?.seasonNumber == episode.seasonNumber) runs.last() += episode
             else runs += mutableListOf(episode)
         }
-        return runs.flatMap { run -> rail(run, unavailable[run.first().seasonNumber].orEmpty(), today, unfolded) }
+        // The seasons the picker lists: a state this app doesn't know is left out.
+        val listed = missingSeasons
+            .filter { it.seasonNumber > 0 && it.seasonNumber !in librarySeasons && (it.isMissing || it.isUpcoming) }
+            .distinctBy { it.seasonNumber }.associateBy { it.seasonNumber }
+        return runs.flatMapIndexed { index, run ->
+            val season = run.first().seasonNumber
+            val previous = runs.getOrNull(index - 1)?.first()?.seasonNumber
+            val between = if (previous == null || previous >= season) IntRange.EMPTY else (previous + 1) until season
+            // Any other season the picker lists (a library season whose
+            // episodes aren't on the rail yet, an upcoming one) breaks its
+            // run, so it splits the marker too.
+            val markers = mutableListOf<EpisodeRailEntry>()
+            var skipped = mutableListOf<UnavailableSeason>()
+            fun flush() {
+                if (skipped.isNotEmpty()) markers += EpisodeRailEntry.SeasonGap(skipped)
+                skipped = mutableListOf()
+            }
+            for (number in between) {
+                val listedSeason = listed[number]
+                when {
+                    listedSeason?.isMissing == true -> skipped += listedSeason
+                    listedSeason != null || number in librarySeasons -> flush()
+                }
+            }
+            flush()
+            markers + rail(run, unavailable[season].orEmpty(), today, unfolded)
+        }
     }
 
     /**
@@ -224,7 +286,9 @@ object EpisodeGaps {
      * entry of [targetKey]'s season run nearest the side focus came from. Moving
      * forward ([direction] > 0) that is the run's first entry, so leading gap
      * and stack cards come before its first playable episode; moving backward
-     * it is the run's last entry, after any trailing gaps. Null when
+     * it is the run's last entry, after any trailing gaps. Markers of seasons
+     * skipped on that side come first, so it lands on the one nearest the
+     * season focus left. Null when
      * [targetKey] isn't on the rail.
      */
     fun edgeEntry(entries: List<EpisodeRailEntry>, targetKey: String, direction: Int): EpisodeRailEntry? {
@@ -233,6 +297,8 @@ object EpisodeGaps {
         val season = entries[index].seasonNumber
         val step = if (direction > 0) -1 else if (direction < 0) 1 else return entries[index]
         while (entries.getOrNull(index + step)?.seasonNumber == season) index += step
+        // Crossing skipped seasons meets their markers first.
+        while (entries.getOrNull(index + step) is EpisodeRailEntry.SeasonGap) index += step
         return entries[index]
     }
 }

@@ -19,6 +19,7 @@ import org.siloserver.silo.model.catalog.GapImage
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.MissingRun
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.UnavailableSeason
 import org.siloserver.silo.viewmodel.EpisodeGapsController
 import org.siloserver.silo.viewmodel.GapRequestState
 
@@ -51,6 +52,10 @@ class EpisodeGapRail(
     fun art(gap: EpisodeGap): GapImage? =
         EpisodeGaps.artwork(gap.episode, seasonPosters[gap.episode.seasonNumber], seriesPoster, hideStills)
     fun requestState(seasonNumber: Int): GapRequestState = requestStates(seasonNumber)
+
+    /** A skipped-seasons marker's art, tried in turn: its first season's poster, then the series poster. */
+    fun markerArt(marker: EpisodeRailEntry.SeasonGap): List<GapImage> =
+        EpisodeGaps.markerArtwork(marker.seasons.first(), seriesPoster)
 
     /** Requests [seasonNumber] when its missing cards offer it. */
     fun request(seasonNumber: Int) = onRequest(seasonNumber)
@@ -98,6 +103,13 @@ fun rememberEpisodeGapRail(
      * continuous one, where the selected season follows focus.
      */
     unfoldResetKey: Any? = season?.contentId,
+    /**
+     * The series' seasons no library has a file for (TV's continuous rail):
+     * where the rail skips missing ones, a marker stands for them. One of
+     * [railSeasons] is a library season, never missing, and splits markers
+     * where the picker splits its runs.
+     */
+    missingSeasons: List<UnavailableSeason> = emptyList(),
 ): EpisodeGapRail? {
     val state by controller.state.collectAsState()
     var unfolded by remember(unfoldResetKey) { mutableStateOf(emptySet<String>()) }
@@ -116,12 +128,17 @@ fun rememberEpisodeGapRail(
         controller.dismissRequestError()
     }
     if (season == null || episodesLoading) return null
-    val unavailable = railSeasons
+    // With no episodes on the rail, only the selected season's gaps stand in
+    // for them, never a prefetched neighbour's.
+    val unavailable = (if (episodes.isEmpty()) listOf(season) else railSeasons)
         .mapNotNull { shown -> state.unavailable[shown.contentId]?.takeIf { it.isNotEmpty() }?.let { shown.seasonNumber to it } }
         .toMap()
-    if (unavailable.isEmpty()) return null
-    val entries = remember(episodes, unavailable, unfolded, today) {
-        EpisodeGaps.seasonsRail(episodes, unavailable, today, unfolded)
+    if (unavailable.isEmpty() && missingSeasons.isEmpty()) return null
+    // The library's seasons as the picker has them split markers, even
+    // before their episodes reach the rail.
+    val librarySeasons = railSeasons.mapTo(HashSet()) { it.seasonNumber }
+    val entries = remember(episodes, unavailable, unfolded, today, missingSeasons, librarySeasons) {
+        EpisodeGaps.seasonsRail(episodes, unavailable, today, unfolded, missingSeasons, librarySeasons)
     }
     if (entries.none { it !is EpisodeRailEntry.Episode }) return null
     return EpisodeGapRail(
