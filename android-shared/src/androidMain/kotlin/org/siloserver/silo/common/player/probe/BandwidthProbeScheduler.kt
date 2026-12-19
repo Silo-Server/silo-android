@@ -1121,13 +1121,16 @@ class BandwidthProbeScheduler(
         }
         // Only the client that opened the probe: a replaced or closed one gets nothing. Taken and kept in one
         // step: a leg cut short between the two would leave a reading its client took outside the kept one.
-        withContext(NonCancellable) {
-            val taken = reading(Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
-                ?.let { direct.recordDirect(opened.binding, it) } == true
-            if (taken) keepDirectReading(opened.clientKey, startedUnixMs)
+        val taken = withContext(NonCancellable) {
+            val reading = reading(Reading.Transport.DIRECT, Reading.Source.MANUAL, readings, startedUnixMs)
+                ?: return@withContext false
+            if (!direct.recordDirect(opened.binding, reading)) return@withContext false
+            keepDirectReading(opened.clientKey, startedUnixMs)
+            true
         }
         // Cut short meanwhile: as anywhere else in the leg, it sets no outcome.
         currentCoroutineContext().ensureActive()
+        if (!taken) return directLegKeptNothing("reading not recorded")
         directLegEnded(
             DirectLegOutcome.Measured(startedUnixMs, transport),
             "${measured.kbps} kbps" + (if (measured.lowerBound) " (lower bound)" else "") +
@@ -1179,8 +1182,8 @@ class BandwidthProbeScheduler(
 
     /**
      * Ends a leg that had a path and brought no reading to keep: the download
-     * failed, measured nothing, or the server would not store the result. That
-     * is no evidence the path is missing, so the row keeps the reading it had.
+     * failed, measured nothing, or the server or bundle declined the result.
+     * That is no evidence the path is missing, so the row keeps the reading it had.
      * Only an "unavailable" left by an earlier leg goes, since this leg had a
      * path; what that leg dropped stays dropped.
      */

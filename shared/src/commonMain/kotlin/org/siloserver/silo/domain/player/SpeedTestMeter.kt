@@ -87,18 +87,18 @@ class SpeedTestMeter(private val mode: SpeedTestMode, targetKbps: Int?, private 
      * test stops at its limit.
      */
     fun advanceTo(nowMs: Long) {
-        while (!stopped && (closed.size + 1) * WINDOW_MS <= nowMs) {
+        val throughMs = minOf(nowMs, maxMs)
+        while (!stopped && (closed.size + 1) * WINDOW_MS <= throughMs) {
             val bytes = openBytes
             closed += bytes
             openBytes = 0
-            val windowEndMs = closed.size * WINDOW_MS
             if (closed.size > 1 && target != null && rateKbps(bytes, 1) >= target) {
                 targetWindowBytes = bytes
-                stopAtMs = windowEndMs
-            } else if (windowEndMs >= maxMs) {
-                stopAtMs = maxMs
+                stopAtMs = closed.size * WINDOW_MS
             }
         }
+        // A limit can fall inside a window. Stop there without counting that partial window.
+        if (!stopped && nowMs >= maxMs) stopAtMs = maxMs
     }
 
     /** [bytes] arrived at [atMs]. */

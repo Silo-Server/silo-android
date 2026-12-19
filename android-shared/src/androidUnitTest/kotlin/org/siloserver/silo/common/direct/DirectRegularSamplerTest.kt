@@ -12,12 +12,21 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.Connection
+import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import okio.Buffer
 import org.siloserver.direct.Reading
 import org.siloserver.silo.common.network.TestCertificate
@@ -90,6 +99,46 @@ class DirectRegularSamplerTest {
         val sample = assertNotNull(DirectRegularSampler(OkHttpClient()).sample("$origin/s", emptyMap(), 1_000_000, 400, false))
         assertTrue(sample.bytes in 1 until 1_000_000, "${sample.bytes}")
         assertTrue(sample.ms <= 400, "${sample.ms}")
+    }
+
+    @Test
+    fun `cancelling while waiting for headers or more body bytes cancels the call and releases the connection`() = runBlocking {
+        val origin = start()
+        for (waitingForBody in listOf(false, true)) {
+            // Leave the socket open without answering, or after one byte of a two-byte response.
+            server.enqueue(
+                if (waitingForBody) MockResponse().setBody("a").setHeader("Content-Length", 2)
+                else MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE),
+            )
+            val firstByte = CompletableDeferred<Unit>()
+            val released = CompletableDeferred<Call>()
+            val client = OkHttpClient.Builder().eventListener(object : EventListener() {
+                override fun connectionReleased(call: Call, connection: Connection) {
+                    released.complete(call)
+                }
+            }).build()
+            val sampler = DirectRegularSampler(client, nowUnixMs = {
+                firstByte.complete(Unit)
+                1L
+            })
+            val taking = launch(Dispatchers.IO) { sampler.sample("$origin/s", emptyMap(), 1_000, 30_000, false) }
+            assertNotNull(server.takeRequest(5, TimeUnit.SECONDS))
+            withTimeout(5_000) {
+                if (waitingForBody) firstByte.await()
+                taking.cancelAndJoin()
+                assertTrue(released.await().isCanceled())
+            }
+        }
+    }
+
+    @Test
+    fun `an invalid plan header or URL yields no sample and sends no request`() = runBlocking {
+        val origin = start()
+        val sampler = DirectRegularSampler(OkHttpClient())
+        assertNull(sampler.sample("$origin/s", mapOf("bad name" to "value"), 1_000, 1_000, false))
+        assertNull(sampler.sample("$origin/s", mapOf("X-Plan" to "bad\nvalue"), 1_000, 1_000, false))
+        assertNull(sampler.sample("invalid", emptyMap(), 1_000, 1_000, false))
+        assertEquals(0, server.requestCount)
     }
 
     @Test

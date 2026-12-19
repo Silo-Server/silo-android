@@ -4,20 +4,21 @@ import android.util.Log
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -256,45 +257,51 @@ open class DirectRegularSampler(
     open suspend fun sample(url: String, headers: Map<String, String>, maxBytes: Long, maxMs: Long, http11: Boolean): Sample? {
         if (maxBytes <= 0 || maxMs <= 0) return null
         return withContext(Dispatchers.IO) {
-            val request = Request.Builder().url(url).get()
-                .apply { headers.forEach { (name, value) -> header(name, value) } }
-                .header("Range", "bytes=0-${maxBytes - 1}")
-                .header("Cache-Control", "no-store")
-                .build()
-            val call = clientFor(maxMs, http11).newCall(request)
-            val cancelling = currentCoroutineContext().job.invokeOnCompletion { call.cancel() }
-            try {
-                call.execute().use { response ->
-                    if (response.code != 200 && response.code != 206) return@withContext null
-                    val source = response.body?.source() ?: return@withContext null
-                    // The first body byte: the reading starts here.
-                    if (!source.request(1)) return@withContext null
-                    val startedUnixMs = nowUnixMs()
-                    val started = elapsedMs()
-                    source.timeout().deadline(maxMs, TimeUnit.MILLISECONDS)
-                    val buffer = Buffer()
-                    var bytes = 0L
-                    try {
-                        while (bytes < maxBytes && elapsedMs() - started < maxMs) {
-                            val read = source.read(buffer, minOf(SEGMENT, maxBytes - bytes))
-                            if (read == -1L) break
-                            bytes += read
-                            buffer.clear()
-                        }
-                    } catch (e: InterruptedIOException) {
-                        // `maxMs` ran out mid-body: what arrived in it is the sample.
-                        currentCoroutineContext().ensureActive()
-                    }
-                    if (bytes <= 0) return@withContext null
-                    Sample(bytes, (elapsedMs() - started).coerceIn(1, maxMs), startedUnixMs, response.protocol.toReadingProtocol())
-                }
-            } catch (e: IOException) {
-                currentCoroutineContext().ensureActive()
-                null
-            } finally {
-                cancelling.dispose()
+            val call = try {
+                val request = Request.Builder().url(url).get()
+                    .apply { headers.forEach { (name, value) -> header(name, value) } }
+                    .header("Range", "bytes=0-${maxBytes - 1}")
+                    .header("Cache-Control", "no-store")
+                    .build()
+                clientFor(maxMs, http11).newCall(request)
+            } catch (_: IllegalArgumentException) {
+                // OkHttp rejected the URL, plan headers or timeout.
+                return@withContext null
+            }
+            // Cancellation must close the socket even while execute() or a body read is blocked.
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                continuation.resume(readSample(call, maxBytes, maxMs))
             }
         }
+    }
+
+    private fun readSample(call: Call, maxBytes: Long, maxMs: Long): Sample? = try {
+        call.execute().use { response ->
+            if (response.code != 200 && response.code != 206) return@use null
+            val source = response.body?.source() ?: return@use null
+            // The first body byte: the reading starts here.
+            if (!source.request(1)) return@use null
+            val startedUnixMs = nowUnixMs()
+            val started = elapsedMs()
+            source.timeout().deadline(maxMs, TimeUnit.MILLISECONDS)
+            val buffer = Buffer()
+            var bytes = 0L
+            try {
+                while (bytes < maxBytes && elapsedMs() - started < maxMs) {
+                    val read = source.read(buffer, minOf(SEGMENT, maxBytes - bytes))
+                    if (read == -1L) break
+                    bytes += read
+                    buffer.clear()
+                }
+            } catch (_: InterruptedIOException) {
+                // Keep bytes received before the deadline. A cancelled continuation discards the result.
+            }
+            if (bytes <= 0) return@use null
+            Sample(bytes, (elapsedMs() - started).coerceIn(1, maxMs), startedUnixMs, response.protocol.toReadingProtocol())
+        }
+    } catch (_: IOException) {
+        null
     }
 
     private fun Protocol.toReadingProtocol(): Reading.HttpProtocol = when (this) {

@@ -131,6 +131,7 @@ class ConnectionSpeedSettingsModelTest {
 
         /** Whether the capabilities read fails, which fails the connection read. */
         var capabilitiesFail = false
+        var failedCapabilityReads = 0
         val network = MutableStateFlow(WIFI)
         val bundle = Bundle()
 
@@ -140,6 +141,7 @@ class ConnectionSpeedSettingsModelTest {
                     dispatcher = StandardTestDispatcher(test.testScheduler)
                     addHandler { request ->
                         if (capabilitiesFail && request.url.encodedPath == "/api/v2/playback/capabilities") {
+                            failedCapabilityReads++
                             return@addHandler respond("", HttpStatusCode.InternalServerError)
                         }
                         val body = when (request.url.encodedPath) {
@@ -263,16 +265,20 @@ class ConnectionSpeedSettingsModelTest {
         runCurrent()
         assertEquals(50_000, harness.model.state.value.direct?.reading?.kbps)
 
-        // The test took a new reading; the connection read after it fails.
-        harness.bundle.direct = DirectSpeedReading(90_000, lowerBound = true, startedUnixMs = 2, ageSeconds = 0)
+        harness.server.refused = false
+        harness.bundle.runsLeg = true
+        harness.bundle.directAnswer = { body(receipt = "direct-receipt", endAfterMs = 4_000) }
         harness.capabilitiesFail = true
-        harness.model.testSpeed()
-        runCurrent()
+        harness.testSpeed()
+
         assertFalse(harness.model.state.value.testing)
-        assertEquals(ConnectionSpeedMessage.TryAgainIn(RETRY_AFTER_SECONDS), harness.message, "the test ran")
-        val row = harness.model.state.value.direct?.reading
-        assertEquals(90_000, row?.kbps)
-        assertEquals(true, row?.lowerBound)
+        assertEquals(1, harness.failedCapabilityReads)
+        val taken = harness.bundle.directRecorded.single()
+        assertEquals(80_000, taken.kbps)
+        val row = assertNotNull(harness.direct?.reading)
+        assertEquals(taken.kbps, row.kbps.toLong())
+        assertTrue(row.lowerBound)
+        assertEquals("wifi", row.transport)
     }
 
     @Test
