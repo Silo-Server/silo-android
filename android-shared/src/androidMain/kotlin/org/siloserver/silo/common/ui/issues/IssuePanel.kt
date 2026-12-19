@@ -45,7 +45,7 @@ fun IssueCopy(text: String, heading: Boolean = false, error: Boolean = false) {
 
 @Composable
 fun IssueControls.Panel(
-    surface: Modifier,
+    modifier: Modifier,
     remote: Boolean = false,
     history: (LazyListScope.(IssueSession, IssueState, Resources) -> Unit)? = null,
 ) {
@@ -72,7 +72,7 @@ fun IssueControls.Panel(
                     if (!screen.busy) withFrameNanos { focus.requestFocus() }
                 }
                 LazyColumn(
-                    modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().then(surface)
+                    modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth().then(modifier)
                         .focusRequester(focus).focusGroup(),
                     contentPadding = PaddingValues(22.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
