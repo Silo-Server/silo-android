@@ -3,16 +3,22 @@ package org.siloserver.silo.viewmodel
 import androidx.lifecycle.ViewModelStore
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.*
 import io.ktor.http.content.TextContent
+import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.api.SectionApi
+import org.siloserver.silo.network.api.SettingsApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.LibrarySectionItemsV2Api
+import org.siloserver.silo.network.apiv2.SettingsV2Api
 import org.siloserver.silo.repository.SectionRepository
+import org.siloserver.silo.repository.SettingsRepository
 import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
 import org.siloserver.silo.repository.HomeLayoutChanges
 import org.siloserver.silo.repository.LegacyHomeLayout
@@ -652,5 +658,193 @@ class HomeSectionsEditorViewModelTest {
         vm.setHidden("recent", true)
         runCurrent()
         assertTrue(puts.isEmpty())
+    }
+
+    @Test
+    fun nextUpRewatchIsHiddenBelowManifestRevision39AndNeverQueriesTheKey() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val effectiveKeyQueries = mutableListOf<List<String>>()
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler { request ->
+                val path = request.url.encodedPath
+                when {
+                    path == "/api/v2/settings/contract/capabilities" ->
+                        respond("""{"manifest_revision":38,"contract_etag":"e38"}""", HttpStatusCode.OK, json)
+                    path == "/api/v2/settings/values/effective" -> {
+                        val keys = request.url.parameters.getAll("keys").orEmpty()
+                        effectiveKeyQueries += keys
+                        assertFalse(SettingKeys.UI_NEXT_UP_REWATCH in keys)
+                        respond(
+                            """{"revision":1,"items":[{"key":"ui.next_up_mode","value":"combined","source":"default","constrained":false}]}""",
+                            HttpStatusCode.OK,
+                            json,
+                        )
+                    }
+                    path.endsWith("/flags") -> respond(flags, HttpStatusCode.OK, json)
+                    path.endsWith("/settings") -> respond(settingsBody, HttpStatusCode.OK, json)
+                    else -> respond(overrides, HttpStatusCode.OK, json)
+                }
+            }
+        }))
+        try {
+            val settingsRepo = SettingsRepository(SettingsApi(SettingsV2Api(client, tokens, ApiV2Gate.Unrestricted)))
+            val repo = ProfileHomeLayoutRepository(ProfileSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted), changes)
+            val vm = HomeSectionsEditorViewModel(repo, settings = settingsRepo).also { store.put("rev38", it) }
+            val home = vm.pages(owner.profileId, owner.identityGeneration).page(null)
+            home.load()
+            runCurrent()
+
+            assertEquals(false, home.state.value.separateNextUp)
+            assertNull(home.state.value.nextUpRewatch)
+            assertEquals(listOf(listOf(SettingKeys.UI_NEXT_UP_MODE)), effectiveKeyQueries)
+        } finally {
+            store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun nextUpRewatchLoadsTogglesOptimisticallyRefreshesHomeAndDetailAndRollsBackOnError() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        var serverRewatch = false
+        var failNextPut = false
+        var putGateLocal: CompletableDeferred<Unit>? = null
+        val detailInvalidations = mutableListOf<AuthScopeSnapshot>()
+        val writtenScopes = mutableListOf<String?>()
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler { request ->
+                val path = request.url.encodedPath
+                when {
+                    path == "/api/v2/settings/contract/capabilities" ->
+                        respond("""{"manifest_revision":39,"contract_etag":"e39"}""", HttpStatusCode.OK, json)
+                    path == "/api/v2/settings/values/effective" -> {
+                        val keys = request.url.parameters.getAll("keys").orEmpty()
+                        val items = buildList {
+                            if (SettingKeys.UI_NEXT_UP_MODE in keys) {
+                                add("""{"key":"ui.next_up_mode","value":"combined","source":"default","constrained":false}""")
+                            }
+                            if (SettingKeys.UI_NEXT_UP_REWATCH in keys) {
+                                add("""{"key":"ui.next_up_rewatch","value":$serverRewatch,"source":"profile","constrained":false}""")
+                            }
+                        }
+                        respond("""{"revision":2,"items":[${items.joinToString(",")}]}""", HttpStatusCode.OK, json)
+                    }
+                    path == "/api/v2/settings/values/${SettingKeys.UI_NEXT_UP_REWATCH}" && request.method == HttpMethod.Put -> {
+                        writtenScopes += request.url.parameters["scope"]
+                        val value = Json.parseToJsonElement((request.body as TextContent).text)
+                            .jsonObject.getValue("value").jsonPrimitive.boolean
+                        putGateLocal?.await()
+                        if (failNextPut) {
+                            respond("""{"title":"error","status":500,"detail":"boom"}""", HttpStatusCode.InternalServerError, json)
+                        } else {
+                            serverRewatch = value
+                            respond(
+                                """{"key":"ui.next_up_rewatch","scope":"profile","profile_id":"${owner.profileId}","value":$value,"revision":3}""",
+                                HttpStatusCode.OK,
+                                json,
+                            )
+                        }
+                    }
+                    path.endsWith("/flags") -> respond(flags, HttpStatusCode.OK, json)
+                    path.endsWith("/settings") -> respond(settingsBody, HttpStatusCode.OK, json)
+                    else -> respond(overrides, HttpStatusCode.OK, json)
+                }
+            }
+        })) { install(ContentNegotiation) { json(SiloJson) } }
+        try {
+            val settingsRepo = SettingsRepository(SettingsApi(SettingsV2Api(client, tokens, ApiV2Gate.Unrestricted)))
+            val repo = ProfileHomeLayoutRepository(ProfileSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted), changes)
+            val vm = HomeSectionsEditorViewModel(
+                repository = repo,
+                settings = settingsRepo,
+                onNextUpRewatchChanged = { detailInvalidations += it },
+            ).also { store.put("rev39", it) }
+            val editorPages = vm.pages(owner.profileId, owner.identityGeneration)
+            val home = editorPages.page(null)
+            home.load()
+            runCurrent()
+
+            assertEquals(false, home.state.value.nextUpRewatch)
+
+            // Optimistic toggle updates immediately before the PUT completes.
+            putGateLocal = CompletableDeferred()
+            home.toggleNextUpRewatch()
+            assertEquals(true, home.state.value.nextUpRewatch)
+            assertEquals(1, home.state.value.pendingSaves)
+            runCurrent()
+            putGateLocal!!.complete(Unit)
+            putGateLocal = null
+            runCurrent()
+
+            assertEquals(true, home.state.value.nextUpRewatch)
+            assertEquals(0, home.state.value.pendingSaves)
+            assertNull(home.state.value.saveError)
+            assertEquals(listOf<String?>("profile"), writtenScopes)
+            assertEquals(1L, changes.revision.value)
+            assertEquals(listOf(owner), detailInvalidations)
+
+            // Failed toggle rolls back to server value without bumping Home/detail caches.
+            failNextPut = true
+            home.toggleNextUpRewatch()
+            assertEquals(false, home.state.value.nextUpRewatch)
+            runCurrent()
+
+            assertEquals(true, home.state.value.nextUpRewatch)
+            assertNotNull(home.state.value.saveError)
+            assertEquals(1L, changes.revision.value)
+            assertEquals(1, detailInvalidations.size)
+
+            // Library pages never expose Home's Next Up rewatch toggle.
+            val library = editorPages.page(7)
+            library.load()
+            runCurrent()
+            assertNull(library.state.value.nextUpRewatch)
+        } finally {
+            store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun nextUpRewatchIsHiddenWhenConstrainedByPolicy() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler { request ->
+                val path = request.url.encodedPath
+                when {
+                    path == "/api/v2/settings/contract/capabilities" ->
+                        respond("""{"manifest_revision":39,"contract_etag":"e39"}""", HttpStatusCode.OK, json)
+                    path == "/api/v2/settings/values/effective" -> {
+                        val keys = request.url.parameters.getAll("keys").orEmpty()
+                        val item = if (SettingKeys.UI_NEXT_UP_REWATCH in keys) {
+                            """{"key":"ui.next_up_rewatch","value":false,"source":"default","constrained":true,"stored_value":true,"constraint_kind":"locked"}"""
+                        } else {
+                            """{"key":"ui.next_up_mode","value":"combined","source":"default","constrained":false}"""
+                        }
+                        respond("""{"revision":2,"items":[$item]}""", HttpStatusCode.OK, json)
+                    }
+                    path.endsWith("/flags") -> respond(flags, HttpStatusCode.OK, json)
+                    path.endsWith("/settings") -> respond(settingsBody, HttpStatusCode.OK, json)
+                    else -> respond(overrides, HttpStatusCode.OK, json)
+                }
+            }
+        }))
+        try {
+            val settingsRepo = SettingsRepository(SettingsApi(SettingsV2Api(client, tokens, ApiV2Gate.Unrestricted)))
+            val repo = ProfileHomeLayoutRepository(ProfileSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted), changes)
+            val vm = HomeSectionsEditorViewModel(repo, settings = settingsRepo).also { store.put("locked", it) }
+            val home = vm.pages(owner.profileId, owner.identityGeneration).page(null)
+            home.load()
+            runCurrent()
+
+            assertEquals(false, home.state.value.separateNextUp)
+            assertNull(home.state.value.nextUpRewatch)
+        } finally {
+            store.clear(); client.close(); Dispatchers.resetMain()
+        }
     }
 }

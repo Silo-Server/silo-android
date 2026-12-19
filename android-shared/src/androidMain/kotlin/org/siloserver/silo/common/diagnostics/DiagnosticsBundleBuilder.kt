@@ -1322,7 +1322,8 @@ class FileDiagnosticsBundleBuilder : DiagnosticsBundleBuilder {
             "player.seek_cache_enabled", "player.sleep_timer_default_minutes", "player.subtitle_sync_ms",
             "player.video_gravity", "search.media_scope", "ui.card_overlays", "ui.custom_css",
             "ui.custom_theme_vars", "ui.date_format", "ui.disabled_library_ids", "ui.high_contrast",
-            "ui.library_order", "ui.library_page_state", "ui.next_up_mode", "ui.remember_library_page_state",
+            "ui.library_order", "ui.library_page_state", "ui.next_up_mode", "ui.next_up_rewatch",
+            "ui.remember_library_page_state",
             "ui.sidebar_pins", "ui.text_scale", "ui.text_weight", "ui.theme", "ui.time_format",
         )
         val KNOWN_NATIVE_LIBRARIES = setOf(

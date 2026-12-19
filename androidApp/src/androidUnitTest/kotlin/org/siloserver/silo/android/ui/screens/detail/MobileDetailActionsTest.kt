@@ -118,6 +118,122 @@ class MobileDetailActionsTest {
         assertEquals(2, viewModel.uiState.value.selectedSeasonNumber)
     }
 
+    @Test
+    fun seriesDetailHonorsPlayContentIdAndPlaySeasonNumberAndRefreshesOnReturn() = runItemDetailTest {
+        var playContentId: String? = "ep-1-2"
+        var playSeasonNumber: Int? = 1
+        val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
+        val client = dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
+            val path = request.url.encodedPath
+            when (path) {
+                "/api/v2/catalog/items/series-1" -> {
+                    val target = playContentId?.let { ""","play_content_id":"$it"""" }.orEmpty()
+                    val season = playSeasonNumber?.let { ""","play_season_number":$it""" }.orEmpty()
+                    respond(
+                        """{"content_id":"series-1","type":"series","title":"Format Lab Series"$target$season,"cast":[],"crew":[],"versions":[],"subtitles":[]}""",
+                        HttpStatusCode.OK,
+                        jsonHeaders,
+                    )
+                }
+                "/api/v2/catalog/series/series-1/seasons" -> respond(
+                    """{"items":[
+                        {"content_id":"season-1","season_number":1,"episode_count":2,"user_data":{"played":true,"watched_count":2,"unplayed_count":0}},
+                        {"content_id":"season-2","season_number":2,"episode_count":2,"user_data":{"played":true,"watched_count":2,"unplayed_count":0}}
+                    ]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/api/v2/catalog/series/series-1/seasons/1/episodes" -> respond(
+                    """{"items":[
+                        {"content_id":"ep-1-1","season_number":1,"episode_number":1,"title":"Episode 1","user_data":{"played":true}},
+                        {"content_id":"ep-1-2","season_number":1,"episode_number":2,"title":"Episode 2","user_data":{"played":true}}
+                    ]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/api/v2/catalog/series/series-1/seasons/2/episodes" -> respond(
+                    """{"items":[
+                        {"content_id":"ep-2-1","season_number":2,"episode_number":1,"title":"S2 E1","user_data":{"played":true}},
+                        {"content_id":"ep-2-2","season_number":2,"episode_number":2,"title":"S2 E2","user_data":{"played":true}}
+                    ]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                else -> respond(
+                    """{"content_id":"${path.substringAfterLast('/')}","type":"episode","title":"Episode","cast":[],"crew":[],"versions":[],"subtitles":[]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+            }
+        }
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler)),
+            catalogRepository = CatalogRepository(CatalogApi(client)),
+            contentId = "series-1",
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals("ep-1-2", viewModel.uiState.value.selectedEpisodeContentId)
+
+        // Switching target to Season 2 on return updates season and episode.
+        playContentId = "ep-2-1"
+        playSeasonNumber = 2
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals("ep-2-1", viewModel.uiState.value.selectedEpisodeContentId)
+
+        // Explicit episode pick is preserved across return refreshes.
+        viewModel.selectSeriesEpisode("ep-2-2")
+        advanceUntilIdle()
+        playContentId = "ep-1-1"
+        playSeasonNumber = 1
+        viewModel.refreshOnReturn()
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals("ep-2-2", viewModel.uiState.value.selectedEpisodeContentId)
+    }
+
+    @Test
+    fun seriesDetailFallsBackToFirstEpisodeWhenServerOmitsPlayContentId() = runItemDetailTest {
+        val jsonHeaders = headersOf(HttpHeaders.ContentType, "application/json")
+        val client = dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
+            when (request.url.encodedPath) {
+                "/api/v2/catalog/items/series-1" -> respond(
+                    """{"content_id":"series-1","type":"series","title":"Format Lab Series","cast":[],"crew":[],"versions":[],"subtitles":[]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/api/v2/catalog/series/series-1/seasons" -> respond(
+                    """{"items":[{"content_id":"season-1","season_number":1,"episode_count":2,"user_data":{"played":true,"watched_count":2,"unplayed_count":0}}]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                "/api/v2/catalog/series/series-1/seasons/1/episodes" -> respond(
+                    """{"items":[
+                        {"content_id":"ep-1-1","season_number":1,"episode_number":1,"title":"Episode 1","user_data":{"played":true}},
+                        {"content_id":"ep-1-2","season_number":1,"episode_number":2,"title":"Episode 2","user_data":{"played":true}}
+                    ]}""",
+                    HttpStatusCode.OK,
+                    jsonHeaders,
+                )
+                else -> respond("""{}""", HttpStatusCode.OK, jsonHeaders)
+            }
+        }
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler)),
+            catalogRepository = CatalogRepository(CatalogApi(client)),
+            contentId = "series-1",
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals("ep-1-1", viewModel.uiState.value.selectedEpisodeContentId)
+    }
+
     private fun acceptingTranslationApi() = object : MetadataAiApi {
         override suspend fun status() = ApiResult.Success(MetadataAiStatus())
         override suspend fun translateDescription(

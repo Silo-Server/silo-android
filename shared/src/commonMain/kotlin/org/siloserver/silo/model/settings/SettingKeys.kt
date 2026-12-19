@@ -24,7 +24,7 @@ data class SettingPresentation(
 )
 
 object SettingKeys {
-    const val REVISION = 37
+    const val REVISION = 39
 
     /** Blur unwatched episode images */
     const val CATALOG_HIDE_UNWATCHED_EPISODE_IMAGES = "catalog.hide_unwatched_episode_images"
@@ -150,6 +150,8 @@ object SettingKeys {
     const val UI_CARD_QUICK_ACTIONS_ENABLED = "ui.card_quick_actions_enabled"
     /** Episode counts on unstarted shows */
     const val UI_CARD_UNSTARTED_EPISODE_COUNTS = "ui.card_unstarted_episode_counts"
+    /** Custom poster badges */
+    const val UI_CUSTOM_CARD_OVERLAYS = "ui.custom_card_overlays"
     /** Custom CSS */
     const val UI_CUSTOM_CSS = "ui.custom_css"
     /** Custom theme variables */
@@ -168,6 +170,8 @@ object SettingKeys {
     const val UI_NEXT_UP_MODE = "ui.next_up_mode"
     /** Show new episodes first */
     const val UI_NEXT_UP_NEW_RELEASES_FIRST = "ui.next_up_new_releases_first"
+    /** Show rewatches in Next Up */
+    const val UI_NEXT_UP_REWATCH = "ui.next_up_rewatch"
     /** Remember library view */
     const val UI_REMEMBER_LIBRARY_PAGE_STATE = "ui.remember_library_page_state"
     /** Pinned sidebar items */
@@ -244,6 +248,7 @@ object SettingKeys {
         UI_CARD_QUICK_ACTIONS,
         UI_CARD_QUICK_ACTIONS_ENABLED,
         UI_CARD_UNSTARTED_EPISODE_COUNTS,
+        UI_CUSTOM_CARD_OVERLAYS,
         UI_CUSTOM_CSS,
         UI_CUSTOM_THEME_VARS,
         UI_DATE_FORMAT,
@@ -253,6 +258,7 @@ object SettingKeys {
         UI_LIBRARY_PAGE_STATE,
         UI_NEXT_UP_MODE,
         UI_NEXT_UP_NEW_RELEASES_FIRST,
+        UI_NEXT_UP_REWATCH,
         UI_REMEMBER_LIBRARY_PAGE_STATE,
         UI_SIDEBAR_PINS,
         UI_TEXT_SCALE,
@@ -293,6 +299,7 @@ object SettingKeys {
     val SERVER_LOCAL: Set<String> = setOf(
         NAV_SHORTCUTS,
         UI_CARD_OVERLAYS,
+        UI_CUSTOM_CARD_OVERLAYS,
         UI_DISABLED_LIBRARY_IDS,
         UI_LIBRARY_ORDER,
         UI_SIDEBAR_PINS,
@@ -323,6 +330,7 @@ object SettingKeys {
         UI_CARD_UNSTARTED_EPISODE_COUNTS,
         UI_HIGH_CONTRAST,
         UI_NEXT_UP_NEW_RELEASES_FIRST,
+        UI_NEXT_UP_REWATCH,
         UI_REMEMBER_LIBRARY_PAGE_STATE,
         UI_THEME_MUSIC_ENABLED,
         UI_THEME_MUSIC_LOOP,

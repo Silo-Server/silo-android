@@ -32,8 +32,11 @@ class SettingsRepository(
         }
 
     /** What the connected server's settings contract supports. */
-    suspend fun contractCapabilities(): ApiResult<SettingsContractCapabilities> =
-        settingsApi.getContractCapabilities()
+    suspend fun contractCapabilities(
+        authority: org.siloserver.silo.network.AuthScopeSnapshot? = null,
+    ): ApiResult<SettingsContractCapabilities> =
+        if (authority == null) settingsApi.getContractCapabilities()
+        else settingsApi.getContractCapabilities(authority)
 
     /**
      * Write one profile-scoped value (`scope=profile`) — the household

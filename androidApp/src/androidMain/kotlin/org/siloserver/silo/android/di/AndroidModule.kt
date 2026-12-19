@@ -536,7 +536,25 @@ val androidModule = module {
     single<org.siloserver.silo.repository.LegacyHomeLayoutStore> {
         org.siloserver.silo.android.ui.screens.home.LegacyPhoneHomeLayout(androidContext())
     }
-    viewModel { org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get(), homeCache = get()) }
+    viewModel {
+        val catalog = get<org.siloserver.silo.repository.CatalogRepository>()
+        org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(
+            repository = get(),
+            settings = get(),
+            homeCache = get(),
+            onNextUpRewatchChanged = { owner ->
+                owner.profileId?.let { profileId ->
+                    catalog.invalidateDetailMetadata(
+                        org.siloserver.silo.repository.port.CatalogCacheScope(
+                            owner.serverId,
+                            profileId,
+                            owner.accountId.orEmpty(),
+                        ),
+                    )
+                }
+            },
+        )
+    }
     viewModel { params ->
         BrowseViewModel(
             get(),

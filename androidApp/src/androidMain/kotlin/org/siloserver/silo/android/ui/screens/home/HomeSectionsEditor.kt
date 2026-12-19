@@ -90,6 +90,7 @@ import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.android.ui.screens.libraries.libraryIcon
 import org.siloserver.silo.android.ui.screens.settings.SettingsSectionCard
 import org.siloserver.silo.android.ui.screens.settings.SettingsSegmentedRow
+import org.siloserver.silo.android.ui.screens.settings.SettingsSwitchRow
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.pluralStringResourceWithNames
 import org.siloserver.silo.common.i18n.sectionTitle
@@ -250,6 +251,8 @@ private fun SectionPagesDialog(
                                 libraryName = libraries.find { it.id == selectedId }?.name,
                                 separateNextUp = state.separateNextUp,
                                 onToggleNextUp = editor::toggleNextUp,
+                                nextUpRewatch = state.nextUpRewatch,
+                                onToggleNextUpRewatch = editor::toggleNextUpRewatch,
                                 previews = state.previews,
                                 enabled = !state.isLoading && !closeAfterSave,
                                 saving = state.pendingSaves > 0,
@@ -315,6 +318,8 @@ private fun HomeSectionReorderList(
     libraryName: String?,
     separateNextUp: Boolean?,
     onToggleNextUp: () -> Unit,
+    nextUpRewatch: Boolean?,
+    onToggleNextUpRewatch: () -> Unit,
     draggingId: String?,
     onDraggingIdChange: (String?) -> Unit,
     onReorder: (List<String>, List<String>) -> Unit,
@@ -346,20 +351,32 @@ private fun HomeSectionReorderList(
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
             )
         }
-        if (separateNextUp != null) {
+        if (separateNextUp != null || nextUpRewatch != null) {
             item {
                 SettingsSectionCard {
-                    SettingsSegmentedRow(
-                        label = stringResource(CommonR.string.settingsManifest_ui_next_up_mode_label),
-                        options = listOf(
-                            stringResource(CommonR.string.settingsManifest_ui_next_up_mode_option_combined),
-                            stringResource(CommonR.string.settingsManifest_ui_next_up_mode_option_separate),
-                        ),
-                        selectedIndex = if (separateNextUp) 1 else 0,
-                        onIndexSelected = { if ((it == 1) != separateNextUp) onToggleNextUp() },
-                        enabled = enabled && !saving && draggingId == null,
-                        showDivider = false,
-                    )
+                    if (separateNextUp != null) {
+                        SettingsSegmentedRow(
+                            label = stringResource(CommonR.string.settingsManifest_ui_next_up_mode_label),
+                            options = listOf(
+                                stringResource(CommonR.string.settingsManifest_ui_next_up_mode_option_combined),
+                                stringResource(CommonR.string.settingsManifest_ui_next_up_mode_option_separate),
+                            ),
+                            selectedIndex = if (separateNextUp) 1 else 0,
+                            onIndexSelected = { if ((it == 1) != separateNextUp) onToggleNextUp() },
+                            enabled = enabled && !saving && draggingId == null,
+                            showDivider = false,
+                        )
+                    }
+                    if (nextUpRewatch != null) {
+                        SettingsSwitchRow(
+                            label = stringResource(CommonR.string.settingsManifest_ui_next_up_rewatch_label),
+                            description = stringResource(CommonR.string.settingsManifest_ui_next_up_rewatch_description),
+                            checked = nextUpRewatch,
+                            onCheckedChange = { if (it != nextUpRewatch) onToggleNextUpRewatch() },
+                            enabled = enabled && !saving && draggingId == null,
+                            showDivider = separateNextUp != null,
+                        )
+                    }
                 }
             }
         }

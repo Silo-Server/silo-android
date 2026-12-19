@@ -42,6 +42,10 @@ open class SettingsApi(
     /** What the connected server's settings contract supports. */
     open suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> = v2.capabilities()
 
+    /** [getContractCapabilities] pinned to [authority]. */
+    open suspend fun getContractCapabilities(authority: AuthScopeSnapshot?): ApiResult<SettingsContractCapabilities> =
+        if (authority == null) getContractCapabilities() else v2.capabilities(authority)
+
     /** The keys the connected server's settings manifest defines. */
     open suspend fun getContractKeys(): ApiResult<Set<String>> = v2.contractKeys()
 

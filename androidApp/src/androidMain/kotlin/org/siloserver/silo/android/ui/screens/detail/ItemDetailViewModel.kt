@@ -24,6 +24,7 @@ import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.SeasonUserData
 import org.siloserver.silo.model.catalog.initialSeasonDisplayPlan
+import org.siloserver.silo.model.catalog.resolveSeriesPlayTarget
 import org.siloserver.silo.model.catalog.sortedForDisplay
 import org.siloserver.silo.model.download.DownloadCapability
 import org.siloserver.silo.model.download.DownloadRecord
@@ -228,6 +229,8 @@ class ItemDetailViewModel(
     private val initialEpisodeContentId: String? =
         savedStateHandle.get<String>("episodeContentId")?.takeIf { it.isNotBlank() }
     private var pendingInitialEpisodeContentId: String? = initialEpisodeContentId
+    private var hasExplicitSeasonSelection: Boolean = initialSeasonNumber != null
+    private var hasExplicitEpisodeSelection: Boolean = initialEpisodeContentId != null
 
     // A route that names its episode starts with it selected, so the series
     // hero opens on that episode instead of showing the series overview until
@@ -263,6 +266,7 @@ class ItemDetailViewModel(
     private val trailers = TrailerFetchController(viewModelScope, catalogRepository, libraryId, _uiState)
 
     private var episodeLoadJob: Job? = null
+    private var episodeLoadGeneration: Long = 0L
     private var selectedEpisodeLoadJob: Job? = null
     private var allEpisodeFileIdsJob: Job? = null
     private data class EpisodeRollupRequest(
@@ -579,8 +583,12 @@ class ItemDetailViewModel(
                     }
                     loadBoxSet(detail)
                     loadCollections(detail)
-                    if (detail.type == "series" && !seasonsStarted) {
-                        loadSeasons(detail.contentId)
+                    if (detail.type == "series") {
+                        if (!seasonsStarted) {
+                            loadSeasons(detail.contentId)
+                        } else {
+                            reconcileServerPlayTarget(detail)
+                        }
                     }
                     // For episodes, load the parent series' seasons + this
                     // season's siblings so the page can offer the selector.
@@ -771,6 +779,9 @@ class ItemDetailViewModel(
                         )
                     }
                     trailers.checkAvailability(detail, detailOwner)
+                    if (detail.type == "series") {
+                        reconcileServerPlayTarget(detail)
+                    }
                 }
                 is ApiResult.Error -> if (showRefusal && dropsDetailOn(result)) {
                     trailers.reset()
@@ -861,22 +872,34 @@ class ItemDetailViewModel(
             }
             when (result) {
                 is ApiResult.Success -> {
-                    val plan = result.data.seasons.initialSeasonDisplayPlan(initialSeasonNumber)
+                    val preferredSeason = initialSeasonNumber
+                        ?: _uiState.value.detail?.takeIf { it.type == "series" }?.playSeasonNumber
+                    val plan = result.data.seasons.initialSeasonDisplayPlan(preferredSeason)
+                    val currentSelection = _uiState.value.selectedSeasonNumber
+                    val preservesExplicitSelection = hasExplicitSeasonSelection &&
+                        plan.seasons.any { it.seasonNumber == currentSelection }
+                    val selectedSeason = if (preservesExplicitSelection) {
+                        currentSelection
+                    } else {
+                        plan.selectedSeasonNumber ?: 1
+                    }
                     _uiState.update {
                         it.copy(
                             seasons = plan.seasons,
-                            selectedSeasonNumber = plan.selectedSeasonNumber ?: 1,
+                            selectedSeasonNumber = selectedSeason,
                         )
                     }
-                    plan.episodeRequestSeasonNumber?.let { seasonNumber ->
-                        loadEpisodes(
-                            seriesId = seriesId,
-                            seasonNumber = seasonNumber,
-                            seasonsForDownloadRollup = plan.seasons,
-                            preferPrefetched = initialEpisodeContentId != null,
-                        )
-                    } ?: run {
-                        loadAllEpisodeFileIds(seriesId, plan.seasons)
+                    if (!preservesExplicitSelection) {
+                        plan.episodeRequestSeasonNumber?.let { seasonNumber ->
+                            loadEpisodes(
+                                seriesId = seriesId,
+                                seasonNumber = seasonNumber,
+                                seasonsForDownloadRollup = plan.seasons,
+                                preferPrefetched = initialEpisodeContentId != null,
+                            )
+                        } ?: run {
+                            loadAllEpisodeFileIds(seriesId, plan.seasons)
+                        }
                     }
                 }
                 else -> { /* Season load failure is non-critical */ }
@@ -1062,6 +1085,8 @@ class ItemDetailViewModel(
      * the series id comes from its parent reference).
      */
     fun selectSeason(seasonNumber: Int) {
+        hasExplicitSeasonSelection = true
+        hasExplicitEpisodeSelection = false
         // Optimistic write; a failed load reverts to [loadedSeasonNumber] so
         // the new season header can't sit above the old season's still-loaded
         // episodes (see loadEpisodes' error branches).
@@ -1083,6 +1108,7 @@ class ItemDetailViewModel(
 
     /** Selects an episode in place instead of pushing a separate episode route. */
     fun selectSeriesEpisode(contentId: String) {
+        hasExplicitEpisodeSelection = true
         if (_uiState.value.selectedEpisodeContentId == contentId &&
             _uiState.value.selectedEpisodeDetail != null
         ) return
@@ -1198,12 +1224,56 @@ class ItemDetailViewModel(
         }
     }
 
-    private fun ensureSeriesEpisodeSelection(episodes: List<EpisodeListItem>) {
+    /**
+     * Reconciles the auto-selected season and episode against the server's
+     * `play_season_number` and `play_content_id` once fresh detail arrives
+     * (after a provisional seed, or on return after toggling `ui.next_up_rewatch`).
+     * Never overrides an explicit season or episode pick made by the user.
+     */
+    private fun reconcileServerPlayTarget(detail: ItemDetail) {
+        if (detail.type != "series") return
+        val state = _uiState.value
+        if (!hasExplicitSeasonSelection && !hasExplicitEpisodeSelection && initialSeasonNumber == null) {
+            val targetSeason = detail.playSeasonNumber
+            if (targetSeason != null &&
+                targetSeason != state.selectedSeasonNumber &&
+                state.seasons.any { it.seasonNumber == targetSeason }
+            ) {
+                selectedEpisodeLoadJob?.cancel()
+                _uiState.update {
+                    val cachedEpisodes = it.episodesBySeason[targetSeason]
+                    it.copy(
+                        selectedSeasonNumber = targetSeason,
+                        episodes = cachedEpisodes.orEmpty(),
+                        isLoadingEpisodes = cachedEpisodes == null,
+                        selectedEpisodeContentId = null,
+                        selectedEpisodeDetail = null,
+                        isLoadingSelectedEpisodeDetail = false,
+                    )
+                }
+                loadEpisodes(detail.contentId, targetSeason)
+                return
+            }
+        }
+        if (!hasExplicitEpisodeSelection &&
+            pendingInitialEpisodeContentId == null &&
+            state.episodes.isNotEmpty()
+        ) {
+            ensureSeriesEpisodeSelection(state.episodes, allowReplaceAutoSelection = true)
+        }
+    }
+
+    private fun ensureSeriesEpisodeSelection(
+        episodes: List<EpisodeListItem>,
+        allowReplaceAutoSelection: Boolean = false,
+    ) {
         if (episodes.isEmpty()) return
-        val current = _uiState.value.selectedEpisodeContentId
+        val state = _uiState.value
+        val current = state.selectedEpisodeContentId
         // An episode folded into a row's video (opened from search or an old
         // link) stays selected though it is no row of its own.
-        if (episodes.any { it.contentId == current } || EpisodeRange.anchorOf(episodes, current) != null) return
+        val currentInSeason = episodes.any { it.contentId == current } || EpisodeRange.anchorOf(episodes, current) != null
+        if (currentInSeason && (!allowReplaceAutoSelection || hasExplicitEpisodeSelection)) return
         val routedEpisode = pendingInitialEpisodeContentId?.let { requestedContentId ->
             EpisodeRange.rowFor(episodes, requestedContentId)
         }
@@ -1211,10 +1281,17 @@ class ItemDetailViewModel(
         // metadata names an episode outside that season, fall back normally
         // instead of unexpectedly selecting it after a later manual chip tap.
         pendingInitialEpisodeContentId = null
-        val preferred = routedEpisode ?: episodes.firstOrNull {
-            (it.userData?.positionSeconds ?: 0.0) > 0.0 && it.userData?.played != true
-        } ?: episodes.firstOrNull { it.userData?.played != true }
-            ?: episodes.first()
+        val detail = state.detail
+        val seasonPlayContentId = state.seasons
+            .firstOrNull { it.seasonNumber == state.selectedSeasonNumber }
+            ?.playContentId
+        val preferred = routedEpisode ?: episodes.resolveSeriesPlayTarget(
+            playContentId = detail?.playContentId,
+            fallbackPlayContentId = seasonPlayContentId,
+            preferInProgressFlag = false,
+        ) ?: episodes.first()
+        if (preferred.contentId == current) return
+        selectedEpisodeLoadJob?.cancel()
         _uiState.update {
             it.copy(
                 selectedEpisodeContentId = preferred.contentId,
@@ -1240,6 +1317,7 @@ class ItemDetailViewModel(
         fresh: Boolean = false,
     ) {
         episodeRebuildGenerations[seasonNumber] = (episodeRebuildGenerations[seasonNumber] ?: 0L) + 1
+        val loadGeneration = ++episodeLoadGeneration
         episodeLoadJob?.cancel()
         val cachedEpisodes = _uiState.value.episodesBySeason[seasonNumber]
         if (!forceRefresh && cachedEpisodes != null) {
@@ -1279,6 +1357,7 @@ class ItemDetailViewModel(
             } else {
                 catalogRepository.getEpisodes(seriesId, seasonNumber, libraryId = libraryId, fresh = fresh)
             }
+            if (loadGeneration != episodeLoadGeneration) return@launch
             when (result) {
                 is ApiResult.Success -> {
                     val episodes = withLocalProgress(result.data.episodes)

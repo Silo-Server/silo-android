@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.getOrNull
@@ -38,6 +39,7 @@ data class HomeSectionsEditorState(
     val loadError: UiText? = null,
     val pendingSaves: Int = 0,
     val separateNextUp: Boolean? = null,
+    val nextUpRewatch: Boolean? = null,
     val previews: Map<String, ResolvedSection> = emptyMap(),
     val excludedIds: Set<String> = emptySet(),
     /** The last change that could not be saved; unless a later change carries it, the rows are back as the server has them. */
@@ -48,12 +50,27 @@ class HomeSectionsEditorViewModel(
     private val repository: ProfileHomeLayoutRepository,
     private val settings: SettingsRepository? = null,
     private val homeCache: HomeCachePort? = null,
+    private val onNextUpRewatchChanged: (suspend (AuthScopeSnapshot) -> Unit)? = null,
     private val rowFilter: (suspend () -> ((ProfileSectionSetting) -> Boolean))? = null,
 ) : ViewModel() {
     /** Each opening gets fresh editors, even when Settings keeps its ViewModel. */
     fun pages(profileId: String?, generation: Long) = SectionEditorPages { libraryId ->
-        SectionPageEditor(viewModelScope, repository, settings, homeCache, rowFilter, libraryId = libraryId,
-            profileId = profileId, generation = generation)
+        SectionPageEditor(
+            viewModelScope,
+            repository,
+            settings,
+            homeCache,
+            onNextUpRewatchChanged,
+            rowFilter,
+            libraryId = libraryId,
+            profileId = profileId,
+            generation = generation,
+        )
+    }
+
+    companion object {
+        /** Settings manifest revision that introduced `ui.next_up_rewatch`. */
+        const val NEXT_UP_REWATCH_MIN_MANIFEST_REVISION = 39
     }
 }
 
@@ -78,6 +95,7 @@ class SectionPageEditor internal constructor(
     private val repository: ProfileHomeLayoutRepository,
     private val settings: SettingsRepository?,
     private val homeCache: HomeCachePort?,
+    private val onNextUpRewatchChanged: (suspend (AuthScopeSnapshot) -> Unit)? = null,
     private val rowFilter: (suspend () -> ((ProfileSectionSetting) -> Boolean))? = null,
     val libraryId: Int? = null,
     private val profileId: String? = null,
@@ -134,10 +152,19 @@ class SectionPageEditor internal constructor(
                     is ApiResult.Success -> {
                         eligible = rowFilter?.invoke() ?: { true }
                         val separate = if (libraryId == null) nextUpMode(result.data.owner) else null
+                        val rewatch = if (libraryId == null) nextUpRewatchSetting(result.data.owner) else null
                         if (!isActive) return@launch
                         layout = result.data
                         confirmed = result.data.rows
-                        _state.update { it.withRows(confirmed).copy(isLoading = false, separateNextUp = separate, loadError = null, saveError = null) }
+                        _state.update {
+                            it.withRows(confirmed).copy(
+                                isLoading = false,
+                                separateNextUp = separate,
+                                nextUpRewatch = rewatch,
+                                loadError = null,
+                                saveError = null,
+                            )
+                        }
                     }
                     else -> _state.update {
                         it.copy(
@@ -251,6 +278,31 @@ class SectionPageEditor internal constructor(
         }
     }
 
+    private sealed interface NextUpRewatchRead {
+        data class Value(val enabled: Boolean) : NextUpRewatchRead
+        data object Constrained : NextUpRewatchRead
+        data object Failed : NextUpRewatchRead
+    }
+
+    private suspend fun nextUpRewatchSetting(owner: AuthScopeSnapshot): Boolean? {
+        val repo = settings ?: return null
+        val revision = repo.contractCapabilities(owner).getOrNull()?.manifestRevision ?: return null
+        if (revision < HomeSectionsEditorViewModel.NEXT_UP_REWATCH_MIN_MANIFEST_REVISION) return null
+        return when (val read = readNextUpRewatch(owner)) {
+            is NextUpRewatchRead.Value -> read.enabled
+            NextUpRewatchRead.Constrained, NextUpRewatchRead.Failed -> null
+        }
+    }
+
+    private suspend fun readNextUpRewatch(owner: AuthScopeSnapshot): NextUpRewatchRead {
+        val key = SettingKeys.UI_NEXT_UP_REWATCH
+        val resolved = settings?.getEffectiveValues(listOf(key), authority = owner)?.getOrNull()?.get(key)
+            ?: return NextUpRewatchRead.Failed
+        if (resolved.constrained) return NextUpRewatchRead.Constrained
+        val enabled = (resolved.value as? JsonPrimitive)?.booleanOrNull ?: return NextUpRewatchRead.Failed
+        return NextUpRewatchRead.Value(enabled)
+    }
+
     // Next Up is injected by Home, so it has a mode but no section override.
     fun toggleNextUp() {
         val owner = layout?.owner ?: return
@@ -269,6 +321,37 @@ class SectionPageEditor internal constructor(
                 it.copy(
                     separateNextUp = actual,
                     saveError = if (actual == separate) it.saveError else result.errorText(saveFailed),
+                )
+            }
+        }
+    }
+
+    /** Toggles `ui.next_up_rewatch` optimistically, rolling back on failure and refreshing Home + detail targets. */
+    fun toggleNextUpRewatch() {
+        val owner = layout?.owner ?: return
+        val settings = settings ?: return
+        val current = _state.value
+        if (current.pendingSaves != 0) return
+        val previous = current.nextUpRewatch ?: return
+        val next = !previous
+        _state.update { it.copy(nextUpRewatch = next, saveError = null) }
+        enqueue {
+            val result = settings.setProfileValue(
+                SettingKeys.UI_NEXT_UP_REWATCH, JsonPrimitive(next), owner,
+            )
+            val actual: Boolean? = when (val read = readNextUpRewatch(owner)) {
+                is NextUpRewatchRead.Value -> read.enabled
+                NextUpRewatchRead.Constrained -> null
+                NextUpRewatchRead.Failed -> if (result is ApiResult.Success) next else previous
+            }
+            if (actual == next || (actual != previous && result is ApiResult.Success)) {
+                repository.nextUpChanged()
+                onNextUpRewatchChanged?.invoke(owner)
+            }
+            _state.update {
+                it.copy(
+                    nextUpRewatch = actual,
+                    saveError = if (actual == next) it.saveError else result.errorText(saveFailed),
                 )
             }
         }

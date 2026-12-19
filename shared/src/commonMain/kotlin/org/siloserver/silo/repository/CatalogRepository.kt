@@ -33,6 +33,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -340,12 +341,12 @@ class CatalogRepository(
     ): ApiResult<ItemDetail> {
         if (libraryId != null) return catalogApi.getItemDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL))
         val requestIdentityGeneration = identityTransitions.generation.value
-        val requestLanguageRevision = currentLanguageRevision
-        if (fresh) return fetchItemDetail(contentId, requestIdentityGeneration, requestLanguageRevision, serveCacheOnFailure = false)
+        val requestDetailRevision = currentDetailRevision
+        if (fresh) return fetchItemDetail(contentId, requestIdentityGeneration, requestDetailRevision, serveCacheOnFailure = false)
         val warmRequest = if (!joinWarmup) null else detailRequestMutex.withLock {
-            itemDetailInFlight[DetailRequestKey(requestIdentityGeneration, requestLanguageRevision, contentId)]
+            itemDetailInFlight[DetailRequestKey(requestIdentityGeneration, requestDetailRevision, contentId)]
         }
-        return warmRequest?.await() ?: fetchItemDetail(contentId, requestIdentityGeneration, requestLanguageRevision)
+        return warmRequest?.await() ?: fetchItemDetail(contentId, requestIdentityGeneration, requestDetailRevision)
     }
 
     /**
@@ -354,12 +355,12 @@ class CatalogRepository(
      */
     suspend fun warmItemDetail(contentId: String): ApiResult<ItemDetail> {
         val requestIdentityGeneration = identityTransitions.generation.value
-        val requestLanguageRevision = currentLanguageRevision
+        val requestDetailRevision = currentDetailRevision
         return coalescedDetailRequest(
             requests = itemDetailInFlight,
-            key = DetailRequestKey(requestIdentityGeneration, requestLanguageRevision, contentId),
+            key = DetailRequestKey(requestIdentityGeneration, requestDetailRevision, contentId),
         ) {
-            fetchItemDetail(contentId, requestIdentityGeneration, requestLanguageRevision)
+            fetchItemDetail(contentId, requestIdentityGeneration, requestDetailRevision)
         }
     }
 
@@ -374,7 +375,7 @@ class CatalogRepository(
      */
     suspend fun getItemDetailForPrefetch(contentId: String, libraryId: Int? = null): ApiResult<ItemDetail> {
         if (libraryId != null) return catalogApi.getItemDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL))
-        inFlight(itemDetailInFlight, DetailRequestKey(identityTransitions.generation.value, currentLanguageRevision, contentId))
+        inFlight(itemDetailInFlight, DetailRequestKey(identityTransitions.generation.value, currentDetailRevision, contentId))
             ?.let { return it.await() }
         getCachedItemDetail(contentId)?.let { return ApiResult.Success(it) }
         return getItemDetail(contentId)
@@ -408,23 +409,23 @@ class CatalogRepository(
     suspend fun getSeasons(seriesId: String, libraryId: Int? = null, fresh: Boolean = false): ApiResult<SeasonsResponse> {
         if (libraryId != null) return catalogApi.getSeasons(seriesId, libraryId)
         val requestIdentityGeneration = identityTransitions.generation.value
-        val requestLanguageRevision = currentLanguageRevision
-        if (fresh) return fetchSeasons(seriesId, requestIdentityGeneration, requestLanguageRevision, serveCacheOnFailure = false)
+        val requestDetailRevision = currentDetailRevision
+        if (fresh) return fetchSeasons(seriesId, requestIdentityGeneration, requestDetailRevision, serveCacheOnFailure = false)
         val warmRequest = detailRequestMutex.withLock {
-            seasonsInFlight[DetailRequestKey(requestIdentityGeneration, requestLanguageRevision, seriesId)]
+            seasonsInFlight[DetailRequestKey(requestIdentityGeneration, requestDetailRevision, seriesId)]
         }
-        return warmRequest?.await() ?: fetchSeasons(seriesId, requestIdentityGeneration, requestLanguageRevision)
+        return warmRequest?.await() ?: fetchSeasons(seriesId, requestIdentityGeneration, requestDetailRevision)
     }
 
     /** Starts a process-owned live season-list warm-up for a pending detail route. */
     suspend fun warmSeasons(seriesId: String): ApiResult<SeasonsResponse> {
         val requestIdentityGeneration = identityTransitions.generation.value
-        val requestLanguageRevision = currentLanguageRevision
+        val requestDetailRevision = currentDetailRevision
         return coalescedDetailRequest(
             requests = seasonsInFlight,
-            key = DetailRequestKey(requestIdentityGeneration, requestLanguageRevision, seriesId),
+            key = DetailRequestKey(requestIdentityGeneration, requestDetailRevision, seriesId),
         ) {
-            fetchSeasons(seriesId, requestIdentityGeneration, requestLanguageRevision)
+            fetchSeasons(seriesId, requestIdentityGeneration, requestDetailRevision)
         }
     }
 
@@ -435,7 +436,7 @@ class CatalogRepository(
     /** Cache-first season list for speculative detail navigation; joins a warm-up still in flight. */
     suspend fun getSeasonsForPrefetch(seriesId: String, libraryId: Int? = null): ApiResult<SeasonsResponse> {
         if (libraryId != null) return catalogApi.getSeasons(seriesId, libraryId)
-        inFlight(seasonsInFlight, DetailRequestKey(identityTransitions.generation.value, currentLanguageRevision, seriesId))
+        inFlight(seasonsInFlight, DetailRequestKey(identityTransitions.generation.value, currentDetailRevision, seriesId))
             ?.let { return it.await() }
         getCachedSeasons(seriesId)?.let { return ApiResult.Success(it) }
         return getSeasons(seriesId)
@@ -455,15 +456,15 @@ class CatalogRepository(
     ): ApiResult<EpisodesResponse> {
         if (libraryId != null) return catalogApi.getEpisodes(seriesId, seasonNumber, libraryId, artwork.request(surface))
         val requestIdentityGeneration = identityTransitions.generation.value
-        val requestLanguageRevision = currentLanguageRevision
+        val requestDetailRevision = currentDetailRevision
         if (fresh) {
-            return fetchEpisodes(seriesId, seasonNumber, surface, requestIdentityGeneration, requestLanguageRevision,
+            return fetchEpisodes(seriesId, seasonNumber, surface, requestIdentityGeneration, requestDetailRevision,
                 serveCacheOnFailure = false)
         }
-        val requestKey = EpisodesRequestKey(requestIdentityGeneration, requestLanguageRevision, seriesId, seasonNumber, surface)
+        val requestKey = EpisodesRequestKey(requestIdentityGeneration, requestDetailRevision, seriesId, seasonNumber, surface)
         val warmRequest = detailRequestMutex.withLock { episodesInFlight[requestKey] }
         return warmRequest?.await()
-            ?: fetchEpisodes(seriesId, seasonNumber, surface, requestIdentityGeneration, requestLanguageRevision)
+            ?: fetchEpisodes(seriesId, seasonNumber, surface, requestIdentityGeneration, requestDetailRevision)
     }
 
     /** Starts a process-owned live episode-list warm-up for a pending detail route. */
@@ -473,12 +474,12 @@ class CatalogRepository(
         surface: ArtworkSurface = ArtworkSurface.EPISODES,
     ): ApiResult<EpisodesResponse> {
         val requestIdentityGeneration = identityTransitions.generation.value
-        val requestLanguageRevision = currentLanguageRevision
+        val requestDetailRevision = currentDetailRevision
         return coalescedDetailRequest(
             requests = episodesInFlight,
-            key = EpisodesRequestKey(requestIdentityGeneration, requestLanguageRevision, seriesId, seasonNumber, surface),
+            key = EpisodesRequestKey(requestIdentityGeneration, requestDetailRevision, seriesId, seasonNumber, surface),
         ) {
-            fetchEpisodes(seriesId, seasonNumber, surface, requestIdentityGeneration, requestLanguageRevision)
+            fetchEpisodes(seriesId, seasonNumber, surface, requestIdentityGeneration, requestDetailRevision)
         }
     }
 
@@ -499,7 +500,7 @@ class CatalogRepository(
         surface: ArtworkSurface = ArtworkSurface.EPISODES,
     ): ApiResult<EpisodesResponse> {
         if (libraryId != null) return catalogApi.getEpisodes(seriesId, seasonNumber, libraryId, artwork.request(surface))
-        val key = EpisodesRequestKey(identityTransitions.generation.value, currentLanguageRevision, seriesId, seasonNumber, surface)
+        val key = EpisodesRequestKey(identityTransitions.generation.value, currentDetailRevision, seriesId, seasonNumber, surface)
         inFlight(episodesInFlight, key)?.let { return it.await() }
         getCachedEpisodes(seriesId, seasonNumber, surface = surface)?.let {
             return ApiResult.Success(it)
@@ -637,44 +638,61 @@ class CatalogRepository(
 
     private val localizedCacheMutex = Mutex()
     private val invalidatedLanguageRevisions = mutableMapOf<CatalogCacheScope?, Long>()
+    private val detailInvalidationRevision = MutableStateFlow(0L)
     private val currentLanguageRevision: Long
         get() = catalogLanguage?.changes?.revision ?: 0L
+    private val currentDetailRevision: Long
+        get() = currentLanguageRevision + detailInvalidationRevision.value
 
     /** Purge durable descriptions before a new language can reuse them. */
     suspend fun invalidateLocalizedMetadata() {
         localizedCacheMutex.withLock { synchronizeLocalizedCache() }
     }
 
+    /**
+     * Purge cached item, season, and episode details for [scope] without
+     * bumping [CatalogLanguageRevision] (for profile settings such as
+     * `ui.next_up_rewatch` that change series play targets).
+     */
+    suspend fun invalidateDetailMetadata(scope: CatalogCacheScope? = null) {
+        localizedCacheMutex.withLock {
+            detailInvalidationRevision.value += 1
+            catalogCache.invalidateDetailMetadata(scope)
+        }
+    }
+
     // Called with localizedCacheMutex held, including across Room writes. An
-    // old write completes before the purge, or fails its language check after it.
+    // old write completes before the purge, or fails its revision check after it.
     private suspend fun synchronizeLocalizedCache(): Long {
-        val changes = catalogLanguage?.changes ?: return 0L
-        // Purge the writer's scope even after a profile/server switch. Track
-        // each owner independently, including changes before lazy construction.
-        for ((scope, revision) in changes.scopes) {
-            if (revision > (invalidatedLanguageRevisions[scope] ?: 0L)) {
-                catalogCache.invalidateDetailMetadata(scope)
-                invalidatedLanguageRevisions[scope] = revision
+        val changes = catalogLanguage?.changes
+        if (changes != null) {
+            // Purge the writer's scope even after a profile/server switch. Track
+            // each owner independently, including changes before lazy construction.
+            for ((scope, revision) in changes.scopes) {
+                if (revision > (invalidatedLanguageRevisions[scope] ?: 0L)) {
+                    catalogCache.invalidateDetailMetadata(scope)
+                    invalidatedLanguageRevisions[scope] = revision
+                }
             }
         }
-        return changes.revision
+        return (changes?.revision ?: 0L) + detailInvalidationRevision.value
     }
 
     private suspend fun <T> readLocalizedCache(read: suspend () -> T?): T? =
         localizedCacheMutex.withLock {
             val revision = synchronizeLocalizedCache()
-            read().takeIf { revision == currentLanguageRevision }
+            read().takeIf { revision == currentDetailRevision }
         }
 
     private suspend fun writeLocalizedCache(
         requestIdentityGeneration: Long,
-        requestLanguageRevision: Long,
+        requestDetailRevision: Long,
         artworkFingerprint: String? = null,
         write: suspend (CatalogCacheWriteLease) -> Unit,
     ) {
         localizedCacheMutex.withLock {
             val revision = synchronizeLocalizedCache()
-            if (requestLanguageRevision == revision &&
+            if (requestDetailRevision == revision &&
                 requestIdentityGeneration == identityTransitions.generation.value
             ) {
                 write(CatalogCacheWriteLease(requestIdentityGeneration, artworkFingerprint))

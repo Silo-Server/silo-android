@@ -323,6 +323,40 @@ private fun SectionPanel(
                             }
                         }
                     }
+                    state.nextUpRewatch?.let { rewatch ->
+                        item {
+                            HomeSectionsCard {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = stringResource(CommonR.string.settingsManifest_ui_next_up_rewatch_label),
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp),
+                                        )
+                                        Text(
+                                            text = stringResource(CommonR.string.settingsManifest_ui_next_up_rewatch_description),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    HomeSectionsControlButton(
+                                        label = stringResource(
+                                            if (rewatch) CommonR.string.settings_on
+                                            else CommonR.string.settings_off,
+                                        ),
+                                        onClick = { if (!closing) editor.toggleNextUpRewatch() },
+                                    )
+                                }
+                            }
+                        }
+                    }
                     items(rows, key = { it.id }) { section ->
                         val visible = !section.hidden
                         val index = rows.indexOfFirst { it.id == section.id }
