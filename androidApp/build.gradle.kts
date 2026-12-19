@@ -151,6 +151,7 @@ kotlin {
             // on this; it uses the separate NSD/mDNS SiloCast device-remote.
             implementation(libs.play.services.cast.framework)
             implementation(libs.play.services.code.scanner)
+            implementation(libs.installreferrer)
             implementation(libs.androidx.mediarouter)
             implementation(libs.androidx.window)
             implementation("androidx.palette:palette-ktx:1.0.0")

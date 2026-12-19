@@ -48,6 +48,9 @@ play-services-cast-framework = "21.5.0"
 # Google code scanner (phone app only): Play services draws the camera UI, so
 # Silo needs no camera permission to scan a setup code.
 play-services-code-scanner = "16.1.0"
+# Play Install Referrer (phone app only): the server a setup link named, read once
+# on first launch after a Play install.
+installreferrer = "2.2"
 androidx-mediarouter = "1.7.0"
 androidx-window = "1.4.0"
 
@@ -151,6 +154,7 @@ jsoup = { module = "org.jsoup:jsoup", version.ref = "jsoup" }
 # Google Cast (Chromecast) — phone app only. Tier 2 casting starts a separate
 # cast-capability playback session; the raw phone stream is never cast.
 play-services-cast-framework = { module = "com.google.android.gms:play-services-cast-framework", version.ref = "play-services-cast-framework" }
+installreferrer = { module = "com.android.installreferrer:installreferrer", version.ref = "installreferrer" }
 play-services-code-scanner = { module = "com.google.android.gms:play-services-code-scanner", version.ref = "play-services-code-scanner" }
 androidx-mediarouter = { module = "androidx.mediarouter:mediarouter", version.ref = "androidx-mediarouter" }
 androidx-window = { module = "androidx.window:window", version.ref = "androidx-window" }

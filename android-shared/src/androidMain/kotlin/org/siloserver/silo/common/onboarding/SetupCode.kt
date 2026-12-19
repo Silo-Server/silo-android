@@ -80,6 +80,24 @@ fun serverAddressOrNull(text: String?): String? {
     return "$scheme://$host$portPart$path"
 }
 
+/**
+ * The server a Google Play install referrer hands over, read once on first
+ * launch. A Silo setup referrer is the url-encoded query
+ * `v=1&server=<address>&code=<one-time code>` (silo-server setup codes; keys
+ * in any order). Without `v=1` it isn't Silo's: Play's default
+ * `utm_source=google-play&utm_medium=organic`, or a campaign's. A private
+ * server's referrer carries nothing, and the person reopens the setup link
+ * after installing. The code is not read: nothing on this build redeems it.
+ */
+fun setupReferrerAddressOrNull(referrer: String?): String? {
+    if (referrer.isNullOrBlank() || referrer.length > MAX_REFERRER_LENGTH) return null
+    if (queryParameter(referrer, "v") != "1") return null
+    return serverAddressOrNull(queryParameter(referrer, "server"))
+}
+
+/** Play allows longer referrers; Silo's stays under 1 KB. */
+private const val MAX_REFERRER_LENGTH = 2048
+
 private fun queryParameter(rawQuery: String?, name: String): String? =
     rawQuery.orEmpty().split('&').firstNotNullOfOrNull { pair ->
         val idx = pair.indexOf('=')

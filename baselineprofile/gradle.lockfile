@@ -182,6 +182,7 @@ co.touchlab:stately-concurrent-collections-jvm:2.1.0=benchmarkReleaseTestedApks,
 co.touchlab:stately-concurrent-collections:2.1.0=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
 co.touchlab:stately-strict-jvm:2.1.0=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
 co.touchlab:stately-strict:2.1.0=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
+com.android.installreferrer:installreferrer:2.2=benchmarkReleaseTestedApks,nonMinifiedReleaseTestedApks
 com.android.tools.ddms:ddmlib:31.13.2=_internal-unified-test-platform-android-device-provider-ddmlib
 com.android.tools.emulator:proto:31.13.2=_internal-unified-test-platform-android-test-plugin-host-emulator-control
 com.android.tools.utp:android-device-provider-ddmlib-proto:31.13.2=_internal-unified-test-platform-android-device-provider-ddmlib

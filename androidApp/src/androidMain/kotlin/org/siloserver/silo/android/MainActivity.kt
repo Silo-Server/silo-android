@@ -79,6 +79,7 @@ import org.siloserver.silo.common.startup.warmAuthenticatedStartup
 import org.siloserver.silo.common.startup.warmPlaybackStartup
 import org.siloserver.silo.common.startup.warmProfileSelectionStartup
 import org.siloserver.silo.common.ui.components.StartupSplashVideo
+import org.siloserver.silo.android.onboarding.PlayInstallReferrer
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.common.onboarding.serverAddressOrNull
 import org.siloserver.silo.common.onboarding.setupLinkAddressOrNull
@@ -213,6 +214,29 @@ class MainActivity : ComponentActivity() {
                 // still here because the Activity retains it.
                 if (intent?.getBooleanExtra(EXTRA_EXTERNAL_ROUTE_CONSUMED, false) != true) {
                     queueExternalRouteFrom(intent)
+                }
+                // First launch after a Play install from a setup link: the
+                // install referrer names the server, so the connect screen
+                // opens with it filled in. A link that opened the app wins.
+                if (
+                    route == Route.ServerSetup.route &&
+                    pendingExternalRouteRequests.value == null &&
+                    get<ServerRegistry>(ServerRegistry::class.java).entries.value.isEmpty()
+                ) {
+                    lifecycleScope.launch {
+                        val address = PlayInstallReferrer(applicationContext).serverOnce() ?: return@launch
+                        // Play can answer after the user has already picked or
+                        // typed a server; then the referrer has nothing to add.
+                        if (
+                            pendingExternalRouteRequests.value == null &&
+                            get<ServerRegistry>(ServerRegistry::class.java).entries.value.isEmpty()
+                        ) {
+                            pendingExternalRouteRequests.value = externalRouteRequestFactory.create(
+                                route = Route.ServerSetupPrefilled(address).route,
+                                scope = ExternalRouteScope.Unscoped,
+                            )
+                        }
+                    }
                 }
                 launchAuthenticatedStartupWarmup(route)
                 launchAccountBackfill()
