@@ -509,6 +509,14 @@ class BandwidthProbeScheduler(
         /** The single connection result is complete. Only the optional downloads can still be stopped. */
         var reporting = false
         var comparison: Job? = null
+        var comparisonsStopped = false
+            private set
+
+        // A baseline report can still be in flight before the Direct leg has a job.
+        fun stopComparisons() {
+            comparisonsStopped = true
+            comparison?.cancel()
+        }
     }
 
     private val context = requireNotNull(scope.coroutineContext[ContinuationInterceptor]) {
@@ -699,7 +707,7 @@ class BandwidthProbeScheduler(
         checkJob = null
         cancelRetestWakeup()
         // A result already measured still goes to the server.
-        if (inFlight?.reporting == true) inFlight?.comparison?.cancel()
+        if (inFlight?.reporting == true) inFlight?.stopComparisons()
         else cancelInFlight(ProbeOutcome.Interrupted)
     }
 
@@ -761,7 +769,7 @@ class BandwidthProbeScheduler(
      */
     private fun cancelTest(reason: ProbeOutcome) {
         val run = inFlight ?: return
-        if (run.reporting) run.comparison?.cancel()
+        if (run.reporting) run.stopComparisons()
         else if (run.testing || run.manual) cancelInFlight(reason)
     }
 
@@ -1020,7 +1028,7 @@ class BandwidthProbeScheduler(
                     ProbeReport.UNSENT -> " (report failed)"
                 },
         )
-        if (directLeg) {
+        if (directLeg && !run.comparisonsStopped) {
             // Like the comparison: media starting or Silo leaving the
             // foreground stops this leg, not the result already measured.
             run.reporting = true

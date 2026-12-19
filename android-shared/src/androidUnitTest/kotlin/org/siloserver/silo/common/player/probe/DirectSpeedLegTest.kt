@@ -73,7 +73,7 @@ class DirectSpeedLegTest {
         /** What the server answers a Direct result's report with. */
         var directReport = ProbeReport.STORED
         /** Runs inside each report, while it is in flight. */
-        var duringReport: () -> Unit = {}
+        var duringReport: suspend () -> Unit = {}
         override suspend fun target() = BandwidthProbeTargetLookup.Found(TARGET)
         override suspend fun download(
             target: BandwidthProbeTarget,
@@ -866,6 +866,24 @@ class DirectSpeedLegTest {
         second.await()
         assertEquals(measured, harness.scheduler.directLeg.value, "cut short")
         assertTrue(harness.events.none { it == "record DIRECT MANUAL" || it == "report direct" })
+    }
+
+    @Test
+    fun `a stop during the regular report prevents the pending Direct download`() = runTest {
+        for (background in listOf(false, true)) {
+            val harness = Harness(this)
+            harness.server.duringReport = {
+                if (background) harness.scheduler.onBackground() else harness.scheduler.playbackStarting()
+                // The report is still pending when the scheduler handles playbackStarting.
+                delay(1)
+            }
+
+            assertIs<ProbeOutcome.Measured>(harness.scheduler.runNow())
+            assertFalse("openProbe" in harness.events)
+            assertEquals(listOf("report regular"), harness.events.filter { it.startsWith("report") })
+            assertEquals(listOf(Reading.Transport.REGULAR), harness.direct.readings.map { it.transport })
+            assertNull(harness.scheduler.directLeg.value)
+        }
     }
 
     @Test
