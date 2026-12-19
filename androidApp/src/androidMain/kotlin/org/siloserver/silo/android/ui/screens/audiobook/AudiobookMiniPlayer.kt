@@ -122,7 +122,7 @@ fun AudiobookMiniPlayer(
                 // visible lines too would say the title twice.
                 modifier = Modifier.weight(1f).clearAndSetSemantics {},
             )
-            MiniPlayerPlayPause(player = player, uiState = uiState)
+            MiniPlayerPlayPause(player = player, uiState = uiState, onOpen = onOpen)
         }
         MiniPlayerProgressLine(
             uiState = uiState,
@@ -215,7 +215,11 @@ private fun ElapsedText(uiState: State<AudiobookPlayerUiState>): String {
 }
 
 @Composable
-private fun MiniPlayerPlayPause(player: AudiobookPlayerViewModel, uiState: State<AudiobookPlayerUiState>) {
+private fun MiniPlayerPlayPause(
+    player: AudiobookPlayerViewModel,
+    uiState: State<AudiobookPlayerUiState>,
+    onOpen: () -> Unit,
+) {
     // Drive the icon from pause intent, like the full player's transport, so
     // it stays "pause" through the rebuffer a seek causes.
     val paused by remember(uiState) { derivedStateOf { uiState.value.isPaused } }
@@ -223,7 +227,11 @@ private fun MiniPlayerPlayPause(player: AudiobookPlayerViewModel, uiState: State
     val enabled by remember(uiState) {
         derivedStateOf { uiState.value.streamUrl != null || uiState.value.canRetryPlayback }
     }
-    IconButton(onClick = player::togglePlay, enabled = enabled) {
+    // Play opens the recovery prompt. Changing a preference needs an explicit tap.
+    IconButton(
+        onClick = { if (uiState.value.offerSwitchToAutomatic) onOpen() else player.togglePlay() },
+        enabled = enabled,
+    ) {
         Icon(
             if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
             contentDescription = stringResource(
