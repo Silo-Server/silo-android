@@ -88,7 +88,7 @@ class TvDetailFocusPolicyTest {
 
         assertTrue(buttonSource.contains("Color.White.copy(alpha = 0.76f)"))
         assertFalse(detailSource.contains("private fun CircleAction("))
-        assertTrue(detailSource.contains("iconActive = Icons.Filled.SkipPrevious"))
+        assertTrue(detailSource.contains("iconActive = Icons.Filled.Replay"))
         assertTrue(detailSource.contains("Modifier.width(170.dp)"))
         assertTrue(episodeSource.contains("EpisodeCardCaption.title(episode"))
         assertTrue(episodeSource.contains("fontSize = 11.5.sp"))

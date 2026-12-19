@@ -47,7 +47,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Groups
@@ -2281,12 +2281,12 @@ private fun HeroActionRow(
 
 
                 if (hasResume) {
-                    // tvOS Start Over uses `backward.end.fill` (skip-to-start),
-                    // not a replay arrow. It is an icon-only circular companion
-                    // to the primary Play/Resume pill.
+                    // Same replay arrow as Start Over on the audiobook page: a
+                    // skip-to-start glyph reads as rewind. It is an icon-only
+                    // circular companion to the primary Play/Resume pill.
                     TvSquareToggleButton(
-                        icon = Icons.Filled.SkipPrevious,
-                        iconActive = Icons.Filled.SkipPrevious,
+                        icon = Icons.Filled.Replay,
+                        iconActive = Icons.Filled.Replay,
                         contentDescription = stringResource(CommonR.string.detail_startOver),
                         titleOnFocus = stringResource(CommonR.string.detail_startOver),
                         isActive = false,
