@@ -72,7 +72,7 @@ internal fun JsonObject.adopt(incoming: JsonObject, selected: Set<SyncAccount>?)
 
 /** An offline issuer may have granted a player after the other copy recorded a departure.
  * Use the membership on the issuing copy to distinguish an old grant from a deliberate rejoin. */
-private fun JsonObject.disconnectDepartedApps(vararg sources: JsonObject): JsonObject {
+internal fun JsonObject.disconnectDepartedApps(vararg sources: JsonObject): JsonObject {
     val removed = value("removed")
     var result = this
     val now = stamp()

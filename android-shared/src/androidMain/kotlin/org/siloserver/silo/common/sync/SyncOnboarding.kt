@@ -74,6 +74,9 @@ internal fun JsonObject.stageAlias(key: String, alias: String, join: String): Js
     return with("pending_aliases" to value("pending_aliases").with(key to staged))
 }
 
+internal fun JsonObject.isPendingAlias(key: String, join: String): Boolean =
+    value("pending_aliases").value(key).optional("join") == join
+
 internal fun JsonObject.signInAlias(key: String, join: String): String? {
     val staged = value("pending_aliases").value(key)
     if (staged.optional("join") == join) return staged.str("alias")

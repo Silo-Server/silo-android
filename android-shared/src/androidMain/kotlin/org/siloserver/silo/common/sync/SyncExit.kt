@@ -16,9 +16,11 @@ class SyncReviewChanged internal constructor() : Exception()
 class SyncExitPending internal constructor() : Exception()
 
 internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false): JsonObject {
-    val queued = rows("device_removals").isNotEmpty() || rows("edits").any { it.str("type") in setOf("leave", "disconnect") }
+    val queued = rows("device_removals").isNotEmpty() ||
+        rows("passkey_retirements").isNotEmpty() ||
+        rows("edits").any { it.str("type") in setOf("leave", "disconnect") }
     if (queued && "unavailable" !in this) throw SyncExitPending()
-    val jobs = only(setOf("departures", "invitations"))
+    val jobs = only(setOf("departures", "invitations", "passkey_retirements", "approval_servers", "local_passkeys", "passkey_retirement_seen"))
     val leaving = jobs.with("invitations" to JsonArray(jobs.rows("invitations").map { it.set("withdraw", stamp()) }))
     val id = str("id")
     var list = book()
@@ -36,7 +38,7 @@ internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false
                 app.rows("revocations").any { it.appPending() }
             }) throw SyncExitPending()
         val fresh = random(16).b64()
-        return leaving.set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
+        return leaving.set("vault_version", PHONE_VAULT_VERSION).set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
     }
     var doc = list.with("devices" to JsonArray(listOf(own)), "openers" to noItems, "apps" to noItems)
         .set("wrap_secret", random().b64()).bump()
@@ -48,7 +50,7 @@ internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false
                 }
             }
     }
-    return leaving.set("id", id).with("doc" to doc, "accounts" to value("accounts"))
+    return leaving.set("vault_version", PHONE_VAULT_VERSION).set("id", id).with("doc" to doc, "accounts" to value("accounts"))
 }
 
 internal fun JsonObject.members(): List<SyncAccount> = objects("servers").flatMap { server ->

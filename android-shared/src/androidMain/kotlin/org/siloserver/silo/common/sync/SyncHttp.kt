@@ -1,6 +1,8 @@
 package org.siloserver.silo.common.sync
 
 import java.io.IOException
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -54,7 +56,23 @@ class SyncJoin private constructor(val address: String, internal val code: Strin
     }
 }
 
-internal class SyncProblem(val status: Int, val problem: String?, val retrySeconds: Long?) : IOException()
+private val retryDelayPattern = Regex("[0-9]{1,7}")
+
+/** Parse RFC 9110 Retry-After delay-seconds or HTTP-date into non-negative seconds. */
+internal fun parseRetryAfterSeconds(header: String?, nowMillis: Long = System.currentTimeMillis()): Long? {
+    val value = header?.trim()?.takeIf(String::isNotEmpty) ?: return null
+    if (retryDelayPattern.matches(value)) return value.toLongOrNull()
+    return runCatching {
+        val targetMillis = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+        ((targetMillis - nowMillis + 999L) / 1000L).coerceAtLeast(0L)
+    }.getOrNull()
+}
+
+class SyncProblem(val status: Int, val problem: String?, val retrySeconds: Long?) : IOException() {
+    val isRateLimited: Boolean get() = status == 429
+    val isLimitReached: Boolean get() = status == 429 && problem == "limit_reached"
+}
+
 internal class SyncResponse(val body: JsonObject, val status: Int, val etag: String?, val peer: String? = null)
 
 internal fun interface SyncTransport {
@@ -108,7 +126,9 @@ internal class SyncHttp(builder: OkHttpClient.Builder = OkHttpClient.Builder()) 
         if (!response.isSuccessful && code != 304) {
             val error = runCatching { bytes.json() }.getOrNull()
             val problem = error?.optional("type")?.substringAfterLast('/') ?: (error?.get("error") as? JsonObject)?.optional("code")
-            throw SyncProblem(code, problem, response.header("Retry-After")?.toLongOrNull())
+            // A redirect's Retry-After belongs to the front, not the service: omit it on 3xx.
+            val retryAfter = if (code in 300..399) null else parseRetryAfterSeconds(response.header("Retry-After"))
+            throw SyncProblem(code, problem, retryAfter)
         }
         val pin = response.handshake?.peerCertificates?.firstOrNull()?.publicKey?.encoded?.hash()?.b64()
         return SyncResponse(if (bytes.isEmpty()) emptyBody else bytes.json(), code, response.header("ETag"), pin)

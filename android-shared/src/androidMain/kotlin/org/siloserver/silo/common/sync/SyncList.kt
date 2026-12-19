@@ -118,15 +118,24 @@ internal fun JsonObject.applyAccount(edit: JsonObject, deviceId: String): JsonOb
             row = row.with("retired_person_key_ids" to (row.stringList("retired_person_key_ids") + retired).asStrings())
         }
         edit.optional("person_key")?.let { key ->
-            val person = SyncKey.fromScalar(key.raw(32))
-            if (row.optional("person_key") != key) {
-                if ("person_key" in row) {
-                    require("reviewed" in edit)
-                    val old = row.str("person_public_key").raw(65).kid()
-                    row = row.with("retired_person_key_ids" to (row.stringList("retired_person_key_ids") + old).asStrings())
+            val seed = key.raw(SIGNING_SEED_LENGTH)
+            val person = try {
+                SyncSigningKey.fromSeed(seed)
+            } finally {
+                seed.fill(0)
+            }
+            try {
+                if (row.optional("person_key") != key) {
+                    if ("person_key" in row) {
+                        require("reviewed" in edit)
+                        val old = row.str("person_public_key").raw(SIGNING_COMMITMENT_LENGTH).kid()
+                        row = row.with("retired_person_key_ids" to (row.stringList("retired_person_key_ids") + old).asStrings())
+                    }
+                    require(JsonPrimitive(person.kid) !in (row["retired_person_key_ids"] as? JsonArray ?: noItems))
+                    row = row.stamped("person_key", JsonPrimitive(key), time).set("person_public_key", person.publicKey.b64())
                 }
-                require(JsonPrimitive(person.kid) !in (row["retired_person_key_ids"] as? JsonArray ?: noItems))
-                row = row.stamped("person_key", JsonPrimitive(key), time).set("person_public_key", person.point.b64())
+            } finally {
+                person.destroy()
             }
         }
         row

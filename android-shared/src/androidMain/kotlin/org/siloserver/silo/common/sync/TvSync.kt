@@ -453,9 +453,10 @@ class TvSync internal constructor(
                 })
             }
             var interval = start?.number("interval") ?: 0L
+            var rateLimits = 0
             val received = offer?.let { slot.member("received", binding) }
             while (true) {
-                if (interval > 0) delay(interval.coerceAtMost(30) * 1000)
+                if (interval > 0) delay(interval.coerceAtMost(60) * 1000)
                 val caller = currentCoroutineContext()
                 caller.ensureActive()
                 // SyncHttp bounds each call to 45 seconds. Protect a single
@@ -468,10 +469,19 @@ class TvSync internal constructor(
                                 emptyBody.set("device_code", deviceCode).set("binding_secret", secret.b64()), headers).body
                         } catch (problem: SyncProblem) {
                             if (offer != null && problem.status in setOf(404, 410)) throw EndedOffer()
+                            if (problem.isRateLimited && !problem.isLimitReached && rateLimits < 5) {
+                                val wait = maxOf(interval.coerceAtLeast(1L), problem.retrySeconds ?: 5L)
+                                if (wait <= 60L) {
+                                    rateLimits++
+                                    interval = wait
+                                    return@withContext null
+                                }
+                            }
                             throw problem
                         }
+                        rateLimits = 0
                         if (poll.str("status") == "pending") {
-                            interval = poll.number("poll_after").coerceAtLeast(1)
+                            interval = poll.number("poll_after").coerceAtLeast(1).coerceAtMost(30)
                             return@withContext null
                         }
                         if (offer != null && poll.str("status") in setOf("consumed", "denied", "expired", "canceled")) {
@@ -845,6 +855,7 @@ class TvSync internal constructor(
             var notice: Pair<String, JsonObject>? = null
             var retry = false
             var failed = false
+            var retryAfterMs: Long? = null
             var nextExpiry: Instant? = null
             try {
                 lock.withLock {
@@ -867,6 +878,12 @@ class TvSync internal constructor(
                             for (offer in current.rows("offers")) choices.add(Choice(current.str("id"), offer))
                         } catch (cancel: CancellationException) {
                             throw cancel
+                        } catch (problem: SyncProblem) {
+                            failed = true
+                            if (problem.isRateLimited) {
+                                val waitMs = (problem.retrySeconds ?: 60L).coerceIn(1L, 3_600L) * 1000L
+                                retryAfterMs = maxOf(retryAfterMs ?: 0L, waitMs)
+                            }
                         } catch (_: Exception) {
                             failed = true
                         }
@@ -924,7 +941,8 @@ class TvSync internal constructor(
                 // Empty inboxes sleep until pairing, a settings visit or the next foreground.
                 val expiry = nextExpiry?.let { Duration.between(clock(), it).toMillis().coerceAtLeast(1) }
                 if (retry || failed || choices.isNotEmpty()) {
-                    withTimeoutOrNull(minOf(60_000, expiry ?: Long.MAX_VALUE)) { inboxGeneration.first { it != generation } }
+                    val waitMs = maxOf(60_000L, retryAfterMs ?: 0L)
+                    withTimeoutOrNull(minOf(waitMs, expiry ?: Long.MAX_VALUE)) { inboxGeneration.first { it != generation } }
                 } else if (expiry != null) {
                     val event = withTimeoutOrNull(expiry) { inboxGeneration.first { it != generation } }
                     if (event == null) expiryWake = generation

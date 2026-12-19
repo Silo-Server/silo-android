@@ -44,7 +44,7 @@ internal fun JsonObject.withoutAccount(sid: String, uid: String, time: String): 
             .set("issued_at", time).set("tv_id", tv).set("inbox_id", inbox)
     }
     val ids = tomb.stringList("person_key_ids") + account.stringList("retired_person_key_ids") +
-        listOfNotNull(account.optional("person_public_key")?.raw(65)?.kid())
+        listOfNotNull(account.optional("person_public_key")?.raw(SIGNING_COMMITMENT_LENGTH)?.kid())
     val details = buildJsonObject {
         put("person_key_ids", ids.asStrings())
         put("tv_notices", JsonArray((tomb.rows("tv_notices") + notices).distinctBy { it.str("id") }.sortedBy { it.str("id") }))

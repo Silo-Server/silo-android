@@ -126,7 +126,7 @@ class SyncMergeTest {
 
     @Test
     fun removalRejectsLaterOfflineEditsButARejoinCanBeEdited() {
-        val old = initial.applyAccount(edit("a", 1).set("person_key", SyncKey.scalar().b64()), id)
+        val old = initial.applyAccount(edit("a", 1).set("person_key", SyncSigningKey.seed().b64()), id)
         val gone = old.withoutAccount("s", "a", stamp(2))
         val stale = old.applyAccount(edit("a", 5).set("name", "late").set("join", stamp(1)), id)
         val merged = mergeOffline(gone, stale)

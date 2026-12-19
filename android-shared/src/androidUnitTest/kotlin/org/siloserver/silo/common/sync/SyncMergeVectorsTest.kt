@@ -13,8 +13,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.int
 
-/** Exact gzip copy of silo-sync/vectors/v1/list-merge.json, SHA-256 of the uncompressed file
- * 4ae9dbb124f91c546331c6b8f3f72821fbb12f5efb4aa55ac06df70a2cfceb52. */
+/** Exact gzip copy of silo-sync/vectors/v2/list-merge.json, SHA-256 of the uncompressed file
+ * 58170b43f4080b9850a3d418820e4079e3c99685464a0cf9a8634d29d8ef68df. */
 class SyncMergeVectorsTest {
     private fun read(text: String) = readListBytes(text.encodeToByteArray()).validateList()
     private fun JsonObject.input(field: String) = read(str(field))

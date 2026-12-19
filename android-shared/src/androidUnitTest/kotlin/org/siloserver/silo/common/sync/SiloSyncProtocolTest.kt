@@ -33,8 +33,8 @@ class SiloSyncProtocolTest {
     @Test
     fun repliesMustAuthenticateBeforeReadingTokens() {
         for (v in vectors.objects("replies")) {
-            val key = SyncKey.fromScalar(v.str("reply_private_key").raw(32))
-            assertEquals(v.str("reply_public_key"), key.point.b64())
+            val key = SyncKemKey.fromSeed(v.str("reply_private_key").raw(KEM_SEED_LENGTH))
+            assertEquals(v.str("reply_public_key"), key.publicKey.b64())
             fun read() = key.reply(v.str("challenge").raw(32), v.getValue("sealed").jsonObject)
             if (v.getValue("valid").jsonPrimitive.boolean) {
                 assertEquals(v.str("plaintext_json"), read().toString())

@@ -50,14 +50,14 @@ class SyncInvitationRouteTest {
         val now = stamp()
         val edit = emptyBody.set("server_id", target.serverId).set("account_id", target.accountId)
             .set("at", now).set("server_name", target.server).set("address", base).set("tls_pin", pin)
-            .set("device_kid", SyncKey.fromScalar(SyncKey.scalar()).kid)
+            .set("device_kid", SyncSigningKey.fromSeed(SyncSigningKey.seed()).kid)
         val inbox = emptyBody.set("id", random().b64()).set("key", random().b64()).set("last_entry", 0)
             .set("last_note", 0).with("fingerprints" to listOf(fingerprint).asStrings(), "used_fingerprints" to noItems)
         val device = emptyBody.set("id", tv).set("kind", "tv").set("name", "TV").with("inbox" to inbox, "servers" to noItems)
         val doc = initialList(id, "Phone", now).applyAccount(edit, id).replaceRow("devices", device)
         val owner = emptyBody.set("server", server).set("account", account).set("login", login).set("join", now)
         val vault = object : RecordVault {
-            var state = emptyBody.set("id", id).set("store", "https://store.test").set("token", "device")
+            var state = emptyBody.set("vault_version", PHONE_VAULT_VERSION).set("id", id).set("store", "https://store.test").set("token", "device")
                 .with("doc" to doc, "accounts" to emptyBody.with(target.key() to owner))
             override fun read() = state
             override fun write(doc: JsonObject) { state = doc }

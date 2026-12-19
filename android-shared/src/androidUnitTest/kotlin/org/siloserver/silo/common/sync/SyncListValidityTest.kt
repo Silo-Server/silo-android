@@ -8,8 +8,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.JsonPrimitive
 
-/** silo-sync/vectors/v1/list-validity.json, compressed with gzip -n -9.
- * SHA-256 of the source file f68a51c38666b2c6309ce477f3c6973313997ad518e73a02f665fd50fa1148e2. */
+/** silo-sync/vectors/v2/list-validity.json, compressed with gzip -n -9.
+ * SHA-256 of the source file 7a4cd80ebf5930155137331ee115be21eb2d1e23c57697c54da96c68cab92fd2. */
 class SyncListValidityTest {
     @Test
     fun sharedValidityVectorsThroughRecordReader() {

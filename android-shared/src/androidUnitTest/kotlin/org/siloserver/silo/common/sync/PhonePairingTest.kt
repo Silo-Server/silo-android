@@ -240,7 +240,7 @@ class PhonePairingTest {
         }
         connect("device", { peer ->
             peer.send("deviceInfo", emptyBody.set("kind", "tablet").set("name", "Tablet")
-                .set("tokenHash", random().b64()).set("wrapKey", SyncKey.fromScalar(SyncKey.scalar()).point.b64()))
+                .set("tokenHash", random().b64()).set("wrapKey", SyncKemKey.fromSeed(SyncKemKey.seed()).publicKey.b64()))
             assertFailsWith<IOException> { peer.receive() }
         }) { link ->
             val request = assertIs<DevicePairRequest>(phone.preparePairing(link))

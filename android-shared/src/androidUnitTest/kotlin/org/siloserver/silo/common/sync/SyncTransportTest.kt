@@ -90,8 +90,8 @@ class SyncTransportTest {
             calls += request.url.toString()
             throw SyncProblem(503, null, null)
         }
-        val device = SyncKey.fromScalar(SyncKey.scalar())
-        val person = SyncKey.fromScalar(SyncKey.scalar())
+        val device = SyncSigningKey.fromSeed(SyncSigningKey.seed())
+        val person = SyncSigningKey.fromSeed(SyncSigningKey.seed())
         val code = random().b64()
         val pin = random().b64()
         val plain = "http://media.test:8090"

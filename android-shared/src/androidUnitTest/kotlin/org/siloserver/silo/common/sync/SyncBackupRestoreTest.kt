@@ -58,8 +58,8 @@ class SyncBackupRestoreTest {
         }
         val unsupported = Provider(record, false)
         assertFailsWith<SyncPrfUnavailable> { request.register(unsupported, record, "Sync") }
-        assertFailsWith<SyncPrfUnavailable> { request.open(unsupported) }
-        assertFailsWith<IllegalArgumentException> { request.open(Provider(random(15).b64(), false)) }
+        assertFailsWith<SyncPrfUnavailable> { request.open(unsupported, random(32).b64()) }
+        assertFailsWith<IllegalArgumentException> { request.open(Provider(random(15).b64(), false), random(32).b64()) }
         assertFailsWith<SyncPasskeyServiceMismatch> { PasskeyRequest(options.set("rp_id", "wrong.example.org")) }
         Unit
     }

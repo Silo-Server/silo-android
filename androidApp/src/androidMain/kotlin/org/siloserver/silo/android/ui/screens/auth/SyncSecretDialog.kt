@@ -42,6 +42,7 @@ import org.siloserver.silo.common.sync.PairExpired
 import org.siloserver.silo.common.sync.SyncListFull
 import org.siloserver.silo.common.sync.SyncPasskeyServiceMismatch
 import org.siloserver.silo.common.sync.SyncPinMismatch
+import org.siloserver.silo.common.sync.SyncProblem
 import org.siloserver.silo.common.sync.SyncReviewChanged
 import org.siloserver.silo.common.sync.UnsupportedListFormat
 
@@ -75,6 +76,7 @@ internal class SyncSecretActions(private val scope: CoroutineScope) {
                     is UnsupportedListFormat -> R.string.sync_updateRequired
                     is SyncPasskeyServiceMismatch -> R.string.sync_customPageHelp
                     is PairExpired -> R.string.sync_pairExpired
+                    is SyncProblem -> if (error.isRateLimited) R.string.error_rate_limited else R.string.sync_retry
                     else -> R.string.sync_retry
                 }
             }

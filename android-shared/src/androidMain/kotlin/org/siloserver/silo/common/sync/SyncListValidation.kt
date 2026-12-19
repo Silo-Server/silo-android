@@ -11,9 +11,9 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.bouncycastle.crypto.ec.CustomNamedCurves
 
-class UnsupportedListFormat : IllegalArgumentException()
+open class UnsupportedListFormat : IllegalArgumentException()
+class UnsupportedVaultFormat : UnsupportedListFormat()
 internal class DifferentListSecret : IllegalArgumentException()
 
 /** Bound nesting before deserialization, and detect repeated keys before the JSON parser collapses them. */
@@ -94,7 +94,6 @@ internal fun JsonPrimitive.whole(): Long {
 
 private val timestamp = Regex("""[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}([0-9]{3})?Z""")
 private val pinDigits = Regex("[0-9]{4}")
-private val listCurve by lazy { CustomNamedCurves.getByName("secp256r1").curve }
 
 private fun String.checkTime(micros: Boolean = false) {
     require(length == (if (micros) 27 else 24) && timestamp.matches(this))
@@ -105,11 +104,9 @@ private fun String.checkTime(micros: Boolean = false) {
     }
 }
 
-private fun JsonObject.point(field: String) {
-    val bytes = str(field).raw(65)
-    require(bytes.first() == 4.toByte())
-    val point = listCurve.decodePoint(bytes)
-    require(!point.isInfinity && point.isValid)
+private fun JsonObject.kemKey(field: String) {
+    val bytes = str(field).raw(KEM_PUBLIC_KEY_LENGTH)
+    require(SyncKemKey.isValidPublicKey(bytes))
 }
 
 private fun JsonObject.strings(field: String): List<String> =
@@ -152,8 +149,17 @@ private fun JsonObject.checkAccount() {
     if ("account_created_at" in this) str("account_created_at").checkTime(micros = true)
     require(("person_key" in this) == ("person_public_key" in this))
     if ("person_key" in this) {
-        val key = SyncKey.fromScalar(str("person_key").raw(32))
-        require(key.point.b64() == str("person_public_key"))
+        val seed = str("person_key").raw(SIGNING_SEED_LENGTH)
+        val key = try {
+            SyncSigningKey.fromSeed(seed)
+        } finally {
+            seed.fill(0)
+        }
+        try {
+            require(key.publicKey.b64() == str("person_public_key").also { it.raw(SIGNING_COMMITMENT_LENGTH) })
+        } finally {
+            key.destroy()
+        }
     }
     if ("retired_person_key_ids" in this) strings("retired_person_key_ids")
     require("retired_clear_at" !in this && "retired_reopened_at" !in this)
@@ -230,7 +236,7 @@ private fun JsonObject.checkDevice(removed: Boolean) {
     }
     checkTimes("added_at")
     checkStrings("token_hash")
-    if ("wrap_key" in this) point("wrap_key")
+    if ("wrap_key" in this) kemKey("wrap_key")
     if ("inbox" in this) {
         val inbox = value("inbox")
         inbox.str("id")
@@ -298,7 +304,7 @@ internal fun JsonObject.validateList(): JsonObject {
         require(seen.add(opener.openerKey()))
         opener.checkEntry("device")
         opener.str("added_at").checkTime()
-        opener.point("public_key")
+        opener.kemKey("public_key")
     }
     return this
 }

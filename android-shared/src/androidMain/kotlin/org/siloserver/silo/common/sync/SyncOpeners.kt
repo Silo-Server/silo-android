@@ -49,54 +49,69 @@ fun isSyncRecoveryKit(item: String): Boolean = runCatching { SyncKit.parseRecove
 internal class OpenedList(val doc: JsonObject, val listKey: ByteArray, val record: ByteArray, val epoch: Long) {
     val wrapSecret = doc.str("wrap_secret").raw(32)
 
-    fun wrap(point: ByteArray) = SyncKey.wrap(record, epoch, wrapSecret, point, listKey)
+    fun wrap(publicKey: ByteArray) = SyncKemKey.wrap(record, epoch, wrapSecret, publicKey, listKey)
 
     fun device(device: JsonObject) = buildJsonObject {
         put("token_hash", device.str("token_hash"))
-        device.optional("wrap_key")?.let { put("wrapped", wrap(it.raw(65))) }
+        device.optional("wrap_key")?.let { put("wrapped", wrap(it.raw(KEM_PUBLIC_KEY_LENGTH))) }
     }
 
     fun seal(revoking: Boolean = false) = SyncRecord.seal(doc, listKey, record, epoch, revoking)
 
     fun opener(type: String, secret: ByteArray, deviceId: String?, challenge: String?, passkey: PasskeyResult? = null): NewOpener {
         require(if (passkey == null) type == "app-key" || type == "recovery" else type == "passkey")
-        val app = if (type == "app-key") SyncKey.appKey(secret) else null
-        val id = app?.kid ?: passkey?.id ?: random(16).b64()
-        val scalar = SyncKey.scalar()
-        val point = SyncKey.fromScalar(scalar).point
-        val box = secret.derive(record, "silo-sync-v1.opener.$type").seal(scalar + point + wrapSecret, boxAad)
-        val row = buildJsonObject {
-            put("type", type)
-            put("id", id)
-            put("public_key", point.b64())
-            put("added_at", stamp())
-            if (deviceId != null) put("device", deviceId)
-        }
-        val upload = buildJsonObject {
-            put("type", type)
-            put("id", id)
-            put("box", box.b64())
-            put("wrapped", wrap(point))
-            if (app != null) {
-                put("app_key", buildJsonObject {
-                    put("public_key", app.point.b64())
-                    put("challenge", requireNotNull(challenge))
-                    put("sig", app.sign("silo-sync-v1.opener.$challenge.${record.b64()}"))
-                })
-            } else if (passkey != null) {
-                put("passkey", passkey.proof)
-            } else {
-                put("recovery", buildJsonObject {
-                    put("token_hash", secret.derive(record, "silo-sync-v1.recovery.token").hash().b64())
-                })
+        val app = if (type == "app-key") SyncSigningKey.appKey(secret) else null
+        val kemSeed = SyncKemKey.seed()
+        val kem = SyncKemKey.fromSeed(kemSeed)
+        val boxKey = secret.derive(record, "$SYNC_PROTOCOL_VERSION.opener.$type")
+        val plainBox = kemSeed + kem.publicKey + wrapSecret
+        return try {
+            val id = app?.kid ?: passkey?.id ?: random(16).b64()
+            val box = boxKey.seal(plainBox, boxAad)
+            val row = buildJsonObject {
+                put("type", type)
+                put("id", id)
+                put("public_key", kem.publicKey.b64())
+                put("added_at", stamp())
+                if (deviceId != null) put("device", deviceId)
             }
+            val upload = buildJsonObject {
+                put("type", type)
+                put("id", id)
+                put("box", box.b64())
+                put("wrapped", wrap(kem.publicKey))
+                if (app != null) {
+                    put("app_key", buildJsonObject {
+                        put("public_key", app.publicKey.b64())
+                        put("challenge", requireNotNull(challenge))
+                        put("sig", app.sign("$SYNC_PROTOCOL_VERSION.opener.$challenge.${record.b64()}"))
+                    })
+                } else if (passkey != null) {
+                    val proof = if ("pq_key" in passkey.proof) passkey.proof
+                        else passkey.proof.set("pq_key", SyncSigningKey.passkeyCommitment(secret, record))
+                    put("passkey", proof)
+                } else {
+                    put("recovery", buildJsonObject {
+                        put("token_hash", secret.derive(record, "silo-sync-v1.recovery.token").hash().b64())
+                    })
+                }
+            }
+            NewOpener(row, upload)
+        } finally {
+            app?.destroy()
+            kem.destroy()
+            kemSeed.fill(0)
+            boxKey.fill(0)
+            plainBox.fill(0)
         }
-        return NewOpener(row, upload)
     }
 
     companion object {
         fun open(response: JsonObject, kit: SyncKit, secret: ByteArray): OpenedList {
-            val kid = if (kit.type == "app-key") SyncKey.appKey(secret).kid else null
+            val kid = if (kit.type == "app-key") {
+                val key = SyncSigningKey.appKey(secret)
+                try { key.kid } finally { key.destroy() }
+            } else null
             return open(response, kit.record, kit.type, kid, secret)
         }
 
@@ -105,14 +120,31 @@ internal class OpenedList(val doc: JsonObject, val listKey: ByteArray, val recor
             val record = recordId.raw(16)
             val epoch = response.number("key_epoch")
             val opener = response.objects("openers").single { it.str("type") == type && (kid == null || it.str("id") == kid) }
-            val plain = secret.derive(record, "silo-sync-v1.opener.$type").open(opener.str("box").raw(157), boxAad)
-            val key = SyncKey.fromScalar(plain.copyOf(32))
-            require(key.point.contentEquals(plain.copyOfRange(32, 97)))
-            val wrap = plain.copyOfRange(97, 129)
-            val listKey = key.unwrap(record, epoch, wrap, opener.str("wrapped").raw(125))
+            val boxKey = secret.derive(record, "$SYNC_PROTOCOL_VERSION.opener.$type")
+            val plain = try {
+                boxKey.open(opener.str("box").raw(OPENER_BOX_LENGTH), boxAad)
+            } finally {
+                boxKey.fill(0)
+            }
+            val seed = plain.copyOf(KEM_SEED_LENGTH)
+            val boxPublicKey = plain.copyOfRange(KEM_SEED_LENGTH, KEM_SEED_LENGTH + KEM_PUBLIC_KEY_LENGTH)
+            val wrap = plain.copyOfRange(KEM_SEED_LENGTH + KEM_PUBLIC_KEY_LENGTH, plain.size)
+            val key = try {
+                require(SyncKemKey.isValidPublicKey(boxPublicKey))
+                SyncKemKey.fromSeed(seed)
+            } finally {
+                seed.fill(0)
+                plain.fill(0)
+            }
+            val listKey = try {
+                require(key.publicKey.contentEquals(boxPublicKey))
+                key.unwrap(record, epoch, wrap, opener.str("wrapped").raw(WRAPPED_LIST_KEY_LENGTH))
+            } finally {
+                key.destroy()
+            }
             val doc = SyncRecord.open(response.str("sealed_list"), listKey, record, epoch)
             require(doc.number("format") == 1L && doc.str("wrap_secret") == wrap.b64())
-            require(doc.objects("openers").single { it.openerKey() == opener.openerKey() }.str("public_key") == key.point.b64())
+            require(doc.objects("openers").single { it.openerKey() == opener.openerKey() }.str("public_key") == key.publicKey.b64())
             return OpenedList(doc, listKey, record, epoch)
         }
     }

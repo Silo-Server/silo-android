@@ -9,9 +9,9 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** Unmodified silo-sync vectors/v1. SHA-256 before gzip
- * links 61c94cfe91ddbf715a09b0e93cbb76d0b9002e65ab0943d3618214762f4c70cf
- * typed-addresses 842ae10216292f9cb8b3ed495b681c54fd439dfb824a94ab51e4d5aa2c64ce6d */
+/** Unmodified silo-sync vectors/v2. SHA-256 before gzip
+ * links bb335d8d122ba527001e2930a2bf92c67964270816aecd5ca8143ac43b272087
+ * typed-addresses 936bdd89f624d03094626931217ce3cee616453547b4d30405e776585d62f494 */
 @RunWith(RobolectricTestRunner::class)
 class SyncLinkVectorsTest {
     private fun checkCases(name: String, count: Int, check: (JsonObject) -> Unit) {
@@ -37,6 +37,8 @@ class SyncLinkVectorsTest {
 
     @Test
     fun linksAndCodes() = checkCases("links", 221) { v ->
+        // These two fixed link prefixes use the example host in the published vectors.
+        fun hostedLink() = v.str("string").replaceFirst("https://sync-demo.test/", "https://siloserver.org/")
         when (v.str("type")) {
             "origin" -> {
                 val actual = syncOrigin(requireNotNull(v.optional("input")))
@@ -48,12 +50,12 @@ class SyncLinkVectorsTest {
             }
             "join-link", "scan-code" -> {
                 val text = v.str("string")
-                val parsed = if (v.str("type") == "scan-code") SyncJoin.scan(text) else SyncJoin.parse(text)
+                val parsed = if (v.str("type") == "scan-code") SyncJoin.scan(text) else SyncJoin.parse(hostedLink())
                 assertEquals(v.optional("address"), parsed.address)
                 assertEquals(v.optional("app_code"), parsed.code)
             }
             "pairing-qr" -> {
-                val code = PairCode.parse(v.str("string"))
+                val code = PairCode.parse(hostedLink())
                 assertEquals(v.optional("session_id"), code.id.b64())
                 assertEquals(v.optional("key"), code.key.b64())
                 assertEquals(v.optional("lan"), code.endpoint?.address.orEmpty())

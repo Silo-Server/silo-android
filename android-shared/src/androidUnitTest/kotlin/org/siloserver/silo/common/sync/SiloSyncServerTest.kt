@@ -21,15 +21,15 @@ class SiloSyncServerTest {
         val route = http.route(address, null, reached = true, key = true, consent = null)
         val first = SyncSignIn(route, "Android development test")
         val server = route.serverId
-        val device = SyncKey.fromScalar(SyncKey.scalar())
-        val person = SyncKey.fromScalar(SyncKey.scalar())
+        val device = SyncSigningKey.fromSeed(SyncSigningKey.seed())
+        val person = SyncSigningKey.fromSeed(SyncSigningKey.seed())
         val signed = first.authenticate(address, server, device, person, code = join.code)
         assertNotNull(signed.login)
         assertTrue(signed.personKeyId == person.kid)
         assertTrue(signed.login.user.id == signed.accountId)
         assertNotNull(signed.tlsPin)
         val second = SyncSignIn(http, "Android development second device")
-        val other = SyncKey.fromScalar(SyncKey.scalar())
+        val other = SyncSigningKey.fromSeed(SyncSigningKey.seed())
         val introduced = second.authenticate(address, server, other, person,
             expectedAccount = signed.accountId, expectedPin = signed.tlsPin)
         assertNotNull(introduced.login)

@@ -16,17 +16,22 @@ internal fun JsonObject.replaceExposedKeys(removed: JsonObject): JsonObject {
     val cutoff = Instant.parse(removed.str("at")).toEpochMilli()
     return with("servers" to JsonArray(objects("servers").map { server ->
         server.with("accounts" to JsonArray(server.objects("accounts").map accounts@{ row ->
-            val old = row.optional("person_public_key")?.raw(65)?.kid() ?: return@accounts row
+            val old = row.optional("person_public_key")?.raw(SIGNING_COMMITMENT_LENGTH)?.kid() ?: return@accounts row
             if (old !in exposed) return@accounts row
             val prior = row.value("changed").optional("person_key") ?: row.optional("added_at")
             val previous = prior?.let { Instant.parse(it).toEpochMilli() } ?: 0L
             val time = stamp(maxOf(previous + 1, cutoff + 1, System.currentTimeMillis()))
             require(time.length == 24)
-            val scalar = SyncKey.scalar()
-            val signer = SyncKey.fromScalar(scalar)
-            row.stamped("person_key", JsonPrimitive(scalar.b64()), time)
-                .set("person_public_key", signer.point.b64())
-                .with("retired_person_key_ids" to (row.stringList("retired_person_key_ids") + old).asStrings())
+            val seed = SyncSigningKey.seed()
+            val signer = SyncSigningKey.fromSeed(seed)
+            try {
+                row.stamped("person_key", JsonPrimitive(seed.b64()), time)
+                    .set("person_public_key", signer.publicKey.b64())
+                    .with("retired_person_key_ids" to (row.stringList("retired_person_key_ids") + old).asStrings())
+            } finally {
+                signer.destroy()
+                seed.fill(0)
+            }
         }))
     }))
 }
@@ -37,7 +42,7 @@ internal suspend fun PhoneSync.verifyReplacement(target: SyncAccount, row: JsonO
     val base = route.base + "/api/v2/auth/keys"
     val keys = route.request(base, headers = headers).body
     val current = keys.value("person_key").str("kid")
-    val expected = row.str("person_public_key").raw(65)
+    val expected = row.str("person_public_key").raw(SIGNING_COMMITMENT_LENGTH)
     if (current == expected.kid()) return
     require(current in row.stringList("retired_person_key_ids"))
     val response = route.request("$base/person", "PUT", emptyBody.set("person_key", expected.b64()), headers)

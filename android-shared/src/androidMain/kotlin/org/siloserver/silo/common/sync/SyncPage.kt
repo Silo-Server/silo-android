@@ -18,7 +18,6 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
-import org.bouncycastle.crypto.ec.CustomNamedCurves
 import org.siloserver.silo.common.ui.components.FarmAvatars
 
 // The Sync page understands the bundled presets only, independent of any server's live catalog.
@@ -55,7 +54,11 @@ private fun JsonObject.eligible(account: JsonObject) = optional("sign_in") == "k
     !account.optional("person_public_key").isNullOrBlank()
 
 /** Project scalars individually, including every nested record. */
-internal fun JsonObject.pagePending(departures: List<JsonObject>, through: Map<String, Long> = emptyMap()): JsonArray {
+internal fun JsonObject.pagePending(
+    departures: List<JsonObject>,
+    through: Map<String, Long> = emptyMap(),
+    passkeyRetirements: List<JsonObject> = emptyList(),
+): JsonArray {
     val removed = value("removed")
     val pending = mutableListOf<JsonObject>()
     fun add(kind: String, row: JsonObject, name: String? = null) {
@@ -84,6 +87,10 @@ internal fun JsonObject.pagePending(departures: List<JsonObject>, through: Map<S
     }
     for (id in leaving) {
         if ('/' in id) add("account", emptyBody.set("server_id", id.substringBefore('/')).set("account_id", id.substringAfter('/')))
+    }
+    for (task in passkeyRetirements) {
+        val key = "${task.str("server_id")}/${task.str("account_id")}"
+        if (key !in leaving) add("account", emptyBody.set("server_id", task.str("server_id")).set("account_id", task.str("account_id")))
     }
     for (device in removed.rows("devices")) {
         val settled = device.value("settled")
@@ -127,12 +134,13 @@ private suspend fun PhoneSync.pageReceipts(state: JsonObject): Map<String, Long>
 internal fun JsonObject.pageView(
     currentId: String, departures: List<JsonObject> = emptyList(), through: Map<String, Long> = emptyMap(),
     unverified: Set<String> = emptySet(),
+    passkeyRetirements: List<JsonObject> = emptyList(),
 ): JsonObject {
     val doc = this
     val profiles = value("profiles")
     return buildJsonObject {
         put("version", doc.number("version"))
-        val pending = doc.pagePending(departures, through)
+        val pending = doc.pagePending(departures, through, passkeyRetirements)
         if (pending.isNotEmpty()) put("pending", pending)
         put("servers", JsonArray(doc.objects("servers").map { s ->
             buildJsonObject {
@@ -199,15 +207,16 @@ internal fun JsonObject.pageTargets(unverified: Set<String> = emptySet()) = obje
     }
 }
 
+internal const val GRANT_SINGLE_FRAME_MAX_BYTES = 8_192
+internal const val GRANT_MAX_CHUNKS = 23
+internal const val GRANT_RETURN_LINK_MAX_BYTES = 24_576
+internal const val GRANT_RELAY_MAX_BYTES = GRANT_SINGLE_FRAME_MAX_BYTES * GRANT_MAX_CHUNKS
+
 internal class PagePlayer(val name: String, val keys: List<String>) {
     init {
         require(name.isNotBlank() && name.codePointCount(0, name.length) <= 128 && name.none(Char::isISOControl))
         require(keys.size in 1..32 && keys.distinct().size == keys.size)
-        val curve = CustomNamedCurves.getByName("secp256r1").curve
-        keys.forEach {
-            val point = it.raw(65)
-            require(point.first().toInt() == 4 && curve.decodePoint(point).isValid)
-        }
+        keys.forEach { it.raw(SIGNING_COMMITMENT_LENGTH) }
     }
 }
 
@@ -247,7 +256,12 @@ internal fun JsonObject.requestedTargets(available: List<PageTarget>): List<Page
 
 internal class PageGrants(val doc: JsonObject, val reply: JsonObject)
 
-internal fun JsonObject.prepareGrants(player: PagePlayer, targets: List<PageTarget>, now: Long): PageGrants {
+internal fun JsonObject.prepareGrants(
+    player: PagePlayer,
+    targets: List<PageTarget>,
+    now: Long,
+    viaRelay: Boolean = false,
+): PageGrants {
     val available = pageTargets()
     require(targets.isNotEmpty() && targets.distinct().size == targets.size && available.containsAll(targets))
     val keys = player.keys.iterator()
@@ -260,29 +274,39 @@ internal fun JsonObject.prepareGrants(player: PagePlayer, targets: List<PageTarg
             put("addresses", target.addresses.strings())
             val id = target.accountId ?: return@buildJsonObject
             val account = requireNotNull(server.account(id))
-            val person = SyncKey.fromScalar(account.str("person_key").raw(32))
-            require(person.point.b64() == account.str("person_public_key"))
-            require(keys.hasNext())
-            val appKey = keys.next()
-            val kid = appKey.raw(65).kid()
-            require(doc.member("apps", kid) == null && doc.value("removed").member("apps", kid) == null)
-            val payload = buildJsonObject {
-                put("purpose", "grant")
-                put("server_id", target.serverId)
-                put("account_id", id)
-                put("iat", now / 1000)
-                put("exp", now / 1000 + 300)
-                put("grant_id", random(16).b64())
-                put("origins", target.addresses.map { requireNotNull(pageOrigin(it)) }.distinct().strings())
-                put("app_key", appKey)
-                put("app_name", player.name)
-            }.toString().encodeToByteArray().b64()
-            put("accountId", id)
-            put("grant", buildJsonObject {
-                put("kid", person.kid)
-                put("payload", payload)
-                put("sig", person.sign("silo-sync-v1.grant.$payload"))
-            })
+            val seed = account.str("person_key").raw(SIGNING_SEED_LENGTH)
+            val person = try {
+                SyncSigningKey.fromSeed(seed)
+            } finally {
+                seed.fill(0)
+            }
+            val kid: String
+            try {
+                require(person.publicKey.b64() == account.str("person_public_key"))
+                require(keys.hasNext())
+                val appKey = keys.next()
+                kid = appKey.raw(SIGNING_COMMITMENT_LENGTH).kid()
+                require(doc.member("apps", kid) == null && doc.value("removed").member("apps", kid) == null)
+                val payload = buildJsonObject {
+                    put("purpose", "grant")
+                    put("server_id", target.serverId)
+                    put("account_id", id)
+                    put("iat", now / 1000)
+                    put("exp", now / 1000 + 300)
+                    put("grant_id", random(16).b64())
+                    put("origins", target.addresses.map { requireNotNull(pageOrigin(it)) }.distinct().strings())
+                    put("app_key", appKey)
+                    put("app_name", player.name)
+                }.toString().encodeToByteArray().b64()
+                put("accountId", id)
+                put("grant", buildJsonObject {
+                    put("kid", person.kid)
+                    put("payload", payload)
+                    put("sig", person.sign("$SYNC_PROTOCOL_VERSION.grant.$payload"))
+                })
+            } finally {
+                person.destroy()
+            }
             doc = doc.replaceRow("apps", buildJsonObject {
                 put("id", kid)
                 put("name", player.name)
@@ -293,7 +317,8 @@ internal fun JsonObject.prepareGrants(player: PagePlayer, targets: List<PageTarg
         }
     }
     val reply = emptyBody.with("servers" to JsonArray(entries))
-    require(reply.toString().encodeToByteArray().size <= 16_384 - 256)
+    val limit = if (viaRelay) GRANT_RELAY_MAX_BYTES else GRANT_RETURN_LINK_MAX_BYTES
+    require(reply.toString().encodeToByteArray().size <= limit)
     return PageGrants(doc, reply)
 }
 
@@ -395,15 +420,17 @@ internal suspend fun JsonObject.issueGrants(
     now: Long,
     journal: (JsonObject) -> Unit,
     commit: suspend (JsonObject, JsonObject) -> Unit,
+    viaRelay: Boolean = destination == "relay",
 ): JsonObject {
     val doc = book()
     val available = doc.pageTargets(unverifiedMemberships())
     require(targets.isNotEmpty() && targets.distinct().size == targets.size && available.containsAll(targets))
-    val ids = player.keys.take(targets.count { it.accountId != null }).map { it.raw(65).kid() }
-    if (ids.isEmpty()) return doc.prepareGrants(player, targets, now).reply
+    val ids = player.keys.take(targets.count { it.accountId != null }).map { it.raw(SIGNING_COMMITMENT_LENGTH).kid() }
+    if (ids.isEmpty()) return doc.prepareGrants(player, targets, now, viaRelay).reply
     val scope = buildJsonObject {
         put("list", doc.str("wrap_secret"))
         put("destination", destination)
+        put("via_relay", viaRelay)
         put("name", player.name)
         put("keys", player.keys.strings())
         put("targets", JsonArray(targets.map { target ->
@@ -434,7 +461,7 @@ internal suspend fun JsonObject.issueGrants(
         commit(this, apps.fold(doc) { next, app -> next.replaceRow("apps", app) })
         return prior.value("reply")
     }
-    val result = doc.prepareGrants(player, targets, now)
+    val result = doc.prepareGrants(player, targets, now, viaRelay)
     val entry = emptyBody.set("id", scope).set("issued", now).set("expires", (now / 1000 + 300) * 1000)
         .with("apps" to JsonArray(ids.map { requireNotNull(result.doc.member("apps", it)) }), "reply" to result.reply)
     val prepared = with("grant_replies" to JsonArray(saved.takeLast(31) + entry))
@@ -443,12 +470,45 @@ internal suspend fun JsonObject.issueGrants(
     return result.reply
 }
 
-private suspend fun PhoneSync.issue(state: JsonObject, player: PagePlayer, targets: List<PageTarget>, destination: String) =
-    approved(state) { local ->
-        local.issueGrants(player, targets, destination, System.currentTimeMillis(), vault::write) { prepared, doc ->
-            store.commitList(prepared, doc)
+private suspend fun PhoneSync.issue(
+    state: JsonObject,
+    player: PagePlayer,
+    targets: List<PageTarget>,
+    destination: String,
+    viaRelay: Boolean = destination == "relay",
+) = approved(state) { local ->
+    local.issueGrants(player, targets, destination, System.currentTimeMillis(), vault::write, { prepared, doc ->
+        store.commitList(prepared, doc)
+    }, viaRelay = viaRelay)
+}
+
+internal fun grantFrames(grants: JsonObject, id: String? = null): List<JsonObject> {
+    val bytes = grants.toString().encodeToByteArray()
+    require(bytes.size <= GRANT_RELAY_MAX_BYTES)
+    if (bytes.size <= GRANT_SINGLE_FRAME_MAX_BYTES) {
+        return listOf(if (id != null) grants.set("id", id) else grants)
+    }
+    val count = (bytes.size + GRANT_SINGLE_FRAME_MAX_BYTES - 1) / GRANT_SINGLE_FRAME_MAX_BYTES
+    require(count in 2..GRANT_MAX_CHUNKS)
+    return List(count) { index ->
+        val chunk = bytes.copyOfRange(
+            index * GRANT_SINGLE_FRAME_MAX_BYTES,
+            minOf((index + 1) * GRANT_SINGLE_FRAME_MAX_BYTES, bytes.size),
+        )
+        buildJsonObject {
+            if (id != null) put("id", id)
+            put("index", index.toLong())
+            put("count", count.toLong())
+            put("data", chunk.b64())
         }
     }
+}
+
+private suspend fun SyncRelay.sendGrants(grants: JsonObject, id: String? = null): Int {
+    val frames = grantFrames(grants, id)
+    for (frame in frames) send("grants", frame)
+    return frames.size
+}
 
 private suspend fun SyncRelay.sendView(view: JsonObject): Int {
     val bytes = view.toString().encodeToByteArray()
@@ -492,7 +552,7 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
         require(state["record"] == original["record"] && state["id"] == original["id"] &&
             state["store"] == original["store"])
         val unverified = state.unverifiedMemberships()
-        sent += relay.sendView(doc.pageView(state.str("id"), state.rows("departures"), pageReceipts(state), unverified))
+        sent += relay.sendView(doc.pageView(state.str("id"), state.rows("departures"), pageReceipts(state), unverified, state.rows("passkey_retirements")))
         val frame = relay.receive()
         require(frame.number("ack") == sent)
         val id = frame.str("id")
@@ -514,9 +574,14 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
                         if ("appKeys" in frame) frame.pageStrings("appKeys") else emptyList())
                     val requested = frame.requestedTargets(doc.pageTargets(unverified))
                     require(requested.count { it.accountId != null } <= player.keys.size)
+                    val viaRelay = when (frame["viaRelay"]) {
+                        null, JsonPrimitive(false) -> false
+                        JsonPrimitive(true) -> true
+                        else -> throw IllegalArgumentException("Invalid grant destination")
+                    }
                     val prompt = PagePrompt.Access(player.name, requested, player.keys.size, true, null)
                     if (relay.whileConnected { review.choose(prompt) } == requested) {
-                        grants = issue(state, player, requested, "browser")
+                        grants = issue(state, player, requested, "browser", viaRelay = viaRelay)
                         "done"
                     } else "declined"
                 }
@@ -534,14 +599,16 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
             val unsaved = local != null && (local.rows("edits").isNotEmpty() || local.rows("device_removals").isNotEmpty())
             if (unsaved) localView = local
             val pending = unsaved || (status == "done" && local != null &&
-                local.book().pagePending(local.rows("departures"), pageReceipts(local)).isNotEmpty())
+                local.book().pagePending(local.rows("departures"), pageReceipts(local), local.rows("passkey_retirements")).isNotEmpty())
             relay.send("pageChangeResult", buildJsonObject {
                 put("id", id)
                 put("status", if (unsaved) "failed" else status)
                 if (pending) put("pending", true)
             })
-        } else relay.send("grants", grants.set("id", id))
-        sent++
+            sent++
+        } else {
+            sent += relay.sendGrants(grants, id)
+        }
         if (grants == null && !deleted) review.changeDelivered()
         if (grants != null || deleted) {
             val last = relay.receive()
@@ -598,12 +665,14 @@ suspend fun PhoneSync.openPage(link: String, review: PageReview): String? {
     val selected = review.choose(PagePrompt.Access(player.name, options, player.keys.size, false, request.callback))
     if (selected.isEmpty()) return null
     if (request.callback != null) {
-        val reply = issue(state, player, selected, request.callback)
-        return request.callback + "#grants=" + reply.toString().encodeToByteArray().b64()
+        val reply = issue(state, player, selected, request.callback, viaRelay = false)
+        val encoded = reply.toString().encodeToByteArray().b64()
+        require(encoded.length <= 32_768)
+        return request.callback + "#grants=" + encoded
     }
     conversation(SyncRelay(http, requireNotNull(request.relay), receiver = false)) { relay ->
         relay.select("app")
-        relay.send("grants", issue(state, player, selected, "relay"))
+        relay.sendGrants(issue(state, player, selected, "relay", viaRelay = true))
         relay.finish()
     }
     return null

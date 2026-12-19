@@ -239,6 +239,8 @@ internal suspend fun PhoneSync.reconcileInvitations(local: JsonObject): JsonObje
                 if (problem.status == 409) {
                     state = state.replaceRow("invitations", JsonObject(item - "sealed" - "counter")).also(vault::write)
                 }
+                // Stop hammering a rate-limited store; queued invitations remain durable for retry.
+                if (problem.isRateLimited && !problem.isLimitReached) break
                 continue
             }
             val newest = maxOf(current.number("last_entry"), frame.number("counter"))
