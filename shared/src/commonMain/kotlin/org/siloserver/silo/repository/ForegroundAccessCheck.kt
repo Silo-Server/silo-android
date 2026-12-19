@@ -1,5 +1,6 @@
 package org.siloserver.silo.repository
 
+import org.siloserver.silo.issues.IssueStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
@@ -29,6 +30,7 @@ class ForegroundAccessCheck(
     private val accessChanges: AccessChangeSignals,
     private val requestsFeatureStore: RequestsFeatureStore,
     private val tokenManager: TokenManager,
+    private val issues: IssueStore? = null,
 ) {
     suspend fun afterReturnToForeground() {
         coroutineScope {
@@ -49,6 +51,7 @@ class ForegroundAccessCheck(
                 // library check beside it or crashing the foreground scope.
                 try {
                     if (!tokenManager.getAccessToken().isNullOrBlank()) {
+                        issues?.foreground()
                         requestsFeatureStore.refreshAfterReturnToForeground()
                     }
                 } catch (e: CancellationException) {

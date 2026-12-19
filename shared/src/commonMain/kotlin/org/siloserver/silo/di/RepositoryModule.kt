@@ -1,5 +1,7 @@
 package org.siloserver.silo.di
 
+import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.issues.IssueStore
 import org.siloserver.silo.watchtogether.WatchPartyAvailabilityRepository
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.feature.RequestsFeatureStore
@@ -44,6 +46,12 @@ import kotlinx.coroutines.SupervisorJob
  * and TokenManager, so sharing instances is safe and efficient.
  */
 val repositoryModule = module {
+    single {
+        IssueStore(
+            get(), get<ServerRegistry>().activeEntry, get(), get(), get(), get(),
+            CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        )
+    }
     // Repositories — optional multi-server identity dependencies keep these
     // working when the multi-server platform binding isn't installed
     // (commonMain tests, hypothetical iOS reuse). Both repos no-op the
@@ -108,7 +116,7 @@ val repositoryModule = module {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         )
     }
-    single { org.siloserver.silo.repository.ForegroundAccessCheck(get(), get(), get(), get()) }
+    single { org.siloserver.silo.repository.ForegroundAccessCheck(get(), get(), get(), get(), get()) }
     single { CollectionRepository(get()) }
     single {
         SectionRepository(

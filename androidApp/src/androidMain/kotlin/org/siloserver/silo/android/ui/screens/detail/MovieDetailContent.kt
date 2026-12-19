@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.components.ReportIssueRow
+import org.siloserver.silo.common.ui.issues.*
 import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPicker
@@ -140,7 +142,7 @@ fun MovieDetailContent(
     val subtitleTracks = selectedVersion?.subtitleTracks.orEmpty()
     val hasTrackSelectors = detail.versions.isNotEmpty()
     val target = MetadataTarget(detail.contentId, detail.type, detail.title, series = detail.seriesId)
-    val hasOverflow = detail.type == "movie" || onSeriesClick != null || partyAction != null || (LocalManagement.current != null && target.supported)
+    val hasOverflow = LocalIssues.current != null || detail.type == "movie" || onSeriesClick != null || partyAction != null || (LocalManagement.current != null && target.supported)
 
     val resources = localizedResources()
     val eyebrow = if (detail.type == "episode") {
@@ -277,6 +279,7 @@ fun MovieDetailContent(
                             if (detail.type == "movie") {
                                 TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss, onDownloadOptions)
                             }
+                            ReportIssueRow(resources.issueSubjects(detail, selectedVersion?.fileId?.takeUnless { isAutoVersion }), dismiss)
                             ManageRow(target, dismiss = dismiss)
                         }
                     } else {

@@ -1345,21 +1345,21 @@ class TvPlayerViewModel(
     val roomRefusal: StateFlow<TvRoomRefusal?> = _roomRefusal.asStateFlow()
 
     data class UiState(
-        val isLoading: Boolean = true,
+        override val isLoading: Boolean = true,
         val error: String? = null,
         /** The catalog string a shared producer named for [error]; shown only while [error] still matches. */
         val errorRes: TvPlayerErrorRes? = null,
-        val contentId: String = "",
+        override val contentId: String = "",
         /**
          * Distinct "Can't reach server" state (issue #33): when true, [error]
          * carries the reachability message and the error screen offers Retry
          * (fresh probe + reload) plus Try Anyway, rather than a generic failure.
          */
         val serverUnreachable: Boolean = false,
-        val title: String = "",
+        override val title: String = "",
         val seriesTitle: String? = null,
         val year: Int? = null,
-        val contentType: String? = null,
+        override val contentType: String? = null,
         /**
          * Artwork URL for Now Playing lock-screen / Bluetooth / Wear surfaces.
          * Sourced from `WatchDetail.posterUrl` with `backdropUrl` fallback.
@@ -1367,9 +1367,9 @@ class TvPlayerViewModel(
          * to `playerFactory.buildMediaItem`. Mirrors phone player parity.
          */
         val artworkUrl: String? = null,
-        val sessionId: String? = null,
+        override val sessionId: String? = null,
         val playMethod: PlayMethod? = null,
-        val playbackPlan: PlaybackExecutionPlan? = null,
+        override val playbackPlan: PlaybackExecutionPlan? = null,
         /**
          * Server-normalized output frame rate. Media3 can report
          * [androidx.media3.common.Format.NO_VALUE] for transformed Dolby Vision
@@ -1378,7 +1378,7 @@ class TvPlayerViewModel(
         val effectiveFrameRate: Float? = null,
         val requestHeaders: Map<String, String> = emptyMap(),
         val delivery: PlaybackDelivery? = null,
-        val streamUrl: String? = null,
+        override val streamUrl: String? = null,
         /**
          * Monotonic identity for a concrete player mount. A seek re-anchor can legally return the
          * same URL and plan id with only a new timeline origin, so URL/plan equality is not enough
@@ -1393,7 +1393,7 @@ class TvPlayerViewModel(
         val fileVersions: List<org.siloserver.silo.model.catalog.FileVersion> = emptyList(),
         val selectedFileResolution: String? = null,
         val startPosition: Double = 0.0,
-        val position: Double = 0.0,
+        override val position: Double = 0.0,
         val duration: Double = 0.0,
         // Server-declared source runtime (0 when the server didn't provide one).
         // Authoritative ceiling for engine position/duration reports; unlike
@@ -1401,7 +1401,7 @@ class TvPlayerViewModel(
         // transcode's short window can't shrink it.
         val serverDuration: Double = 0.0,
         // User intent (only flipped by onPlayPause / explicit actions).
-        val isPaused: Boolean = false,
+        override val isPaused: Boolean = false,
         // Actual player state — transient dips during buffering must not
         // overwrite isPaused, otherwise the icon flickers to Play and the
         // auto-hide timer cancels mid-stall.
@@ -1450,7 +1450,7 @@ class TvPlayerViewModel(
         // subtitle search/download and AI translate endpoints. Sourced from
         // PlaybackSessionResponse.mediaFileId in loadContent; null until the
         // session starts (the HUD hides the Search row while null).
-        val mediaFileId: Int? = null,
+        override val mediaFileId: Int? = null,
         // Bumped by refreshSubtitles after merging downloaded subtitles into
         // subtitleUrls. The screen rebuilds the MediaItem (same stream URL,
         // enlarged sidecar list) on each bump — keyed on the nonce, NOT on
@@ -1527,7 +1527,7 @@ class TvPlayerViewModel(
         // so rather than cutting the tail off.
         val showNextUp: Boolean = false,
         /** Keep the outgoing frame/card mounted until the successor renders. */
-        val isNextUpTransitioning: Boolean = false,
+        override val isNextUpTransitioning: Boolean = false,
         val nextUpVideoEnded: Boolean = false,
         val nextUpCountdownSeconds: Int? = null,
         val nextUpCountdownTotalSeconds: Int = NEXT_UP_COUNTDOWN_SECONDS,
@@ -1544,9 +1544,9 @@ class TvPlayerViewModel(
         // controls, only the spinner. A retry, renewal, reconnect or replan
         // keeps the content id, so only a new item brings that state back.
         val startedContentId: String? = null,
-    ) {
+    ) : org.siloserver.silo.issues.IssuePlayer {
         /** The current item has not shown its first frame yet; see [startedContentId]. */
-        val awaitingFirstFrame: Boolean
+        override val awaitingFirstFrame: Boolean
             get() = startedContentId != contentId
 
         /** The marker occurrences the skip controls and Up Next read. */

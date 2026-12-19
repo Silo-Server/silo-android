@@ -91,6 +91,7 @@ fun PlayerSettingsSheet(
     onSetSubtitleDelay: (Int) -> Unit = {},
     sleepTimerState: SleepTimerState = SleepTimerState.Idle,
     tabletopPaneHeight: Dp? = null,
+    onReport: (() -> Unit)? = null,
 ) {
     if (!isVisible) return
 
@@ -110,6 +111,14 @@ fun PlayerSettingsSheet(
         PlayerMenuScrollColumn(horizontalPadding = 12.dp) {
             when (route) {
                 SettingsRoute.Root -> {
+                    if (onReport != null) {
+                        PlayerGroup {
+                            PlayerValueRow(stringResource(CommonR.string.web_issues_report_title), "", onClick = {
+                                onReport()
+                                controller.dismiss()
+                            })
+                        }
+                    }
                     PlayerSectionHeader(stringResource(CommonR.string.player_settings_sectionPicture))
                     PlayerGroup {
                         if (showQuality) {

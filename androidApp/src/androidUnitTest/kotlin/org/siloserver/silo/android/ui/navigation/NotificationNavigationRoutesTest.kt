@@ -6,10 +6,15 @@ import kotlin.test.assertNull
 
 class NotificationNavigationRoutesTest {
     @Test
-    fun notificationRoutesAllowOnlyInboxAndItemDetails() {
+    fun notificationRoutesAllowOnlyInboxItemDetailsAndIssues() {
         assertEquals(Route.Inbox.route, notificationNavigationRouteOrNull(Route.Inbox.route))
         assertEquals("item/123", notificationNavigationRouteOrNull(" item/123 "))
 
+        assertEquals("issues", notificationNavigationRouteOrNull("issues"))
+        assertEquals("issues/report-1", notificationNavigationRouteOrNull("issues/report-1"))
+        for (id in listOf("", "..", "a/b", "a?b", "a#b", "%2F", "a%252fb", "a b")) {
+            assertNull(notificationNavigationRouteOrNull("issues/$id"))
+        }
         assertNull(notificationNavigationRouteOrNull(null))
         assertNull(notificationNavigationRouteOrNull(""))
         assertNull(notificationNavigationRouteOrNull(Route.Requests.route))

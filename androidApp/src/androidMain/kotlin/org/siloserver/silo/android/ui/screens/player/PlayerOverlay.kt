@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.ui.issues.playbackReport
+import org.koin.compose.koinInject
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.model.catalog.editionLabel
@@ -841,6 +843,10 @@ fun PlayerOverlay(
         // Glass-style playback settings sheet (speed / aspect / HDR / auto-skip / auto-play)
         PlayerSettingsSheet(
             isVisible = settingsSheetVisible,
+            onReport = if (settingsSheetVisible) {
+                playbackReport(state, viewModel.uiState, viewModel.subtitleDelayMs, koinInject(),
+                    pauseSolo = if (inRoom) null else viewModel::onPlayPause)
+            } else null,
             onDismiss = { settingsSheetVisible = false },
             playbackSpeed = playbackSpeed,
             onSetPlaybackSpeed = viewModel::onSetPlaybackSpeed,

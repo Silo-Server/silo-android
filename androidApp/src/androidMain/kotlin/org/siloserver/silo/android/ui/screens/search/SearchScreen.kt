@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.search
 
+import org.siloserver.silo.common.ui.issues.LocalIssues
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import androidx.compose.foundation.layout.Arrangement
@@ -24,6 +25,7 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -116,6 +118,13 @@ fun SearchScreen(
                 SiloTopBar(
                     title = stringResource(CommonR.string.nav_search),
                     onBackClick = onBackClick,
+                    actions = {
+                        LocalIssues.current?.let { issues ->
+                            TextButton(onClick = { issues.reports() }) {
+                                Text(stringResource(CommonR.string.web_issues_page_title))
+                            }
+                        }
+                    },
                 )
             }
         },
