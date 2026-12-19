@@ -189,6 +189,7 @@ class PlaybackPublicationSettlementIntegrationTest {
             // A reports progress, so its own stop carries the final sample.
             harness.manageProgress = true
             harness.startAndAdopt(fileId = 42, deferPublication = false)
+            harness.lifecycle.reportPosition(43.25, 120.0, isPaused = true, expectedSessionId = "session-a")
             harness.startAndAdopt(fileId = 42, deferPublication = true)
             // The manager settles it on its own, while the lifecycle still holds it as staged over A.
             assertTrue(harness.manager.confirmVideoSessionPublication("session-a"))
@@ -198,7 +199,7 @@ class PlaybackPublicationSettlementIntegrationTest {
             // A is stopped once, by the lifecycle's own stop with its final sample: the rollback
             // does not stop it first through the manager, which sends none.
             assertEquals(mapOf("session-a" to 1), harness.stopCounts())
-            assertTrue("position" in harness.stopBodies.single().second, "${harness.stopBodies}")
+            assertEquals(JsonPrimitive(43.25), harness.stopBodies.single().second["position"])
             assertEquals(null, harness.manager.activeSessionIdForTest())
             assertEquals(SessionState.Idle, harness.lifecycle.state.value)
         }

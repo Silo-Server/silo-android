@@ -147,6 +147,8 @@ class SequencedPlayback(
     private val mutex = Mutex()
     private var entries: List<PlaybackJournalEntry>? = null
     private val adopted = mutableSetOf<String>()
+    // An evicted attempt ID may be reused. Its next decision must never make old subtitle headers current.
+    private var nextAuxiliaryGeneration = 0L
     // Read without the mutex by ProxyAuxiliaryRequestHeaders.isCurrent on a
     // Media3 loader thread; written only under the mutex as whole replacements.
     @kotlin.concurrent.Volatile private var auxiliaryGenerations: Map<String, Long> = emptyMap()
@@ -164,11 +166,10 @@ class SequencedPlayback(
     @kotlin.concurrent.Volatile private var attemptFeatures: Map<String, Set<String>> = emptyMap()
 
     /**
-     * An attempt whose start asked Silo Direct for its transport: the client
-     * that answered last, the `media_transport` its start sent (what a replan
-     * the app starts itself sends when its caller names no rendered plan), and
-     * the identity that sent it, whose bearer alone authorizes its routes. In
-     * memory beside the journal; written only under the mutex.
+     * An attempt that asked Silo Direct keeps the client used for its latest
+     * journaled start or replan. An automatic replan without a context uses
+     * [started], the start's `media_transport`. Only the bearer of [scope]
+     * authorizes its routes. Kept in memory and written under the mutex.
      */
     private data class AttemptTransport(
         val binding: MediaTransportBinding,
@@ -241,17 +242,21 @@ class SequencedPlayback(
         }
     }
     private suspend fun save(entry: PlaybackJournalEntry) {
-        val (temporary, durable) = (load().filterNot { it.attemptId == entry.attemptId } + entry).partition { it.isTemporary }
+        val next = load().filterNot { it.attemptId == entry.attemptId } + entry
+        val (temporary, durable) = next.partition { it.isTemporary }
         // Compacted apart, so titles a phone launched never crowd durable tombstones out.
-        val kept = compactSettled(durable)
-        if (!entry.isTemporary) store.write(kept)
+        val kept = if (entry.isTemporary) durable else compactSettled(durable).also { store.write(it) }
         // Only the identity that admitted a temporary attempt may act for it, so an ended
         // identity's attempts can never settle; drop them rather than keep them for the
         // life of the process, along with the scope and subtitle headers they captured.
         val liveTemporary = tokens.snapshotCurrentScope()?.credentialGenerationId?.let { TEMPORARY_LOGIN_PREFIX + it }
-        val (current, ended) = temporary.partition { it.loginId == liveTemporary }
-        entries = kept + compactSettled(current)
-        ended.forEach { forget(it.attemptId) }
+        val retained = kept + compactSettled(temporary.filter { it.loginId == liveTemporary })
+        entries = retained
+        // Release in-memory authority only after the corresponding journal update succeeds.
+        if (retained.size < next.size) {
+            val retainedIds = retained.mapTo(mutableSetOf()) { it.attemptId }
+            next.forEach { if (it.attemptId !in retainedIds) forget(it.attemptId) }
+        }
         if (entry.terminal || entry.stop != null) auxiliaryHeaders.remove(entry.attemptId)
         publish()
     }
@@ -761,7 +766,7 @@ class SequencedPlayback(
         captured: AuthScopeSnapshot, sentHeaders: Map<String, String>,
     ): PlaybackDecisionResponseV3 {
         val decision = decoded.withNegotiatedMediaOrigins(entry)
-        val generation = (auxiliaryGenerations[entry.attemptId] ?: 0) + 1
+        val generation = ++nextAuxiliaryGeneration
         auxiliaryGenerations = auxiliaryGenerations + (entry.attemptId to generation)
         auxiliaryHeaders.remove(entry.attemptId)
         val plan = decision.playbackPlan ?: return decision
@@ -810,8 +815,8 @@ class SequencedPlayback(
 
     /**
      * This decision with its plan's server JSON from [body] attached, for an
-     * attempt whose start asked Silo Direct, with the client that answered
-     * last, the attempt's own identity and the `media_transport` that [sent],
+     * attempt whose start asked Silo Direct, with the client used for this
+     * request, the attempt's own identity and the `media_transport` that [sent],
      * the request body that produced it, carried. The plan the player is on,
      * not this one, decides what later replans send: see [replan]. A plan of
      * a Local-only attempt (a Direct-only device's with no answer from Silo Direct) carries its
@@ -855,6 +860,7 @@ class SequencedPlayback(
         val features = serverFeatures(entry.attemptId)
         val previous = entry.replans.find { it.body["replan_request_id"] == JsonPrimitive(request.replanRequestId) }
         val known = transports[entry.attemptId]
+        var replacement: AttemptTransport? = null
         // The `media_transport` this replan sends (contract v1 step 6): none for an attempt whose
         // start did not ask Silo Direct (an Automatic device's Watch Party start among them), the first send's for a
         // request sent again, the action's for a replan that answers a `replan` action, a fresh answer for a user-intent replan (track, quality or output
@@ -866,7 +872,8 @@ class SequencedPlayback(
             previous != null -> (previous.body["media_transport"] as? JsonPrimitive)?.contentOrNull
             // A Silo Direct `replan` action names the transport its recovery sends.
             context?.actionTransport != null -> context.actionTransport
-            !userIntent && known.binding.isLive -> context?.renderedTransport ?: known.started
+            !userIntent && known.binding.isLive ->
+                if (context == null) known.started else context.renderedTransport ?: MEDIA_TRANSPORT_REGULAR
             else -> {
                 // No replan waits for Direct: it takes Direct when the path is up and never holds a playing stream.
                 val chosen = when (val advice = mediaTransport.adviseWithoutWait(captured)) {
@@ -874,7 +881,7 @@ class SequencedPlayback(
                     MediaTransportAdvice.NotEligible, MediaTransportAdvice.LocalOnly -> MEDIA_TRANSPORT_REGULAR
                     MediaTransportAdvice.Stop -> return@withLock directUnavailable()
                     is MediaTransportAdvice.Send -> {
-                        transports[entry.attemptId] = known.copy(binding = advice.binding)
+                        replacement = known.copy(binding = advice.binding)
                         advice.transport
                     }
                 }
@@ -882,10 +889,12 @@ class SequencedPlayback(
                 chosen
             }
         }
-        val gated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
+        // Strip a Direct replan's probe reading before the buffering-quality gate can drop its source.
+        val gated = (if (transport != null) request.withMediaTransport(transport) else request)
+            .gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
             // Not gated on the server's features: the attempt keeps what its start negotiated.
             .echoingStartMediaAuthentication(entry.startClientFeatures)
-        val body = (if (transport != null) gated.withMediaTransport(transport) else gated).v2Body(entry.installationId)
+        val body = gated.v2Body(entry.installationId)
         if (previous != null) {
             if (previous.body != body) return@withLock failure("replan_conflict", "A replan identity cannot be reused with a different request.")
             previous.response?.let {
@@ -916,6 +925,9 @@ class SequencedPlayback(
         val intent = previous ?: PlaybackReplanIntent(body).also {
             entry = entry.copy(replans = entry.replans + it)
             save(entry) // A crash or lost response leaves this exact intent pending; never rebase it.
+            // Only the last intent can be replayed. Its binding changes only when a newer intent
+            // is durably recorded, never on a refusal or a failed journal write.
+            replacement?.let { chosen -> transports[entry.attemptId] = chosen }
         }
         if (scope(entry) == null) return@withLock authorityChanged()
         dispatchReplan(entry, sessionId, intent, captured)

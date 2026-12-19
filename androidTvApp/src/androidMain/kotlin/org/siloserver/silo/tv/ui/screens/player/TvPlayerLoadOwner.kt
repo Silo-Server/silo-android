@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
+import org.siloserver.silo.common.player.video.VideoPlayerUiState
 
 internal data class TvPlayerLoadOwner(
     val generation: Long,
@@ -109,8 +110,19 @@ internal class TvPlayerLoadOwnerRegistry {
 internal class TvStartInFlight {
     private var current: Job? = null
 
-    suspend fun <T> run(start: suspend () -> T): T = coroutineScope {
-        val running = async { start() }
+    suspend fun run(
+        onReadySession: (String) -> Unit,
+        start: suspend () -> VideoPlayerUiState,
+    ): VideoPlayerUiState = coroutineScope {
+        val running = async {
+            // await can throw on cancellation even after this child completed.
+            // Transfer cleanup ownership before handing the result to await.
+            val result = start()
+            if (result is VideoPlayerUiState.Ready) {
+                result.sessionId?.takeIf(String::isNotBlank)?.let(onReadySession)
+            }
+            result
+        }
         synchronized(this@TvStartInFlight) { current = running }
         try {
             running.await()

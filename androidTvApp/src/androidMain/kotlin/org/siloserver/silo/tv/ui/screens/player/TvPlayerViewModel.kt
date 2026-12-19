@@ -1656,9 +1656,14 @@ class TvPlayerViewModel(
             is VideoRouteReturn.Reopened -> {
                 appliedRouteChanges[sessionId] = change
                 val reopened = state.onReopenedRoute(change)
+                val identity = if (change.commitStood) {
+                    subtitleTransactions.retainedCommitIdentity(sessionId)
+                } else {
+                    state.committedSubtitleIdentity
+                }
                 // A damaged video stays stopped; its URLs are current for a retry.
                 _uiState.value = if (state.error == TvPlayerErrors.DAMAGED_VIDEO) reopened else reopened.copy(
-                    transportMountNonce = nextTypedSubtitleMountNonce(state.committedSubtitleIdentity),
+                    transportMountNonce = nextTypedSubtitleMountNonce(identity),
                 )
             }
             VideoRouteReturn.Unavailable -> startProtocolV3Replan(
@@ -3057,18 +3062,6 @@ class TvPlayerViewModel(
         return true
     }
 
-    /** This snapshot on the URLs of its plan's route opened again. */
-    private fun UiState.onReopenedRoute(reopened: VideoRouteReturn.Reopened): UiState {
-        val session = reopened.session
-        val reopenedUrls = session.subtitleUrls.orEmpty().associate { it.index to it.url }
-        return copy(
-            playbackPlan = session.playbackPlan ?: playbackPlan,
-            streamUrl = reopened.plan.stream.url,
-            requestHeaders = reopened.plan.stream.effectiveRequestHeaders,
-            subtitleUrls = subtitleUrls.map { track -> reopenedUrls[track.index]?.let { track.copy(url = it) } ?: track },
-        )
-    }
-
     /** Selects [identity] again on the mounted tracks, as a remount would, without one. */
     private fun reselectMountedSubtitle(identity: SubtitleIdentity) {
         subtitleMountGeneration += 1
@@ -3367,7 +3360,14 @@ class TvPlayerViewModel(
                 val loadTrackChoiceOwner = catalogRepository.captureWatchAuthority()
                 if (!loadOwners.owns(loadOwner)) return@launch
                 val result = loadOwners.withOwner(loadOwner) {
-                    startInFlight.run { videoPlaybackCoordinator.start(request) }
+                    startInFlight.run(
+                        onReadySession = { sessionId ->
+                            // The starter has already adopted this session. Exit and
+                            // cancellation must both own it before the load resumes.
+                            unpublishedReadySession.acquire(sessionId)
+                            lastAdoptedSessionId = sessionId
+                        },
+                    ) { videoPlaybackCoordinator.start(request) }
                 }
                 // A newer loadContent superseded this pipeline while start()
                 // was in flight — its results must not clobber the newer
@@ -3386,16 +3386,6 @@ class TvPlayerViewModel(
                                 fail("Playback start returned no session.")
                                 return@launch
                             }
-                        unpublishedReadySession.acquire(allocatedSessionId)
-                        // Fresh load is a fourth lifecycle-first path: the
-                        // starter already adopted this session before returning,
-                        // and several suspending hydration steps stand between
-                        // here and the UI publication below. Advance the exit
-                        // token now, or an exit landing in that gap names the
-                        // predecessor, is refused, and permanently claims the
-                        // one-shot gate while this load goes on to publish.
-                        // The rollback paths revert it if this never publishes.
-                        lastAdoptedSessionId = allocatedSessionId
                         if (!loadOwners.owns(loadOwner)) {
                             loadOwners.publishReadyIfOwned(
                                 owner = loadOwner,
@@ -5294,8 +5284,6 @@ class TvPlayerViewModel(
                     isCurrent = { isCurrentSeekRecovery(request) },
                 )) {
                     is ApiResult.Success -> {
-                        mountOpenedDirectResultIfDropped(result, request, before, operation.targetSourceSeconds)
-                        if (!isCurrentSeekRecovery(request)) return
                         when (val decision = result.data) {
                             is VideoSessionStartV3.Ready -> adoptSeekRecoveryDecision(
                                 request = request,
@@ -5412,8 +5400,6 @@ class TvPlayerViewModel(
             isCurrent = { isCurrentSeekRecovery(request) },
         )) {
             is ApiResult.Success -> {
-                mountOpenedDirectResultIfDropped(result, request, before, targetSourceSec)
-                if (!isCurrentSeekRecovery(request)) return
                 when (val decision = result.data) {
                     is VideoSessionStartV3.Ready -> adoptSeekRecoveryDecision(
                         request = request,
@@ -5456,39 +5442,12 @@ class TvPlayerViewModel(
         }
     }
 
-    /**
-     * Mounts a seek result whose Silo Direct plan the manager already opened
-     * when its seek is no longer current: the open retired the route the
-     * player is reading, so dropping it would leave the player on dead URLs.
-     * The manager opens nothing for a seek superseded before its result
-     * arrives, so this covers only a change during the open.
-     */
-    private suspend fun mountOpenedDirectResultIfDropped(
-        result: ApiResult.Success<VideoSessionStartV3>,
-        request: TvSeekRecoveryRequest,
-        before: UiState,
-        requestedSourcePosition: Double,
-    ) {
-        val decision = result.data as? VideoSessionStartV3.Ready ?: return
-        if (decision.plan.directSource == null || isCurrentSeekRecovery(request)) return
-        adoptSeekRecoveryDecision(request, decision, before, requestedSourcePosition, force = true)
-    }
-
     private suspend fun adoptSeekRecoveryDecision(
         request: TvSeekRecoveryRequest,
         decision: VideoSessionStartV3.Ready,
         before: UiState,
         requestedSourcePosition: Double,
-        /** Mount even though the seek moved on, while its session still plays: see [mountOpenedDirectResultIfDropped]. */
-        force: Boolean = false,
     ) {
-        fun isCurrentSeekRecovery(request: TvSeekRecoveryRequest): Boolean =
-            if (force) {
-                _uiState.value.sessionId == decision.session.sessionId
-            } else {
-                this@TvPlayerViewModel.isCurrentSeekRecovery(request)
-            }
-        if (!isCurrentSeekRecovery(request)) return
         val fileId = before.selectedFileId ?: before.mediaFileId ?: return
         val expectedFileId = before.playbackPlan?.effectiveMediaFileId ?: fileId
         val actualFileId = decision.plan.effectiveMediaFileId ?: expectedFileId
@@ -5502,11 +5461,6 @@ class TvPlayerViewModel(
         val plannedPosition = decision.plan.timeline.sourceStartSeconds
             .takeIf { it.isFinite() && it >= 0.0 }
             ?: requestedSourcePosition
-        // A forced mount of a superseded seek lands where the viewer asked last,
-        // when the plan reaches it, not on the superseded seek's target.
-        val latestAsked = (seekRecoveryQueue.queuedTargetSourceSeconds ?: activeSeekTargetSec).takeIf { force }
-        val mountAt = decision.plan.timeline.forcedSeekMountPosition(plannedPosition, latestAsked)
-        val sourcePosition = mountAt.sourcePositionSeconds
         val version = before.fileVersions.firstOrNull { it.fileId == actualFileId }
         val effectiveSubtitleUrls = enrichAuthoritativePlaybackSubtitleChoices(
             catalogTracks = version?.subtitleTracks.orEmpty(),
@@ -5522,35 +5476,46 @@ class TvPlayerViewModel(
             ?: decision.session.audioTrackIndex
         // A renewal carries only a pick; the saved settings are read again.
         val committedQualityPreference = qualityOverride ?: preferredQuality
+        val session = decision.session.copy(subtitleUrls = effectiveSubtitleUrls)
+        val mountAt = seekRecoveryQueue.adoptMount(
+            request = request,
+            resolve = {
+                // An opened Direct plan retired the mounted URLs. Even when
+                // superseded during adoption, mount it at the newest target
+                // it reaches while this screen still owns the session.
+                val current = isCurrentSeekRecovery(request)
+                when {
+                    _uiState.value.sessionId != session.sessionId ||
+                        !sessionLifecycle.ownsSession(session.sessionId) -> null
+                    !current && decision.plan.directSource == null -> null
+                    else -> decision.plan.timeline.forcedSeekMountPosition(
+                        plannedPosition,
+                        if (current) null else seekRecoveryQueue.queuedTargetSourceSeconds ?: activeSeekTargetSec,
+                    )
+                }
+            },
+        ) { mount, isCurrent ->
+            // A refused re-anchor still names the playing session. A queued seek needs it.
+            sessionLifecycle.adoptActiveSessionIfCurrent(
+                replanOf = lastAdoptedSessionId ?: before.sessionId,
+                params = StartParams(
+                    contentId = contentId,
+                    fileId = actualFileId,
+                    capabilities = decision.capabilities,
+                    audioTrackIndex = returnedAudioIndex,
+                    subtitleTrackIndex = returnedSubtitleIndex ?: -1,
+                    qualityPreference = committedQualityPreference,
+                    startPosition = mount.sourcePositionSeconds,
+                    clientPlaybackContext = decision.clientPlaybackContext,
+                ),
+                session = session,
+                isCurrent = isCurrent,
+            )
+        } ?: return
         seekRecoveryRollbackInvalidated = false
-        if (!isCurrentSeekRecovery(request)) return
-        val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
-            replanOf = lastAdoptedSessionId ?: before.sessionId,
-            params = StartParams(
-                contentId = contentId,
-                fileId = actualFileId,
-                capabilities = decision.capabilities,
-                audioTrackIndex = returnedAudioIndex,
-                subtitleTrackIndex = returnedSubtitleIndex ?: -1,
-                qualityPreference = committedQualityPreference,
-                startPosition = sourcePosition,
-                clientPlaybackContext = decision.clientPlaybackContext,
-            ),
-            session = decision.session.copy(subtitleUrls = effectiveSubtitleUrls),
-            isCurrent = { isCurrentSeekRecovery(request) },
-        )
-        // Deliberately no stop on refusal. A seek re-anchor is validated to
-        // reuse the SAME session id — the manager rejects any response that
-        // changes it — so this id names the session still playing, not a
-        // disposable candidate. Refusal normally means a newer seek was queued,
-        // and that seek needs this very session as its base; stopping it here
-        // left the manager with no active attempt to re-anchor.
-        if (!adopted) return
-        lastAdoptedSessionId = decision.session.sessionId
-        if (!isCurrentSeekRecovery(request)) return
+        lastAdoptedSessionId = session.sessionId
         val transportMountNonce = nextTypedSubtitleMountNonce(returnedSubtitleIdentity)
         _uiState.update {
-            if (!isCurrentSeekRecovery(request)) return@update it
             it.copy(
                 error = null,
                 isBuffering = false,
@@ -5573,7 +5538,7 @@ class TvPlayerViewModel(
                     reported = decision.plan.reportedQuality,
                 ),
                 startPosition = mountAt.playerPositionSeconds,
-                position = sourcePosition,
+                position = mountAt.sourcePositionSeconds,
                 subtitleUrls = effectiveSubtitleUrls,
                 committedSubtitleIdentity = returnedSubtitleIdentity,
             )
@@ -9172,6 +9137,24 @@ internal fun TvPlayerViewModel.UiState.withoutPlaybackClock(): TvPlayerViewModel
 
 internal fun TvPlayerViewModel.UiState.toPlaybackClock(): PlaybackClock =
     PlaybackClock(position = position, duration = duration)
+
+/** A rollback uses its predecessor's recorded source position, a live reopen the current one. */
+internal fun TvPlayerViewModel.UiState.onReopenedRoute(
+    reopened: VideoRouteReturn.Reopened,
+): TvPlayerViewModel.UiState {
+    val session = reopened.session
+    val reopenedUrls = session.subtitleUrls.orEmpty().associate { it.index to it.url }
+    val mount = reopened.plan.timeline.replanMountPositionForSource(position)
+    return copy(
+        playbackPlan = session.playbackPlan ?: playbackPlan,
+        streamUrl = reopened.plan.stream.url,
+        requestHeaders = reopened.plan.stream.effectiveRequestHeaders,
+        authorizedMediaOriginSessionId = reopened.plan.authorizedMediaOriginSessionId,
+        startPosition = mount.playerPositionSeconds,
+        position = mount.sourcePositionSeconds,
+        subtitleUrls = subtitleUrls.map { track -> reopenedUrls[track.index]?.let { track.copy(url = it) } ?: track },
+    )
+}
 
 /**
  * Whether a subtitle rollback mounts the route change it took itself, by

@@ -41,7 +41,7 @@ fun directUnavailableMessageRes(direct: DirectState?): Int =
  * it (the episode Next Up left at its end).
  */
 fun directStopRestartPosition(stoppedAt: Double?, requested: Double?): Double? =
-    stoppedAt?.takeIf { it > 0.0 } ?: requested
+    stoppedAt ?: requested
 
 /** How a load that failed is shown. */
 enum class LoadFailureShown {

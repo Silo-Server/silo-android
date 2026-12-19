@@ -55,17 +55,23 @@ class SequencedPlaybackTest {
     private fun MockRequestHandleScope.reply(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
         respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
 
-    @Test fun proxyAuxiliaryUsesActualRequestHeadersOnlyEphemerallyAndFencesIdentity() = runTest {
-        val identity = Identity(); val store = Store()
+    private fun proxyClient(): HttpClient {
+        var starts = 0
         val wire = adoptedDecision.replace("/api/v2/stream/session-1", "https://proxy.example/stream/direct/opaque-signed-reference")
             .replace("\"decision_reason\":", "\"subtitle\":{\"mode\":\"render\",\"artifact\":{\"url\":\"https://proxy.example/stream/v3/session-1/subtitles/0.ass?file_id=42&embedded_stream_index=0\",\"mime_type\":\"text/x-ssa\",\"format\":\"ass\"}},\"decision_reason\":")
-        val c = client { req -> when (req.url.encodedPath) {
+        return client { req -> when (req.url.encodedPath) {
             "/api/v2/playback/capabilities" -> reply(caps())
             "/api/v2/account/me" -> reply(account)
-            "/api/v2/playback/start" -> reply(wire, HttpStatusCode.Created)
+            "/api/v2/playback/start" -> reply(wire.replace("session-1", "session-${++starts}"), HttpStatusCode.Created)
             "/api/v2/playback/session-1/replan" -> reply(wire)
+            "/api/v2/playback/session-$starts" -> reply("""{"outcome":"stopped","stop_id":"$stopId"}""")
             else -> error("Unexpected request")
         } }.config { defaultRequest { header("Authorization", "Bearer captured-request"); header("X-Profile-Id", "profile") } }
+    }
+
+    @Test fun proxyAuxiliaryUsesActualRequestHeadersOnlyEphemerallyAndFencesIdentity() = runTest {
+        val identity = Identity(); val store = Store()
+        val c = proxyClient()
         try {
             val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, store) { stopId }
             val decision = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request(), identity.scope)).data
@@ -86,6 +92,29 @@ class SequencedPlaybackTest {
             identity.scope = identity.scope.copy(profileId = "new-profile", identityGeneration = 2)
             assertFalse(replacementHeaders.isCurrent())
             assertEquals("profile", headers["X-Profile-Id"])
+        } finally { c.close() }
+    }
+
+    @Test fun reusingAnEvictedAttemptIdDoesNotReviveSubtitleHeaders() = runTest {
+        val identity = Identity()
+        val c = proxyClient()
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, Store()) { stopId }
+            suspend fun start(index: Int): ProxyAuxiliaryRequestHeaders {
+                val result = runtime.start(request().copy(playbackAttemptId = "attempt-$index"), identity.scope)
+                val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(result).data.playbackPlan!!
+                return assertIs<ProxyAuxiliaryRequestHeaders>(plan.stream.effectiveRequestHeaders)
+            }
+            val retired = start(1)
+            assertTrue(retired.isCurrent())
+            assertIs<ApiResult.Success<Unit>>(runtime.stop("session-1"))
+            for (index in 2..9) {
+                start(index)
+                assertIs<ApiResult.Success<Unit>>(runtime.stop("session-$index"))
+            }
+            assertFalse(runtime.owns("session-1"))
+            assertTrue(start(1).isCurrent())
+            assertFalse(retired.isCurrent())
         } finally { c.close() }
     }
 

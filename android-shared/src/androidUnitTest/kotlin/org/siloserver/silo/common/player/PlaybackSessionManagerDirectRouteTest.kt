@@ -208,6 +208,7 @@ class PlaybackSessionManagerDirectRouteTest {
         /** Holds the server's reply to the next stop, once it is in [stopped], until completed. */
         @Volatile
         var stopGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var refuseStops = false
         private val identity = Identity()
         private val journal = object : PlaybackJournalStore {
             var entries = emptyList<PlaybackJournalEntry>()
@@ -261,7 +262,7 @@ class PlaybackSessionManagerDirectRouteTest {
                         val stop = body()
                         stopped += path.substringAfterLast('/')
                         stopGate?.also { stopGate = null }?.await()
-                        reply("""{"stop_id":${stop["stop_id"]},"outcome":"stopped"}""")
+                        if (refuseStops) unqueued("stop") else reply("""{"stop_id":${stop["stop_id"]},"outcome":"stopped"}""")
                     }
                     else -> error("Unexpected request ${request.method.value} $path")
                 }
@@ -596,7 +597,8 @@ class PlaybackSessionManagerDirectRouteTest {
         // The bundle closed plan-s1's route when plan-r1's opened.
         assertEquals("plan-r1", harness.opener.live.getValue("s1").name)
 
-        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s1"))
+        harness.opener.requireHttp11 = true
+        assertEquals(PlaybackSessionManager.VideoRollbackResult.ROLLED_BACK, harness.manager.rollbackUnpublishedVideoSessionResult("s1"))
 
         assertEquals(listOf("plan-s1", "plan-r1", "plan-s1"), harness.opener.opened)
         val reopened = assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1"))
@@ -605,6 +607,7 @@ class PlaybackSessionManagerDirectRouteTest {
         assertEquals(url, reopened.plan.stream.url)
         assertEquals(url, reopened.session.streamUrl)
         assertEquals(url, harness.manager.activePlanForTest()!!.stream.url)
+        assertTrue(harness.manager.requiresHttp11(url))
         // The reopened route is the session's one route: plan-r1's retired, and the stop closes the new one.
         assertEquals("plan-s1", harness.opener.live.getValue("s1").name)
         assertEquals(listOf("plan-s1", "plan-r1"), harness.opener.retired)
@@ -621,17 +624,47 @@ class PlaybackSessionManagerDirectRouteTest {
         ).data
         harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
 
-        harness.manager.rollbackUnpublishedVideoSession("s1")
+        assertEquals(PlaybackSessionManager.VideoRollbackResult.COMMIT_RETAINED, harness.manager.rollbackUnpublishedVideoSessionResult("s1"))
 
         // plan-r1's route still serves the session and the player is on it: the manager says so.
         assertEquals("plan-r1", harness.opener.live.getValue("s1").name)
         assertEquals("plan-r1", harness.manager.activePlanForTest()!!.planId)
         val playing = assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1"))
+        assertTrue(playing.commitStood)
         assertEquals(committed.plan.stream.url, playing.plan.stream.url)
         // No recovery replan, and the replacement is not retired or stopped.
         assertEquals(emptyList(), harness.replanBodies.drop(1))
         assertEquals(listOf("plan-s1"), harness.opener.retired)
         assertEquals(emptyList(), harness.stopped)
+    }
+
+    @Test
+    fun `a failed rollback that loses the replacement route reports unavailable`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", planId = "plan-r1")))
+        harness.ready()
+        assertIs<ApiResult.Success<*>>(harness.manager.commitStagedVideoReplan(harness.stage(), deferPublication = true))
+        harness.opener.answers += { RouteOpening.Failed(notRunnable = false, reason = "closed", routeLost = true) }
+
+        assertEquals(PlaybackSessionManager.VideoRollbackResult.ROLLED_BACK, harness.manager.rollbackUnpublishedVideoSessionResult("s1"))
+        assertIs<VideoRouteReturn.Unavailable>(harness.manager.takeRouteChange("s1"))
+        assertEquals(emptyMap(), harness.opener.live)
+        assertEquals("plan-s1", harness.manager.activePlanForTest()?.planId)
+        assertEquals(PlaybackSessionManager.VideoRollbackResult.NOT_PENDING, harness.manager.rollbackUnpublishedVideoSessionResult("s1"))
+    }
+
+    @Test
+    fun `a predecessor on a different session that cannot reopen also reports unavailable`() = runTest {
+        val harness = Harness(decisions(plan("s1"), plan("s2")))
+        harness.ready()
+        harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+        assertFalse(harness.manager.reopenForDirect(harness.opener.live.getValue("s1")))
+        assertIs<VideoRouteReturn.Unavailable>(harness.manager.takeRouteChange("s1"))
+        harness.ready(deferPublication = true)
+        harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+
+        assertTrue(harness.manager.rollbackUnpublishedVideoSession("s2"))
+        assertIs<VideoRouteReturn.Unavailable>(harness.manager.takeRouteChange("s1"))
+        assertEquals(listOf("s2"), harness.stopped)
     }
 
     @Test
@@ -868,15 +901,37 @@ class PlaybackSessionManagerDirectRouteTest {
     }
 
     @Test
-    fun `an attempt key that comes back is a loop only on the transport that failed`() {
-        val attempted = listOf("v3:a", "v3:b")
-        assertTrue(isReplanLoop("v3:a", attempted, MEDIA_TRANSPORT_DIRECT, MEDIA_TRANSPORT_DIRECT))
-        assertTrue(isReplanLoop("v3:a", attempted, MEDIA_TRANSPORT_REGULAR, MEDIA_TRANSPORT_REGULAR))
-        // A server that predates the field plans regular.
-        assertTrue(isReplanLoop("v3:a", attempted, null, MEDIA_TRANSPORT_REGULAR))
-        assertFalse(isReplanLoop("v3:a", attempted, MEDIA_TRANSPORT_REGULAR, MEDIA_TRANSPORT_DIRECT))
-        assertFalse(isReplanLoop("v3:a", attempted, MEDIA_TRANSPORT_DIRECT, null))
-        assertFalse(isReplanLoop("v3:c", attempted, MEDIA_TRANSPORT_DIRECT, MEDIA_TRANSPORT_DIRECT))
+    fun `ordinary and seek recovery reject only a failed pair of delivery and transport`() = runTest {
+        val directK = plan("s1", "k")
+        val regularJ = plan("s1", "j", MEDIA_TRANSPORT_REGULAR)
+        val regularK = directK.copy(planId = "fallback", mediaTransport = MEDIA_TRANSPORT_REGULAR)
+        // Servers predating media_transport implicitly plan regular.
+        val repeatJ = regularJ.copy(planId = "repeat", mediaTransport = null)
+        for (seek in listOf(false, true)) {
+            val harness = Harness(
+                ArrayDeque(listOf(decision(directK, seek))),
+                replans = ArrayDeque(listOf(regularJ, regularK, repeatJ).map { decision(it, seek) }),
+            )
+            harness.ready()
+            suspend fun recover(): VideoSessionStartV3 {
+                val answer = if (seek) {
+                    harness.manager.recoverActiveVideoSessionAfterSeek(positionSeconds = 30.0, classification = "seek_failure")
+                } else {
+                    harness.manager.replanActiveVideoSession(
+                        classification = "transport_stall", positionSeconds = 30.0, audioTrackIndex = null, subtitleTrackIndex = null,
+                    )
+                }
+                return assertIs<ApiResult.Success<VideoSessionStartV3>>(answer).data
+            }
+
+            assertEquals("j", assertIs<VideoSessionStartV3.Ready>(recover()).plan.planId)
+            assertEquals("fallback", assertIs<VideoSessionStartV3.Ready>(recover()).plan.planId)
+            assertEquals("replan_loop_detected", assertIs<VideoSessionStartV3.Terminal>(recover()).reason)
+            assertEquals(
+                listOf(directK.planAttemptKey, regularJ.planAttemptKey),
+                harness.replanBodies.last().getValue("attempted_plan_keys").jsonArray.map { it.jsonPrimitive.content },
+            )
+        }
     }
 
     @Test
@@ -939,6 +994,29 @@ class PlaybackSessionManagerDirectRouteTest {
         harness.manager.directRecoveryMayStart()
         onDefault { kotlinx.coroutines.delay(50) }
         assertEquals(2, screen.recoveries.size)
+    }
+
+    @Test
+    fun `readiness during a declined offer is handed to the next offer once`() = runTest {
+        val harness = Harness(decisions(plan("s1")), replans = decisions(plan("s1", "fallback", MEDIA_TRANSPORT_REGULAR)))
+        harness.ready()
+        val screen = Screen(harness.manager)
+        val target = object : DirectRecoveryTarget by screen {
+            var offers = 0
+            override suspend fun recoverForDirect(sessionId: String): Boolean {
+                if (++offers == 1) {
+                    harness.manager.directRecoveryMayStart()
+                    harness.manager.directRecoveryMayStart()
+                    return false
+                }
+                return screen.recoverForDirect(sessionId)
+            }
+        }
+        harness.manager.attachDirectRecoveryTarget(target)
+        assertEquals(DirectReplanOutcome.OPENED, waitingReplan(harness).within())
+        assertEquals(2, target.offers)
+        assertEquals(listOf("s1"), screen.recoveries)
+        assertEquals(1, harness.replanBodies.size)
     }
 
     @Test
@@ -1064,9 +1142,9 @@ class PlaybackSessionManagerDirectRouteTest {
     fun `a waiting order ends with its session, whose route's close answered the action`() = runTest {
         val harness = Harness(decisions(plan("s1")))
         harness.ready()
-        Screen(harness.manager).apply { starts = false }.also(harness.manager::attachDirectRecoveryTarget)
+        val screen = Screen(harness.manager).apply { starts = false }.also(harness.manager::attachDirectRecoveryTarget)
         val waiting = waitingReplan(harness)
-        onDefault { kotlinx.coroutines.delay(50) }
+        until { screen.recoveries.isNotEmpty() }
         harness.manager.stopSession("s1")
         assertEquals(DirectReplanOutcome.ENDED, waiting.within())
     }
@@ -1221,6 +1299,29 @@ class PlaybackSessionManagerDirectRouteTest {
     }
 
     @Test
+    fun `a reopened route can require HTTP 1_1 for the rest of the attempt even on the same app URL`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR)),
+            replans = decisions(plan("s1", "next", MEDIA_TRANSPORT_REGULAR)),
+        )
+        harness.opener.answers += { app(it) }
+        val url = harness.ready().plan.stream.url
+        assertFalse(harness.manager.requiresHttp11(url))
+        val staged = harness.stage()
+        for (requireHttp11 in listOf(true, false)) {
+            harness.opener.requireHttp11 = requireHttp11
+            harness.opener.answers += { app(it) }
+            assertTrue(harness.manager.reopenForDirect(harness.opener.live.getValue("s1")))
+            assertEquals(url, assertIs<VideoRouteReturn.Reopened>(harness.manager.takeRouteChange("s1")).plan.stream.url)
+            assertTrue(harness.manager.requiresHttp11(url))
+        }
+        // This plan was staged before the pin and committed after it.
+        harness.opener.answers += { app(it) }
+        val committed = assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(harness.manager.commitStagedVideoReplan(staged))
+        assertTrue(harness.manager.requiresHttp11(committed.data.plan.stream.url))
+    }
+
+    @Test
     fun `stop_direct_only with no screen still stops the session and closes its route`() = runTest {
         val harness = Harness(decisions(plan("s1")))
         harness.ready()
@@ -1251,6 +1352,29 @@ class PlaybackSessionManagerDirectRouteTest {
         val result = assertIs<VideoSessionStartV3.Terminal>(assertIs<ApiResult.Success<VideoSessionStartV3>>(again.start()).data)
         assertEquals("replacement_required", result.reason)
         assertEquals(2, again.startBodies.size)
+    }
+
+    @Test
+    fun `replacement_required stops an allocated session before retrying and retains a failed stop`() = runTest {
+        val replaced = terminal("replacement_required", retryable = true).copy(sessionId = "old")
+        val harness = Harness(ArrayDeque(listOf(replaced, decision(plan("s1")))))
+        val releaseStop = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.stopGate = releaseStop
+        val starting = async(kotlinx.coroutines.Dispatchers.Default) { harness.ready() }
+        try {
+            until { harness.stopped.isNotEmpty() || starting.isCompleted }
+            assertEquals(listOf("old"), harness.stopped)
+            assertEquals(1, harness.startBodies.size)
+        } finally {
+            releaseStop.complete(Unit)
+        }
+        assertEquals("s1", starting.within().session.sessionId)
+        assertEquals(emptySet(), harness.manager.orphanedSessionIdsForTest())
+
+        val refused = Harness(ArrayDeque(listOf(replaced, decision(plan("s2")))))
+        refused.refuseStops = true
+        assertEquals("s2", refused.ready().session.sessionId)
+        assertEquals(setOf("old"), refused.manager.orphanedSessionIdsForTest())
     }
 
     @Test
@@ -1682,7 +1806,8 @@ class PlaybackSessionManagerDirectRouteTest {
                 ArrayDeque(listOf(decision(plan("s1"), seek = true))),
                 replans = ArrayDeque(listOf(decision(plan("s1", planId = successor), seek = true))),
             )
-            harness.ready()
+            assertFalse(harness.manager.requiresHttp11(harness.ready().plan.stream.url))
+            harness.opener.requireHttp11 = true
             val screen = Screen(harness.manager).apply { starts = false }.also(harness.manager::attachDirectRecoveryTarget)
             val waiting = waitingReplan(harness)
             until { screen.recoveries.isNotEmpty() }
@@ -1692,7 +1817,9 @@ class PlaybackSessionManagerDirectRouteTest {
             } else {
                 harness.manager.reanchorActiveVideoSession(positionSeconds = 30.0)
             }
-            assertEquals(successor, assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(landed, "$landed").data).plan.planId)
+            val ready = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(landed, "$landed").data)
+            assertEquals(successor, ready.plan.planId)
+            assertTrue(harness.manager.requiresHttp11(ready.plan.stream.url), "recovery=$recovery")
             assertEquals(listOf("plan-s1", successor), harness.opener.opened)
             assertEquals(DirectReplanOutcome.OPENED, waiting.within(), "recovery=$recovery")
 

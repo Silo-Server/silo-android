@@ -64,6 +64,7 @@ import org.siloserver.silo.common.downloads.LegacyDownloadImporter
 import org.siloserver.silo.common.downloads.OfflineMediaResolver
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.player.AudioCapabilityManager
+import org.siloserver.silo.common.player.DirectGatewayRoutes
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
 import org.siloserver.silo.common.player.Playability
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
@@ -836,6 +837,59 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             assertFalse(viewModel.uiState.value.isNextUpTransitioning)
             assertFalse(viewModel.uiState.value.showUpNext)
         } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun failedSeekKeepsOnlyALivePendingGatewayMount() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val viewModel = fixture.viewModel
+        val store = ViewModelStore().also { it.put("player", viewModel) }
+        val route = Any()
+        val stream = "http://127.0.0.1:41234/d/test-route/movie"
+        try {
+            checkNotNull(DirectGatewayRoutes.register(route, stream, sessionId = "session-a") { true })
+            viewModel.loadContent("movie", preferredFileId = 41)
+            starter.awaitRequestCount(1)
+            val allocated = allocatedReady("session-a")
+            fixture.lifecycle.adoptActiveSession(
+                params = StartParams(
+                    contentId = "movie", fileId = 41, capabilities = allocated.capabilities,
+                    clientPlaybackContext = allocated.clientPlaybackContext,
+                ),
+                session = allocated.session.copy(streamUrl = stream),
+                manageProgress = false,
+            )
+            starter.complete(0, ready(starter.request(0), "session-a").copy(
+                playbackPlan = executionPlan().copy(askedSiloDirect = true),
+                streamUrl = stream,
+            ))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+            val pending = viewModel.uiState.value.mediaMountGeneration
+            assertTrue(viewModel.shouldApplyMediaMount(pending))
+
+            // Until the mount is applied, even a native seek needs a server
+            // re-anchor. The fixture has no manager attempt, so the seek fails.
+            viewModel.onSeek(45.0)
+            assertTrue(viewModel.uiState.value.isBuffering)
+            viewModel.awaitState { !it.isBuffering }
+            assertNull(viewModel.uiState.value.error)
+            assertEquals(0.0, viewModel.uiState.value.position)
+            assertTrue(viewModel.shouldApplyMediaMount(pending))
+
+            // An open can also lose the previous route without returning a
+            // replacement. No pending mount may read that gateway afterwards.
+            DirectGatewayRoutes.unregister(route)
+            viewModel.onSeek(60.0)
+            viewModel.awaitState { it.error != null }
+            assertNull(viewModel.uiState.value.streamUrl)
+            assertNull(viewModel.uiState.value.sessionId)
+            assertFalse(viewModel.shouldApplyMediaMount(pending))
+            assertEquals(listOf("session-a"), fixture.manager.stoppedSessions)
+        } finally {
+            DirectGatewayRoutes.unregister(route)
             store.clear()
         }
     }

@@ -2,6 +2,8 @@ package org.siloserver.silo.tv.ui.screens.player
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import org.siloserver.silo.common.player.VideoRouteReturn
+import org.siloserver.silo.model.playback.PlaybackTimelineV3
 
 /** A subtitle rollback never takes a route change and drops it. */
 class TvRollbackRouteChangeTest {
@@ -19,7 +21,23 @@ class TvRollbackRouteChangeTest {
     }
 
     @Test
-    fun `a rollback that let the commit stand keeps the screen on the plan that plays`() {
+    fun `reopening resumes at the current source position on the new timeline`() {
+        val reopened = reopenedRoute()
+        val current = TvPlayerViewModel.UiState(position = 120.0, startPosition = 0.0)
+        assertEquals(120.0, current.onReopenedRoute(reopened).startPosition)
+
+        val predecessor = current.copy(position = 135.0)
+        val shifted = VideoRouteReturn.Reopened(
+            session = reopened.session,
+            plan = reopened.plan.copy(timeline = PlaybackTimelineV3(timelineOffsetSeconds = 100.0)),
+        )
+        val restored = predecessor.onReopenedRoute(shifted)
+        assertEquals(35.0, restored.startPosition)
+        assertEquals(135.0, restored.position)
+        assertEquals(shifted.plan.stream.url, restored.streamUrl)
+    }
+
+    private fun reopenedRoute(): VideoRouteReturn.Reopened {
         val plan = org.siloserver.silo.model.playback.PlaybackPlanV3(
             planId = "plan-r1",
             planAttemptKey = "k",
@@ -36,12 +54,17 @@ class TvRollbackRouteChangeTest {
             sessionId = "s1", userId = 1, mediaFileId = 42,
             playMethod = org.siloserver.silo.model.playback.PlayMethod.DIRECT, streamUrl = plan.stream.url,
         )
+        return VideoRouteReturn.Reopened(session, plan)
+    }
+
+    @Test
+    fun `a rollback that let the commit stand keeps the screen on the plan that plays`() {
+        val reopened = reopenedRoute()
         // The predecessor reopened: its snapshot goes back over its new URLs.
-        val reopened = org.siloserver.silo.common.player.VideoRouteReturn.Reopened(session, plan)
         assertEquals(true, rollbackRestoresSnapshot(restoreUiRequested = true, returnedRoute = reopened))
         assertEquals(true, rollbackRestoresSnapshot(restoreUiRequested = true, returnedRoute = null))
         // It could not: the replacement plays on, and the screen keeps describing it.
-        val stood = org.siloserver.silo.common.player.VideoRouteReturn.Reopened(session, plan, commitStood = true)
+        val stood = VideoRouteReturn.Reopened(reopened.session, reopened.plan, commitStood = true)
         assertEquals(false, rollbackRestoresSnapshot(restoreUiRequested = true, returnedRoute = stood))
         assertEquals(false, rollbackMountsRouteChange(rollbackRestoresSnapshot(true, stood), hasSnapshot = true, inPlace = false, damagedVideo = false))
         assertEquals(false, rollbackRestoresSnapshot(restoreUiRequested = false, returnedRoute = reopened))

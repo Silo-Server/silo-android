@@ -59,7 +59,7 @@ class DirectUnavailableStopTest {
     fun `the restart plays from where a stopped session had got to, and a refused start from what it asked`() {
         // A session that was playing: the player's position at the stop.
         assertEquals(754.5, directStopRestartPosition(stoppedAt = 754.5, requested = 120.0))
-        assertEquals(120.0, directStopRestartPosition(stoppedAt = 0.0, requested = 120.0))
+        assertEquals(0.0, directStopRestartPosition(stoppedAt = 0.0, requested = 120.0))
         // A refused start (Next Up's, with the finished episode's end still on the clock): what it asked.
         assertEquals(30.0, directStopRestartPosition(stoppedAt = null, requested = 30.0))
         assertEquals(null, directStopRestartPosition(stoppedAt = null, requested = null))

@@ -30,8 +30,10 @@ import kotlin.test.*
 class SequencedPlaybackDirectTransportTest {
     private class Store : PlaybackJournalStore {
         var entries = emptyList<PlaybackJournalEntry>()
+        var failWrites = false
         override suspend fun read() = entries
         override suspend fun write(entries: List<PlaybackJournalEntry>) {
+            check(!failWrites) { "Journal unavailable" }
             this.entries = SiloJson.decodeFromString(SiloJson.encodeToString(entries))
         }
     }
@@ -380,6 +382,105 @@ class SequencedPlaybackDirectTransportTest {
         } finally { c.close() }
     }
 
+    @Test fun aRenderedPlanWithoutTransportKeepsAutomaticReplansOnRegular() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("start")))
+        val server = Server().apply {
+            startDecision = decision("regular").replace("\"media_transport\":\"regular\",", "")
+            replanDecision = startDecision
+        }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(request())).data.playbackPlan!!
+            assertEquals("direct", server.starts.single().transport())
+            assertNull(plan.mediaTransport)
+            val context = ReplanTransportContext(userIntent = false, renderedTransport = plan.mediaTransport)
+            val seek = replanRequest("seek", SEEK_REANCHOR_V3_OPERATION)
+            assertIs<ApiResult.Success<*>>(runtime.replan("session-1", seek, context))
+            assertEquals("regular", server.replans.single().transport())
+            // A duplicate keeps its first transport even if the rendered plan changed.
+            val replay = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(
+                runtime.replan("session-1", seek, context.copy(renderedTransport = MEDIA_TRANSPORT_DIRECT)),
+            )
+            assertEquals("regular", replay.data.playbackPlan!!.directSource?.sentTransport)
+            assertIs<ApiResult.Success<*>>(runtime.replan("session-1", replanRequest("recovery", FAILURE_RECOVERY_V3_OPERATION)))
+            assertEquals(listOf<String?>("regular", "direct"), server.replans.map { it.transport() })
+            assertEquals(1, advisor.asked.size)
+        } finally { c.close() }
+    }
+
+    @Test fun aRefusedReplanCannotRebindAPendingOrCachedDecision() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding("start")))
+        val server = Server().apply { startDecision = decision("regular"); replanDecision = decision("direct") }
+        val store = Store()
+        val (runtime, c) = runtime(server, advisor, store = store)
+        try {
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            val first = replanRequest("first", TRACK_CHANGE_V3_OPERATION)
+            val second = replanRequest("second", QUALITY_CHANGE_V3_OPERATION)
+            val binding = Binding("first")
+            advisor.answer = MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, binding)
+            server.dropReplan = true
+            assertIs<ApiResult.NetworkError>(runtime.replan("session-1", first))
+            binding.isLive = false
+            advisor.answer = MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding("second"))
+            assertEquals("replan_pending", assertIs<ApiResult.Error>(runtime.replan("session-1", second)).error)
+            assertEquals(server.replans.single(), store.entries.single().replans.single().body)
+
+            server.dropReplan = false
+            val settled = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.settlePendingReplan("session-1"))
+            assertSame(binding, settled.data.playbackPlan!!.directSource?.binding)
+            assertEquals(server.replans.first(), server.replans.last())
+
+            // A new request that fails before dispatch must leave the cached answer intact too.
+            store.failWrites = true
+            assertFailsWith<IllegalStateException> { runtime.replan("session-1", second) }
+            store.failWrites = false
+            val cached = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.replan("session-1", first))
+            assertSame(binding, cached.data.playbackPlan!!.directSource?.binding)
+            assertEquals(2, server.replans.size)
+        } finally { c.close() }
+    }
+
+    @Test fun compactionForgetsTransportMarksButKeepsAPendingReplansBinding() = runTest {
+        val binding = Binding("pending")
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, binding))
+        val server = Server().apply { startDecision = decision("direct"); replanDecision = decision("direct") }
+        val store = Store()
+        val (runtime, c) = runtime(server, advisor, store = store)
+        try {
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            server.dropReplan = true
+            assertIs<ApiResult.NetworkError>(runtime.replan("session-1", replanRequest("pending", SEEK_REANCHOR_V3_OPERATION)))
+
+            // Settle one attempt of each kind, then another eight to evict them all.
+            server.startDecision = """{"protocol_version":3,"server_features":["playback_plan_v3"],"outcome":"adaptation_unavailable","terminal":{"reason":"no_route","message":"Unavailable","retryable":false}}"""
+            val marks = listOf(
+                MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("evicted")),
+                MediaTransportAdvice.LocalOnly,
+                MediaTransportAdvice.NotEligible,
+            )
+            repeat(marks.size + 8) { index ->
+                advisor.answer = marks.getOrNull(index) ?: MediaTransportAdvice.NotEligible
+                assertIs<ApiResult.Success<*>>(runtime.start(request().copy(playbackAttemptId = "old-$index")))
+            }
+            assertEquals(8, store.entries.count { it.terminal })
+            assertTrue(runtime.hasPendingReplan("session-1"))
+
+            // Once the journal allows reuse of an ID, a signed start must inherit no authority.
+            for (index in marks.indices) {
+                server.startDecision = decision("regular").replace("session-1", "session-reused-$index")
+                val signed = request().copy(playbackAttemptId = "old-$index", clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3)
+                val plan = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.start(signed)).data.playbackPlan!!
+                assertNull(plan.directSource)
+                assertNull(plan.localOnlyScope)
+                assertNull(plan.unansweredScope)
+            }
+            server.dropReplan = false
+            val settled = assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(runtime.settlePendingReplan("session-1"))
+            assertSame(binding, settled.data.playbackPlan!!.directSource?.binding)
+        } finally { c.close() }
+    }
+
     @Test fun aViewersReplanOfARegularStartAsksWithoutWaitingAndCanMoveToDirect() = runTest {
         val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding("regular")))
         val server = Server().apply { startDecision = decision("regular"); replanDecision = decision("direct") }
@@ -445,6 +546,31 @@ class SequencedPlaybackDirectTransportTest {
         assertEquals(start.withMediaTransport(MEDIA_TRANSPORT_DIRECT), start.withMediaTransport(MEDIA_TRANSPORT_DIRECT).withMediaTransport(MEDIA_TRANSPORT_DIRECT))
         // Without a transport the field is not on the wire.
         assertFalse("media_transport" in start.v2Body(installation))
+    }
+
+    @Test fun aDirectReplanStripsTheProbeBeforeAnOlderServerDropsItsSource() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")))
+        val server = Server().apply {
+            capabilities = caps.replace("\"buffering_quality_v1\",", "")
+            startDecision = decision("direct")
+            replanDecision = decision("direct")
+        }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            val probe = replanRequest("probe", QUALITY_CHANGE_V3_OPERATION)
+                .copy(bandwidthEstimateKbps = 9_000, bandwidthEstimateSource = BANDWIDTH_ESTIMATE_SOURCE_PROBE)
+            assertIs<ApiResult.Success<*>>(runtime.replan("session-1", probe))
+            val sent = server.replans.single()
+            assertEquals("direct", sent.transport())
+            assertFalse("bandwidth_estimate_source" in sent)
+            assertFalse("bandwidth_estimate_kbps" in sent)
+
+            val observed = probe.copy(replanRequestId = "observed", bandwidthEstimateSource = BANDWIDTH_ESTIMATE_SOURCE_OBSERVED_REBUFFER)
+            assertIs<ApiResult.Success<*>>(runtime.replan("session-1", observed))
+            assertEquals(JsonPrimitive(9_000), server.replans.last()["bandwidth_estimate_kbps"])
+            assertFalse("bandwidth_estimate_source" in server.replans.last())
+        } finally { c.close() }
     }
 
     @Test fun aGatewayRoutePlanDecodesWithTheLoopbackUrlsAndKeepsWhatIsNotOnTheWire() {

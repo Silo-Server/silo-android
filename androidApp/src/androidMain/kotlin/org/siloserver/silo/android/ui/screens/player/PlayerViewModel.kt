@@ -2,11 +2,13 @@ package org.siloserver.silo.android.ui.screens.player
 
 import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.i18n.EnglishText
+import org.siloserver.silo.common.player.DirectGatewayRoutes
 import org.siloserver.silo.common.player.SwitchToAutomaticGate
 import org.siloserver.silo.common.player.directStopRestartPosition
 import org.siloserver.silo.common.player.directUnavailableMessageRes
 import org.siloserver.silo.common.player.directUnavailableMessages
 import org.siloserver.silo.common.player.isDirectUnavailable
+import org.siloserver.silo.common.player.isLoopbackMediaUrl
 import org.siloserver.silo.common.player.switchConnectionPathToAutomatic
 import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.common.settings.overlayPendingChoice
@@ -75,7 +77,6 @@ import org.siloserver.silo.common.player.seek.QuickSkipAccumulator
 import org.siloserver.silo.common.player.seek.SeekBoundsMs
 import org.siloserver.silo.common.player.seek.SeekPositionDecision
 import org.siloserver.silo.common.player.seek.decideSeek
-import org.siloserver.silo.common.player.seek.forcedSeekMountPosition
 import org.siloserver.silo.common.player.seek.isSameRouteSeekReanchorCandidate
 import org.siloserver.silo.common.player.seek.playerPositionForSource
 import org.siloserver.silo.common.player.seek.replanMountPositionForSource
@@ -1103,13 +1104,18 @@ class PlayerViewModel(
         endSessionForDirect(sessionId, restart = false) { restartAt, _ -> directStopRestartAt = restartAt }
 
     /**
-     * Stops [sessionId] for Silo Direct, then shows the Direct-unavailable
+     * Stops [sessionId] for Silo Direct, then shows [failure], the Direct-unavailable
      * stop or, for a [restart], the loading state, and runs [then] with where
      * the session had got to ([directStopRestartPosition]) and whether the
      * viewer had it paused when the stop finished: read then, not when this
      * was asked, so a play, a pause or the sleep timer during the stop counts.
      */
-    private fun endSessionForDirect(sessionId: String, restart: Boolean, then: (restartAt: Double?, wasPaused: Boolean) -> Unit): Boolean {
+    private fun endSessionForDirect(
+        sessionId: String,
+        restart: Boolean,
+        failure: PlayerMessage? = null,
+        then: (restartAt: Double?, wasPaused: Boolean) -> Unit = { _, _ -> },
+    ): Boolean {
         if (_uiState.value.sessionId != sessionId) return false
         recoveryJob?.cancel()
         outageRecoveryJob?.cancel()
@@ -1126,7 +1132,7 @@ class PlayerViewModel(
             val wasPaused = _uiState.value.isPaused
             _uiState.update {
                 it.copy(
-                    error = if (restart) null else directUnavailableMessage(),
+                    error = if (restart) null else failure ?: directUnavailableMessage(),
                     // Nothing is mounted any more: the stats show no path.
                     stats = it.stats.copy(connectionPath = null),
                     showUpNext = false,
@@ -1435,8 +1441,8 @@ class PlayerViewModel(
 
     // Seek recovery is deliberately serialized separately from generic player
     // recovery. A second seek never cancels an in-flight HTTP request: it
-    // replaces this single queued request, and the stale response is ignored
-    // before any UI/lifecycle adoption.
+    // replaces this single queued request. Only a result that already replaced
+    // the playing Direct route must mount before the next seek runs.
     private var seekRecoveryJob: Job? = null
     private var serverSeekRecoveryInFlight = false
     private var queuedServerSeek: ServerSeekRecoveryRequest? = null
@@ -3577,7 +3583,11 @@ class PlayerViewModel(
                                 isCurrent = { recoveryGeneration == playbackRecoveryGeneration },
                             )
                             if (recoveryGeneration != playbackRecoveryGeneration) return@launch
-                            replayLoad(replacementArgs.copy(resumePositionOverride = state.position), force = false)
+                            replayLoad(
+                                replacementArgs.copy(resumePositionOverride = state.position),
+                                force = false,
+                                preservePaused = _uiState.value.isPaused,
+                            )
                             return@launch
                         }
                         val terminalMessage = terminalUserMessageRes(decision)?.let { PlayerMessage.Res(it) }
@@ -4384,8 +4394,8 @@ class PlayerViewModel(
 
         if (serverSeekRecoveryInFlight) {
             // One slot is intentional: seeks are absolute source positions, so
-            // only the newest target remains useful. The running HTTP request is
-            // allowed to complete and is discarded before adoption.
+            // only the newest target remains useful. Let the running HTTP
+            // request complete so we can keep any route it already opened.
             val queued = queuedServerSeek
             if (request.mode == ServerSeekRecoveryMode.PINNED_FALLBACK &&
                 queued != null && queued.seekId >= request.seekId
@@ -4440,7 +4450,6 @@ class PlayerViewModel(
                     "seek_id" to request.seekId.toString(),
                     "seek_reason" to request.reason,
                 )
-                var readyDecision: VideoSessionStartV3.Ready? = null
                 var pinnedRequest = if (request.mode == ServerSeekRecoveryMode.PINNED_FALLBACK) {
                     PinnedSeekRecoveryRequest(
                         classification = request.classification ?: "seek_failure",
@@ -4462,7 +4471,8 @@ class PlayerViewModel(
                         isCurrent = { isCurrentServerSeek(seekRequest, recoveryGeneration) },
                     )
                     if (recoveryGeneration != playbackRecoveryGeneration) return
-                    mountOpenedDirectResultIfDropped(result, before, request, recoveryGeneration)
+                    adoptSeekResultIfReady(result, before, request, recoveryGeneration)
+                    if (recoveryGeneration != playbackRecoveryGeneration) return
                     val latestAfterReanchor = queuedServerSeek
                     if (latestAfterReanchor != null) {
                         queuedServerSeek = null
@@ -4473,7 +4483,7 @@ class PlayerViewModel(
 
                     when (result) {
                         is ApiResult.Success -> when (val decision = result.data) {
-                            is VideoSessionStartV3.Ready -> readyDecision = decision
+                            is VideoSessionStartV3.Ready -> return
                             is VideoSessionStartV3.Terminal -> {
                                 pinnedRequest = PinnedSeekRecoveryRequest(
                                     classification = "seek_reanchor_terminal",
@@ -4519,24 +4529,6 @@ class PlayerViewModel(
                     return
                 }
 
-                val reanchoredDecision = readyDecision
-                if (reanchoredDecision != null) {
-                    adoptSeekRecoveryDecision(
-                        decision = reanchoredDecision,
-                        before = before,
-                        request = request,
-                        recoveryGeneration = recoveryGeneration,
-                    )
-                    if (recoveryGeneration != playbackRecoveryGeneration) return
-                    val latestAfterAdoption = queuedServerSeek
-                    if (latestAfterAdoption != null) {
-                        queuedServerSeek = null
-                        request = latestAfterAdoption
-                        continue
-                    }
-                    return
-                }
-
                 val fallback = pinnedRequest ?: return
                 val withdrawn = capabilityDetector.transformQuarantine.noteFailure(
                     classification = fallback.classification,
@@ -4570,7 +4562,8 @@ class PlayerViewModel(
                     isCurrent = { isCurrentServerSeek(seekRequest, recoveryGeneration) },
                 )
                 if (recoveryGeneration != playbackRecoveryGeneration) return
-                mountOpenedDirectResultIfDropped(fallbackResult, before, request, recoveryGeneration)
+                adoptSeekResultIfReady(fallbackResult, before, request, recoveryGeneration)
+                if (recoveryGeneration != playbackRecoveryGeneration) return
                 val latestAfterFallback = queuedServerSeek
                 if (latestAfterFallback != null) {
                     queuedServerSeek = null
@@ -4581,12 +4574,7 @@ class PlayerViewModel(
 
                 when (fallbackResult) {
                     is ApiResult.Success -> when (val decision = fallbackResult.data) {
-                        is VideoSessionStartV3.Ready -> adoptSeekRecoveryDecision(
-                            decision = decision,
-                            before = before,
-                            request = request,
-                            recoveryGeneration = recoveryGeneration,
-                        )
+                        is VideoSessionStartV3.Ready -> return
                         is VideoSessionStartV3.Terminal -> {
                             publishSeekFailure(
                                 request,
@@ -4633,13 +4621,6 @@ class PlayerViewModel(
                     )
                 }
 
-                if (recoveryGeneration != playbackRecoveryGeneration) return
-                val latestAfterFallbackAdoption = queuedServerSeek
-                if (latestAfterFallbackAdoption != null) {
-                    queuedServerSeek = null
-                    request = latestAfterFallbackAdoption
-                    continue
-                }
                 return
             }
         } finally {
@@ -4661,14 +4642,34 @@ class PlayerViewModel(
         message: PlayerMessage,
     ) {
         if (!isCurrentServerSeek(request, recoveryGeneration)) return
+        val state = _uiState.value
+        val url = state.streamUrl
+        val sessionId = state.sessionId
+        fun gatewayLost(url: String) = isLoopbackMediaUrl(url) && DirectGatewayRoutes.routeFor(url) == null
+        if (sessionId != null && url != null && gatewayLost(url)) {
+            // A failed open can itself close the route it was replacing.
+            // Take any replacement already on its way, or stop the lost
+            // session. Never roll back to a gateway that has gone away.
+            awaitingMediaMountGeneration = null
+            val replacement = playbackSessionManager.takeRouteChange(sessionId)
+            if (replacement is org.siloserver.silo.common.player.VideoRouteReturn.Reopened &&
+                !gatewayLost(replacement.plan.stream.url)
+            ) {
+                applyRouteChange(sessionId, replacement)
+            } else if (playbackSessionManager.isDirectOnly) {
+                stopDirectUnavailable(sessionId)
+            } else {
+                endSessionForDirect(sessionId, restart = false, failure = message)
+            }
+            return
+        }
         if (request.mode == ServerSeekRecoveryMode.REANCHOR &&
             request.rollbackAllowed &&
             !seekRecoveryRollbackInvalidated
         ) {
-            // A policy re-anchor is transactional: until a replacement is
-            // adopted, the old Media3 item remains valid. A temporary API
-            // failure therefore cancels the optimistic seek and leaves
-            // playback running instead of replacing it with a fatal screen.
+            // Undo only this seek's preview. An earlier Direct result may
+            // still be waiting for PlayerScreen to apply its mount. Clearing
+            // that generation here would strand Media3 on the retired URLs.
             val rollback = seekPresentationGuard.cancel()?.originPositionMs
                 ?.div(1_000.0)
                 ?: _uiState.value.position
@@ -4677,7 +4678,6 @@ class PlayerViewModel(
             sameRouteSeekRecoveryAttempted = false
             seekRecoveryRollbackInvalidated = false
             positionReportsBlockedForPendingLoad = false
-            awaitingMediaMountGeneration = null
             Log.w(TAG, "seek_recovery action=rollback message=${message.debugText}")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -4700,40 +4700,17 @@ class PlayerViewModel(
         activeSeekId == request.seekId &&
         queuedServerSeek == null
 
-    /**
-     * Mounts a seek result whose Silo Direct plan the manager already opened
-     * when the seek it answers is no longer current. The open retired the
-     * route the player is reading, so dropping the result would leave the
-     * player on dead URLs: the result is mounted, and a newer seek then runs
-     * from it. The manager opens nothing for a seek already superseded when
-     * its result arrives, so this covers only a change during the open.
-     */
-    private suspend fun mountOpenedDirectResultIfDropped(
+    /** Settle a ready result before dequeuing the next seek, including one queued during adoption. */
+    private suspend fun adoptSeekResultIfReady(
         result: ApiResult<VideoSessionStartV3>,
         before: PlayerUiState,
         request: ServerSeekRecoveryRequest,
         recoveryGeneration: Long,
     ) {
         val decision = (result as? ApiResult.Success)?.data as? VideoSessionStartV3.Ready ?: return
-        if (decision.plan.directSource == null || isCurrentServerSeek(request, recoveryGeneration)) return
-        adoptSeekRecoveryDecision(decision, before, request, recoveryGeneration, force = true)
-    }
-
-    private suspend fun adoptSeekRecoveryDecision(
-        decision: VideoSessionStartV3.Ready,
-        before: PlayerUiState,
-        request: ServerSeekRecoveryRequest,
-        recoveryGeneration: Long,
-        /** Mount even though the seek moved on: see [mountOpenedDirectResultIfDropped]. */
-        force: Boolean = false,
-    ) {
-        fun isCurrentServerSeek(request: ServerSeekRecoveryRequest, recoveryGeneration: Long): Boolean =
-            if (force) {
-                recoveryGeneration == playbackRecoveryGeneration
-            } else {
-                this@PlayerViewModel.isCurrentServerSeek(request, recoveryGeneration)
-            }
-        if (!isCurrentServerSeek(request, recoveryGeneration)) return
+        fun ownsSession() = recoveryGeneration == playbackRecoveryGeneration &&
+            _uiState.value.sessionId == decision.session.sessionId
+        if (!ownsSession()) return
         val fileId = before.versions.getOrNull(before.selectedVersionIndex)?.fileId ?: return
         val expectedFileId = before.playbackPlan?.effectiveMediaFileId ?: fileId
         val actualFileId = decision.plan.effectiveMediaFileId ?: expectedFileId
@@ -4748,11 +4725,6 @@ class PlayerViewModel(
         val plannedPosition = decision.plan.timeline.sourceStartSeconds
             .takeIf { it.isFinite() && it >= 0.0 }
             ?: request.targetSourceSec
-        // A forced mount of a superseded seek lands where the viewer asked last,
-        // when the plan reaches it, not on the superseded seek's target.
-        val latestAsked = (queuedServerSeek?.targetSourceSec ?: activeSeekTargetSec).takeIf { force }
-        val mountAt = decision.plan.timeline.forcedSeekMountPosition(plannedPosition, latestAsked)
-        val sourcePosition = mountAt.sourcePositionSeconds
         val catalogVersion = before.versions.getOrNull(before.selectedVersionIndex)
         val authoritativeSubtitles = enrichAuthoritativePlaybackSubtitleChoices(
             catalogTracks = catalogVersion?.subtitleTracks.orEmpty(),
@@ -4769,40 +4741,39 @@ class PlayerViewModel(
             ?: SubtitleIdentity.Off
         val returnedAudioIndex = decision.plan.selectedTracks.audio?.index
             ?: decision.session.audioTrackIndex
-        seekRecoveryRollbackInvalidated = false
-        // Conditional, evaluated inside the lifecycle lock. An unconditional
-        // adopt only checks currency before and after, so a seek superseded
-        // while this awaited the lock still handed the lifecycle a session this
-        // screen had stopped owning.
-        val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
-            replanOf = retainedOwnedSessionId ?: before.sessionId,
-            params = StartParams(
-                contentId = before.contentId,
-                fileId = actualFileId,
-                capabilities = decision.capabilities,
-                audioTrackIndex = returnedAudioIndex,
-                subtitleTrackIndex = returnedSubtitleIndex ?: -1,
-                qualityPreference = currentMobileQualityPreference(),
-                startPosition = sourcePosition,
-                clientPlaybackContext = decision.clientPlaybackContext,
-            ),
-            session = decision.session.copy(subtitleUrls = authoritativeSubtitles),
-            isCurrent = { isCurrentServerSeek(request, recoveryGeneration) },
-        )
-        // Deliberately no stop on refusal, unlike the replan paths. A seek
-        // re-anchor is validated to reuse the SAME session id — the manager
-        // rejects any response that changes it — so there is no disposable
-        // candidate here. The id names the session still playing, and the
-        // ordinary reason for refusal is that a newer seek was queued, which
-        // needs that very session as its base.
-        if (!adopted) return
-        // Same rule as the other two adoption paths: the exit token names what
-        // the lifecycle owns, from the moment it owns it. Supersession or
-        // cancellation before the UI publication below would otherwise leave
-        // exit naming the predecessor and the replacement running.
+        // Seek responses reuse the session. A refused result has no separate
+        // candidate to stop, and a queued seek still needs this session.
+        val mountAt = decision.plan.timeline.adoptMobileSeekMount(
+            plannedSourceSeconds = plannedPosition,
+            openedDirect = decision.plan.directSource != null,
+            ownsSession = ::ownsSession,
+            isCurrentSeek = { isCurrentServerSeek(request, recoveryGeneration) },
+            latestTarget = { queuedServerSeek?.takeIf { it.seekId == activeSeekId }?.targetSourceSec ?: activeSeekTargetSec },
+        ) { sourcePosition, isCurrent ->
+            sessionLifecycle.adoptActiveSessionIfCurrent(
+                replanOf = retainedOwnedSessionId ?: before.sessionId,
+                params = StartParams(
+                    contentId = before.contentId,
+                    fileId = actualFileId,
+                    capabilities = decision.capabilities,
+                    audioTrackIndex = returnedAudioIndex,
+                    subtitleTrackIndex = returnedSubtitleIndex ?: -1,
+                    qualityPreference = currentMobileQualityPreference(),
+                    startPosition = sourcePosition,
+                    clientPlaybackContext = decision.clientPlaybackContext,
+                ),
+                session = decision.session.copy(subtitleUrls = authoritativeSubtitles),
+                isCurrent = { sessionLifecycle.ownsSession(decision.session.sessionId) && isCurrent() },
+            )
+        } ?: return
         retainedOwnedSessionId = decision.session.sessionId
-        if (!isCurrentServerSeek(request, recoveryGeneration)) return
+        if (!ownsSession()) return
         currentCoroutineContext().ensureActive()
+        val sourcePosition = mountAt.sourcePositionSeconds
+        // A newer seek's preview started on the retired item. Its rollback
+        // must land on this mount's position, even before Media3 applies it.
+        if (!isCurrentServerSeek(request, recoveryGeneration)) seekPresentationGuard.cancel()
+        seekRecoveryRollbackInvalidated = false
         val mountGeneration = expectNextMediaMount()
         _uiState.update { current ->
             current.copy(

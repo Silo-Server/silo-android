@@ -26,6 +26,15 @@ class CastPlaybackPreparerTest {
     }
 
     @Test
+    fun signedCastUrlsAllowNumericDnsLabelsButRefuseLoopback() {
+        val path = "/stream/subtitles/signed/0.vtt"
+        requireCastUrlCredentialCompatibility("https://127.media.example.org$path")
+        for (host in listOf("127.0.0.1", "127.3.2.1", "localhost", "[::1]", "[0:0:0:0:0:0:0:1]")) {
+            kotlin.test.assertFailsWith<IllegalArgumentException> { requireCastUrlCredentialCompatibility("https://$host$path") }
+        }
+    }
+
+    @Test
     fun shiftedSubtitleAuthenticationPrecedesFragment() {
         val shifted = castSubtitleUrlForTimeline("https://server/subtitles/2.vtt?file_id=42#cue", 90.5)
         assertEquals(

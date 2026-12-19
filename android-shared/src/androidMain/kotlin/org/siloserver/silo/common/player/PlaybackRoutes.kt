@@ -292,27 +292,27 @@ object DirectGatewayRoutes {
 }
 
 /**
- * Whether a recovery replan came back with a plan that already failed here.
- * The server's attempt key names the delivery, not the path that carries it,
- * and it answers Silo Direct's fallback with the same delivery on the other
- * `media_transport`. So the same key is a loop only on the transport the
- * failed plan had; over the other one it is a new attempt.
+ * The server's key identifies a delivery. A Direct fallback can use that same
+ * delivery on another transport, so the local loop check needs both values.
  */
-internal fun isReplanLoop(
-    nextKey: String,
-    attemptedKeys: Collection<String>,
-    nextTransport: String?,
-    failedTransport: String?,
-): Boolean = nextKey in attemptedKeys &&
-    (nextTransport ?: MEDIA_TRANSPORT_REGULAR) == (failedTransport ?: MEDIA_TRANSPORT_REGULAR)
+internal data class PlanAttempt(val key: String, val mediaTransport: String)
+
+internal val PlaybackPlanV3.transportAttempt: PlanAttempt
+    get() = PlanAttempt(planAttemptKey, mediaTransport ?: MEDIA_TRANSPORT_REGULAR)
+
+/** The API still expects each opaque delivery key just once, in attempt order. */
+internal fun Set<PlanAttempt>.keysForServer(): List<String> = map { it.key }.distinct()
 
 /**
  * Whether [url] is on this device's loopback, where only a Silo Direct gateway
  * serves media: nothing else (a receiver, a prewarm) is ever sent there.
  */
 fun isLoopbackMediaUrl(url: String): Boolean {
-    val host = runCatching { java.net.URI(url).host }.getOrNull()?.removeSurrounding("[", "]") ?: return false
-    return host.startsWith("127.") || host.equals("localhost", ignoreCase = true) || host == "::1"
+    val host = url.toHttpUrlOrNull()?.host?.removeSuffix(".") ?: return false
+    if (host == "localhost" || host == "::1") return true
+    // A DNS name can start with a numeric label. Never resolve it to decide
+    // whether this URL names the on-device gateway.
+    return host.startsWith("127.") && host.all { it == '.' || it in '0'..'9' }
 }
 
 /**

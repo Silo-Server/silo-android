@@ -202,6 +202,25 @@ class PlaybackSessionManagerSeekReanchorTest {
     }
 
     @Test
+    fun negotiatedMediaAuthorizationSurvivesAdoptingAReplacementPlan() = runTest {
+        val features = listOf(HEADER_AUTHENTICATED_MEDIA_V1_FEATURE, AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE)
+        val replacement = plan().copy(planId = "plan-2", planAttemptKey = "v3:00000000000000a2")
+        val harness = Harness(startResponse = response(plan()), capabilityFeatures = features) { _, _ ->
+            success(response(replacement))
+        }
+        harness.manager.start(headerAuthenticatedMedia = true)
+        val answer = harness.manager.replanActiveVideoSession(
+            classification = "transport_stall",
+            positionSeconds = 30.0,
+            audioTrackIndex = 1,
+            subtitleTrackIndex = null,
+        )
+        val adopted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(answer).data)
+        assertEquals(replacement.planId, adopted.plan.planId)
+        assertEquals("session-1", adopted.plan.authorizedMediaOriginSessionId)
+    }
+
+    @Test
     fun reanchorRequiresNegotiatedServerFeature() = runTest {
         val harness = Harness(
             startResponse = response(

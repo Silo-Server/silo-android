@@ -9,6 +9,7 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackSessionRecording
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackSessionRecorder
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.player.PlaybackSessionManager.VideoRollbackResult
 import org.siloserver.silo.model.personal.SyncProgressItem
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
@@ -352,14 +353,33 @@ class PlaybackSessionLifecycle(
         }
         if (!settleManager()) return@withLock false
 
-        pendingActiveSessionPublication = null
-        if (!confirm) {
-            cancelRecoveryJobs()
-            reporterJob?.cancel()
-            reporterJob = null
-            restoreActiveSessionSnapshot(pending.predecessor)
+        if (confirm) {
+            pendingActiveSessionPublication = null
+        } else {
+            restorePredecessor(pending)
         }
         true
+    }
+
+    /**
+     * A same-session rollback can leave the replacement playing if only its
+     * route is live. Keep its session and reporter in that case. A refusal
+     * leaves the pending publication intact for a retry.
+     */
+    suspend fun settlePendingRollbackIfCurrent(
+        sessionId: String,
+        settleManager: suspend () -> VideoRollbackResult,
+    ): VideoRollbackResult = mutex.withLock {
+        val pending = pendingActiveSessionPublication
+            ?.takeIf { it.replacementSessionId == sessionId && ownsSession(sessionId) }
+            ?: return@withLock VideoRollbackResult.NOT_PENDING
+        val result = settleManager()
+        when (result) {
+            VideoRollbackResult.NOT_PENDING -> Unit
+            VideoRollbackResult.ROLLED_BACK -> restorePredecessor(pending)
+            VideoRollbackResult.COMMIT_RETAINED -> pendingActiveSessionPublication = null
+        }
+        result
     }
 
     /**
@@ -382,12 +402,19 @@ class PlaybackSessionLifecycle(
         }
         if (!settleManager(sessionId)) return@withLock false
 
+        restorePredecessor(pending)
+        true
+    }
+
+    private fun restorePredecessor(
+        pending: PendingActiveSessionPublication,
+        restartReporter: Boolean = true,
+    ) {
         pendingActiveSessionPublication = null
         cancelRecoveryJobs()
         reporterJob?.cancel()
         reporterJob = null
-        restoreActiveSessionSnapshot(pending.predecessor)
-        true
+        restoreActiveSessionSnapshot(pending.predecessor, restartReporter)
     }
 
     /** May be read by the adoption predicate while it already holds the lifecycle mutex. */
@@ -405,30 +432,20 @@ class PlaybackSessionLifecycle(
     }
 
     /**
-     * Rolls back, with the manager's, a deferred replacement whose
-     * predecessor is [sessionId] (a next item or another version staged while
-     * [sessionId] plays): its session stops, and [sessionId] is this
-     * lifecycle's own again, its reporter not restarted. Nothing when no
-     * replacement is staged over [sessionId]. When the manager no longer
-     * holds the replacement as staged (it stopped it on its own, or settled
-     * it), the replacement is stopped here instead: either way [sessionId] is
-     * this lifecycle's own for the stop that follows, and no reporter runs
-     * for the replacement.
+     * Restore [sessionId] for the terminal stop while holding [mutex]. The
+     * replacement remains ours during an outage. If the manager already
+     * settled it, stop a distinct replacement here. An in-place replacement
+     * shares the visible session's one stop and final progress sample.
      */
-    private suspend fun rollbackStagedOver(sessionId: String) = mutex.withLock {
+    private suspend fun rollbackStagedOverLocked(sessionId: String) {
         val pending = pendingActiveSessionPublication
-            ?.takeIf { it.predecessor.lastAdoptedSessionId == sessionId }
-            ?: return@withLock
+            ?.takeIf { it.predecessor.lastAdoptedSessionId == sessionId && ownsSession(it.replacementSessionId) }
+            ?: return
         val replacement = pending.replacementSessionId
-        if ((_state.value as? SessionState.Active)?.session?.sessionId != replacement) return@withLock
         if (!sessionManager.rollbackUnpublishedVideoSession(replacement) && replacement != sessionId) {
             withContext(NonCancellable) { sessionManager.stopSession(replacement) }
         }
-        pendingActiveSessionPublication = null
-        cancelRecoveryJobs()
-        reporterJob?.cancel()
-        reporterJob = null
-        restoreActiveSessionSnapshot(pending.predecessor, restartReporter = false)
+        restorePredecessor(pending, restartReporter = false)
     }
 
     private fun captureActiveSessionSnapshot(): ActiveSessionSnapshot =
@@ -579,10 +596,17 @@ class PlaybackSessionLifecycle(
     suspend fun retireUnpublishedSession(sessionId: String): Boolean =
         stopOwnedSession(sessionId, unpublished = true)
 
-    private suspend fun stopOwnedSession(expectedSessionId: String?, unpublished: Boolean): Boolean {
+    private suspend fun stopOwnedSession(
+        expectedSessionId: String?,
+        unpublished: Boolean,
+        endStaged: Boolean = false,
+    ): Boolean {
         DiagnosticsPlaybackLogger.sessionEvent("session stop requested")
         return mutex.withLock {
             if (expectedSessionId != null) {
+                // Keep the lock through the epoch change so no queued start
+                // can adopt over the restored session before we stop it.
+                if (endStaged) rollbackStagedOverLocked(expectedSessionId)
                 // Read the ownership token, not the presented state: a session
                 // being reconnected or restarted is still owned, and answering
                 // "no id" there let a stale stop cancel a live recovery.
@@ -690,16 +714,13 @@ class PlaybackSessionLifecycle(
         expectedSessionId: String,
         isCurrent: () -> Boolean,
         /**
-         * The stop is the screen's own (Silo Direct's stop or restart): a replacement
-         * staged over [expectedSessionId] is rolled back first
-         * ([rollbackStagedOver]), so the session on screen is stopped and not
-         * skipped as one whose ownership moved, and nothing staged publishes
-         * over the stop.
+         * For a screen's own Direct stop or restart, roll back any replacement
+         * staged over [expectedSessionId] and stop the visible session under
+         * the same lock.
          */
         endStaged: Boolean = false,
     ): Boolean {
-        if (endStaged) rollbackStagedOver(expectedSessionId)
-        stop(expectedSessionId = expectedSessionId)
+        stopOwnedSession(expectedSessionId, unpublished = false, endStaged = endStaged)
         currentCoroutineContext().ensureActive()
         return isCurrent()
     }
