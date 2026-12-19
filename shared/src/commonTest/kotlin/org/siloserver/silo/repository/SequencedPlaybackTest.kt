@@ -7,6 +7,7 @@ import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -316,18 +317,60 @@ class SequencedPlaybackTest {
         } finally { c.close() }
     }
 
+    @Test fun cancellingTheFirstScopeReadAfterASessionWriteStillLetsRecoveryStopIt() = runTest {
+        val identity = Identity()
+        val store = Store()
+        val tokens = object : TokenManager by identity {
+            var interrupt = true
+            override suspend fun snapshotCurrentScope(): AuthScopeSnapshot {
+                if (interrupt && store.entries.any { it.sessionId == "session-1" }) {
+                    interrupt = false
+                    throw CancellationException("Cancelled after the session ID was committed")
+                }
+                return identity.scope
+            }
+        }
+        val calls = mutableListOf<String>()
+        val c = client { req -> when (req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> reply(caps())
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> {
+                calls += "start"
+                reply(decision(if (calls.size == 1) "session-1" else "session-2"), HttpStatusCode.Created)
+            }
+            "/api/v2/playback/session-1" -> {
+                calls += "stop"
+                reply("""{"outcome":"stopped","stop_id":"$stopId"}""")
+            }
+            else -> error("Unexpected request")
+        } }
+        try {
+            val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), tokens, identity, store) { stopId }
+            assertFailsWith<CancellationException> { runtime.start(request(), expectedMetadataOwner = identity.scope) }
+            assertEquals("session-1", store.entries.single().sessionId)
+            assertTrue(runtime.owns("session-1"))
+            assertIs<ApiResult.Success<*>>(runtime.start(request().copy(playbackAttemptId = "attempt-2")))
+            assertEquals(listOf("start", "stop", "start"), calls)
+            assertTrue(store.entries.single { it.sessionId == "session-1" }.terminal)
+        } finally { c.close() }
+    }
+
     @Test fun failedJournalWritePreventsStartDispatch() = runTest {
         val identity = Identity(); val store = Store().apply { fail = true }; var starts = 0
         val c = client { req -> when (req.url.encodedPath) {
             "/api/v2/playback/capabilities" -> reply(caps())
             "/api/v2/account/me" -> reply(account)
-            else -> { starts++; error("Must not dispatch") }
+            "/api/v2/playback/start" -> { starts++; reply(adoptedDecision, HttpStatusCode.Created) }
+            else -> error("Unexpected request")
         } }
         try {
             val runtime = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, store) { stopId }
             val repository = PlaybackRepository(runtime)
             assertEquals("playback_storage", assertIs<ApiResult.Error>(repository.startPlaybackV3(request())).error)
             assertEquals(0, starts)
+            store.fail = false
+            assertIs<ApiResult.Success<*>>(repository.startPlaybackV3(request()))
+            assertEquals(1, starts)
         } finally { c.close() }
     }
 
@@ -554,7 +597,8 @@ class SequencedPlaybackTest {
         startFeatures: List<String>,
         replanFeatures: List<String> = PLAYBACK_START_CLIENT_FEATURES_V3,
     ): MediaAuthenticationExchange {
-        val identity = Identity(); val store = Store(); val bodies = mutableListOf<JsonObject>()
+        val identity = Identity().apply { scope = scope.copy(accountId = "issuing-account") }
+        val store = Store(); val bodies = mutableListOf<JsonObject>()
         val advertised = serverFeatures.joinToString("") { ",\"$it\"" }
         val c = client { req -> when (req.url.encodedPath) {
             "/api/v2/playback/capabilities" -> reply(caps("\"sequenced_progress_v1\"$advertised"))
@@ -571,6 +615,11 @@ class SequencedPlaybackTest {
                 runtime.replan("session-1", replan),
                 runtime.replan("session-1", replan),
             ).map { assertIs<ApiResult.Success<PlaybackDecisionResponseV3>>(it).data }
+            val expectedOwner = if (mediaAuthentication.all { it in startFeatures && it in serverFeatures }) {
+                identity.scope.copy(profileToken = null)
+            } else null
+            decisions.forEach { assertEquals(expectedOwner, it.playbackPlan!!.stream.authorizedMediaOwner) }
+            assertEquals(expectedOwner, runtime.latestAcknowledgedReplan("session-1")!!.plan!!.stream.authorizedMediaOwner)
             return MediaAuthenticationExchange(bodies.first(), bodies.drop(1), decisions, store.entries.single().start)
         } finally { c.close() }
     }
@@ -599,7 +648,10 @@ class SequencedPlaybackTest {
         assertEquals(asking, both.replans.single().features())
         assertEquals(listOf("session-1", "session-1", "session-1"), both.originSessions())
         // The mark is the player's alone: nothing serialized carries it.
-        assertFalse(SiloJson.encodeToString(both.decisions).contains("authorizedMediaOrigins"))
+        val wire = SiloJson.encodeToString(both.decisions)
+        assertFalse(wire.contains("authorizedMediaOrigins"))
+        assertFalse(wire.contains("authorizedMediaOwner"))
+        assertFalse(wire.contains("issuing-account"))
 
         // Proxy origins mean nothing to a server without header authentication.
         val originsOnly = mediaAuthenticationExchange(listOf(AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE), asking)

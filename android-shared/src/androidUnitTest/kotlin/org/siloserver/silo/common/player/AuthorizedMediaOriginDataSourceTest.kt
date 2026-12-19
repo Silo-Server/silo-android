@@ -98,8 +98,8 @@ class AuthorizedMediaOriginDataSourceTest {
         proxy.shutdown()
     }
 
-    private fun scope(streamUrl: String = stream, sessionId: String = "session-1") =
-        assertNotNull(AuthorizedMediaOrigin.of(streamUrl, sessionId, serverUrl))
+    private fun scope(streamUrl: String = stream, sessionId: String = "session-1", issuer: AuthScopeSnapshot? = current) =
+        assertNotNull(AuthorizedMediaOrigin.of(streamUrl, sessionId, serverUrl, issuer))
 
     private fun dataSource(
         scope: AuthorizedMediaOrigin?,
@@ -131,7 +131,10 @@ class AuthorizedMediaOriginDataSourceTest {
 
     @Test
     fun `a covered proxy request carries the bearer and no profile header`() {
-        val scope = AuthorizedMediaOrigin.of("https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example")
+        val scope = AuthorizedMediaOrigin.of(
+            "https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example",
+            current.copy(serverUrl = "https://silo.example"),
+        )
         fun headers(requestUrl: String, explicit: Map<String, String> = emptyMap(), server: String = "https://silo.example") =
             authenticatedHeadersFor(server, requestUrl, session, explicit, scope, current.copy(serverUrl = server))
 
@@ -171,7 +174,10 @@ class AuthorizedMediaOriginDataSourceTest {
 
     @Test
     fun `only a 401 from a covered proxy request or the server is refreshed`() {
-        val scope = AuthorizedMediaOrigin.of("https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example")
+        val scope = AuthorizedMediaOrigin.of(
+            "https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example",
+            current.copy(serverUrl = "https://silo.example"),
+        )
         fun refresh(requestUrl: String, code: Int = 401, server: String = "https://silo.example") =
             shouldRefreshMediaRequest(server, requestUrl, code, scope, current.copy(serverUrl = server))
 
@@ -286,7 +292,7 @@ class AuthorizedMediaOriginDataSourceTest {
     }
 
     @Test
-    fun `the bearer stays with the identity that first read the stream`() {
+    fun `the bearer stays with the identity that requested the plan`() {
         fun identity(generation: Long) = AuthScopeSnapshot(
             serverId = "server-1", profileId = "profile-1", serverUrl = serverUrl, profileToken = null,
             identityGeneration = generation, isIdentityGenerationStamped = true, credentialEpoch = 1L,
@@ -299,8 +305,8 @@ class AuthorizedMediaOriginDataSourceTest {
             authorizedOrigin = scope,
             sessionScope = who,
         )
-        val scope = scope()
         val owner = identity(generation = 4)
+        val scope = scope(issuer = owner)
         assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope, owner))
         // The same identity again, as after a token refresh, which changes no part of it.
         assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope, owner.copy(profileToken = "rotated")))
@@ -310,9 +316,9 @@ class AuthorizedMediaOriginDataSourceTest {
         assertEquals(emptyMap(), headers(scope, next, "$stream/segment/seg-1.m4s"))
         assertFalse(shouldRefreshMediaRequest(serverUrl, stream, 401, scope, next))
         assertTrue(shouldRefreshMediaRequest(serverUrl, stream, 401, scope, owner))
-        // It never moves to the newcomer, and a fresh mount starts over.
+        // Only a grant issued for the newcomer can use that account.
         assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope, owner))
-        assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope(), next))
+        assertEquals(mapOf("Authorization" to "Bearer session"), headers(scope(issuer = next), next))
     }
 
     @Test
@@ -346,7 +352,7 @@ class AuthorizedMediaOriginDataSourceTest {
             val url = cleartext.url("/stream/v3/session-1").toString()
             val subtitle = "$url/subtitles/0.ass?file_id=42"
             val captured = ProxyAuxiliaryRequestHeaders(url, "session-1", setOf(subtitle), session) { true }
-            val scope = AuthorizedMediaOrigin.of(url, "session-1", serverUrl)
+            val scope = AuthorizedMediaOrigin.of(url, "session-1", serverUrl, current)
             assertNull(scope)
             val source = dataSource(scope) { scopedProxyRequestHeaders(it.toString(), captured, scope) }
             for (target in listOf(url, subtitle)) {
@@ -400,10 +406,10 @@ class AuthorizedMediaOriginDataSourceTest {
         assertEquals(3, proxy.requestCount)
     }
 
-    @Test
-    fun `the player factory scopes the bearer to the stream it mounted`() {
+    private fun playerFactory(directOnly: () -> Boolean = { false }): SiloPlayerFactory {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val factory = SiloPlayerFactory(
+        val issuer = current.copy(profileToken = null)
+        return SiloPlayerFactory(
             context = context,
             tokenManager = tokens,
             subtitleManager = SubtitleManager(),
@@ -415,7 +421,63 @@ class AuthorizedMediaOriginDataSourceTest {
             libassBridge = LibassBridge(false),
             playbackAnalytics = PlaybackAnalyticsListener(),
             throughputMeter = PlaybackThroughputMeter(),
+            mediaOwnerFor = { _, _ -> issuer },
+            directOnly = directOnly,
         )
+    }
+
+    @Test
+    fun `a gateway subtitle cannot reach the saved server in Direct only without a Local route`() {
+        var directOnly = true
+        val factory = playerFactory { directOnly }
+        factory.buildMediaItem(
+            streamUrl = "http://127.0.0.1:41234/d/test/api/v2/stream/s1",
+            playMethod = PlayMethod.DIRECT,
+            serverUrl = serverUrl,
+            allowsLocalRoute = true,
+        )
+        val source = factory.sidecarDataSourceFactory.createDataSource()
+        val subtitle = DataSpec(Uri.parse("/api/v2/subtitles/1.vtt"))
+        api.enqueue(ok())
+        try {
+            assertFailsWith<IOException> { source.open(subtitle) }
+        } finally {
+            source.close()
+        }
+        assertEquals(0, api.requestCount)
+        directOnly = false
+        try {
+            source.open(subtitle)
+        } finally {
+            source.close()
+        }
+        val allowed = assertNotNull(api.takeRequest(1, TimeUnit.SECONDS))
+        assertEquals("/api/v2/subtitles/1.vtt", allowed.path)
+        assertEquals("Bearer first-access", allowed.getHeader("Authorization"))
+    }
+
+    @Test
+    fun `a changed PIN proof cannot reopen an owned same-origin entity`() {
+        val source = RefreshingHttpDataSource(
+            factory = OkHttpDataSource.Factory(auxiliaryAwareCallFactory(client)),
+            authSession = auth,
+            isResumableDirectPlayUri = { true },
+        )
+        val url = api.url("/api/v2/stream/session-1").toString()
+        assertEquals("profile-token", source.request(url, api).getHeader("X-Profile-Token"))
+        current = current.copy(profileToken = "reverified")
+        api.enqueue(ok())
+        try {
+            assertFailsWith<IOException> { source.open(DataSpec(Uri.parse(url))) }
+        } finally {
+            source.close()
+        }
+        assertEquals(1, api.requestCount)
+    }
+
+    @Test
+    fun `the player factory scopes the bearer to the stream it mounted`() {
+        val factory = playerFactory()
         fun mount(streamUrl: String, sessionId: String?) {
             factory.buildMediaItem(
                 streamUrl = streamUrl,
@@ -453,5 +515,12 @@ class AuthorizedMediaOriginDataSourceTest {
         mount(stream, "session-1")
         assertNull(authorization(stream))
         assertNull(authorization("$stream/segment/next.m4s"))
+
+        // A queued mount from the predecessor reaches its very first
+        // request after the same-server switch.
+        val pending = proxy.url("/stream/v3/session-8/master.m3u8").toString()
+        mount(pending, "session-8")
+        assertNull(authorization(pending))
+        assertNull(authorization(proxy.url("/stream/v3/session-8/segment/late.m4s").toString()))
     }
 }

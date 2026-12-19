@@ -245,12 +245,14 @@ class SequencedPlayback(
         val next = load().filterNot { it.attemptId == entry.attemptId } + entry
         val (temporary, durable) = next.partition { it.isTemporary }
         // Compacted apart, so titles a phone launched never crowd durable tombstones out.
-        val kept = if (entry.isTemporary) durable else compactSettled(durable).also { store.write(it) }
-        // Only the identity that admitted a temporary attempt may act for it, so an ended
-        // identity's attempts can never settle; drop them rather than keep them for the
-        // life of the process, along with the scope and subtitle headers they captured.
-        val liveTemporary = tokens.snapshotCurrentScope()?.credentialGenerationId?.let { TEMPORARY_LOGIN_PREFIX + it }
-        val retained = kept + compactSettled(temporary.filter { it.loginId == liveTemporary })
+        val kept = if (entry.isTemporary) durable else compactSettled(durable)
+        val retained = if (temporary.isEmpty()) kept else {
+            // Only the identity that admitted a temporary attempt can settle it. Check before the
+            // durable write so cancellation here can never leave the cache behind a committed file.
+            val liveTemporary = tokens.snapshotCurrentScope()?.credentialGenerationId?.let { TEMPORARY_LOGIN_PREFIX + it }
+            kept + compactSettled(temporary.filter { it.loginId == liveTemporary })
+        }
+        if (!entry.isTemporary) writeDurable(kept)
         entries = retained
         // Release in-memory authority only after the corresponding journal update succeeds.
         if (retained.size < next.size) {
@@ -260,6 +262,11 @@ class SequencedPlayback(
         if (entry.terminal || entry.stop != null) auxiliaryHeaders.remove(entry.attemptId)
         publish()
     }
+
+    // The Android store switches dispatchers. Let the result of its atomic write reach the
+    // caller even on cancellation, then publish it under the same lock before suspending again.
+    private suspend fun writeDurable(durable: List<PlaybackJournalEntry>) =
+        withContext(NonCancellable) { store.write(durable) }
 
     private fun forget(attemptId: String) {
         scopes.remove(attemptId)
@@ -360,7 +367,7 @@ class SequencedPlayback(
         val current = load()
         val next = current.map { if (it.isTemporary) it else change(it) }
         if (next == current) return
-        store.write(next.filterNot { it.isTemporary })
+        writeDurable(next.filterNot { it.isTemporary })
         entries = next
         publish()
     }
@@ -563,8 +570,6 @@ class SequencedPlayback(
                 .gatedForHeaderAuthenticatedMedia(features)
             val negotiated = request.negotiated()
             // Contract v1 step 6: Silo Direct chooses the transport here, as the body is encoded.
-            var binding: MediaTransportBinding? = null
-            var localOnlyStart = false
             val mayAsk = mayAskDirect(request, current)
             // As it stands before the advice: whether a party start asks, and (with the read after it) the mark.
             val ruleFiveBefore = mayAsk && mediaTransport.followsRuleFive(current)
@@ -572,36 +577,14 @@ class SequencedPlayback(
             // The identity waited for before the lock, by the start's own rule (a token refreshed
             // meanwhile is the same identity): its decision is not waited for again.
             val decided = !regularTransport && current.isSameIdentityAs(awaited)
-            val advised = if (!asks || HEADER_AUTHENTICATED_MEDIA_V1_FEATURE !in negotiated.clientFeatures) {
-                // Negotiated away, not left out: the server has no header-authenticated media, so
-                // it cannot serve Direct, and a Direct-only device still follows Silo rule 5.
-                if (asks) {
-                    when (mediaTransport.adviseWithoutDirect(current, decided)) {
-                        MediaTransportAdvice.Stop -> return@withStableIdentity directUnavailable()
-                        MediaTransportAdvice.LocalOnly -> localOnlyStart = true
-                        MediaTransportAdvice.NotEligible, is MediaTransportAdvice.Send -> Unit
-                    }
-                }
-                negotiated
-            } else {
-                // A forced regular retry follows a Direct plan the bundle could not run: it does not wait for Direct.
-                // Nor does an identity that changed since the wait: nothing was awaited for it, so its own
-                // decision is waited for here, under the lock, and it takes Direct only when the path is
-                // already up. The same holds on the branch above when `decided` is false.
-                val advice = if (decided) mediaTransport.advise(current) else mediaTransport.adviseWithoutWait(current)
-                when (advice) {
-                    MediaTransportAdvice.NotEligible -> negotiated
-                    // The same bytes as NotEligible; only its plans are marked.
-                    MediaTransportAdvice.LocalOnly -> negotiated.also { localOnlyStart = true }
-                    MediaTransportAdvice.Stop -> return@withStableIdentity directUnavailable()
-                    is MediaTransportAdvice.Send -> {
-                        binding = advice.binding
-                        // The transport first: the gates drop the estimate's source on a server without
-                        // buffering_quality_v1, and the source is how a direct start knows the stored probe
-                        // reading, which it never sends.
-                        request.withMediaTransport(if (regularTransport) MEDIA_TRANSPORT_REGULAR else advice.transport).negotiated()
-                    }
-                }
+            val supportsDirect = HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in negotiated.clientFeatures
+            val answer = when {
+                !asks -> MediaTransportAdvice.NotEligible
+                // A Direct-only device still follows rule 5 on a server without header authentication.
+                !supportsDirect -> mediaTransport.adviseWithoutDirect(current, decided)
+                decided -> mediaTransport.advise(current)
+                // A forced regular retry or a changed identity only takes a path already up.
+                else -> mediaTransport.adviseWithoutWait(current)
             }
             // Automatic with its path held before the advice or once it has answered (it may have
             // waited; a change of the setting can land on either side of it): an Automatic device's
@@ -613,14 +596,15 @@ class SequencedPlayback(
             // mark is what is wrong: the plan would play on over the regular path, never judged.
             val ruleFiveAfter = mayAsk && mediaTransport.followsRuleFive(current)
             val automatic = mayAsk && !(ruleFiveBefore && ruleFiveAfter)
-            // A Watch Party start whose device is Automatic once the advice has answered goes out as
-            // an Automatic party start does: its advice (Send or LocalOnly) is dropped, binding and
-            // all. A binding holds nothing, so one not sent is simply let go.
-            val gated = if (request.inWatchParty && !ruleFiveAfter) {
-                binding = null
-                localOnlyStart = false
-                negotiated
-            } else advised
+            // A party that switched to Automatic while advice was pending ignores even a refusal.
+            val advice = if (request.inWatchParty && !ruleFiveAfter) MediaTransportAdvice.NotEligible else answer
+            if (advice == MediaTransportAdvice.Stop) return@withStableIdentity directUnavailable()
+            val localOnlyStart = advice == MediaTransportAdvice.LocalOnly
+            val send = (advice as? MediaTransportAdvice.Send)?.takeIf { supportsDirect }
+            val binding = send?.binding
+            // Apply the transport before the gates can strip a stored probe's source.
+            val gated = if (send == null) negotiated else
+                request.withMediaTransport(if (regularTransport) MEDIA_TRANSPORT_REGULAR else send.transport).negotiated()
             guard()
             val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, accountId,
                 request.profileId, capability.installationId, request.playbackAttemptId, gated.v2Body(capability.installationId))
@@ -687,7 +671,7 @@ class SequencedPlayback(
                     try {
                         // The sequenced-progress contract is negotiated on /playback/capabilities;
                         // the decision's server_features lists only protocol-v3 plan features.
-                        val decision = decodePlaybackDecisionV2(result.data)
+                        val decision = decodePlaybackDecisionV2(result.data).withNegotiatedMediaOrigins(entry)
                         recordFeatures(entry.attemptId, decision.serverFeatures)
                         guard()
                         val ready = withAuxiliaryAuthority(decision, entry, captured, sentHeaders)
@@ -695,7 +679,8 @@ class SequencedPlayback(
                         adopted += entry.attemptId
                         publish()
                         ApiResult.Success(ready)
-                    } catch (e: IdentityChanged) { throw e } catch (e: Exception) { ApiResult.NetworkError(e) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: IdentityChanged) { throw e } catch (e: Exception) { ApiResult.NetworkError(e) }
                 }
                 // Preserve uncertain starts, including validation responses until pre-admission is proven.
                 is ApiResult.Error -> {
@@ -712,10 +697,9 @@ class SequencedPlayback(
 
     /**
      * Sends [send] and, when the server answers `503` with a `Retry-After` of
-     * at most [MAX_DEPENDENCY_RETRY_AFTER_SECONDS] (the device's enrollment
-     * could not be read, and no decision was stored), waits that long and
-     * sends the same body once more. [mayResend] runs before the second
-     * send: false, or a throw, when the identity moved meanwhile.
+     * at most [MAX_DEPENDENCY_RETRY_AFTER_SECONDS], waits that long and
+     * sends the same body once more. A 503 alone cannot tell us if a prior
+     * request committed. [mayResend] rechecks identity before the second send.
      *
      * Left as it is on purpose: the wait (10 seconds at most) holds this
      * journal's lock and, for a start, the session manager's start lock,
@@ -752,20 +736,23 @@ class SequencedPlayback(
         val negotiated = entry.startClientFeatures.let {
             HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in it && AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE in it
         }
-        if (plan.stream.authorizedMediaOrigins == negotiated) return this
-        return copy(playbackPlan = plan.copy(stream = plan.stream.copy(authorizedMediaOrigins = negotiated)))
+        // Pin the identity that admitted this attempt before a loader can see the stream.
+        // Replayed decisions keep the same owner. The player needs no PIN proof on the plan.
+        val owner = if (negotiated) scopes[entry.attemptId]?.copy(profileToken = null) else null
+        if (owner == null) return this
+        return copy(playbackPlan = plan.copy(stream = plan.stream.copy(
+            authorizedMediaOrigins = true, authorizedMediaOwner = owner,
+        )))
     }
 
     /**
-     * [decoded] with the per-attempt authority no wire plan carries: the
-     * [withNegotiatedMediaOrigins] mark, and the request headers captured for
-     * the plan's proxy subtitle references, if it has any.
+     * [decision] with the request headers captured for the plan's proxy
+     * subtitle references, if it has any.
      */
     private fun withAuxiliaryAuthority(
-        decoded: PlaybackDecisionResponseV3, entry: PlaybackJournalEntry,
+        decision: PlaybackDecisionResponseV3, entry: PlaybackJournalEntry,
         captured: AuthScopeSnapshot, sentHeaders: Map<String, String>,
     ): PlaybackDecisionResponseV3 {
-        val decision = decoded.withNegotiatedMediaOrigins(entry)
         val generation = ++nextAuxiliaryGeneration
         auxiliaryGenerations = auxiliaryGenerations + (entry.attemptId to generation)
         auxiliaryHeaders.remove(entry.attemptId)
@@ -914,23 +901,27 @@ class SequencedPlayback(
                 }
                 return@withLock ApiResult.Success(decision.withDirectSource(entry.attemptId, it, sent = previous.body))
             }
-            previous.rejectedCode?.let { return@withLock ApiResult.Error(it, "replan_rejected", previous.rejectedMessage ?: "Replan is unavailable.") }
-            // The same request again after it got no response: resend its exact body, which the
-            // server either answers for the first time or replays its decision for.
+            previous.rejectedCode?.takeUnless { it == 503 }?.let {
+                return@withLock ApiResult.Error(it, "replan_rejected", previous.rejectedMessage ?: "Replan is unavailable.")
+            }
+            // Both a lost answer and a confirmed dependency refusal can retry their exact body.
             if (previous !== entry.replans.last()) return@withLock failure("stale_replan", "A newer replan superseded this decision.")
         } else if (entry.replans.any { it.response == null && it.rejectedCode == null }) {
             return@withLock failure("replan_pending", "The previous replan outcome is uncertain. Stop this session before starting again.")
         }
         // Settled history fences old request IDs; it is not a lifetime reanchor budget.
-        val intent = previous ?: PlaybackReplanIntent(body).also {
-            entry = entry.copy(replans = entry.replans + it)
+        val pending = previous?.takeIf { it.rejectedCode == null }
+        val intent = pending ?: PlaybackReplanIntent(previous?.body ?: body).also {
+            // A retry of a refused ID becomes pending again before it goes back on the wire.
+            val history = if (previous == null) entry.replans else entry.replans.dropLast(1)
+            entry = entry.copy(replans = history + it)
             save(entry) // A crash or lost response leaves this exact intent pending; never rebase it.
             // Only the last intent can be replayed. Its binding changes only when a newer intent
             // is durably recorded, never on a refusal or a failed journal write.
             replacement?.let { chosen -> transports[entry.attemptId] = chosen }
         }
         if (scope(entry) == null) return@withLock authorityChanged()
-        dispatchReplan(entry, sessionId, intent, captured)
+        dispatchReplan(entry, sessionId, intent, captured, priorOutcomeUnknown = pending != null)
     }
 
     /**
@@ -945,7 +936,7 @@ class SequencedPlayback(
         if (entry.terminal || entry.stop != null) return@withLock failure("playback_stopping", "Playback is stopping.")
         val intent = entry.replans.lastOrNull()?.takeIf { it.response == null && it.rejectedCode == null }
             ?: return@withLock null
-        dispatchReplan(entry, sessionId, intent, captured)
+        dispatchReplan(entry, sessionId, intent, captured, priorOutcomeUnknown = true)
     }
 
     private suspend fun dispatchReplan(
@@ -953,14 +944,24 @@ class SequencedPlayback(
         sessionId: String,
         intent: PlaybackReplanIntent,
         captured: AuthScopeSnapshot,
+        priorOutcomeUnknown: Boolean,
     ): ApiResult<PlaybackDecisionResponseV3> {
         var sentHeaders: Map<String, String> = emptyMap()
+        // The server's direct-connections API releases a new replan's lease on an enrollment
+        // outage. Its replay gate can give the same 503 for a decision already committed.
+        // Only a request whose every send was explicitly refused can leave the pending set.
+        var onlyDependencyRefusals = !priorOutcomeUnknown
         val sent = afterDependencyWait({ scope(entry) != null }) { retryAfter ->
-            api.replan(captured, sessionId, intent.body, captureHeaders = { sentHeaders = it }, captureRetryAfter = retryAfter)
+            var hinted = false
+            val response = api.replan(captured, sessionId, intent.body, captureHeaders = { sentHeaders = it },
+                captureRetryAfter = { hinted = it != null; retryAfter(it) })
+            onlyDependencyRefusals = onlyDependencyRefusals && hinted && response is ApiResult.Error &&
+                response.code == 503 && response.error == "dependency_unavailable"
+            response
         }
         return when (val result = sent) {
             is ApiResult.Success -> {
-                val decision = decodePlaybackDecisionV2(result.data)
+                val decision = decodePlaybackDecisionV2(result.data).withNegotiatedMediaOrigins(entry)
                 // A terminal decision names no session; only one that names another is foreign.
                 if (listOfNotNull(decision.sessionId, decision.playbackPlan?.sessionId).any { it != sessionId })
                     return failure("invalid_decision", "The replacement plan belongs to another session.")
@@ -977,8 +978,8 @@ class SequencedPlayback(
                 ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders).withDirectSource(entry.attemptId, result.data, sent = intent.body))
             }
             is ApiResult.Error -> {
-                // A documented unsupported operation is pre-admission. Other errors remain uncertain.
-                if (result.code == 501) save(entry.copy(replans = entry.replans.dropLast(1) +
+                // Unsupported operations and confirmed enrollment refusals committed no decision.
+                if (result.code == 501 || onlyDependencyRefusals) save(entry.copy(replans = entry.replans.dropLast(1) +
                     intent.copy(rejectedCode = result.code, rejectedMessage = result.message)))
                 result
             }
@@ -1374,6 +1375,9 @@ fun PlaybackPlanV3.withRoutePlan(routePlanJson: String): PlaybackPlanV3 {
     return routed.copy(
         activeQualityReported = activeQualityReported,
         directSource = directSource,
-        stream = routed.stream.copy(authorizedMediaOrigins = stream.authorizedMediaOrigins),
+        stream = routed.stream.copy(
+            authorizedMediaOrigins = stream.authorizedMediaOrigins,
+            authorizedMediaOwner = stream.authorizedMediaOwner,
+        ),
     )
 }

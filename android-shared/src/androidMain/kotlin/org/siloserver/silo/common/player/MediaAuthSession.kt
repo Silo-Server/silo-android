@@ -47,7 +47,9 @@ class MediaAuthSession(
     /** Check the opening identity before looking up a token and again before returning it. */
     internal suspend fun snapshotFor(owner: AuthScopeSnapshot?): MediaAuthSnapshot {
         val current = tokenManager.snapshotCurrentScope()
-        if (owner != null && !owner.isSameMediaIdentityAs(current)) {
+        // A PIN commit normally advances the identity generation. Also pin the
+        // proof a loader used, including for a manager that replaces it alone.
+        if (owner != null && (!owner.isSameMediaIdentityAs(current) || owner.profileToken != current?.profileToken)) {
             throw IOException("Media session changed")
         }
         current?.let { scope ->

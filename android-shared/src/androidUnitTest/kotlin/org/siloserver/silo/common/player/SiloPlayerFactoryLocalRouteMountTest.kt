@@ -91,6 +91,42 @@ class SiloPlayerFactoryLocalRouteMountTest {
     }
 
     @Test
+    fun `a gateway exempts its own sidecars and pins saved-server sidecars to the Local route at mount`() {
+        val factory = factory(directOnly = { true }) { _, _ -> }
+        val stream = "http://127.0.0.1:41234/d/test/api/v2/stream/s1"
+        val subtitle = "$server/api/v2/subtitles/42/3.vtt"
+        fun mount(url: String) = factory.buildMediaItem(
+            streamUrl = url, playMethod = PlayMethod.DIRECT, serverUrl = server, allowsLocalRoute = true,
+        )
+        fun headers(url: String) = factory.sidecarRouteHeadersFor(android.net.Uri.parse(url))
+        val required = mapOf(LocalRouteHeaders.REQUIRE_LOCAL to "1")
+        val key = Any()
+        checkNotNull(DirectGatewayRoutes.register(key, stream) { true })
+        try {
+            LocalRoutes.state.publish(null)
+            mount(stream)
+            assertEquals(emptyMap(), headers("$stream/subtitles/1.vtt"))
+            assertEquals(required, headers(stream.replace("/d/test/", "/d/other/") + "/subtitles/1.vtt"))
+            assertEquals(required, headers(subtitle))
+
+            LocalRoutes.state.publish(route)
+            mount(stream)
+            assertEquals(required, headers(subtitle))
+            mount("$stream?seek=12")
+            val local = required + (LocalRouteHeaders.MEDIA to "1")
+            assertEquals(local, headers(subtitle))
+            assertEquals(required, headers("$server/static/3.vtt"))
+            assertEquals(required, headers("https://other.invalid/api/v2/subtitles/42/3.vtt"))
+            assertEquals(emptyMap(), factory.localRouteHeadersFor(android.net.Uri.parse("$stream?seek=12")))
+            LocalRoutes.state.publish(route.copy(generation = 2))
+            assertEquals(local, headers(subtitle))
+        } finally {
+            DirectGatewayRoutes.unregister(key)
+            LocalRoutes.state.publish(null)
+        }
+    }
+
+    @Test
     fun `a Direct-only device's sidecar subtitles travel the Local route their stream started on`() {
         var directOnly = true
         val factory = factory(directOnly = { directOnly }) { _, _ -> }
@@ -112,7 +148,7 @@ class SiloPlayerFactoryLocalRouteMountTest {
             directOnly = false
             assertNull(marked(subtitle))
             directOnly = true
-            // Another address, or a path the route does not carry, stays where its URL names.
+            // Another address or a path the route does not carry has no eligible generation.
             assertNull(marked("https://other.invalid/api/v2/subtitles/42/3.vtt"))
             assertNull(marked("$server/static/3.vtt"))
             // A new generation cannot carry this stream or subtitle. Both keep the old

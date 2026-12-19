@@ -43,8 +43,10 @@ import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
 import kotlinx.coroutines.flow.Flow
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
 import org.siloserver.silo.network.httpOrigin
+import org.siloserver.silo.network.localroute.LocalRoute
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
 import org.siloserver.silo.network.localroute.LocalRoutes
 import org.siloserver.silo.common.player.audio.AppPackedAudioOutputProvider
@@ -143,6 +145,8 @@ class SiloPlayerFactory(
     private val streamMounted: (streamUrl: String, localRouteGeneration: Long?) -> Unit = { _, _ -> },
     /** This device's connection path is `direct_only` ([PlaybackSessionManager.isDirectOnly]). */
     private val directOnly: () -> Boolean = { false },
+    /** The identity that requested this plan, even if its first media read happens after a switch. */
+    private val mediaOwnerFor: (streamUrl: String, sessionId: String) -> AuthScopeSnapshot? = { _, _ -> null },
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -182,6 +186,8 @@ class SiloPlayerFactory(
         val generation: Long?,
         val isPlaylist: Boolean,
         val gateway: Boolean,
+        /** A gateway video may still have a sidecar on the saved server. */
+        val sidecarRoute: LocalRoute?,
     )
 
     @Volatile private var mediaRouteScope: MediaRouteScope? = null
@@ -230,7 +236,7 @@ class SiloPlayerFactory(
         }
 
     /** Sidecar subtitles: the address their URL names, or on a Direct-only device the Local route their stream started on. */
-    private val dataSourceFactory = AuthenticatedDataSourceFactory(
+    internal val sidecarDataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
         httpDataSourceFactory = Http11SwitchingDataSourceFactory(sidecarSubtitleHttpDataSourceFactory, sidecarSubtitleHttp11DataSourceFactory) { http11Only },
         authSession = mediaAuthSession,
@@ -524,7 +530,7 @@ class SiloPlayerFactory(
             defaultFactory = correctedMediaSourceFactory(DolbyVisionTransformMode.DISABLED),
             correctedFactory = ::correctedMediaSourceFactory,
             hlsFactory = hlsMediaSourceFactory,
-            dataSourceFactory = dataSourceFactory,
+            dataSourceFactory = sidecarDataSourceFactory,
             subtitleParserFactory = sidecarSubtitleParserFactory,
             subtitleOffsetProvider = subtitleOffsetHolder::getOffsetUs,
             loadErrorHandlingPolicy = mediaLoadErrorHandlingPolicy,
@@ -763,7 +769,9 @@ class SiloPlayerFactory(
             RequestHeaderScope(streamUri, it)
         }
         authorizedMediaOrigin = AuthorizedMediaOrigin.of(
-            absoluteUrl, authorizedMediaOriginSessionId, serverUrl, mounted = authorizedMediaOrigin,
+            absoluteUrl, authorizedMediaOriginSessionId, serverUrl,
+            issuer = authorizedMediaOriginSessionId?.let { mediaOwnerFor(streamUrl, it) },
+            mounted = authorizedMediaOrigin,
         )
         http11Only = requiresHttp11(streamUrl)
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
@@ -857,15 +865,15 @@ class SiloPlayerFactory(
         isPlaylist: Boolean,
     ): MediaRouteScope {
         mediaRouteScope
-            ?.takeIf { it.streamUri == streamUri && (allowsLocalRoute || it.generation == null) }
+            ?.takeIf { it.streamUri == streamUri && (it.sidecarRoute == null ||
+                (allowsLocalRoute && httpOrigin(serverUrl) == it.sidecarRoute.savedOrigin)) }
             ?.let { return it }
         val route = LocalRoutes.state.active.value?.takeIf { route ->
-            allowsLocalRoute &&
-                httpOrigin(serverUrl) == route.savedOrigin &&
-                localRouteCarries(route, streamUri.toString())
+            allowsLocalRoute && httpOrigin(serverUrl) == route.savedOrigin
         }
+        val generation = route?.takeIf { localRouteCarries(it, streamUri.toString()) }?.generation
         val gateway = isLoopbackMediaUrl(streamUri.toString()) && streamUri.encodedPath?.startsWith("/d/") == true
-        return MediaRouteScope(streamUri, route?.generation, isPlaylist, gateway)
+        return MediaRouteScope(streamUri, generation, isPlaylist, gateway, sidecarRoute = route)
     }
 
     /**
@@ -874,38 +882,36 @@ class SiloPlayerFactory(
      */
     internal fun localRouteHeadersFor(uri: android.net.Uri): Map<String, String> {
         val scope = mediaRouteScope ?: return emptyMap()
-        if (!uri.isWithinIssued(scope.streamUri, includeDirectory = scope.isPlaylist)) return emptyMap()
-        return scope.routeHeaders(sidecar = false)
+        if (scope.gateway || !uri.isWithinIssued(scope.streamUri, includeDirectory = scope.isPlaylist)) return emptyMap()
+        return routeHeaders(scope.generation, directOnly())
     }
 
     // No mounted generation means the route cannot carry this request. Mark
     // Automatic requests too: queued ranges can outlive a setting change.
-    private fun MediaRouteScope.routeHeaders(sidecar: Boolean): Map<String, String> {
-        if (gateway) return emptyMap()
-        val required = directOnly()
-        return buildMap {
-            if (!sidecar || required) generation?.let { put(LocalRouteHeaders.MEDIA, it.toString()) }
+    private fun routeHeaders(generation: Long?, required: Boolean): Map<String, String> =
+        buildMap {
+            generation?.let { put(LocalRouteHeaders.MEDIA, it.toString()) }
             put(LocalRouteHeaders.REQUIRE_LOCAL, if (required) "1" else "0")
         }
-    }
 
     /**
      * The headers of a sidecar subtitle request. A subtitle file is media as
      * its stream is (Silo rule 4), and a Direct-only device fetches a regular
-     * plan's media only over its Local route (rule 5): there, a file on the
-     * stream's own address under `/api/` travels the route the stream started
-     * on, and leaves it when the stream does. On any other device it stays on
-     * the address its URL names, as before. Only the transport moves: the URL
-     * kept anywhere is the saved address's.
+     * plan's media only over its Local route (rule 5). Only a sidecar served
+     * by the mounted gateway shares its exemption. A saved-server subtitle
+     * can take the Local route available at mount, even for gateway video.
+     * Without that route the transport must refuse every off-gateway sidecar.
      */
     internal fun sidecarRouteHeadersFor(uri: android.net.Uri): Map<String, String> {
         val scope = mediaRouteScope ?: return emptyMap()
-        val onStreamAddress = httpOrigin(uri.toString()) == httpOrigin(scope.streamUri.toString())
-        if (!onStreamAddress) return emptyMap()
-        if (uri.encodedPath?.startsWith("/api/") != true && !org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(uri.toString())) {
-            return emptyMap()
+        val url = uri.toString()
+        if (scope.gateway) {
+            val route = DirectGatewayRoutes.routeFor(scope.streamUri.toString())
+            if (route != null && DirectGatewayRoutes.routeFor(url) === route) return emptyMap()
         }
-        return scope.routeHeaders(sidecar = true)
+        val required = directOnly()
+        val local = scope.sidecarRoute?.takeIf { required && localRouteCarries(it, url) }
+        return routeHeaders(local?.generation, required)
     }
 
     private fun isResumableDirectPlayUri(uri: android.net.Uri): Boolean =

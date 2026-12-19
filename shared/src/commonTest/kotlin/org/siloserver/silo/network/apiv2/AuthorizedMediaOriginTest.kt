@@ -16,7 +16,7 @@ class AuthorizedMediaOriginTest {
     private val viewer = AuthScopeSnapshot("server-1", "profile-1", server, null, accountId = "account-1")
 
     private fun scope(streamUrl: String = progressive, sessionId: String? = "session-1", serverUrl: String = server) =
-        AuthorizedMediaOrigin.of(streamUrl, sessionId, serverUrl)
+        AuthorizedMediaOrigin.of(streamUrl, sessionId, serverUrl, viewer.copy(serverUrl = serverUrl))
 
     @Test fun theIssuedStreamAndItsHlsChildrenAreCovered() {
         for (issued in listOf(progressive, "$progressive?seek=42.5&remux_range=refuse", playlist, "$playlist?silo_transport=t1")) {
@@ -147,14 +147,14 @@ class AuthorizedMediaOriginTest {
         assertFalse(scope.authorizes("", progressive, viewer))
     }
 
-    @Test fun theBearerFollowsTheStreamOnlyForTheIdentityThatFirstReadIt() {
+    @Test fun theBearerFollowsThePlanIssuerEvenWhenAnotherAccountReadsFirst() {
         fun identity(generation: Long, account: String? = null) = AuthScopeSnapshot(
             serverId = "server-1", profileId = "profile-1", serverUrl = server, profileToken = null,
             identityGeneration = generation, isIdentityGenerationStamped = true, credentialEpoch = 7L, accountId = account,
         )
-        val scope = assertNotNull(scope())
         val owner = identity(1)
-        // An uncovered URL pins nobody.
+        val scope = assertNotNull(AuthorizedMediaOrigin.of(progressive, "session-1", server, owner))
+        assertFalse(scope.authorizes(server, progressive, identity(2)))
         assertFalse(scope.authorizes(server, "https://proxy.example/stream/v3/session-2", identity(9)))
         assertTrue(scope.authorizes(server, progressive, owner))
         assertTrue(scope.authorizes(server, "$progressive/segment/a", owner))
@@ -168,6 +168,15 @@ class AuthorizedMediaOriginTest {
         // Once an identity owns the stream, a request that names none gets nothing.
         assertFalse(scope.authorizes(server, progressive))
         assertTrue(scope.authorizes(server, progressive, owner))
+    }
+
+    @Test fun missingOrWrongServerIssuerCannotBeClaimedByTheFirstReader() {
+        for (issuer in listOf(null, viewer.copy(serverUrl = "https://other.example"))) {
+            val scope = assertNotNull(AuthorizedMediaOrigin.of(progressive, "session-1", server, issuer))
+            assertTrue(scope.covers(progressive))
+            assertFalse(scope.authorizes(server, progressive, viewer))
+            assertFalse(scope.authorizes(server, "$progressive/segment/a", viewer))
+        }
     }
 
     @Test fun aProxyThatRefusedAFreshTokenIsRemembered() {
@@ -184,13 +193,13 @@ class AuthorizedMediaOriginTest {
         val first = assertNotNull(scope())
         assertTrue(first.authorizes(server, progressive, viewer))
         first.noteFreshTokenRefused()
-        val remount = assertNotNull(AuthorizedMediaOrigin.of(progressive, "session-1", server, first))
+        val remount = assertNotNull(AuthorizedMediaOrigin.of(progressive, "session-1", server, viewer, first))
         assertSame(first, remount)
         assertTrue(remount.refusesFreshTokens)
         assertFalse(remount.authorizes(server, progressive, viewer.copy(accountId = "another")))
-        assertNull(AuthorizedMediaOrigin.of(progressive, "session-2", server, first))
-        assertFalse(assertNotNull(AuthorizedMediaOrigin.of(playlist, "session-1", server, first)).refusesFreshTokens)
-        assertFalse(assertNotNull(AuthorizedMediaOrigin.of(progressive, "session-1", "https://other.example", first)).refusesFreshTokens)
+        assertNull(AuthorizedMediaOrigin.of(progressive, "session-2", server, viewer, first))
+        assertFalse(assertNotNull(AuthorizedMediaOrigin.of(playlist, "session-1", server, viewer, first)).refusesFreshTokens)
+        assertFalse(assertNotNull(AuthorizedMediaOrigin.of(progressive, "session-1", "https://other.example", viewer, first)).refusesFreshTokens)
     }
 
     @Test fun describingTheScopeNamesNoUrl() {

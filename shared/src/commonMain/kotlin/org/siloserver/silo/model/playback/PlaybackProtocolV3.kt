@@ -659,6 +659,8 @@ data class PlaybackStreamV3(
      * decision it returns for the attempt.
      */
     @kotlinx.serialization.Transient val authorizedMediaOrigins: Boolean = false,
+    /** Identity that requested the negotiated plan, without its PIN proof. Never supplied by the server. */
+    @kotlinx.serialization.Transient val authorizedMediaOwner: org.siloserver.silo.network.AuthScopeSnapshot? = null,
 ) {
     val effectiveRequestHeaders: Map<String, String> get() = auxiliaryRequestHeaders ?: headers
 }

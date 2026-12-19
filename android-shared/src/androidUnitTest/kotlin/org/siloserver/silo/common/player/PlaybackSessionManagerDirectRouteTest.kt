@@ -451,6 +451,23 @@ class PlaybackSessionManagerDirectRouteTest {
     }
 
     @Test
+    fun `only the matching stream and session can use the owner of a deferred start or its visible predecessor`() = runTest {
+        val harness = Harness(
+            decisions(plan("s1", transport = MEDIA_TRANSPORT_REGULAR), plan("s2", transport = MEDIA_TRANSPORT_REGULAR)),
+            advice = MediaTransportAdvice.NotEligible,
+        )
+        val first = harness.ready().plan.stream.url
+        val next = harness.ready(deferPublication = true).plan.stream.url
+        val owner = Identity().scope.copy(profileToken = null)
+        assertEquals(owner, harness.manager.mediaOwnerFor(first, "s1"))
+        assertEquals(owner, harness.manager.mediaOwnerFor(next, "s2"))
+        assertEquals(null, harness.manager.mediaOwnerFor(first, "s2"))
+        assertEquals(null, harness.manager.mediaOwnerFor(next, "s1"))
+        assertTrue(harness.manager.confirmVideoSessionPublication("s2"))
+        assertEquals(null, harness.manager.mediaOwnerFor(first, "s1"))
+    }
+
+    @Test
     fun `a staged replan opens at commit, never at the response, and a discarded one never`() = runTest {
         val harness = Harness(
             decisions(plan("s1")),
@@ -804,6 +821,7 @@ class PlaybackSessionManagerDirectRouteTest {
         var starts = true
         /** True: the screen fails when asked. */
         var throws = false
+        var stopThrows = false
         /** The session the screen shows; null for whatever the manager names. */
         @Volatile
         var shows: String? = null
@@ -842,12 +860,14 @@ class PlaybackSessionManagerDirectRouteTest {
 
         override suspend fun stopForDirect(sessionId: String): Boolean {
             stops += sessionId
+            if (stopThrows) throw IllegalStateException("stop failed")
             return shows == null || shows == sessionId
         }
 
         /** Takes the restart and leaves the session as it is; the test starts the next one itself. */
         override suspend fun restartForDirect(sessionId: String): Boolean {
             restarts += sessionId
+            if (throws) throw IllegalStateException("restart failed")
             return directRestartAccepted(showsSession = shows == null || shows == sessionId, showsError = showsError, hasLoad = true)
         }
     }
@@ -2119,6 +2139,28 @@ class PlaybackSessionManagerDirectRouteTest {
             // else by the manager itself.
             if (refusal == "error") assertEquals(listOf("s1"), screen.stops, refusal)
             else until { harness.stopped == listOf("s1") }
+        }
+    }
+
+    @Test
+    fun `a throwing Local restart falls back to the screen stop or closes the unclaimed route`() = runTest {
+        for (screenOwnsStop in listOf(true, false)) {
+            val harness = playingOnLocalRoute(localOnly = false)
+            val screen = Screen(harness.manager).apply {
+                throws = true
+                stopThrows = !screenOwnsStop
+            }
+            harness.manager.attachDirectRecoveryTarget(screen)
+            harness.localRoute = null
+            until { if (screenOwnsStop) screen.stops.isNotEmpty() else harness.stopped.isNotEmpty() }
+            assertEquals(listOf("s1"), screen.restarts)
+            assertEquals(listOf("s1"), screen.stops)
+            if (screenOwnsStop) {
+                assertEquals(emptyList(), harness.stopped)
+            } else {
+                assertEquals(listOf("s1"), harness.stopped)
+                assertEquals(listOf("plan-s1"), harness.opener.closed)
+            }
         }
     }
 

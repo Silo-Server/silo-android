@@ -888,6 +888,18 @@ open class PlaybackSessionManager(
         if (localRouteWatched.get()) directRecoveryScope.launch { restartIfOffLocalRoute() }
     }
 
+    private fun screenOffLocalRoute(): OnScreen? {
+        val screen = onScreen() ?: return null
+        val active = screen.attempt
+        val route = localRoute()
+        val directOnly = routes.isDirectOnly
+        val mount = lastMount?.takeIf { active.mounts(it.streamUrl) }
+        val off = directOnlyRefuses(directOnly, active.plan, route) ||
+            // Before the first mount only the plan's URL can be judged.
+            (mount != null && directOnlyStreamLeftLocalRoute(directOnly, active.plan, mount.routeGeneration, route))
+        return screen.takeIf { off }
+    }
+
     /**
      * Has the screen start the active attempt's session again, once, when its
      * plan may no longer play on a Direct-only device: its URL is off the
@@ -919,34 +931,44 @@ open class PlaybackSessionManager(
      * confirmed and it mounts.
      */
     private suspend fun restartIfOffLocalRoute(settingChanged: Boolean = false) {
-        val onScreen = onScreen() ?: return
-        val active = onScreen.attempt
-        val route = localRoute()
-        val directOnly = routes.isDirectOnly
-        val mount = lastMount?.takeIf { active.mounts(it.streamUrl) }
-        val off = directOnlyRefuses(directOnly, active.plan, route) ||
-            // Not mounted yet: its mount starts on the active route, and is checked then.
-            (mount != null && directOnlyStreamLeftLocalRoute(directOnly, active.plan, mount.routeGeneration, route))
-        if (!off || leftLocalRoute.getAndSet(active.sessionId) == active.sessionId) return
+        val screen = screenOffLocalRoute() ?: return
+        val active = screen.attempt
         val sessionId = active.sessionId
+        if (leftLocalRoute.getAndSet(sessionId) == sessionId) return
         val now = nowEpochMillis()
         // A plan whose attempt an Automatic device sent: only a change of the setting brings it under rule 5.
         val becameDirectOnly = settingChanged || active.plan.unansweredScope != null || active.plan.directSource?.sentAutomatic == true
         val restart = becameDirectOnly ||
             lastOffLocalRouteRestartAtMs.let { it == null || now - it >= OFF_LOCAL_ROUTE_RESTART_INTERVAL_MS }
         Log.w(TAG, "direct_only_local_route_lost restart=$restart setting_changed=$becameDirectOnly")
+        if (restart) {
+            if (!becameDirectOnly) lastOffLocalRouteRestartAtMs = now
+            if (directRecoveryTarget?.handleLocalRouteLoss(sessionId, restart = true) == true) return
+        }
+        // The screen can change session or regain a usable route while the restart suspends.
+        val current = if (restart) screenOffLocalRoute() else screen
+        if (current == null || current.attempt.sessionId != sessionId) {
+            leftLocalRoute.compareAndSet(sessionId, null)
+            return
+        }
         try {
-            if (restart) {
-                if (!becameDirectOnly) lastOffLocalRouteRestartAtMs = now
-                if (directRecoveryTarget?.restartForDirect(sessionId) != true) stopOnScreen(sessionId, onScreen.staged)
-            } else {
-                stopOnScreen(sessionId, onScreen.staged)
-            }
+            stopOnScreen(sessionId, current.staged)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "direct_only_restart_failed error=${e::class.simpleName}")
+            leftLocalRoute.compareAndSet(sessionId, null)
+            Log.w(TAG, "direct_only_stop_failed error=${e::class.simpleName}")
         }
+    }
+
+    /** A screen that failed before accepting the work leaves it to the same fallback as a refusal. */
+    private suspend fun DirectRecoveryTarget.handleLocalRouteLoss(sessionId: String, restart: Boolean): Boolean = try {
+        if (restart) restartForDirect(sessionId) else stopForDirect(sessionId)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w(TAG, "direct_only_screen_failed restart=$restart error=${e::class.simpleName}")
+        false
     }
 
     /**
@@ -959,7 +981,7 @@ open class PlaybackSessionManager(
      */
     private suspend fun stopOnScreen(sessionId: String, staged: Boolean) {
         val target = directRecoveryTarget
-        if (target?.stopForDirect(sessionId) == true) return
+        if (target?.handleLocalRouteLoss(sessionId, restart = false) == true) return
         if (staged && target != null) {
             leftLocalRoute.compareAndSet(sessionId, null)
             return
@@ -1025,6 +1047,16 @@ open class PlaybackSessionManager(
     fun requiresHttp11(streamUrl: String): Boolean {
         val active = activeVideoAttempt.get() ?: return false
         return active.http11Only && active.mounts(streamUrl)
+    }
+
+    /**
+     * The identity that negotiated this stream, including the predecessor still
+     * on screen during a deferred start. Never infer it from the current login.
+     */
+    fun mediaOwnerFor(streamUrl: String, sessionId: String): AuthScopeSnapshot? {
+        val matches: (ActiveVideoAttempt) -> Boolean = { it.sessionId == sessionId && it.mounts(streamUrl) }
+        val attempt = activeVideoAttempt.get()?.takeIf(matches) ?: onScreen()?.attempt?.takeIf(matches)
+        return attempt?.plan?.stream?.authorizedMediaOwner
     }
 
     private fun ActiveVideoAttempt.mounts(streamUrl: String) = streamUrl == mountedStreamUrl || streamUrl == plan.stream.url

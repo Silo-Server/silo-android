@@ -1,6 +1,5 @@
 package org.siloserver.silo.network.apiv2
 
-import kotlinx.coroutines.flow.MutableStateFlow
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.httpOrigin
 import org.siloserver.silo.network.isSameHttpOrigin
@@ -31,6 +30,7 @@ class AuthorizedMediaOrigin private constructor(
     private val streamUrl: String,
     private val sessionId: String,
     private val serverUrl: String,
+    private val issuer: AuthScopeSnapshot?,
 ) {
     /**
      * Whether [requestUrl] is the issued stream or one of its HLS children:
@@ -49,10 +49,6 @@ class AuthorizedMediaOrigin private constructor(
         return name != path && name.isNotEmpty() && '/' !in name
     }
 
-    // Media3 loaders can race to read the first segment. Exactly one identity
-    // can win, even if an account switch falls between the two reads.
-    private val owner = MutableStateFlow<AuthScopeSnapshot?>(null)
-
     /**
      * Set once a request here answered 401 to a token the server had just
      * issued: this proxy refuses valid tokens (its signing secret is out of
@@ -69,21 +65,15 @@ class AuthorizedMediaOrigin private constructor(
     /**
      * Whether the session [current], signed in to [currentServerUrl], may send
      * its bearer to [requestUrl]: [covers], while that server is still the one
-     * whose plan named this origin and the identity is still the one that
-     * first read the stream. A stream outlives a server or account switch, and
-     * the end of a phone's borrowed identity on a TV, by a moment; the next
-     * identity's bearer must not follow it.
-     *
-     * Without a scoped identity the bearer must stay on the saved server.
+     * whose plan named this origin and the identity is the one that requested
+     * the plan. The first media load may run after a login change. A missing
+     * issuer still covers the URL (suppressing captured subtitle credentials)
+     * but can never authorize a bearer.
      */
     fun authorizes(currentServerUrl: String, requestUrl: String, current: AuthScopeSnapshot? = null): Boolean {
-        if (current == null || !isSameHttpOrigin(serverUrl, currentServerUrl) ||
-            !isSameHttpOrigin(serverUrl, current.serverUrl) || !covers(requestUrl)
-        ) return false
-        val pinned = owner.value
-        if (pinned != null) return pinned.isSameMediaIdentityAs(current)
-        return owner.compareAndSet(null, current.copy(profileToken = null)) ||
-            owner.value?.isSameMediaIdentityAs(current) == true
+        return issuer != null && issuer.isSameMediaIdentityAs(current) &&
+            isSameHttpOrigin(serverUrl, issuer.serverUrl) && isSameHttpOrigin(serverUrl, currentServerUrl) &&
+            covers(requestUrl)
     }
 
     override fun toString(): String = "AuthorizedMediaOrigin(<redacted>)"
@@ -102,6 +92,7 @@ class AuthorizedMediaOrigin private constructor(
             streamUrl: String,
             sessionId: String?,
             serverUrl: String,
+            issuer: AuthScopeSnapshot?,
             mounted: AuthorizedMediaOrigin? = null,
         ): AuthorizedMediaOrigin? {
             if (mounted != null && mounted.streamUrl == streamUrl && mounted.sessionId == sessionId &&
@@ -114,7 +105,7 @@ class AuthorizedMediaOrigin private constructor(
             val path = mediaPath(streamUrl) ?: return null
             val root = "/stream/v3/$sessionId"
             if (path != root && path != "$root/master.m3u8") return null
-            return AuthorizedMediaOrigin(streamUrl, sessionId, serverUrl)
+            return AuthorizedMediaOrigin(streamUrl, sessionId, serverUrl, issuer?.copy(profileToken = null))
         }
     }
 }

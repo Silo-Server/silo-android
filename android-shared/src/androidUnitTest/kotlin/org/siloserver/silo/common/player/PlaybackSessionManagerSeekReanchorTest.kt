@@ -193,22 +193,31 @@ class PlaybackSessionManagerSeekReanchorTest {
             .startAndReplan(headerAuthenticatedMedia = false)
         signedFeatures.forEach { features -> assertTrue(mediaAuthentication.none { it in features }, "$features") }
         assertNull(signed.plan.authorizedMediaOriginSessionId)
+        assertNull(signed.plan.stream.authorizedMediaOwner)
 
         // A server that advertises neither is never asked.
         val (older, olderFeatures) = Harness(startResponse = response(plan())) { _, _ -> unsupported }
             .startAndReplan(headerAuthenticatedMedia = true)
         olderFeatures.forEach { features -> assertTrue(mediaAuthentication.none { it in features }, "$features") }
         assertNull(older.plan.authorizedMediaOriginSessionId)
+        assertNull(older.plan.stream.authorizedMediaOwner)
     }
 
     @Test
     fun negotiatedMediaAuthorizationSurvivesAdoptingAReplacementPlan() = runTest {
         val features = listOf(HEADER_AUTHENTICATED_MEDIA_V1_FEATURE, AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE)
-        val replacement = plan().copy(planId = "plan-2", planAttemptKey = "v3:00000000000000a2")
-        val harness = Harness(startResponse = response(plan()), capabilityFeatures = features) { _, _ ->
+        val initial = plan()
+        val replacement = initial.copy(
+            planId = "plan-2",
+            planAttemptKey = "v3:00000000000000a2",
+            stream = initial.stream.copy(url = "/api/v2/stream/session-1/replacement.m3u8"),
+        )
+        val harness = Harness(startResponse = response(initial), capabilityFeatures = features) { _, _ ->
             success(response(replacement))
         }
         harness.manager.start(headerAuthenticatedMedia = true)
+        val owner = SeekIdentity().scope.copy(profileToken = null)
+        assertEquals(owner, harness.manager.mediaOwnerFor(initial.stream.url, "session-1"))
         val answer = harness.manager.replanActiveVideoSession(
             classification = "transport_stall",
             positionSeconds = 30.0,
@@ -218,6 +227,9 @@ class PlaybackSessionManagerSeekReanchorTest {
         val adopted = assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(answer).data)
         assertEquals(replacement.planId, adopted.plan.planId)
         assertEquals("session-1", adopted.plan.authorizedMediaOriginSessionId)
+        assertEquals(owner, adopted.plan.stream.authorizedMediaOwner)
+        assertEquals(owner, harness.manager.mediaOwnerFor(adopted.plan.stream.url, "session-1"))
+        assertNull(harness.manager.mediaOwnerFor(initial.stream.url, "session-1"))
     }
 
     @Test

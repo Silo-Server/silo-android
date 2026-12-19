@@ -213,6 +213,7 @@ class ParallelRangeTest {
         for (replacement in listOf(
             owner.copy(accountId = "another"),
             owner.copy(profileId = "another"),
+            owner.copy(profileToken = "new-pin-proof"),
             owner.copy(credentialEpoch = 4L),
             owner.copy(identityGeneration = 8L),
             owner.copy(credentialGenerationId = "guest"),

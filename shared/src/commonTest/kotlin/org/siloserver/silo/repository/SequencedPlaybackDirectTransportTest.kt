@@ -131,6 +131,7 @@ class SequencedPlaybackDirectTransportTest {
         /** Answered first, in turn, before [startDecision] and [replanDecision]: a status and its `Retry-After`, or null for none. */
         val startRefusals = ArrayDeque<Pair<HttpStatusCode, String?>>()
         val replanRefusals = ArrayDeque<Pair<HttpStatusCode, String?>>()
+        val replanProblemCodes = ArrayDeque<String>()
         val starts = mutableListOf<JsonObject>()
         /** Per start: whether its request was kept on the saved address (not allowed on the Local route). */
         val startsOnSavedAddress = mutableListOf<Boolean>()
@@ -158,7 +159,9 @@ class SequencedPlaybackDirectTransportTest {
             }
             "/api/v2/playback/session-1/replan" -> {
                 server.replans += body()
-                server.replanRefusals.removeFirstOrNull()?.let { (status, after) -> return refuse(status, after) }
+                server.replanRefusals.removeFirstOrNull()?.let { (status, after) ->
+                    return refuse(status, after, server.replanProblemCodes.removeFirstOrNull() ?: "dependency_unavailable")
+                }
                 if (server.dropReplan) throw IllegalStateException("lost replan reply")
                 reply(server.replanDecision)
             }
@@ -167,8 +170,8 @@ class SequencedPlaybackDirectTransportTest {
     }
 
     /** The server's `503 dependency_unavailable` problem, with [retryAfter] when given. */
-    private fun MockRequestHandleScope.refuse(status: HttpStatusCode, retryAfter: String?) = respond(
-        """{"type":"https://siloserver.org/problems/dependency_unavailable","code":"dependency_unavailable","title":"Unavailable","status":${status.value},"detail":"The device's connection state is temporarily unavailable."}""",
+    private fun MockRequestHandleScope.refuse(status: HttpStatusCode, retryAfter: String?, code: String = "dependency_unavailable") = respond(
+        """{"type":"https://siloserver.org/problems/$code","code":"$code","title":"Unavailable","status":${status.value},"detail":"The device's connection state is temporarily unavailable."}""",
         status,
         headersOf(*listOfNotNull(HttpHeaders.ContentType to listOf("application/problem+json"), retryAfter?.let { HttpHeaders.RetryAfter to listOf(it) }).toTypedArray()),
     )
@@ -575,8 +578,12 @@ class SequencedPlaybackDirectTransportTest {
 
     @Test fun aGatewayRoutePlanDecodesWithTheLoopbackUrlsAndKeepsWhatIsNotOnTheWire() {
         val source = DirectPlanSource("{}", Binding("a"), Identity().scope)
-        val server = decodePlaybackDecisionV2(SiloJson.parseToJsonElement(decision("direct")).jsonObject).playbackPlan!!
-            .copy(activeQualityReported = true, directSource = source)
+        val owner = source.scope.copy(profileToken = null)
+        val decoded = decodePlaybackDecisionV2(SiloJson.parseToJsonElement(decision("direct")).jsonObject).playbackPlan!!
+        val server = decoded.copy(
+            activeQualityReported = true, directSource = source,
+            stream = decoded.stream.copy(authorizedMediaOrigins = true, authorizedMediaOwner = owner),
+        )
         val gateway = SiloJson.parseToJsonElement(decision("direct")).jsonObject["playback_plan"].toString()
             .replace("/api/v2/stream/session-1", "http://127.0.0.1:41234/d/TOKEN/api/v2/stream/session-1")
         val routed = server.withRoutePlan(gateway)
@@ -585,6 +592,8 @@ class SequencedPlaybackDirectTransportTest {
         assertEquals(42, routed.effectiveMediaFileId)
         assertTrue(routed.activeQualityReported)
         assertSame(source, routed.directSource)
+        assertTrue(routed.stream.authorizedMediaOrigins)
+        assertSame(owner, routed.stream.authorizedMediaOwner)
         // A plan adopted in place keeps the URL mounted; a gateway plan never matches the server's.
         assertNotNull(server.inPlaceMismatch(current = routed, sessionId = "session-1", currentSessionId = "session-1"))
         assertEquals("stream_url", server.inPlaceMismatch(current = routed, sessionId = "session-1", currentSessionId = "session-1"))
@@ -745,6 +754,83 @@ class SequencedPlaybackDirectTransportTest {
             )
             assertEquals(2, server.replans.size)
             assertEquals(server.replans[0], server.replans[1])
+        } finally { c.close() }
+    }
+
+    @Test fun repeatedEnrollmentRefusalsAllowTheSameReplanOrANewOne() = runTest {
+        for (sameRequest in listOf(true, false)) {
+            val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding("start")))
+            val server = Server().apply {
+                startDecision = decision("regular")
+                replanDecision = decision("regular")
+                repeat(2) { replanRefusals += HttpStatusCode.ServiceUnavailable to "5" }
+            }
+            val store = Store()
+            val (runtime, c) = runtime(server, advisor, store = store)
+            try {
+                assertIs<ApiResult.Success<*>>(runtime.start(request()))
+                val first = replanRequest("first", QUALITY_CHANGE_V3_OPERATION)
+                val refusal = assertIs<ApiResult.Error>(runtime.replan("session-1", first))
+                assertEquals(503, refusal.code)
+                assertEquals("dependency_unavailable", refusal.error)
+                assertEquals(2, server.replans.size)
+                assertEquals(server.replans.first(), server.replans.last())
+                assertEquals(503, store.entries.single().replans.single().rejectedCode)
+                assertFalse(runtime.hasPendingReplan("session-1"))
+                assertNull(runtime.settlePendingReplan("session-1"))
+                val conflict = runtime.replan("session-1", first.copy(positionSeconds = 8.0))
+                assertEquals("replan_conflict", assertIs<ApiResult.Error>(conflict).error)
+
+                val next = if (sameRequest) first else replanRequest("second", TRACK_CHANGE_V3_OPERATION)
+                assertIs<ApiResult.Success<*>>(runtime.replan("session-1", next))
+                assertEquals(3, server.replans.size)
+                assertEquals(next.replanRequestId, runtime.latestAcknowledgedReplan("session-1")?.replanRequestId)
+                if (sameRequest) {
+                    assertEquals(server.replans.first(), server.replans.last())
+                    assertNotNull(store.entries.single().replans.single().response)
+                } else {
+                    assertEquals("stale_replan", assertIs<ApiResult.Error>(runtime.replan("session-1", first)).error)
+                }
+            } finally { c.close() }
+        }
+    }
+
+    @Test fun dependencyRefusalsOnReplayCannotSettleALostDecision() = runTest {
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_REGULAR, Binding("start")))
+        val server = Server().apply { startDecision = decision("regular"); replanDecision = decision("regular") }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            server.dropReplan = true
+            val request = replanRequest("uncertain", QUALITY_CHANGE_V3_OPERATION)
+            assertIs<ApiResult.NetworkError>(runtime.replan("session-1", request))
+            server.dropReplan = false
+            // A stored proxy decision also gets this response when the replay gate cannot read enrollment.
+            repeat(2) { server.replanRefusals += HttpStatusCode.ServiceUnavailable to "5" }
+            assertEquals(503, assertIs<ApiResult.Error>(runtime.settlePendingReplan("session-1")).code)
+            assertTrue(runtime.hasPendingReplan("session-1"))
+            val blocked = runtime.replan("session-1", replanRequest("next", TRACK_CHANGE_V3_OPERATION))
+            assertEquals("replan_pending", assertIs<ApiResult.Error>(blocked).error)
+            assertIs<ApiResult.Success<*>>(runtime.settlePendingReplan("session-1"))
+            assertFalse(runtime.hasPendingReplan("session-1"))
+            assertEquals(4, server.replans.size)
+            assertTrue(server.replans.all { it == server.replans.first() })
+        } finally { c.close() }
+    }
+
+    @Test fun aGeneric503BeforeAnEnrollmentRefusalKeepsTheReplanPending() = runTest {
+        val server = Server().apply {
+            startDecision = decision("regular")
+            repeat(2) { replanRefusals += HttpStatusCode.ServiceUnavailable to "5" }
+            replanProblemCodes += "service_unavailable"
+        }
+        val (runtime, c) = runtime(server, Advisor(MediaTransportAdvice.NotEligible))
+        try {
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            val result = runtime.replan("session-1", replanRequest("mixed", QUALITY_CHANGE_V3_OPERATION))
+            assertEquals("dependency_unavailable", assertIs<ApiResult.Error>(result).error)
+            assertEquals(2, server.replans.size)
+            assertTrue(runtime.hasPendingReplan("session-1"))
         } finally { c.close() }
     }
 
@@ -1129,7 +1215,11 @@ class SequencedPlaybackDirectTransportTest {
 
     @Test fun aPartyStartWhoseDeviceIsAutomaticOnceTheAdviceAnsweredGoesOutAsAnAutomaticPartyStart() = runTest {
         val without = caps.replace("\"header_authenticated_media_v1\",\"authorized_media_origins_v1\"", "\"playback_plan_summary_v1\"")
-        val advices = listOf(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")), MediaTransportAdvice.LocalOnly)
+        val advices = listOf(
+            MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, Binding("a")),
+            MediaTransportAdvice.LocalOnly,
+            MediaTransportAdvice.Stop,
+        )
         for (headerAuthenticatedMedia in listOf(true, false)) for (advice in advices) {
             val case = "header media: $headerAuthenticatedMedia, advice: $advice"
             fun server() = Server().apply {

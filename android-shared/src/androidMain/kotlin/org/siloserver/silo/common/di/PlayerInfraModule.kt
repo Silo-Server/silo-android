@@ -173,6 +173,7 @@ val playerInfraModule = module {
             sidecarSubtitleHttp11DataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER),
             // Read as each stream mounts; the manager does not depend on the factory.
             requiresHttp11 = { url -> get<org.siloserver.silo.common.player.PlaybackSessionManager>().requiresHttp11(url) },
+            mediaOwnerFor = { url, session -> get<org.siloserver.silo.common.player.PlaybackSessionManager>().mediaOwnerFor(url, session) },
             streamMounted = { url, generation -> get<org.siloserver.silo.common.player.PlaybackSessionManager>().streamMounted(url, generation) },
             directOnly = { get<org.siloserver.silo.common.player.PlaybackSessionManager>().isDirectOnly },
         )
