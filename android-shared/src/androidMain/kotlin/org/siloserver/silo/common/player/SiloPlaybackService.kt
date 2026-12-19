@@ -21,8 +21,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import org.siloserver.silo.common.BuildConfig
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
@@ -317,7 +319,13 @@ class SiloPlaybackService : MediaSessionService() {
     }
 
     private fun createPlaybackPlayer(): Player =
-        playerFactory.createPlayer()
+        playerFactory.createPlayer(
+            // Read once at player creation; the toggle applies to the next
+            // player, like the other device-capability settings.
+            preferFfmpegAudioOverPlatform = runBlocking {
+                playerSettingsStore.preferFfmpegAudioFlow.first()
+            },
+        )
 
     /**
      * Live read of [hasNothingToServe] against the service's current state.

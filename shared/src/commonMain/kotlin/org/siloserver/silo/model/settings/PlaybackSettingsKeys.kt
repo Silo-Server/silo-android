@@ -234,6 +234,22 @@ object PlaybackSettingsKeys {
      */
     const val AppPackedAudioPassthrough = "player.app_packed_audio_passthrough"
 
+    /**
+     * Local-only per-profile TV setting, off by default ("Prefer FFmpeg
+     * audio"). When on, the bundled FFmpeg audio renderer is placed ahead of
+     * the platform MediaCodec audio renderer, so audio is decoded in software
+     * even when the device advertises a hardware decoder for the track.
+     *
+     * Some SoCs ship vendor audio decoders with large, variable internal
+     * latency — measured 406–726 ms on a MediaTek MT9669 projector whose
+     * hardware HEVC decoder also varies 800 ms–1.36 s — producing audio-early
+     * A/V drift that a fixed offset cannot correct. #1032, #1134 and #645
+     * report the same vendor-decoder problem family on other Android TV
+     * devices. This describes the device's decoders, not a playback
+     * preference, so it never enters [DeviceSettings].
+     */
+    const val PreferFfmpegAudio = "player.prefer_ffmpeg_audio"
+
     val DeviceSettings = listOf(
         PreferredQuality,
         MaxBitrateKbps,

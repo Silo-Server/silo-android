@@ -117,6 +117,13 @@ interface PlayerSettingsStore {
         get() = flowOf(false)
 
     /**
+     * See [org.siloserver.silo.model.settings.PlaybackSettingsKeys.PreferFfmpegAudio].
+     * Defaulted for the same reason as [trueBlackBarsFlow].
+     */
+    val preferFfmpegAudioFlow: Flow<Boolean>
+        get() = flowOf(false)
+
+    /**
      * See [org.siloserver.silo.model.settings.PlaybackSettingsKeys.AppPackedAudioPassthrough].
      * Defaulted for the same reason as [letterboxExpansionFlow].
      */
@@ -282,6 +289,7 @@ interface PlayerSettingsStore {
     suspend fun setForceHdrPassthrough(value: Boolean)
     suspend fun setLetterboxExpansion(value: String) = Unit
     suspend fun setTrueBlackBars(value: Boolean) = Unit
+    suspend fun setPreferFfmpegAudio(value: Boolean) = Unit
     suspend fun setAppPackedAudioPassthrough(value: Boolean) = Unit
     suspend fun setDownloadsWifiOnly(value: Boolean)
     suspend fun setKeepWatchedDownloads(value: Boolean)

@@ -276,6 +276,7 @@ class SiloPlayerFactory(
 
     fun createPlayer(
         preferFfmpegAudio: Boolean = FfmpegAudioSupport.isAvailable(),
+        preferFfmpegAudioOverPlatform: Boolean = false,
     ): ExoPlayer {
         // When the build flag is on and the current ABI's JNI library loads,
         // extension renderers (FFmpeg audio) follow the platform renderers and
@@ -284,16 +285,24 @@ class SiloPlayerFactory(
         // forced-original and recovery cases. On HDMI, DTS and Dolby tracks can require
         // FFmpeg even when the platform advertises a decoder.
         //
+        // When the user has enabled "Prefer FFmpeg audio"
+        // (PlaybackSettingsKeys.PreferFfmpegAudio), the FFmpeg renderer is
+        // placed AHEAD of the platform renderer instead, so audio decodes in
+        // software even where the device advertises a hardware decoder. This
+        // is the escape hatch for SoCs whose vendor audio decoders carry
+        // large, variable latency that drifts against the video pipeline
+        // (#1032, #1134, #645).
+        //
         // When the flag is off (compile-time bisect), we set _MODE_OFF
         // rather than _MODE_ON so extension renderers are *not even
         // instantiated* — that's the clean kill switch. With _MODE_ON,
         // FFmpeg would still fill gaps where the platform has no decoder,
         // making it impossible to cleanly bisect an FFmpeg-specific
         // regression against a pre-FFmpeg baseline.
-        val extensionMode = if (preferFfmpegAudio) {
-            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
-        } else {
-            DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+        val extensionMode = when {
+            !preferFfmpegAudio -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
+            preferFfmpegAudioOverPlatform -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
+            else -> DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
         }
 
         ffmpegAudioEnabled = preferFfmpegAudio

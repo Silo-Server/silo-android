@@ -183,6 +183,7 @@ class TvSettingsViewModel(
         val forceHdrPassthrough: Boolean = false,
         val trueBlackBars: Boolean = false,
         val appPackedAudioPassthrough: Boolean = false,
+        val preferFfmpegAudio: Boolean = false,
         val autoSkipCredits: Boolean = false,
         // Seconds to skip back on resume (0 = off); consecutive auto-advances
         // before the "Still watching?" prompt (0 = off).
@@ -565,6 +566,11 @@ class TvSettingsViewModel(
             }
         }
         viewModelScope.launch {
+            playerSettingsStore.preferFfmpegAudioFlow.collect { value ->
+                _uiState.update { it.copy(preferFfmpegAudio = value) }
+            }
+        }
+        viewModelScope.launch {
             playerSettingsStore.subtitleMatchesDeviceFlow.collect { value ->
                 _uiState.update { it.copy(subtitleMatchesDevice = value) }
             }
@@ -930,6 +936,10 @@ class TvSettingsViewModel(
 
     fun onAppPackedAudioPassthroughChanged(value: Boolean) {
         viewModelScope.launch { playerSettingsStore.setAppPackedAudioPassthrough(value) }
+    }
+
+    fun onPreferFfmpegAudioChanged(value: Boolean) {
+        viewModelScope.launch { playerSettingsStore.setPreferFfmpegAudio(value) }
     }
 
     fun onIntroSkipModeChanged(value: IntroSkipMode) {

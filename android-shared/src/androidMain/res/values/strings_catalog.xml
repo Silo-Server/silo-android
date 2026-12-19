@@ -5675,6 +5675,10 @@
     <string name="settings_audio_directHdAudio">Direct HD Audio Passthrough</string>
     <!-- Android TV Settings > Playback > Streaming: help text under the Direct HD Audio Passthrough switch. Dolby TrueHD, DTS, DTS-HD, Dolby Digital Plus, PCM, Fire TV and Surround Sound are product or setting names. -->
     <string name="settings_audio_directHdAudioFooter">Pass TrueHD and DTS to your receiver. Turn off if sound stops.</string>
+    <!-- Android TV Settings > Playback > Streaming: switch that makes Silo decode audio with its bundled FFmpeg decoder instead of the device's hardware audio decoder, even when one is advertised. Off by default. FFmpeg is a product name. -->
+    <string name="settings_audio_preferFfmpeg">Prefer FFmpeg audio</string>
+    <!-- Android TV Settings > Playback > Streaming: help text under the Prefer FFmpeg audio switch. FFmpeg is a product name. -->
+    <string name="settings_audio_preferFfmpegCaption">Decode audio in software instead of with the device decoder. Fixes audio/video drift on devices whose hardware audio decoders lag. Applies to the next playback.</string>
     <!-- One-line summary under the Diagnostics pane's heading in Settings, describing what the pane holds. Shown on Android TV and Apple TV. -->
     <string name="settings_blurb_diagnostics">Review and send diagnostics to this Silo server.</string>
     <!-- Android TV Settings: one-line summary under the General pane's heading, describing what the pane holds. -->

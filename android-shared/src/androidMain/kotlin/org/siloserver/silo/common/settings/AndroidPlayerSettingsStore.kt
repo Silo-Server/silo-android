@@ -378,6 +378,9 @@ class AndroidPlayerSettingsStore(
     override val appPackedAudioPassthroughFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.AppPackedAudioPassthrough, false) }
 
+    override val preferFfmpegAudioFlow: Flow<Boolean> =
+        profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.PreferFfmpegAudio, false) }
+
     override val downloadsWifiOnlyFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.DownloadsWifiOnly, true) }
 
@@ -677,6 +680,9 @@ class AndroidPlayerSettingsStore(
 
     override suspend fun setTrueBlackBars(value: Boolean) =
         writeBoolLocal(PlaybackSettingsKeys.TrueBlackBars, value)
+
+    override suspend fun setPreferFfmpegAudio(value: Boolean) =
+        writeBoolLocal(PlaybackSettingsKeys.PreferFfmpegAudio, value)
 
     override suspend fun setAppPackedAudioPassthrough(value: Boolean) =
         writeBoolLocal(PlaybackSettingsKeys.AppPackedAudioPassthrough, value)

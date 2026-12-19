@@ -318,6 +318,7 @@ fun TvSettingsScreen(
         onForceHdrPassthroughChanged = viewModel::onForceHdrPassthroughChanged,
         onTrueBlackBarsChanged = viewModel::onTrueBlackBarsChanged,
         onAppPackedAudioPassthroughChanged = viewModel::onAppPackedAudioPassthroughChanged,
+        onPreferFfmpegAudioChanged = viewModel::onPreferFfmpegAudioChanged,
         onPassOutThresholdChanged = viewModel::onPassOutThresholdChanged,
         onResetPlaybackOverrides = viewModel::resetPlaybackOverrides,
         onUseProfileSetting = viewModel::onUseProfileSetting,
@@ -471,6 +472,7 @@ private fun SettingsSplitLayout(
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+    onPreferFfmpegAudioChanged: (Boolean) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
@@ -557,6 +559,7 @@ private fun SettingsSplitLayout(
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
             onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
+            onPreferFfmpegAudioChanged = onPreferFfmpegAudioChanged,
             onPassOutThresholdChanged = onPassOutThresholdChanged,
             onResetPlaybackOverrides = onResetPlaybackOverrides,
             onUseProfileSetting = onUseProfileSetting,
@@ -832,6 +835,7 @@ private fun SettingsDetailPane(
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+    onPreferFfmpegAudioChanged: (Boolean) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
@@ -907,6 +911,7 @@ private fun SettingsDetailPane(
                         onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
                         onTrueBlackBarsChanged = onTrueBlackBarsChanged,
                         onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
+                        onPreferFfmpegAudioChanged = onPreferFfmpegAudioChanged,
                         onPassOutThresholdChanged = onPassOutThresholdChanged,
                         onResetPlaybackOverrides = onResetPlaybackOverrides,
                         onUseProfileSetting = onUseProfileSetting,
@@ -1374,6 +1379,7 @@ private fun TvPlaybackSettingsPane(
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+    onPreferFfmpegAudioChanged: (Boolean) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
@@ -1419,6 +1425,7 @@ private fun TvPlaybackSettingsPane(
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
             onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
+            onPreferFfmpegAudioChanged = onPreferFfmpegAudioChanged,
         )
         return
     }
@@ -1756,6 +1763,7 @@ private fun TvPlaybackAdvancedPane(
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+    onPreferFfmpegAudioChanged: (Boolean) -> Unit,
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1809,6 +1817,12 @@ private fun TvPlaybackAdvancedPane(
                     checked = state.appPackedAudioPassthrough,
                     onCheckedChange = onAppPackedAudioPassthroughChanged,
                     caption = stringResource(CommonR.string.settings_audio_directHdAudioFooter),
+                )
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settings_audio_preferFfmpeg),
+                    checked = state.preferFfmpegAudio,
+                    onCheckedChange = onPreferFfmpegAudioChanged,
+                    caption = stringResource(CommonR.string.settings_audio_preferFfmpegCaption),
                 )
             }
         }
