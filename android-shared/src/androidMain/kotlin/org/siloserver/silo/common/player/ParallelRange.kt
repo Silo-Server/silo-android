@@ -47,7 +47,8 @@ internal fun Uri.isRemoteMediaUri(): Boolean {
 
 internal fun DataSpec.canSplitRanges(): Boolean =
     httpMethod == DataSpec.HTTP_METHOD_GET && length == C.LENGTH_UNSET.toLong() &&
-        LocalRouteHeaders.MEDIA !in httpRequestHeaders && uri.isRemoteMediaUri()
+        LocalRouteHeaders.MEDIA !in httpRequestHeaders && httpRequestHeaders[LocalRouteHeaders.REQUIRE_LOCAL] != "1" &&
+        uri.isRemoteMediaUri()
 
 /** Return a failed piece to the authenticated Media3 source for one ordinary ranged reopen. */
 internal class RangeReadException(val size: Long, cause: IOException) : IOException("Range read failed", cause)

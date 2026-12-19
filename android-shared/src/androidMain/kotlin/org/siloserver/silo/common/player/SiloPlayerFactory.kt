@@ -176,13 +176,14 @@ class SiloPlayerFactory(
      * route, decided when the stream starts and kept for its whole life: a
      * remount of the same stream (a subtitle change, a refresh) keeps the
      * decision, so a stream that started on the saved address never moves onto
-     * a route, and one whose route has gone stays on the saved address.
+     * a route. If the route goes away, only Automatic may use the saved address.
      * [generation] is the route it started on, or null for the saved address.
      */
     private data class MediaRouteScope(
         val streamUri: android.net.Uri,
         val generation: Long?,
         val isPlaylist: Boolean,
+        val gateway: Boolean,
     )
 
     @Volatile private var mediaRouteScope: MediaRouteScope? = null
@@ -236,7 +237,8 @@ class SiloPlayerFactory(
         httpDataSourceFactory = Http11SwitchingDataSourceFactory(sidecarSubtitleHttpDataSourceFactory, sidecarSubtitleHttp11DataSourceFactory) { http11Only },
         authSession = mediaAuthSession,
         serverUrlProvider = { serverUrl },
-        requestHeadersProvider = ::sidecarRequestHeadersFor,
+        requestHeadersProvider = ::requestHeadersFor,
+        routeHeadersProvider = ::sidecarRouteHeadersFor,
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
     )
 
@@ -250,7 +252,8 @@ class SiloPlayerFactory(
         httpDataSourceFactory = Http11SwitchingDataSourceFactory(httpDataSourceFactory, http11DataSourceFactory) { http11Only },
         authSession = mediaAuthSession,
         serverUrlProvider = { serverUrl },
-        requestHeadersProvider = { uri -> requestHeadersFor(uri).withLocalRoute(localRouteHeadersFor(uri)) },
+        requestHeadersProvider = ::requestHeadersFor,
+        routeHeadersProvider = ::localRouteHeadersFor,
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
         transferListener = throughputMeter,
         rangeFactory = videoRanges,
@@ -862,18 +865,29 @@ class SiloPlayerFactory(
                 httpOrigin(serverUrl) == route.savedOrigin &&
                 localRouteCarries(route, streamUri.toString())
         }
-        return MediaRouteScope(streamUri, route?.generation, isPlaylist)
+        val gateway = isLoopbackMediaUrl(streamUri.toString()) && streamUri.encodedPath?.startsWith("/d/") == true
+        return MediaRouteScope(streamUri, route?.generation, isPlaylist, gateway)
     }
 
     /**
      * Marks the stream's own requests for the route it started on: the stream
      * URL itself, and for HLS the playlists and segments beside it.
      */
-    private fun localRouteHeadersFor(uri: android.net.Uri): Map<String, String> {
+    internal fun localRouteHeadersFor(uri: android.net.Uri): Map<String, String> {
         val scope = mediaRouteScope ?: return emptyMap()
-        val generation = scope.generation ?: return emptyMap()
         if (!uri.isWithinIssued(scope.streamUri, includeDirectory = scope.isPlaylist)) return emptyMap()
-        return mapOf(LocalRouteHeaders.MEDIA to generation.toString())
+        return scope.routeHeaders(sidecar = false)
+    }
+
+    // No mounted generation means the route cannot carry this request. Mark
+    // Automatic requests too: queued ranges can outlive a setting change.
+    private fun MediaRouteScope.routeHeaders(sidecar: Boolean): Map<String, String> {
+        if (gateway) return emptyMap()
+        val required = directOnly()
+        return buildMap {
+            if (!sidecar || required) generation?.let { put(LocalRouteHeaders.MEDIA, it.toString()) }
+            put(LocalRouteHeaders.REQUIRE_LOCAL, if (required) "1" else "0")
+        }
     }
 
     /**
@@ -885,14 +899,14 @@ class SiloPlayerFactory(
      * the address its URL names, as before. Only the transport moves: the URL
      * kept anywhere is the saved address's.
      */
-    internal fun sidecarRequestHeadersFor(uri: android.net.Uri): Map<String, String> {
-        val headers = requestHeadersFor(uri)
-        if (!directOnly()) return headers
-        val scope = mediaRouteScope ?: return headers
-        val generation = scope.generation ?: return headers
+    internal fun sidecarRouteHeadersFor(uri: android.net.Uri): Map<String, String> {
+        val scope = mediaRouteScope ?: return emptyMap()
         val onStreamAddress = httpOrigin(uri.toString()) == httpOrigin(scope.streamUri.toString())
-        if (!onStreamAddress || uri.encodedPath?.startsWith("/api/") != true) return headers
-        return headers.withLocalRoute(mapOf(LocalRouteHeaders.MEDIA to generation.toString()))
+        if (!onStreamAddress) return emptyMap()
+        if (uri.encodedPath?.startsWith("/api/") != true && !org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(uri.toString())) {
+            return emptyMap()
+        }
+        return scope.routeHeaders(sidecar = true)
     }
 
     private fun isResumableDirectPlayUri(uri: android.net.Uri): Boolean =
@@ -1186,13 +1200,6 @@ internal fun mediaItemMimeType(
  */
 internal fun shouldSkipTrackReselection(playbackState: Int, timelineEmpty: Boolean): Boolean =
     playbackState == Player.STATE_IDLE || timelineEmpty
-
-/**
- * [this] plus the local-route marker. Only `/api/` media is ever marked, never a
- * proxy URL, so captured proxy headers come back as they are.
- */
-private fun Map<String, String>.withLocalRoute(marker: Map<String, String>): Map<String, String> =
-    if (marker.isEmpty()) this else this + marker
 
 /**
  * Whether [this] is the [issued] stream URL or, with [includeDirectory], a

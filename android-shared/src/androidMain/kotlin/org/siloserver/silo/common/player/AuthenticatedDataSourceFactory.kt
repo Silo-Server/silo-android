@@ -19,6 +19,7 @@ import org.siloserver.silo.network.isSameHttpOrigin
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
+import org.siloserver.silo.network.localroute.LocalRouteHeaders
 
 /**
  * DataSource.Factory that resolves relative stream URLs against the server
@@ -48,6 +49,8 @@ class AuthenticatedDataSourceFactory(
      * if its attempt negotiated one. Supplied only for the video itself.
      */
     private val authorizedMediaOrigin: () -> AuthorizedMediaOrigin? = { null },
+    /** Transport metadata stays separate from captured proxy credentials. */
+    private val routeHeadersProvider: (Uri) -> Map<String, String> = { emptyMap() },
 ) : DataSource.Factory {
 
     override fun createDataSource(): DataSource {
@@ -66,6 +69,7 @@ class AuthenticatedDataSourceFactory(
             content = content,
             serverUrl = serverUrlProvider(),
             requestHeadersProvider = requestHeadersProvider,
+            routeHeadersProvider = routeHeadersProvider,
         ).also { routed -> transferListener?.let(routed::addTransferListener) }
     }
 }
@@ -342,11 +346,16 @@ internal fun authenticatedHeadersFor(
     sessionScope: AuthScopeSnapshot? = null,
 ): Map<String, String> {
     val resolvedRequestUrl = resolveRoutedDataSourceUrl(serverUrl, requestUrl)
-    if (org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(resolvedRequestUrl))
-        return org.siloserver.silo.network.apiv2.capturedProxyAuxiliaryHeaders(explicitHeaders)
+    // A borrowed identity does not participate in the device's Direct policy.
+    val headers = if (sessionScope?.credentialGenerationId != null) explicitHeaders - LocalRouteHeaders.REQUIRE_LOCAL else explicitHeaders
+    if (org.siloserver.silo.network.apiv2.isProxyAuxiliaryUrl(resolvedRequestUrl)) {
+        val captured = org.siloserver.silo.network.apiv2.capturedProxyAuxiliaryHeaders(headers)
+        val policy = headers[LocalRouteHeaders.REQUIRE_LOCAL] ?: return captured
+        return captured + (LocalRouteHeaders.REQUIRE_LOCAL to policy)
+    }
     return mergeSessionAuthHeaders(
         sessionHeadersFor(serverUrl, resolvedRequestUrl, sessionHeaders, authorizedOrigin, sessionScope),
-        explicitHeaders,
+        headers,
     )
 }
 
@@ -414,6 +423,7 @@ private class RoutedDataSource(
     private val content: DataSource,
     private val serverUrl: String,
     private val requestHeadersProvider: (Uri) -> Map<String, String>,
+    private val routeHeadersProvider: (Uri) -> Map<String, String>,
 ) : DataSource {
 
     /** Which downstream the most recent [open] call delegated to. Both
@@ -468,11 +478,12 @@ private class RoutedDataSource(
         if (!isHttp) return resolved
 
         val headers = requestHeadersProvider(resolved.uri)
-        return if (headers.isEmpty()) {
+        val route = routeHeadersProvider(resolved.uri)
+        return if (headers.isEmpty() && route.isEmpty()) {
             resolved
         } else {
             resolved.buildUpon()
-                .setHttpRequestHeaders(resolved.httpRequestHeaders + headers)
+                .setHttpRequestHeaders(resolved.httpRequestHeaders + headers + route)
                 .apply { if (headers is org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders) setCustomData(headers) }
                 .build()
         }

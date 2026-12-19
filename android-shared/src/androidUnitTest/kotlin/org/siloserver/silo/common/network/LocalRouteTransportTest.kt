@@ -289,6 +289,90 @@ class LocalRouteTransportTest {
     }
 
     @Test
+    fun requiredMediaNeverFallsBackWhenItsRouteOrPinIsGone() {
+        val route = activate(pin = server.pin)
+        val client = client(media = true)
+        val request = get("/api/v2/stream/s")
+            .header(LocalRouteHeaders.MEDIA, route.generation.toString())
+            .header(LocalRouteHeaders.REQUIRE_LOCAL, "1").build()
+        saved.enqueue(MockResponse().setBody("must not be read"))
+        lan.enqueue(MockResponse().setBody("on route"))
+        client.newCall(request).execute().use { assertEquals("on route", it.body!!.string()) }
+        val received = lan.takeRequest()
+        assertNull(received.getHeader(LocalRouteHeaders.REQUIRE_LOCAL))
+        assertNull(received.getHeader(LocalRouteHeaders.MEDIA))
+
+        fun refused(load: Request = request) {
+            assertFailsWith<IOException> { client.newCall(load).execute().close() }
+            assertEquals(0, saved.requestCount)
+            assertEquals(1, lan.requestCount)
+        }
+        refused(request.newBuilder().removeHeader(LocalRouteHeaders.MEDIA).build())
+        state.publish(route.copy(generation = route.generation + 1))
+        refused()
+        state.publish(route)
+        state.removeAllPins()
+        refused()
+        state.trust(route.localOrigin.host, route.localOrigin.port, server.pin)
+        lan.shutdown()
+        refused()
+        assertNull(state.active.value)
+        refused()
+
+        // Automatic may still fall back for the same mounted generation.
+        client.newCall(request.newBuilder().removeHeader(LocalRouteHeaders.REQUIRE_LOCAL).build())
+            .execute().use { assertEquals(200, it.code) }
+        assertNull(saved.takeRequest().getHeader(LocalRouteHeaders.MEDIA))
+    }
+
+    @Test
+    fun requiredSubtitleRedirectCannotLeaveThePinnedRoute() {
+        val route = activate(pin = server.pin)
+        val client = client(media = true)
+        val request = get("/api/v2/subtitles/1/2.vtt")
+            .header(LocalRouteHeaders.MEDIA, route.generation.toString())
+            .header(LocalRouteHeaders.REQUIRE_LOCAL, "1").build()
+        lan.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/api/v2/subtitles/1/3.vtt"))
+        lan.enqueue(MockResponse().setResponseCode(302).setHeader("Location", savedUrl("/api/v2/subtitles/1/4.vtt")))
+        saved.enqueue(MockResponse().setBody("must not be read"))
+
+        assertFailsWith<IOException> { client.newCall(request).execute().close() }
+        assertEquals(2, lan.requestCount)
+        assertEquals(0, saved.requestCount)
+    }
+
+    @Test
+    fun directOnlyChosenWhileALocalGetIsPendingPreventsItsFallback() {
+        val route = activate(pin = server.pin)
+        var required = false
+        val client = OkHttpClient.Builder().localRoute(state, tls, media = true) { required }
+            .addInterceptor { chain ->
+                if (chain.request().url.port == lan.port) {
+                    required = true
+                    throw IOException("Local route lost during the change")
+                }
+                chain.proceed(chain.request())
+            }.build()
+        saved.enqueue(MockResponse())
+        val request = get("/api/v2/stream/s")
+            .header(LocalRouteHeaders.MEDIA, route.generation.toString())
+            .header(LocalRouteHeaders.REQUIRE_LOCAL, "0").build()
+        assertFailsWith<IOException> { client.newCall(request).execute().close() }
+        assertTrue(required)
+        assertNull(state.active.value)
+        assertEquals(0, saved.requestCount)
+
+        // A queued slice of an Automatic stream that had no mounted route
+        // must stop too. The same call on Automatic is still permitted.
+        val remote = get("/stream/v3/s").header(LocalRouteHeaders.REQUIRE_LOCAL, "0").build()
+        assertFailsWith<IOException> { client.newCall(remote).execute().close() }
+        assertEquals(0, saved.requestCount)
+        required = false
+        client.newCall(remote).execute().close()
+        assertNull(saved.takeRequest().getHeader(LocalRouteHeaders.REQUIRE_LOCAL))
+    }
+
+    @Test
     fun aCandidateIsConfirmedOnlyWithThePinnedKeyAndTheSavedServersIdentity() = runBlocking {
         val probe = LocalRouteProbe(probeTimeoutMs = 20_000)
         val origin = HttpOrigin("https", "127.0.0.1", lan.port)

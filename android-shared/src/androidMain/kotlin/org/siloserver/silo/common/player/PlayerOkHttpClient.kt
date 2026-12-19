@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
 import org.siloserver.silo.network.isSameHttpOrigin
@@ -97,7 +98,7 @@ internal fun buildPlayerOkHttpClient(
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(maxIdleConnections = 5, keepAliveDuration = 5, timeUnit = TimeUnit.MINUTES))
         .dispatcher(Dispatcher())
-        .localRoute(media = true)
+        .localRoute(media = true) { SiloDirect.coordinator?.isDirectOnly == true }
         .siloUserAgent()
         .build()
 

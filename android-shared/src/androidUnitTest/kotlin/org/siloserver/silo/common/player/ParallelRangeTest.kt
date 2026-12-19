@@ -211,6 +211,8 @@ class ParallelRangeTest {
         assertFalse(spec.buildUpon().setLength(200).build().canSplitRanges())
         assertFalse(spec.buildUpon().setHttpMethod(DataSpec.HTTP_METHOD_HEAD).build().canSplitRanges())
         assertFalse(spec.withAdditionalHeaders(mapOf(LocalRouteHeaders.MEDIA to "7")).canSplitRanges())
+        assertFalse(spec.withAdditionalHeaders(mapOf(LocalRouteHeaders.REQUIRE_LOCAL to "1")).canSplitRanges())
+        assertTrue(spec.withAdditionalHeaders(mapOf(LocalRouteHeaders.REQUIRE_LOCAL to "0")).canSplitRanges())
         for (host in listOf("localhost", "127.0.0.1", "[::1]", "192.168.1.3", "10.0.0.2", "[fd00::7]", "box.local")) {
             assertFalse(DataSpec(Uri.parse("http://$host/movie")).canSplitRanges(), host)
         }

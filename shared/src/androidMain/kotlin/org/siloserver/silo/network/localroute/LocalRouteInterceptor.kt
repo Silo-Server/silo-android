@@ -41,7 +41,8 @@ import okio.buffer
  * and requests marked with [LocalRouteHeaders.SAVED_ADDRESS]. With
  * [media], only requests carrying [LocalRouteHeaders.MEDIA] for the route still
  * in use are routed, so a stream never moves onto a route that appeared after it
- * started, and bodies stream without read-ahead.
+ * started, and bodies stream without read-ahead. Media that requires the
+ * Local route never falls back to the saved address.
  */
 class LocalRouteInterceptor(
     private val state: LocalRouteState,
@@ -51,8 +52,13 @@ class LocalRouteInterceptor(
     override fun intercept(chain: Interceptor.Chain): Response {
         val marked = chain.request()
         val request = marked.withoutMarkers()
-        val route = routeFor(marked, request) ?: return savedAddress(chain, request)
-        val pin = state.pinFor(route.localOrigin.host, route.localOrigin.port) ?: return savedAddress(chain, request)
+        val required = marked.header(LocalRouteHeaders.REQUIRE_LOCAL) == "1"
+        val route = routeFor(marked, request)
+        val pin = route?.let { state.pinFor(it.localOrigin.host, it.localOrigin.port) }
+        if (route == null || pin == null) {
+            if (required) throw IOException("The required Local route is unavailable")
+            return savedAddress(chain, request)
+        }
         val attempt = LocalRouteAttempt(route, pin)
         val routed = request.newBuilder()
             .url(route.toLocal(request.url))
@@ -62,14 +68,14 @@ class LocalRouteInterceptor(
         val response = try {
             chain.withConnectTimeout(ROUTE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS).proceed(routed)
         } catch (failure: IOException) {
-            return fallBack(chain, request, route, failure, connected = attempt.connected, mayRepeat = repeatable || !attempt.connected)
+            return fallBack(chain, request, route, failure, connected = attempt.connected, mayRepeat = !required && (repeatable || !attempt.connected))
         }
         if (!media && marked.header(LocalRouteHeaders.UNBUFFERED) == null) {
             try {
                 response.body?.source()?.request(PREFETCH_BYTES)
             } catch (failure: IOException) {
                 response.close()
-                return fallBack(chain, request, route, failure, connected = true, mayRepeat = repeatable)
+                return fallBack(chain, request, route, failure, connected = true, mayRepeat = !required && repeatable)
             }
         }
         return response.relabeled(route) { failure ->
@@ -123,7 +129,9 @@ class LocalRouteInterceptor(
     private fun routeFor(marked: Request, request: Request): LocalRoute? {
         if (marked.header(LocalRouteHeaders.SAVED_ADDRESS) != null) return null
         val route = state.active.value ?: return null
-        if (media && marked.header(LocalRouteHeaders.MEDIA)?.toLongOrNull() != route.generation) return null
+        if ((media || marked.header(LocalRouteHeaders.REQUIRE_LOCAL) != null) &&
+            marked.header(LocalRouteHeaders.MEDIA)?.toLongOrNull() != route.generation
+        ) return null
         val url = request.url
         if (!route.coversSaved(url.scheme, url.host, url.port)) return null
         if (url.encodedPath.contains(AUTH_PATH)) return null
@@ -150,10 +158,21 @@ class LocalRouteInterceptor(
  * reach the server from here on. Install as the first network interceptor
  * wherever [LocalRouteInterceptor] is installed.
  */
-class LocalRouteConnectionCheck(private val state: LocalRouteState) : Interceptor {
+class LocalRouteConnectionCheck(
+    private val state: LocalRouteState,
+    private val requireLocalMedia: () -> Boolean = { false },
+) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val attempt = chain.request().tag(LocalRouteAttempt::class.java)
         val url = chain.request().url
+        // The call keeps its original markers across retries and redirects.
+        // Check again here in case the setting or route changed during connect.
+        val original = chain.call().request()
+        val policy = original.header(LocalRouteHeaders.REQUIRE_LOCAL)
+        val required = policy == "1" || (policy == "0" && requireLocalMedia())
+        if (required && (attempt == null || !attempt.route.coversLocal(url.scheme, url.host, url.port) ||
+                state.active.value != attempt.route || state.pinFor(url.host, url.port) != attempt.pin)
+        ) throw IOException("Media cannot leave the required Local route")
         val saved = state.savedPin(url.host, url.port)
         if (saved != null && (!url.isHttps || saved != attempt?.pin)) throw IOException("Saved server requires pinned TLS")
         if (attempt != null && chain.request().url.let { attempt.route.coversLocal(it.scheme, it.host, it.port) }) {
@@ -192,10 +211,11 @@ fun OkHttpClient.Builder.localRoute(
     state: LocalRouteState,
     tls: LocalRouteTls,
     media: Boolean = false,
+    requireLocalMedia: () -> Boolean = { false },
 ): OkHttpClient.Builder = apply {
     addInterceptor(LocalRouteInterceptor(state, media))
     // First, so the key is checked before any other network interceptor runs.
-    networkInterceptors().add(0, LocalRouteConnectionCheck(state))
+    networkInterceptors().add(0, LocalRouteConnectionCheck(state, requireLocalMedia))
     tls.applyTo(this)
 }
 
@@ -223,7 +243,9 @@ fun LocalRouteState.onSavedAddress(url: String, savedUrl: String): String {
     return local.newBuilder().scheme(saved.scheme).host(saved.host).port(saved.port).build().toString()
 }
 
-private val MARKERS = listOf(LocalRouteHeaders.SAVED_ADDRESS, LocalRouteHeaders.MEDIA, LocalRouteHeaders.UNBUFFERED)
+private val MARKERS = listOf(
+    LocalRouteHeaders.SAVED_ADDRESS, LocalRouteHeaders.MEDIA, LocalRouteHeaders.REQUIRE_LOCAL, LocalRouteHeaders.UNBUFFERED,
+)
 
 private fun Request.withoutMarkers(): Request =
     if (MARKERS.none { header(it) != null }) this

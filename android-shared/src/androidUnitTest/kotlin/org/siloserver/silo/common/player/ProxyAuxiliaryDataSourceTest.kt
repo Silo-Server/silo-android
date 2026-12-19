@@ -13,6 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders
+import org.siloserver.silo.network.localroute.LocalRouteHeaders
 
 @RunWith(RobolectricTestRunner::class)
 class ProxyAuxiliaryDataSourceTest {
@@ -28,15 +29,21 @@ class ProxyAuxiliaryDataSourceTest {
             runBlocking { tokens.setServerUrl(server.url("/").toString()) }
             val transport = OkHttpDataSource.Factory(auxiliaryAwareCallFactory(client))
             val auth = MediaAuthSession(tokens, client)
+            var directOnly = true
             val source = AuthenticatedDataSourceFactory(
                 org.robolectric.RuntimeEnvironment.getApplication(), transport, auth,
                 serverUrlProvider = { server.url("/").toString() },
                 requestHeadersProvider = { scopedProxyRequestHeaders(it.toString(), captured) },
+                routeHeadersProvider = { mapOf(LocalRouteHeaders.REQUIRE_LOCAL to if (directOnly) "1" else "0") },
             ).createDataSource()
             val spec = DataSpec.Builder().setUri(url).build()
             server.enqueue(MockResponse().setResponseCode(401))
             assertFailsWith<IOException> { source.open(spec) }; source.close()
+            assertEquals(0, server.requestCount)
+            directOnly = false
+            assertFailsWith<IOException> { source.open(spec) }; source.close()
             val actual = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertNull(actual.getHeader(LocalRouteHeaders.REQUIRE_LOCAL))
             assertEquals("Bearer original", actual.getHeader("Authorization"))
             assertEquals("original-profile", actual.getHeader("X-Profile-Id"))
             assertEquals("/stream/v3/session-1/subtitles/0.ass?file_id=42&external_subtitle_key=a%2Fb", actual.path)
