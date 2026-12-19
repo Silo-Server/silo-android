@@ -99,6 +99,39 @@ class SyncLanTest {
     }
 
     @Test
+    fun onlyADeclineAcknowledgingDeviceInfoClosesTheRelay() = runBlocking {
+        withTimeout(5_000) {
+            for (acknowledged in listOf(false, true)) {
+                val mailboxes = Mailboxes()
+                var closes = 0
+                val service = SyncTransport {
+                    if (it.url.encodedPath == "/v1/close") {
+                        closes++
+                        throw IOException("lost close response")
+                    }
+                    mailboxes.execute(it)
+                }
+                val key = PairCode()
+                val receiver = SyncRelay(service, key, receiver = true)
+                receiver.open()
+                val sender = SyncRelay(service, key, receiver = false)
+                val peer = async {
+                    sender.select("device")
+                    if (acknowledged) assertEquals("deviceInfo", sender.receive().str("type"))
+                    sender.send("cancel", emptyBody.set("reason", "declined"))
+                }
+                val select = receiver.receive()
+                receiver.send("hello", emptyBody.set("intent", "device").set("selectNonce", select.str("nonce")))
+                receiver.send("deviceInfo", emptyBody)
+                assertFailsWith<IllegalArgumentException> { receiver.receive() }
+                peer.await()
+                assertEquals(if (acknowledged) 1 else 0, closes)
+                if (!acknowledged) assertEquals("deviceInfo", sender.receive().str("type"))
+            }
+        }
+    }
+
+    @Test
     fun disposingAnAccountPickerOrMismatchedPurposeEndsTheSelectedRelay() = runBlocking {
         withTimeout(5_000) {
             for (purpose in listOf("tv", "device")) {
@@ -176,7 +209,32 @@ class SyncLanTest {
             receivePair(SyncTransport { throw failure }, { links.add(it) }, null) { _, _ -> error("No winner") }
         }
         assertEquals(failure.message, cause.message)
-        assertNull(links.last())
+        assertEquals(listOf<String?>(null), links)
+    }
+
+    @Test
+    fun relayRefusalSurvivesCodeRotationAndExpiresWithoutBlockingOtherOrigins() = runBlocking {
+        var now = 0L
+        val wait = RelayOpenDelay { now }
+        var opens = 0
+        val service = SyncTransport {
+            opens++
+            if (opens == 1) throw SyncProblem(429, "limit_reached", 7)
+            SyncResponse(emptyBody.set("expires_in", 120), 201, null)
+        }
+        suspend fun open(base: String) = SyncRelay(service, PairCode(), true, base, openDelay = wait).open()
+        val origin = "https://relay.example"
+        assertEquals(7L, assertFailsWith<SyncProblem> { open(origin) }.retrySeconds)
+        now = 6_999_000_000
+        assertEquals(1L, assertFailsWith<SyncProblem> { open(origin) }.retrySeconds)
+        assertEquals(1, opens)
+        open("https://other.example")
+        now = 7_000_000_000
+        open(origin)
+        assertEquals(3, opens)
+        wait.refused(origin, null)
+        wait.refused(origin, 1)
+        assertEquals(60L, wait.remaining(origin))
     }
 
     @Test

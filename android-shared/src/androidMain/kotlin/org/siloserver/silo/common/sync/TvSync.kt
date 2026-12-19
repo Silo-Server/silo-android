@@ -222,7 +222,8 @@ class TvSync internal constructor(
                     qr.value = null
                     if (signedIn.isEmpty()) {
                         unavailable.value = true
-                        delay(5_000)
+                        val retry = (e as? SyncProblem)?.takeIf { it.status == 429 }?.retrySeconds
+                        delay((retry ?: 5L).coerceIn(1, 86_400) * 1_000)
                     }
                 }
             }

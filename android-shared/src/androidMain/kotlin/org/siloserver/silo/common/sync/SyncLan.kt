@@ -139,7 +139,8 @@ internal suspend fun <T : Any> receivePair(
                 throw e
             } catch (e: Exception) {
                 if (listener == null || e is PairExpired) selected.completeExceptionally(e)
-                opened.complete(Unit)
+                // Without a direct listener, a refused open has no usable QR code.
+                if (listener == null) opened.completeExceptionally(e) else opened.complete(Unit)
             }
         }
         if (listener != null) launch(attempts + Dispatchers.IO) {
