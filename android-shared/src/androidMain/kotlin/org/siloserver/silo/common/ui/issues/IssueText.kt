@@ -58,7 +58,7 @@ fun Resources.issueTitle(subject: IssueTitle): String {
                 getString(S.web_issues_target_episodeWithTitle, code, subject.episodeTitle)
             } else code ?: subject.episodeTitle.ifBlank { null }
         }
-        else -> subject.year?.let { LocaleFormat.integer(it) }
+        else -> subject.year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it) }
     }
     return if (detail == null) title else getString(S.web_issues_target_titleWithDetail, title, detail)
 }
