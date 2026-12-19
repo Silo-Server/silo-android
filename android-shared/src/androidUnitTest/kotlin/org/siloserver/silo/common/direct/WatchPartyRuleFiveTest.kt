@@ -279,12 +279,12 @@ class WatchPartyRuleFiveTest {
         assertEquals(SiloDirectCoordinator.DECISION_WAIT_MS, ordinary)
         assertEquals(ordinary, party)
         // The one wait comes before anything the journal does under its lock (its capability read
-        // first), and the check made there takes no time.
+        // first). Even a refusal rechecks the setting after advice, without another wait.
         assertEquals(
             listOf(
                 "awaitRuleFive ${SiloDirectCoordinator.DECISION_WAIT_MS}ms",
                 "playback/capabilities", "account/me",
-                "followsRuleFive 0ms", "advise 0ms",
+                "followsRuleFive 0ms", "advise 0ms", "followsRuleFive 0ms",
             ),
             events,
         )
@@ -414,7 +414,7 @@ class WatchPartyRuleFiveTest {
             }
             assertEquals(
                 listOf("$wait ${SiloDirectCoordinator.DECISION_WAIT_MS}ms", "playback/capabilities", "account/me") + readBefore +
-                    listOf("adviseWithoutDirect 0ms"),
+                    listOf("adviseWithoutDirect 0ms", "followsRuleFive 0ms"),
                 events, "party: $watchParty",
             )
             assertEquals(SiloDirectCoordinator.DECISION_WAIT_MS, took, "party: $watchParty")
@@ -444,7 +444,7 @@ class WatchPartyRuleFiveTest {
             val (calls, result) = startWithoutDirect(watchParty, set = ConnectionPath.DIRECT_ONLY)
             assertEquals(
                 listOf("$wait 0ms", "playback/capabilities", "account/me") + readBefore +
-                    listOf("adviseWithoutDirect ${SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS}ms"),
+                    listOf("adviseWithoutDirect ${SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS}ms", "followsRuleFive 0ms"),
                 calls, "party: $watchParty",
             )
             assertEquals(DIRECT_UNAVAILABLE_ERROR, assertIs<ApiResult.Error>(result).error)
