@@ -1567,34 +1567,53 @@ class TvItemDetailViewModel(
         // Only the latest read publishes; a season watched change bumps the
         // generation so an older read cannot undo its optimistic state.
         val generation = ++seasonsRefreshGeneration
+        seasonsRefreshesInFlight++
         viewModelScope.launch {
-            val result = catalogRepository.getSeasons(seriesContentId, libraryId = libraryId, fresh = fresh)
-            if (result !is ApiResult.Success) return@launch
-            val seasons = result.data.seasons.sortedForDisplay()
-            var gainedSeason: Int? = null
-            var lostSeason: Int? = null
-            _uiState.update { state ->
-                gainedSeason = null
-                lostSeason = null
-                if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesContentId ||
-                    seasons.isEmpty()
-                ) {
-                    state
-                } else {
-                    val next = state.copy(seasons = seasons)
-                    if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
-                        gainedSeason = state.selectedSeason
-                    } else if (!state.selectsUnavailableSeason() && next.selectsUnavailableSeason()) {
-                        lostSeason = state.selectedSeason
-                    }
-                    next
+            try {
+                refreshSeasons(seriesContentId, generation, fresh)
+            } finally {
+                seasonsRefreshesInFlight--
+                if (seasonsRefreshesInFlight == 0) {
+                    pendingUnavailableReconcile?.let { (numbers, opening) -> reconcileUnavailableSelection(numbers, opening) }
                 }
             }
-            gainedSeason?.let { loadEpisodes(seriesContentId, it, freshRead = fresh) }
-            // Its files are gone: its old episodes and next-up must leave the
-            // hero and rail, and a read still under way must not restore them.
-            lostSeason?.let(::showUnavailableSeason)
         }
+    }
+
+    private suspend fun refreshSeasons(seriesContentId: String, generation: Long, fresh: Boolean) {
+        val result = catalogRepository.getSeasons(seriesContentId, libraryId = libraryId, fresh = fresh)
+        if (result !is ApiResult.Success) return
+        val seasons = result.data.seasons.sortedForDisplay()
+        var gainedSeason: Int? = null
+        var lostSeason: Int? = null
+        var librarySeasonsChanged = false
+        _uiState.update { state ->
+            gainedSeason = null
+            lostSeason = null
+            librarySeasonsChanged = false
+            if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesContentId ||
+                seasons.isEmpty()
+            ) {
+                state
+            } else {
+                val next = state.copy(seasons = seasons)
+                if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
+                    gainedSeason = state.selectedSeason
+                } else if (!state.selectsUnavailableSeason() && next.selectsUnavailableSeason()) {
+                    lostSeason = state.selectedSeason
+                }
+                librarySeasonsChanged = state.seasons.map { it.seasonNumber } != seasons.map { it.seasonNumber }
+                next
+            }
+        }
+        gainedSeason?.let { loadEpisodes(seriesContentId, it, freshRead = fresh) }
+        // Its files are gone: its old episodes and next-up must leave the
+        // hero and rail, and a read still under way must not restore them.
+        lostSeason?.let(::showUnavailableSeason)
+        // A season gained or lost its files: the rail runs on across the
+        // library's seasons only, so its season runs and skipped-season markers
+        // match the picker. A selection outside the library has no rail.
+        if (librarySeasonsChanged && !showsUnavailableSeason()) publishCarousel()
     }
 
     fun onSetRating(stars: Int) {
@@ -1898,8 +1917,17 @@ class TvItemDetailViewModel(
      *
      * The page opens on [openingSeasonNumber], the route's season (a series
      * detail has no season number of its own), else on its default season.
+     *
+     * Back on the page the library's seasons are read again too. Until that
+     * read answers, a selected season that gained files would look like one
+     * the list dropped, so the list waits for it.
      */
     fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>, openingSeasonNumber: Int? = null) {
+        if (seasonsRefreshesInFlight > 0) {
+            pendingUnavailableReconcile = unavailableSeasonNumbers to openingSeasonNumber
+            return
+        }
+        pendingUnavailableReconcile = null
         val state = _uiState.value
         if (!state.selectsUnavailableSeason() || state.selectedSeason in unavailableSeasonNumbers) return
         val preferred = openingSeasonNumber ?: state.detail?.seasonNumber
@@ -2320,6 +2348,11 @@ class TvItemDetailViewModel(
     private var seriesWatchMutationGeneration: Long = 0
     private var failedSeriesWatchGeneration: Long = -1
     private var seasonsRefreshGeneration: Long = 0
+    // Library season reads under way (see [refreshSeasonsQuietly]), and the
+    // settled list of unavailable seasons waiting for them to answer, with
+    // the page's opening season.
+    private var seasonsRefreshesInFlight = 0
+    private var pendingUnavailableReconcile: Pair<Set<Int>, Int?>? = null
     private var nextUpPlaybackDetailGeneration: Long = 0
     private var nextUpSelectorRevision: Long = 0
     private var pendingNextUpSelectionHandoff: PendingNextUpSelectionHandoff? = null

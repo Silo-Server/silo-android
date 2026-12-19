@@ -292,6 +292,13 @@ class ItemDetailViewModel(
     private fun ItemDetailUiState.selectsUnavailableSeason(): Boolean =
         SeasonPicker.selectsUnavailableSeason(seasons, selectedSeasonNumber)
 
+    // A read finishing for the selected season shows its rows, unless the
+    // library no longer has that season: a background read (the download
+    // roll-up, a translation) started before its files went must not bring
+    // them back.
+    private fun ItemDetailUiState.showsEpisodesOf(seasonNumber: Int): Boolean =
+        selectedSeasonNumber == seasonNumber && !selectsUnavailableSeason()
+
     /** Live mirror of the shared records flow; the screen reads this to
      *  derive per-version download state (isDownloaded / progress). */
     val downloads: StateFlow<List<DownloadRecord>> = downloadsRepository.records
@@ -305,6 +312,10 @@ class ItemDetailViewModel(
     private val episodeWatchedMutationGenerations = mutableMapOf<String, Int>()
     private val seasonWatchedMutationGenerations = mutableMapOf<Int, Int>()
     private var seasonsRefreshGeneration = 0
+    // Library season reads under way (see [refreshSeasonsQuietly]), and the
+    // settled list of unavailable seasons waiting for them to answer.
+    private var seasonsRefreshesInFlight = 0
+    private var pendingUnavailableSeasonNumbers: Set<Int>? = null
     private val failedEpisodeWatchedGenerations = mutableMapOf<String, Int>()
     private val succeededEpisodeWatchedGenerations = mutableMapOf<String, Int>()
     private var failedSeriesWatchedGeneration = -1
@@ -1080,8 +1091,17 @@ class ItemDetailViewModel(
      * It also moves a selected library season that leaves the library while
      * the page is open (its files removed): the list, read once per page, does
      * not hold it, so the selection jumps to the opening season.
+     *
+     * Back on the page the library's seasons are read again too. Until that
+     * read answers, a selected season that gained files would look like one
+     * the list dropped, so the list waits for it.
      */
     fun reconcileUnavailableSelection(unavailableSeasonNumbers: Set<Int>) {
+        if (seasonsRefreshesInFlight > 0) {
+            pendingUnavailableSeasonNumbers = unavailableSeasonNumbers
+            return
+        }
+        pendingUnavailableSeasonNumbers = null
         val state = _uiState.value
         if (!state.selectsUnavailableSeason() || state.selectedSeasonNumber in unavailableSeasonNumbers) return
         val preferred = initialSeasonNumber ?: state.detail?.seasonNumber
@@ -1415,7 +1435,7 @@ class ItemDetailViewModel(
             val cache = it.episodesBySeason + (seasonNumber to rows)
             it.copy(
                 episodesBySeason = cache,
-                episodes = if (it.selectedSeasonNumber == seasonNumber) rows else it.episodes,
+                episodes = if (it.showsEpisodesOf(seasonNumber)) rows else it.episodes,
             )
         }
     }
@@ -1428,7 +1448,7 @@ class ItemDetailViewModel(
             val selected = merged.firstOrNull { it.contentId == state.selectedEpisodeContentId }
             state.copy(
                 episodesBySeason = state.episodesBySeason + (seasonNumber to merged),
-                episodes = if (state.selectedSeasonNumber == seasonNumber) merged else state.episodes,
+                episodes = if (state.showsEpisodesOf(seasonNumber)) merged else state.episodes,
                 selectedEpisodeDetail = selected?.let { state.selectedEpisodeDetail?.withEpisodeDescription(it) }
                     ?: state.selectedEpisodeDetail,
             )
@@ -2118,39 +2138,49 @@ class ItemDetailViewModel(
      */
     private fun refreshSeasonsQuietly(seriesId: String, fresh: Boolean = false) {
         val generation = ++seasonsRefreshGeneration
+        seasonsRefreshesInFlight++
         viewModelScope.launch {
-            when (val result = catalogRepository.getSeasons(seriesId, libraryId = libraryId, fresh = fresh)) {
-                is ApiResult.Success -> {
-                    val seasons = result.data.seasons.sortedForDisplay()
-                    var gainedSeason: Int? = null
-                    var lostSeason: Int? = null
-                    _uiState.update { state ->
-                        gainedSeason = null
-                        lostSeason = null
-                        if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesId ||
-                            seasons.isEmpty()
-                        ) {
-                            state
-                        } else {
-                            val next = state.copy(seasons = seasons)
-                            if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
-                                gainedSeason = state.selectedSeasonNumber
-                            } else if (!state.selectsUnavailableSeason() && next.selectsUnavailableSeason()) {
-                                lostSeason = state.selectedSeasonNumber
-                            }
-                            next
-                        }
-                    }
-                    gainedSeason?.let { loadEpisodes(seriesId, it, forceRefresh = true, fresh = fresh) }
-                    // Its files are gone: its old episodes, the selected one
-                    // included, must not stay on screen or come back from a
-                    // read still under way.
-                    lostSeason?.let(::showUnavailableSeason)
-                }
-                // Quiet refresh: on failure keep the season state on screen.
-                is ApiResult.Error,
-                is ApiResult.NetworkError -> Unit
+            try {
+                refreshSeasons(seriesId, generation, fresh)
+            } finally {
+                seasonsRefreshesInFlight--
+                if (seasonsRefreshesInFlight == 0) pendingUnavailableSeasonNumbers?.let(::reconcileUnavailableSelection)
             }
+        }
+    }
+
+    private suspend fun refreshSeasons(seriesId: String, generation: Int, fresh: Boolean) {
+        when (val result = catalogRepository.getSeasons(seriesId, libraryId = libraryId, fresh = fresh)) {
+            is ApiResult.Success -> {
+                val seasons = result.data.seasons.sortedForDisplay()
+                var gainedSeason: Int? = null
+                var lostSeason: Int? = null
+                _uiState.update { state ->
+                    gainedSeason = null
+                    lostSeason = null
+                    if (generation != seasonsRefreshGeneration || state.detail?.contentId != seriesId ||
+                        seasons.isEmpty()
+                    ) {
+                        state
+                    } else {
+                        val next = state.copy(seasons = seasons)
+                        if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
+                            gainedSeason = state.selectedSeasonNumber
+                        } else if (!state.selectsUnavailableSeason() && next.selectsUnavailableSeason()) {
+                            lostSeason = state.selectedSeasonNumber
+                        }
+                        next
+                    }
+                }
+                gainedSeason?.let { loadEpisodes(seriesId, it, forceRefresh = true, fresh = fresh) }
+                // Its files are gone: its old episodes, the selected one
+                // included, must not stay on screen or come back from a
+                // read still under way.
+                lostSeason?.let(::showUnavailableSeason)
+            }
+            // Quiet refresh: on failure keep the season state on screen.
+            is ApiResult.Error,
+            is ApiResult.NetworkError -> Unit
         }
     }
 

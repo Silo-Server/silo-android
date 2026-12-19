@@ -402,6 +402,70 @@ class TvNextUpSelectionHandoffTest {
     }
 
     @Test
+    fun aSeasonThatGainedAFileWhileAwayStaysSelectedWhenThePickerAnswersFirst() = runDetailTest {
+        // Back on the page, the picker's new list (which no longer lists
+        // season 5, as it gained a file) answers before the library's seasons do.
+        val scenario = Scenario(suffix = "-unavailable-season-gains-file-late")
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitEpisode(viewModel, scenario.episodeOneId)
+        viewModel.onSeasonSelected(5, unavailable = true)
+
+        scenario.seasonFiveInLibrary = true
+        val seasonsBefore = scenario.seasonsRequests.get()
+        scenario.seasonsGate = CompletableDeferred()
+        viewModel.refreshOnReturn()
+        awaitCondition { scenario.seasonsRequests.get() > seasonsBefore }
+        viewModel.reconcileUnavailableSelection(emptySet())
+        assertEquals(5, viewModel.uiState.value.selectedSeason)
+
+        scenario.seasonsGate?.complete(Unit)
+        awaitCondition { viewModel.uiState.value.episodes.isNotEmpty() }
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeason)
+            assertEquals(listOf(scenario.seasonFiveEpisodeId), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
+    fun aSeasonThatLeftTheLibraryLeavesTheRailWhileAnotherIsSelected() = runDetailTest {
+        // Seasons 1, 2 and 5 are on the rail with season 1 selected. Season 5's
+        // last file is removed while the viewer is away; back on the page the
+        // episode read answers before the library's seasons do.
+        val scenario = Scenario(suffix = "-unselected-season-leaves")
+        scenario.seasonFiveInLibrary = true
+        val fixture = createFixture(scenario)
+        val viewModel = fixture.viewModel
+        awaitCondition {
+            viewModel.uiState.value.let { it.selectedSeason == 1 && it.seasons.any { s -> s.seasonNumber == 5 } && !it.episodesLoading }
+        }
+        viewModel.onSeasonSelected(5)
+        awaitCondition { viewModel.uiState.value.episodes.any { it.contentId == scenario.seasonFiveEpisodeId } }
+        viewModel.onSeasonSelected(1)
+        awaitCondition {
+            viewModel.uiState.value.let { state ->
+                state.selectedSeason == 1 && state.carouselEpisodes.map { it.seasonNumber }.distinct() == listOf(1, 2, 5)
+            }
+        }
+
+        scenario.seasonFiveInLibrary = false
+        val readsBefore = scenario.completedSeasonOneReads.get()
+        val seasonsBefore = scenario.seasonsRequests.get()
+        scenario.seasonsGate = CompletableDeferred()
+        viewModel.refreshOnReturn()
+        awaitCondition { scenario.completedSeasonOneReads.get() > readsBefore && scenario.seasonsRequests.get() > seasonsBefore }
+        delay(100)
+        scenario.seasonsGate?.complete(Unit)
+        awaitCondition { viewModel.uiState.value.seasons.none { it.seasonNumber == 5 } }
+        delay(50)
+
+        viewModel.uiState.value.let { state ->
+            assertEquals(1, state.selectedSeason)
+            assertEquals(listOf(1, 2), state.carouselEpisodes.map { it.seasonNumber }.distinct())
+        }
+    }
+
+    @Test
     fun aWatchedWriteThatEndsOnASeasonTheLibraryHasNoneOfReadsNoEpisodes() = runDetailTest {
         val scenario = Scenario(suffix = "-unavailable-season-watched-write")
         val writeGate = CompletableDeferred<Unit>()

@@ -814,7 +814,7 @@ private fun TvDetailContent(
     LaunchedEffect(gapsState?.unavailableSeasonsSettled, gapsState?.unavailableSeasons, state.seasons, state.selectedSeason) {
         if (gapsState?.unavailableSeasonsSettled == true && state.seasons.isNotEmpty()) {
             viewModel.reconcileUnavailableSelection(
-                gapsState.unavailableSeasons.mapTo(HashSet()) { it.seasonNumber },
+                SeasonPicker.listedSeasonNumbers(gapsState.unavailableSeasons),
                 openingSeasonNumber = initialSeasonNumber,
             )
         }

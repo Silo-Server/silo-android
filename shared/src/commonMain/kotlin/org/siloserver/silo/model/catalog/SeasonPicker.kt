@@ -117,6 +117,15 @@ object SeasonPicker {
     }
 
     /**
+     * The numbers of the [unavailable] seasons the picker can list: numbered,
+     * and missing or upcoming. A selected season the library has none of stays
+     * selected only while this holds it, so a season in a state this app does
+     * not know is never kept selected without a picker entry or gap cards.
+     */
+    fun listedSeasonNumbers(unavailable: List<UnavailableSeason>): Set<Int> =
+        unavailable.filter { it.seasonNumber > 0 && (it.isMissing || it.isUpcoming) }.mapTo(HashSet()) { it.seasonNumber }
+
+    /**
      * [library] and [unavailable] merged in season order. Consecutive missing
      * seasons (no library or upcoming season between them) of more than one
      * become one run entry, unless its key is in [unfolded], where a Fold

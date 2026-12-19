@@ -155,7 +155,7 @@ fun SeriesDetailContent(
     // selected: once it answers, such a selection returns to the opening season.
     LaunchedEffect(gapsState.unavailableSeasonsSettled, gapsState.unavailableSeasons, seasons, selectedSeasonNumber) {
         if (gapsState.unavailableSeasonsSettled && seasons.isNotEmpty()) {
-            onUnavailableSeasonsSettled(gapsState.unavailableSeasons.mapTo(HashSet()) { it.seasonNumber })
+            onUnavailableSeasonsSettled(SeasonPicker.listedSeasonNumbers(gapsState.unavailableSeasons))
         }
     }
     val seasonPicker = rememberSeasonPicker(seasons, gapsState.unavailableSeasons, resetKey = detail.contentId)

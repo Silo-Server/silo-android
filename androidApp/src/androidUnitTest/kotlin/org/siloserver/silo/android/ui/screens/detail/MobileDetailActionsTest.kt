@@ -497,6 +497,58 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun aSeasonThatGainedAFileWhileAwayStaysSelectedWhenThePickerAnswersFirst() = runItemDetailTest {
+        // Season 5 had no files; while the viewer is on another page it gains
+        // one. Back on the page, the picker's new list (which no longer lists
+        // season 5) answers before the library's seasons do.
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val seasonsGate = CompletableDeferred<Unit>()
+        var returned = false
+        val client = HttpClient(
+            MockEngine(
+                MockEngineConfig().apply {
+                    this.dispatcher = dispatcher
+                    addHandler { request ->
+                        val body = when (request.url.encodedPath) {
+                            "/api/v2/catalog/series/series-1/seasons" -> {
+                                if (returned) seasonsGate.await()
+                                """{"items":[{"content_id":"season-1","season_number":1},""" +
+                                    """{"content_id":"season-2","season_number":2},{"content_id":"season-5","season_number":5}]}"""
+                            }
+                            "/api/v2/catalog/series/series-1/seasons/5/episodes" ->
+                                """{"items":[{"content_id":"season-5-episode-1","season_number":5,"episode_number":1}]}"""
+                            else -> "{}"
+                        }
+                        respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                    }
+                },
+            ),
+        ) { install(ContentNegotiation) { json(SiloJson) } }
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf()),
+            CatalogRepository(CatalogApi(client), requestDispatcher = dispatcher),
+            contentId = "series-1",
+        )
+        advanceUntilIdle()
+        viewModel.seedSeriesDetail()
+        viewModel.selectSeason(5, unavailable = true)
+
+        returned = true
+        viewModel.refreshOnReturn()
+        runCurrent()
+        viewModel.reconcileUnavailableSelection(emptySet())
+        advanceUntilIdle()
+        assertEquals(5, viewModel.uiState.value.selectedSeasonNumber)
+
+        seasonsGate.complete(Unit)
+        advanceUntilIdle()
+        viewModel.uiState.value.let { state ->
+            assertEquals(5, state.selectedSeasonNumber)
+            assertEquals(listOf("season-5-episode-1"), state.episodes.map { it.contentId })
+        }
+    }
+
+    @Test
     fun markingEpisodeWatchedUpdatesTheEpisodeAndSeasonCache() = runItemDetailTest {
 
         val repository = RecordingPersonalDataRepository(
