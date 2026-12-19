@@ -1,5 +1,10 @@
 package org.siloserver.silo.android.ui.navigation
 
+import org.siloserver.silo.issues.isIssueRoute
+import org.siloserver.silo.issues.openRoute
+import org.siloserver.silo.common.ui.issues.LocalIssues
+import org.siloserver.silo.issues.IssueStore
+import org.siloserver.silo.android.ui.components.PhoneIssues
 import android.widget.Toast
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.R as CommonR
@@ -290,6 +295,8 @@ fun AppNavigation(
      */
     onRequeueExternalRoute: (String) -> Unit = {},
 ) {
+    val issueStore: IssueStore = koinInject()
+    val issues by issueStore.available.collectAsState()
     val tokenManager: TokenManager = koinInject()
     val serverRegistry: org.siloserver.silo.network.ServerRegistry = koinInject()
     val authRepository: org.siloserver.silo.repository.AuthRepository = koinInject()
@@ -607,6 +614,10 @@ fun AppNavigation(
     }
 
     fun navigateExternalRoute(route: String) {
+        if (isIssueRoute(route)) {
+            issueStore.available.value?.openRoute(route)
+            return
+        }
         // An external link to a TAB (silo://downloads) must switch tabs,
         // not push a second copy of that tab. A duplicate tab entry also
         // makes the tab anchor ambiguous: popUpTo(route) resolves to the
@@ -781,6 +792,9 @@ fun AppNavigation(
                 }
             },
             isStillValidForScope = { scope ->
+                if (pendingExternalRoute?.route?.let(::isIssueRoute) == true && !issueStore.awaitAccess()) {
+                    return@consumeExternalRouteOnce false
+                }
                 // Checked AFTER the wait: the identity can move while a request
                 // sits through setup, login and profile selection.
                 when (scope) {
@@ -833,6 +847,7 @@ fun AppNavigation(
     // deck used by the horizontally paged detail sheet.
     val heroSourceHandoff = remember { HeroSourceHandoff() }
     CompositionLocalProvider(
+        LocalIssues provides issues,
         LocalManagement provides metadata.management,
         LocalSharedTransitionScope provides this,
         LocalHeroSourceHandoff provides heroSourceHandoff,
@@ -2607,6 +2622,7 @@ fun AppNavigation(
         )
         org.siloserver.silo.android.ui.screens.profiles.HouseholdReverifyHost()
 
+        if (!profileSwitching && currentRoute != null && currentRoute !in preAuthenticationDestinationRoutes) PhoneIssues()
         if (!profileSwitching && currentRoute !in companionHiddenRoutes) ManagementHost(metadata.management)
 
         // While a profile switch pushes pending settings (bounded at a few

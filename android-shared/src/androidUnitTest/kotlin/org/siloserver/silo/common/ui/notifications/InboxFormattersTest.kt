@@ -1,6 +1,9 @@
-package org.siloserver.silo.tv.ui.screens.notifications
+package org.siloserver.silo.common.ui.notifications
 
+import org.siloserver.silo.model.notifications.NotificationDisplay
 import android.app.Application
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import androidx.test.core.app.ApplicationProvider
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -8,23 +11,19 @@ import org.robolectric.annotation.Config
 import org.siloserver.silo.model.notifications.NotificationRow
 import java.time.Instant
 import kotlin.test.Test
+import kotlin.test.assertNull
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
-/**
- * Mirrors androidApp's `InboxFormattersTest` — these pure helpers are
- * intentionally duplicated TV-side (see [TvInboxFormatters]) until they are
- * hoisted to a shared module.
- */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28])
-class TvInboxFormattersTest {
+class InboxFormattersTest {
 
     private val resources = ApplicationProvider.getApplicationContext<Application>().resources
 
     /** Card text as the card shows it in English; absent text shows as "". */
-    private fun TvInboxText?.shown(): String = this?.resolve(resources).orEmpty()
+    private fun InboxText?.shown(): String = this?.resolve(resources).orEmpty()
 
     private val now = Instant.parse("2026-06-12T12:00:00Z")
 
@@ -60,8 +59,34 @@ class TvInboxFormattersTest {
     )
 
     @Test
+    fun issueNoticeUsesTheReportAndNeverRecoversRedactedTitleOrNoteFromMedia() {
+        val notice = row(rawType = "issue.reply", episodeId = "episode", seriesTitle = "Hidden").copy(
+            display = NotificationDisplay("/issues/display"),
+            reasonFlags = buildJsonObject {
+                put("report_id", "report")
+                put("issue_id", "group")
+                put("target_kind", "season")
+                put("title", "Series")
+                put("season_number", 0)
+                put("note", "Replaced")
+            },
+        )
+        val card = inboxCardModel(notice, now)
+        assertEquals("issues/report", card.issueRoute)
+        assertNull(card.targetContentId)
+        assertEquals("Series · Specials", card.title.shown())
+        assertEquals("Admin replied: Replaced", card.subtitle.shown())
+        val redacted = notice.copy(reasonFlags = buildJsonObject { put("note", "Hidden") })
+        val receipt = inboxCardModel(redacted, now)
+        assertEquals("issues/display", receipt.issueRoute)
+        assertEquals("An issue you reported", receipt.title.shown())
+        assertEquals("An admin replied to your issue", receipt.subtitle.shown())
+        assertEquals("issues", inboxCardModel(redacted.copy(display = NotificationDisplay("/issues/../item")), now).issueRoute)
+    }
+
+    @Test
     fun episodeRowProducesRichUnreadCardWithSeriesTarget() {
-        val model = tvInboxCardModel(
+        val model = inboxCardModel(
             row(
                 rawType = "episode.available",
                 seriesId = "series-1",
@@ -84,7 +109,7 @@ class TvInboxFormattersTest {
 
     @Test
     fun readRowIsNotUnread() {
-        val model = tvInboxCardModel(
+        val model = inboxCardModel(
             row(readAt = "2026-06-12T11:59:45Z"),
             now,
         )
@@ -93,7 +118,7 @@ class TvInboxFormattersTest {
 
     @Test
     fun unknownTypeIsNotRichAndGetsGenericTitle() {
-        val model = tvInboxCardModel(
+        val model = inboxCardModel(
             row(rawType = "system.maintenance", seriesTitle = "Ignored", posterUrl = "https://x/p.jpg"),
             now,
         )
@@ -103,7 +128,7 @@ class TvInboxFormattersTest {
 
     @Test
     fun watchlistAvailableNamesTheArrivedTitleAndOpensIt() {
-        val model = tvInboxCardModel(
+        val model = inboxCardModel(
             row(rawType = "watchlist.available", seriesId = "movie-1", seriesTitle = "Dune"),
             now,
         )
@@ -112,7 +137,7 @@ class TvInboxFormattersTest {
         assertEquals(null, model.subtitle)
         assertEquals("movie-1", model.targetContentId)
 
-        val untitled = tvInboxCardModel(row(rawType = "watchlist.available", seriesId = "movie-1"), now)
+        val untitled = inboxCardModel(row(rawType = "watchlist.available", seriesId = "movie-1"), now)
         assertEquals("A title on your watchlist is now available", untitled.title.shown())
     }
 
@@ -125,13 +150,13 @@ class TvInboxFormattersTest {
 
     @Test
     fun episodeFallsBackToTargetWhenNoSeriesId() {
-        val model = tvInboxCardModel(
+        val model = inboxCardModel(
             row(seriesId = null, episodeId = "ep-9"),
             now,
         )
         assertEquals("ep-9", model.targetContentId)
 
-        val libModel = tvInboxCardModel(
+        val libModel = inboxCardModel(
             row(seriesId = null, episodeId = null, libraryId = 7),
             now,
         )
@@ -140,7 +165,7 @@ class TvInboxFormattersTest {
 
     @Test
     fun episodeWithoutSeriesTitleUsesDefaultTitle() {
-        val model = tvInboxCardModel(
+        val model = inboxCardModel(
             row(seriesTitle = "", posterUrl = "https://x/p.jpg"),
             now,
         )
@@ -158,6 +183,7 @@ class TvInboxFormattersTest {
 
     @Test
     fun relativeTimeOlderThanWeekIsAbsoluteDate() {
+        // 10 days earlier -> "MMM d" absolute label, not a bucket.
         val label = relativeTime("2026-06-02T12:00:00Z", now).shown()
         assertFalse(label.endsWith("d") && label.length <= 4)
         assertTrue(label.isNotBlank())

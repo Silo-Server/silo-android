@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import androidx.compose.material.icons.filled.Flag
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
@@ -219,6 +220,7 @@ private val LocalHudPickerReturnFocus =
 @OptIn(ExperimentalComposeUiApi::class) // focusProperties exit
 @Composable
 internal fun TvPlayerHud(
+    onReport: (() -> Unit)? = null,
     menu: TvPlayerMenu,
     playbackDetail: TvPlaybackDetail?,
     onPlaybackDetailChange: (TvPlaybackDetail?) -> Unit,
@@ -453,7 +455,7 @@ internal fun TvPlayerHud(
             val entryTracker = Modifier.onFocusChanged { menuEntryFocused = it.isFocused }
 
             when (menu) {
-                TvPlayerMenu.Info -> HudInfoPanel(content = infoPane)
+                TvPlayerMenu.Info -> HudInfoPanel(onReport, content = infoPane)
                 TvPlayerMenu.Audio -> HudMenuPanel(hidden = pickerOpen) {
                     HudAudioMenu(
                         activeVersion = activeVersion,
@@ -558,7 +560,7 @@ internal fun TvPlayerHud(
                                 onDismiss()
                             },
                         )
-                        TvPlaybackDetail.Info -> HudInfoPanel(content = infoPane)
+                        TvPlaybackDetail.Info -> HudInfoPanel(onReport, content = infoPane)
                         TvPlaybackDetail.Stats -> HudStatsPanel(stats)
                         null -> Unit
                     }
@@ -714,6 +716,7 @@ private fun HudReadOnlyPanel(
     onFocusedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     scroll: androidx.compose.foundation.ScrollState? = null,
+    focusableChild: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -721,8 +724,8 @@ private fun HudReadOnlyPanel(
         modifier = modifier
             .hudPanel()
             .focusRequester(focusRequester)
-            .onFocusChanged { onFocusedChange(it.isFocused) }
-            .focusable()
+            .onFocusChanged { onFocusedChange(it.hasFocus) }
+            .focusable(enabled = !focusableChild)
             .onPreviewKeyEvent { event ->
                 // Every direction stays here: nothing beside the panel takes
                 // focus while it is open, and a search must not wander off.
@@ -773,7 +776,7 @@ private fun rememberHudPanelFocus(name: String): HudPanelFocus {
 
 /** Info at the top centre, clear of faces and of the controls it hides. */
 @Composable
-private fun HudInfoPanel(content: @Composable () -> Unit) {
+private fun HudInfoPanel(onReport: (() -> Unit)?, content: @Composable () -> Unit) = key(onReport != null) {
     val focus = rememberHudPanelFocus("info")
     Box(
         modifier = Modifier
@@ -785,8 +788,15 @@ private fun HudInfoPanel(content: @Composable () -> Unit) {
             focusRequester = focus.requester,
             onFocusedChange = focus::onFocusedChange,
             modifier = Modifier.width(HudInfoWidth),
-            content = content,
-        )
+            focusableChild = onReport != null,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                content()
+                if (onReport != null) {
+                    HudActionRow(stringResource(CommonR.string.web_issues_report_title), Icons.Filled.Flag, onClick = onReport)
+                }
+            }
+        }
     }
 }
 

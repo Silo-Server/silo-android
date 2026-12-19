@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.notifications
 
+import org.siloserver.silo.tv.ui.components.bidiIsolated
+import org.siloserver.silo.common.ui.notifications.*
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -129,7 +131,7 @@ fun TvInboxScreen(
     }
 
     val now = remember(rows) { Instant.now() }
-    val cards = remember(rows, now) { rows.map { tvInboxCardModel(it, now) } }
+    val cards = remember(rows, now) { rows.map { inboxCardModel(it, now) } }
     val hasUnread = unreadCount > 0
 
     // Focus the first actionable row once data is present. The Mark-all card is
@@ -291,13 +293,13 @@ private fun MarkAllReadCard(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvInboxRow(
-    card: TvInboxCardModel,
+    card: InboxCardModel,
     focusRequester: FocusRequester?,
     onClick: () -> Unit,
 ) {
     val resources = LocalResources.current
     val title = card.title.resolve(resources)
-    val subtitle = card.subtitle?.resolve(resources)
+    val subtitle = card.subtitle?.resolve(resources, ::bidiIsolated)
     val relativeTime = card.relativeTime?.resolve(resources).orEmpty()
     Card(
         onClick = onClick,

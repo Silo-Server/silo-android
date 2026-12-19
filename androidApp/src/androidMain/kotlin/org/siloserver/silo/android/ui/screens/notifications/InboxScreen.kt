@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.ui.screens.notifications
 
+import org.siloserver.silo.issues.openRoute
+import org.siloserver.silo.common.ui.notifications.*
+import org.siloserver.silo.issues.IssueStore
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -109,6 +112,7 @@ fun InboxScreen(
     }
 
     val now = remember(rows) { Instant.now() }
+    val issues: IssueStore = koinInject()
     val cards = remember(rows, now) { rows.map { inboxCardModel(it, now) } }
 
     Scaffold(
@@ -156,6 +160,11 @@ fun InboxScreen(
                             card = card,
                             onClick = {
                                 scope.launch { repository.markRead(card.id) }
+                                card.issueRoute?.let { route ->
+                                    scope.launch {
+                                        if (issues.awaitAccess()) issues.available.value?.openRoute(route)
+                                    }
+                                }
                                 card.targetContentId?.let(onItemClick)
                             },
                         )

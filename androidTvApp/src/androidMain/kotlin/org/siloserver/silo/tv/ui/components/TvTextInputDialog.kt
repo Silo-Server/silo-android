@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -42,6 +48,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
@@ -67,11 +74,16 @@ fun TvTextInputDialog(
     errorMessage: String? = null,
     allowBlank: Boolean = false,
     keyboardType: KeyboardType = KeyboardType.Text,
+    multiline: Boolean = false,
+    validation: (@Composable (String) -> String?)? = null,
 ) {
     var text by remember { mutableStateOf(initialValue) }
     val fieldFocusRequester = remember { FocusRequester() }
+    val doneFocus = remember { FocusRequester() }
+    val cancelFocus = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
-    val canConfirm = !isBusy && (allowBlank || text.isNotBlank())
+    val error = validation?.invoke(text) ?: errorMessage
+    val canConfirm = !isBusy && (validation == null || error == null) && (allowBlank || text.isNotBlank())
     val submit = {
         if (canConfirm) onConfirm(text)
     }
@@ -83,7 +95,10 @@ fun TvTextInputDialog(
     }
     TvHideStockImeOnDispose()
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = !multiline),
+    ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -97,7 +112,8 @@ fun TvTextInputDialog(
             ) {
                 Column(
                     modifier = Modifier
-                        .width(320.dp)
+                        .width(if (multiline) TvDialogDefaults.Width else 320.dp)
+                        .then(if (multiline) Modifier.verticalScroll(rememberTvImeAwareFormScrollState()) else Modifier)
                         .padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -113,10 +129,11 @@ fun TvTextInputDialog(
                     OutlinedTextField(
                         value = text,
                         onValueChange = { updated ->
-                            text = normalizeDialogText(updated, keyboardType)
+                            text = if (multiline) updated else normalizeDialogText(updated, keyboardType)
                         },
-                        label = { Text(label) },
-                        singleLine = true,
+                        label = if (multiline) null else ({ Text(label) }),
+                        singleLine = !multiline,
+                        maxLines = if (multiline) 4 else 1,
                         textStyle = androidx.compose.material3.LocalTextStyle.current.copy(textDirection = TextDirection.Content, textAlign = TextAlign.Left),
                         enabled = !isBusy,
                         visualTransformation = if (keyboardType.isPasswordKeyboardType()) {
@@ -126,19 +143,29 @@ fun TvTextInputDialog(
                         },
                         keyboardOptions = KeyboardOptions(
                             keyboardType = keyboardType,
-                            imeAction = ImeAction.Done,
+                            imeAction = if (multiline) ImeAction.Default else ImeAction.Done,
                         ),
                         keyboardActions = KeyboardActions(onDone = { submit() }),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(56.dp)
+                            .height(if (multiline) 120.dp else 56.dp)
                             .tvImeAwareFieldContext()
-                            .focusRequester(fieldFocusRequester),
+                            .focusRequester(fieldFocusRequester)
+                            .onPreviewKeyEvent { event ->
+                                // With the IME dismissed a multiline field consumes Down for
+                                // cursor movement, trapping a remote user inside the editor.
+                                if (!multiline || event.key != Key.DirectionDown) return@onPreviewKeyEvent false
+                                if (event.type == KeyEventType.KeyDown) {
+                                    keyboardController?.hide()
+                                    (if (canConfirm) doneFocus else cancelFocus).requestFocus()
+                                }
+                                true
+                            },
                         colors = tvOutlinedTextFieldColors(),
                     )
-                    if (errorMessage != null) {
+                    if (error != null) {
                         Text(
-                            text = errorMessage,
+                            text = error,
                             color = MaterialTheme.colorScheme.error,
                             fontSize = 14.sp,
                             lineHeight = 17.sp,
@@ -152,12 +179,14 @@ fun TvTextInputDialog(
                         Spacer(modifier = Modifier.weight(1f))
                         Button(
                             onClick = onDismiss,
+                            modifier = Modifier.focusRequester(cancelFocus),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         ) {
                             Text(text = stringResource(CommonR.string.common_cancel), fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
                         Button(
                             onClick = submit,
+                            modifier = Modifier.focusRequester(doneFocus),
                             enabled = canConfirm,
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         ) {
