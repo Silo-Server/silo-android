@@ -267,7 +267,7 @@ private fun <T> optionalTargetMatches(
     !currentIsExplicit
 }
 
-private val preAuthenticationDestinationRoutes = setOf(
+internal val preAuthenticationDestinationRoutes = setOf(
     Route.Login.route,
     Route.ServerSetup.route,
     Route.ServerSetupPrefilled.ROUTE,

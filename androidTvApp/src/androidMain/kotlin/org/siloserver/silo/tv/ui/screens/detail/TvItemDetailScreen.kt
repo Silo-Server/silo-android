@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.common.ui.issues.*
+import org.siloserver.silo.issues.IssueSubject
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.getStringWithNames
@@ -45,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -1205,6 +1208,12 @@ private fun TvDetailContent(
                                 // Play/Resume always follows the focused episode
                                 // while the series-level actions stay available.
                                 HeroActionRow(
+                                    issueSubjects = {
+                                        resources.issueSubjects(detail, state.selectedFileId,
+                                            state.seasons.getOrNull(selectedSeasonIndex),
+                                            partTabs?.selected?.contentId ?: activeSeriesEpisode?.contentId,
+                                            shownHeroTitle, activeSeriesPlaybackDetail, state.selectedNextUpFileId)
+                                    },
                                     detail = detail,
                                     state = state,
                                     viewModel = viewModel,
@@ -2022,6 +2031,7 @@ private fun Modifier.rememberHeroAction(focus: TvHeroActionFocus, target: FocusR
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun HeroActionRow(
+    issueSubjects: () -> List<IssueSubject>,
     detail: ItemDetail,
     state: TvItemDetailUiState,
     viewModel: TvItemDetailViewModel,
@@ -2384,6 +2394,7 @@ private fun HeroActionRow(
     }
 
     if (moreOpen) {
+        val issues = LocalIssues.current
         val options = buildList {
             // Shuffle leads the menu, as on the web.
             if (onShuffleSeries != null) {
@@ -2490,6 +2501,16 @@ private fun HeroActionRow(
                         },
                     ),
                 )
+            }
+            if (issues != null && issueSubjects().any { it.supported }) {
+                add(TvDialogOption(
+                    key = "report-issue",
+                    title = resources.getString(CommonR.string.web_issues_report_title),
+                    icon = Icons.Filled.Flag,
+                ) {
+                    moreOpen = false
+                    issues.open(issueSubjects())
+                })
             }
             if (hasOverflowNavigation) {
                 detail.seriesId?.let { seriesId ->

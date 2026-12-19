@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.ui.issues.playbackReport
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
@@ -2805,6 +2806,10 @@ fun TvPlayerScreen(
                         TvPlayerClockScope(viewModel, roomPendingSeekSeconds) { clock ->
                         TvPlayerHud(
                             menu = hudMenu,
+                            onReport = if (tvPlayerMenuShowsInfo(hudMenu, playbackDetail)) {
+                                playbackReport(state, viewModel.uiState, viewModel.subtitleDelayMs, koinInject(),
+                                    pauseSolo = if (watchParty != null) null else ({ viewModel.setPausedByViewer(true) }))
+                            } else null,
                             playbackDetail = playbackDetail,
                             onPlaybackDetailChange = { playbackDetail = it },
                             title = state.title,

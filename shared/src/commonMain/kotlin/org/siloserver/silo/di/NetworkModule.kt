@@ -10,6 +10,7 @@ import org.siloserver.silo.network.DefaultHomeRealtimeClient
 import org.siloserver.silo.network.api.*
 import org.siloserver.silo.network.apiv2.*
 import org.koin.dsl.module
+import org.koin.core.qualifier.named
 
 val networkModule = module {
     single<IdentityTransitionBarrier> { DefaultIdentityTransitionBarrier() }
@@ -25,16 +26,16 @@ val networkModule = module {
         )
     }
     single { ApiV2Gate(getOrNull()) }
-    single {
-        MetadataCurationApi(
-            createSiloClient(
-                tokenManager = get(), deviceMetadataProvider = getOrNull(),
-                diagnosticsObserver = getOrNull(), cleartextOriginConsent = getOrNull(),
-                accessChangeSignals = get(), retryOnConnectionFailure = false,
-            ),
-            get(), get(), get(),
+    val singleAttemptClient = named("singleAttemptClient")
+    single(singleAttemptClient) {
+        createSiloClient(
+            tokenManager = get(), deviceMetadataProvider = getOrNull(),
+            diagnosticsObserver = getOrNull(), cleartextOriginConsent = getOrNull(),
+            accessChangeSignals = get(), retryOnConnectionFailure = false,
         )
     }
+    single { IssuesApi(get(), get(), get(), get(singleAttemptClient)) }
+    single { MetadataCurationApi(get(singleAttemptClient), get(), get(), get()) }
     single { MembershipV2Api(get(), get(), get()) }
     single { ApiV2Probe(get()) }
     single { ImageCapabilitiesApi(get(), get(), get()) }

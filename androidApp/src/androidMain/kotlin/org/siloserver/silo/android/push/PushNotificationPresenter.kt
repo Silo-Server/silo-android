@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.push
 
+import org.siloserver.silo.issues.issueNotice
+import org.siloserver.silo.common.ui.notifications.*
 import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -237,6 +239,13 @@ class PushNotificationPresenter internal constructor(
             )
         }
 
+        row.issueNotice()?.let { notice ->
+            return PushNotificationContent(
+                title = InboxText.Subject(notice).resolve(text.resources),
+                body = notice.message().resolve(text.resources),
+                route = notice.route,
+            )
+        }
         val episodeTag = row.seasonNumber?.let { season ->
             row.episodeNumber?.let { episode -> text.getString(CommonR.string.catalog_episodeTag, LocaleFormat.codeNumber(season), LocaleFormat.codeNumber(episode)) }
         }

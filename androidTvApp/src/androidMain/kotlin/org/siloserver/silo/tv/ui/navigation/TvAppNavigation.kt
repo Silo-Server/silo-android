@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.navigation
 
+import org.siloserver.silo.common.ui.issues.LocalIssues
+import org.siloserver.silo.issues.IssueStore
+import org.siloserver.silo.tv.ui.components.TvIssues
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.tv.ui.screens.boxset.TvBoxSetScreen
@@ -1065,6 +1068,8 @@ fun TvAppNavigation(
         }
     }
 
+    val issues by koinInject<IssueStore>().available.collectAsState()
+    androidx.compose.runtime.CompositionLocalProvider(LocalIssues provides issues) {
     ProvideTitleArt(store = titleArtStore, sessionKey = overlaySessionKey) {
     ProvideAdvisoryAge(store = advisoryAgeStore, sessionKey = overlaySessionKey) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -2292,6 +2297,7 @@ fun TvAppNavigation(
             onDisconnect = siloCastReceiver::disconnectRemoteControl,
         )
     }
+    if (currentEntry?.destination?.route !in preMainAuthRoutes && currentEntry?.destination?.route !in TvProfilePromptPickerRoutes) TvIssues()
     diagnosticsState.prompt
         ?.takeIf {
             tvShouldShowDiagnosticsPrompt(
@@ -2316,6 +2322,7 @@ fun TvAppNavigation(
             allowAlwaysSend = diagnosticsState.allowsAutomaticUpload,
             canManageConsent = !diagnosticsState.isChild,
         )
+    }
     }
     }
     }

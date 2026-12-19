@@ -593,7 +593,7 @@ class PlayerViewModel(
     )
 
     data class PlayerUiState(
-        val isLoading: Boolean = true,
+        override val isLoading: Boolean = true,
         val error: PlayerMessage? = null,
         /**
          * Distinct "Can't reach server" state (issue #33): when true, [error]
@@ -609,7 +609,7 @@ class PlayerViewModel(
          * black screen for a switch that simply couldn't be honored.
          */
         val versionSwitchMessage: PlayerMessage? = null,
-        val title: String = "",
+        override val title: String = "",
         val subtitle: String = "",
         /** Set when [subtitle] is an episode line; [displaySubtitle] shows it translated. */
         val subtitleEpisode: MobileEpisodeSubtitle? = null,
@@ -621,7 +621,7 @@ class PlayerViewModel(
         val subtitleYear: Int? = null,
         val seriesTitle: String? = null,
         /** Catalog item type ("movie", "episode", …), for the controls' "MOVIE · 2026" line. */
-        val contentType: String? = null,
+        override val contentType: String? = null,
         /**
          * Artwork URL used for the Now Playing lock-screen / Bluetooth /
          * notification surface. Sourced from `WatchDetail.backdropUrl` with
@@ -630,9 +630,9 @@ class PlayerViewModel(
          * `NowPlayingController.setArtworkURL`.
          */
         val artworkUrl: String? = null,
-        val sessionId: String? = null,
+        override val sessionId: String? = null,
         val playMethod: PlayMethod? = null,
-        val playbackPlan: PlaybackExecutionPlan? = null,
+        override val playbackPlan: PlaybackExecutionPlan? = null,
         /** The quality preference the playing plan was built for; null is Auto. */
         val committedQualityPreference: String? = null,
         /**
@@ -643,7 +643,7 @@ class PlayerViewModel(
         val sessionQualityPreference: String? = null,
         val requestHeaders: Map<String, String> = emptyMap(),
         val delivery: PlaybackDelivery? = null,
-        val streamUrl: String? = null,
+        override val streamUrl: String? = null,
         val container: String? = null,
         val serverUrl: String = "",
         val accessToken: String = "",
@@ -654,7 +654,7 @@ class PlayerViewModel(
          * this nonce is part of PlayerScreen's mount key to guarantee a remount.
          */
         val mediaMountGeneration: Long = 0L,
-        val position: Double = 0.0,
+        override val position: Double = 0.0,
         val duration: Double = 0.0,
         // Server-declared source runtime (0 when the server didn't provide one).
         // Authoritative ceiling for engine position/duration reports; unlike
@@ -663,7 +663,7 @@ class PlayerViewModel(
         val serverDuration: Double = 0.0,
         val bufferedPosition: Double = 0.0,
         val isPlaying: Boolean = false,
-        val isPaused: Boolean = false,
+        override val isPaused: Boolean = false,
         val subtitleTracks: List<PlayerSubtitleInfo> = emptyList(),
         val audioTracks: List<AudioTrack> = emptyList(),
         val selectedAudioIndex: Int = 0,
@@ -689,7 +689,7 @@ class PlayerViewModel(
         val isBuffering: Boolean = false,
         val versions: List<FileVersion> = emptyList(),
         val selectedVersionIndex: Int = 0,
-        val contentId: String = "",
+        override val contentId: String = "",
         val seriesId: String? = null,
         val seasonNumber: Int? = null,
         val episodeNumber: Int? = null,
@@ -698,7 +698,7 @@ class PlayerViewModel(
         val onDeckItems: List<OnDeckItem> = emptyList(),
         val showUpNext: Boolean = false,
         /** Keep the outgoing frame/card mounted until the successor renders. */
-        val isNextUpTransitioning: Boolean = false,
+        override val isNextUpTransitioning: Boolean = false,
         /** True once the stream has actually ended (STATE_ENDED) while the card shows. */
         val upNextVideoEnded: Boolean = false,
         /** Remaining auto-play countdown seconds; null = no countdown (gated / auto-play off). */
@@ -734,9 +734,9 @@ class PlayerViewModel(
         // controls, only the spinner. A retry, renewal, reconnect or replan
         // keeps the content id, so only a new item brings that state back.
         val startedContentId: String? = null,
-    ) {
+    ) : org.siloserver.silo.issues.IssuePlayer {
         /** The current item has not shown its first frame yet; see [startedContentId]. */
-        val awaitingFirstFrame: Boolean
+        override val awaitingFirstFrame: Boolean
             get() = startedContentId != contentId
 
         /** The marker occurrences the skip controls read. */
@@ -750,7 +750,7 @@ class PlayerViewModel(
          * WatchDetail.versions[selectedVersionIndex].fileId (set by
          * applySessionToState and onSelectVersion).
          */
-        val mediaFileId: Int?
+        override val mediaFileId: Int?
             get() = versions.getOrNull(selectedVersionIndex)?.fileId
     }
 

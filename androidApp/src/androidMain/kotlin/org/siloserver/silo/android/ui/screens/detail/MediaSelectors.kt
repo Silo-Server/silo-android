@@ -676,13 +676,17 @@ fun formatSubtitleValueLabel(
     return formatSubtitleLabel(resources, track)
 }
 
-fun formatVersionMenuLabel(resources: Resources, version: FileVersion): String {
+fun formatVersionMenuLabel(
+    resources: Resources,
+    version: FileVersion,
+    fallback: String = resources.getString(CommonR.string.detail_defaultVersion),
+): String {
     val parts = mutableListOf<String>()
     formatResolutionLabel(version.resolution)?.let { parts.add(it) }
     formatHdrLabel(version)?.let { parts.add(it) }
     formatVideoCodecLabel(version.codecVideo)?.let { parts.add(it) }
     formatPrimaryAudioSummary(resources, version)?.let { parts.add(it) }
-    return parts.joinToString(" · ").ifBlank { resources.getString(CommonR.string.detail_defaultVersion) }
+    return parts.joinToString(" · ").ifBlank { fallback }
 }
 
 fun formatAudioLabel(resources: Resources, track: AudioTrack?): String {

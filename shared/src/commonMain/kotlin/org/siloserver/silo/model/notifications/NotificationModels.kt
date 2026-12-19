@@ -83,6 +83,9 @@ data class NotificationReasonFlags(
  * view.
  */
 @Serializable
+data class NotificationDisplay(val url: String? = null)
+
+@Serializable
 data class NotificationRow(
     val id: String,
     @SerialName("type") val rawType: String,
@@ -101,6 +104,7 @@ data class NotificationRow(
     @SerialName("reason_flags") val reasonFlags: JsonObject = JsonObject(emptyMap()),
     @SerialName("created_at") val createdAt: String,
     @SerialName("read_at") val readAt: String? = null,
+    val display: NotificationDisplay? = null,
 ) {
     val type: NotificationType get() = NotificationType.fromWire(rawType)
 

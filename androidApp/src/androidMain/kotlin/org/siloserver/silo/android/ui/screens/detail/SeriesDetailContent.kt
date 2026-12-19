@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.components.ReportIssueRow
+import org.siloserver.silo.common.ui.issues.issueSubjects
 import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPicker
@@ -499,6 +501,13 @@ fun SeriesDetailContent(
                         }
                         if (partyAction != null) DetailPartyActionRow(partyAction, dismiss)
                         TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss)
+                        ReportIssueRow(resources.issueSubjects(
+                            detail, season = selectedSeason, episodeId = episodeId,
+                            episodeTitle = children.firstOrNull { it.type == "episode" }?.title,
+                            episode = loadedSelectedEpisodeDetail,
+                            episodeFile = loadedSelectedEpisodeDetail?.versions?.getOrNull(selectedVersionIndex)?.fileId
+                                ?.takeUnless { isAutoVersion },
+                        ), dismiss)
                         ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)
                     },
                     downloadSlot = if (onSeriesDownloadClick != null || onEpisodeDownloadClick != null) {
