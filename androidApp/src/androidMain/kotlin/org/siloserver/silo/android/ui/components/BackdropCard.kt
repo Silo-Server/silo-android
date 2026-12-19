@@ -45,6 +45,7 @@ import org.siloserver.silo.common.overlays.CardOverlayVariant
 import org.siloserver.silo.common.overlays.CardOverlays
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
 import org.siloserver.silo.model.catalog.MediaItemUserState
+import org.siloserver.silo.overlays.CardWatchStatus
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.common.ui.components.WatchProgressBar
 import org.siloserver.silo.model.catalog.EpisodeLabel
@@ -144,17 +145,12 @@ fun BackdropCard(
                     ),
             )
 
-            // Continue Watching / Next Up use the same server-configured
-            // badges as Apple, tvOS, and Android TV. The wide preset leaves
-            // the lower corners clear of the resume progress treatment.
-            if (overlayState.enabled && overlay != null) {
-                CardOverlays(
-                    data = overlay,
-                    prefs = overlayState.prefs,
-                    variant = CardOverlayVariant.Wide,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            CardOverlays(
+                data = overlay.takeIf { overlayState.enabled },
+                prefs = overlayState.prefs,
+                variant = CardOverlayVariant.Wide,
+                watchStatus = CardWatchStatus.of(userState),
+            )
 
             // Play button circle
             Box(

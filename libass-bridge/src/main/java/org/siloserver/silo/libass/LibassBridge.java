@@ -6,6 +6,7 @@ import android.graphics.Paint;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
+import android.view.Gravity;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
@@ -437,7 +438,7 @@ public final class LibassBridge {
      * The TV pads the caption canvas's bottom while its playback controls are
      * up, so Media3's text cues rise above them. The overlay is a child of
      * the same canvas. Left alone, the padding clipped a fixed-height overlay
-     * ({@link #constrainOverlayHeight}), cutting the script's bottom dialogue
+     * ({@link #placeOverlay}), cutting the script's bottom dialogue
      * away while signs higher up stayed, and shrank a MATCH_PARENT overlay so
      * libass squashed the whole script into the shorter frame. Instead a
      * negative bottom margin cancels the padding, so the overlay and the
@@ -490,32 +491,59 @@ public final class LibassBridge {
     }
 
     /**
-     * Keeps the libass overlay on the PICTURE when its host canvas reaches past
-     * it.
+     * Places the libass overlay over the whole video, in its host's space.
      *
      * The overlay is normally MATCH_PARENT of the SubtitleView, and libass
      * scales the script to the frame it is handed
-     * ({@link #syncOverlayFrameSize()}). Silo's screen-anchored "Bottom"
-     * subtitle preset extends that canvas down into the letterbox bar, which
-     * an overlay that simply followed it would answer by stretching the
-     * author's typesetting into the bar as well. ASS keeps its authored
-     * placement on every preset, so the overlay stays the picture's height and
-     * the canvas grows underneath it. The host lays children out from its top,
-     * which the canvas shares with the picture, so the height is the whole
-     * correction.
+     * ({@link #syncOverlayFrameSize()}). That canvas is laid out for Media3's
+     * text cues, so it can differ from the video: a TV insets it to the title
+     * safe area, a detected letterbox narrows it to the picture, and the
+     * screen-anchored "Bottom" preset extends it into the bar below. An overlay
+     * that followed it would cut off signs authored near the frame edges and
+     * squeeze or stretch the author's typesetting. ASS positions its events in
+     * the script's own PlayRes space and keeps its own margins, so the overlay
+     * takes the video's rectangle instead, which may start above and left of
+     * the host and reach past it. The host must then not clip its children.
      *
-     * @param heightPx the picture's height inside the host, or any
-     *                 non-positive value to restore the full host.
+     * @param left   the video's left edge relative to the host's
+     * @param top    the video's top edge relative to the host's
+     * @param width  the video's width, or any non-positive value to fill the
+     *               host again
+     * @param height the video's height
+     * @return whether the overlay's layout params changed, so its host has to
+     *         lay it out again
      */
-    public void constrainOverlayHeight(int heightPx) {
+    public boolean placeOverlay(int left, int top, int width, int height) {
         AssSubtitleView overlay = overlayRef.get();
-        if (overlay == null) return;
-        ViewGroup.LayoutParams params = overlay.getLayoutParams();
-        if (params == null) return;
-        int target = heightPx > 0 ? heightPx : ViewGroup.LayoutParams.MATCH_PARENT;
-        if (params.height == target) return;
-        params.height = target;
+        if (overlay == null) return false;
+        if (!(overlay.getLayoutParams() instanceof FrameLayout.LayoutParams)) return false;
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) overlay.getLayoutParams();
+        boolean fill = width <= 0 || height <= 0;
+        int targetWidth = fill ? ViewGroup.LayoutParams.MATCH_PARENT : width;
+        int targetHeight = fill ? ViewGroup.LayoutParams.MATCH_PARENT : height;
+        // FrameLayout places a child at its padding plus the margin.
+        ViewGroup host = overlay.getParent() instanceof ViewGroup ? (ViewGroup) overlay.getParent() : null;
+        int targetLeft = fill || host == null ? 0 : left - host.getPaddingLeft();
+        int targetTop = fill || host == null ? 0 : top - host.getPaddingTop();
+        int targetGravity = Gravity.TOP | Gravity.LEFT;
+        if (params.width == targetWidth && params.height == targetHeight
+                && params.leftMargin == targetLeft && params.topMargin == targetTop
+                && params.gravity == targetGravity) {
+            return false;
+        }
+        params.width = targetWidth;
+        params.height = targetHeight;
+        params.leftMargin = targetLeft;
+        params.topMargin = targetTop;
+        // LEFT, not START: the margins are physical offsets from the video.
+        params.gravity = targetGravity;
         overlay.setLayoutParams(params);
+        return true;
+    }
+
+    /** Restores the overlay to the size of its host. */
+    public boolean fillHost() {
+        return placeOverlay(0, 0, 0, 0);
     }
 
     /** Removes the view that still points at the retiring handler. */

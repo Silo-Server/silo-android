@@ -4270,6 +4270,8 @@ private fun TvNextUpOnDeckRow(
                             posterThumbhash = item.artThumbhash,
                             onClick = { onPlay(item) },
                             progress = item.progressFraction,
+                            userState = item.userState,
+                            overlay = item.overlay,
                             artworkAspectRatio = 16f / 9f,
                             width = cardWidth,
                         )

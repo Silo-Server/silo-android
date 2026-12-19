@@ -1,8 +1,11 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.settings.EpisodeSpoilers
+import org.siloserver.silo.overlays.OverlayData
+import org.siloserver.silo.overlays.OverlayDataExtractor
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.common.i18n.LocaleFormat
 
@@ -19,6 +22,8 @@ data class TvOnDeckItem(
     val artUrl: String?,
     val artThumbhash: String?,
     val progressFraction: Float?,
+    val userState: MediaItemUserState?,
+    val overlay: OverlayData,
     /** An episode the profile has not started; spoiler protection may hide [artUrl]. */
     val unwatchedEpisode: Boolean = false,
     /** Whether [artUrl] is the episode's own still (null when the server doesn't say). */
@@ -75,6 +80,8 @@ internal fun List<ResolvedSection>.toTvOnDeckItems(contentId: String, seriesId: 
                 artUrl = item.backdropUrl,
                 artThumbhash = item.backdropThumbhash,
                 progressFraction = progress,
+                userState = item.userState,
+                overlay = OverlayDataExtractor.fromSectionItem(item),
                 unwatchedEpisode = item.type.equals("episode", ignoreCase = true) &&
                     EpisodeSpoilers.isUnwatched(item),
                 artIsEpisodeStill = item.backdropIsEpisodeStill,
