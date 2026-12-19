@@ -46,6 +46,7 @@ internal val SharedString.resId: Int
         SharedString.HomeSignedOut -> R.string.home_error_signedOut
         SharedString.HomeEditorLoadFailed -> R.string.home_editor_loadFailed
         SharedString.HomeEditorSaveFailed -> R.string.home_editor_saveFailed
+        SharedString.SettingSaveFailed -> R.string.settings_spoilers_saveFailedDetail
         SharedString.CalendarLoadFailed -> R.string.calendar_error_loadFailed
         SharedString.CalendarSignedOut -> R.string.calendar_error_signedOut
         SharedString.BoxSetLoadFailed -> R.string.boxSets_error_loadFailed

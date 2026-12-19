@@ -234,6 +234,13 @@ class SettingsViewModelOfflinePreferencesTest {
         override suspend fun getContractCapabilities() = ApiResult.Success(SettingsContractCapabilities(manifestRevision = 1))
         override suspend fun getEffectiveValues(keys: List<String>, libraryIds: List<Int>, seriesIds: List<String>, authority: AuthScopeSnapshot?) =
             if (replies.isEmpty()) snapshot() else replies.removeFirst().await()
+        override suspend fun deleteValue(
+            key: String,
+            scope: SettingScopeIdentity,
+            profileId: String?,
+            authority: AuthScopeSnapshot?,
+        ): ApiResult<Unit> = ApiResult.Success(Unit)
+
         override suspend fun putValue(key: String, scope: SettingScopeIdentity, value: JsonElement, profileId: String?, authority: AuthScopeSnapshot?): ApiResult<StoredSettingValue> =
             if (failNextWrite) {
                 failNextWrite = false

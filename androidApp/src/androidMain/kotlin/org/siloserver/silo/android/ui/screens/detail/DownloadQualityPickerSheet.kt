@@ -44,6 +44,8 @@ fun DownloadQualityPickerSheet(
     // Row title per preset; the caller passes the server capability's label,
     // which adds the preset's resolution ceiling ("10 Mbps · up to 1080p").
     qualityLabel: (DownloadQuality) -> String = { it.label },
+    title: String = stringResource(CommonR.string.detail_downloadQuality_title),
+    version: String? = null,
 ) {
     val qualities = allowedQualities.ifEmpty { listOf(DownloadQuality.Original) }
     ModalBottomSheet(
@@ -60,11 +62,19 @@ fun DownloadQualityPickerSheet(
                 .padding(bottom = 24.dp),
         ) {
             Text(
-                text = stringResource(CommonR.string.detail_downloadQuality_title),
+                text = title,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
+            if (version != null) {
+                Text(
+                    text = version,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 4.dp),
+                )
+            }
             Text(
                 text = stringResource(CommonR.string.detail_downloadQuality_subtitle),
                 style = MaterialTheme.typography.bodyMedium,

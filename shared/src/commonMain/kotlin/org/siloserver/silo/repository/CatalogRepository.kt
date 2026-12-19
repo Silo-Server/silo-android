@@ -18,6 +18,7 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.WatchDetail
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.network.apiv2.CatalogLettersV2
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
@@ -380,6 +381,16 @@ class CatalogRepository(
         getCachedItemDetail(contentId)?.let { return ApiResult.Success(it) }
         return getItemDetail(contentId)
     }
+
+    suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot) =
+        catalogApi.canRefreshTrailers(type, owner)
+
+    suspend fun refreshTrailers(contentId: String, owner: AuthScopeSnapshot) =
+        catalogApi.refreshTrailers(contentId, owner)
+
+    /** Poll the live item under the requesting profile without joining warm-ups or serving cached data. */
+    suspend fun getTrailerDetail(contentId: String, libraryId: Int?, owner: AuthScopeSnapshot) =
+        catalogApi.getTrailerDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL), owner)
 
     /** Fetches playback-oriented detail (versions, user progress, intro/credits markers). */
     suspend fun captureWatchAuthority() = catalogApi.captureWatchAuthority()

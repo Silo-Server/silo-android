@@ -64,7 +64,20 @@ val networkModule = module {
     single<org.siloserver.silo.network.api.ExternalSignInApi> {
         org.siloserver.silo.network.api.DefaultExternalSignInApi(get(), get())
     }
-    single { CatalogV2Api(get(), get(), get()) }
+    single {
+        CatalogV2Api(
+            get(), get(), get(),
+            // A trailer refresh schedules work. Never replay the POST after a lost response.
+            nonReplayingClient = createSiloClient(
+                tokenManager = get(),
+                deviceMetadataProvider = getOrNull(),
+                diagnosticsObserver = getOrNull(),
+                cleartextOriginConsent = getOrNull(),
+                accessChangeSignals = get(),
+                retryOnConnectionFailure = false,
+            ),
+        )
+    }
     single { org.siloserver.silo.network.apiv2.ThemeMusicV2Api(get(), get(), get()) }
     single { PersonRefreshV2Api(get(), get(), get()) }
     single { WatchDetailV2Api(get(), get(), get()) }
@@ -73,7 +86,20 @@ val networkModule = module {
     }
     single { CatalogApi(get(), get(), get(), get()) }
     single { PersonalDataApi(get(), get(), get()) }
-    single { CollectionApi(get(), get(), get()) }
+    single {
+        CollectionApi(
+            get(), get(), get(),
+            // A lost create response must be reconciled against the list before another POST.
+            nonReplayingClient = createSiloClient(
+                tokenManager = get(),
+                deviceMetadataProvider = getOrNull(),
+                diagnosticsObserver = getOrNull(),
+                cleartextOriginConsent = getOrNull(),
+                accessChangeSignals = get(),
+                retryOnConnectionFailure = false,
+            ),
+        )
+    }
     single { ProfileApi(get(), get(), get()) }
     single { LibrarySectionItemsV2Api(get(), get(), get()) }
     single { HomeSectionsV2Api(get(), get(), get()) }

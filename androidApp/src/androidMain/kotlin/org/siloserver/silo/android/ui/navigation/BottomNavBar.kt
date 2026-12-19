@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.navigation
 
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterExitState
@@ -38,19 +39,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -78,7 +78,6 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -94,13 +93,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.expand
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
@@ -109,11 +108,6 @@ import androidx.navigation.NavOptionsBuilder
 import kotlin.math.min
 import kotlin.math.roundToInt
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
-import org.siloserver.silo.android.ui.theme.SiloNavPillContent
-import org.siloserver.silo.android.ui.theme.SiloNavPillSelected
-import org.siloserver.silo.android.ui.theme.SiloNavPillSelectedContent
-import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
 
 /**
  * Bottom padding for scrolling tab content: the height of the translucent
@@ -172,15 +166,15 @@ enum class Tab(
     val icon: ImageVector,
     val selectedIcon: ImageVector,
 ) {
-    Home(Route.Home.route, CommonR.string.tab_home, Icons.Outlined.Home, Icons.Filled.Home),
-    Libraries(Route.Libraries.route, CommonR.string.shell_tab_libraries, Icons.Outlined.GridView, Icons.Filled.GridView),
-    ForYou(Route.Recommendations.route, CommonR.string.topBar_forYou, Icons.Outlined.AutoAwesome, Icons.Filled.AutoAwesome),
-    Calendar(Route.Calendar.route, CommonR.string.topBar_calendar, Icons.Outlined.CalendarMonth, Icons.Filled.CalendarMonth),
+    Home(Route.Home.route, CommonR.string.tab_home, Icons.Outlined.Home, Icons.Rounded.Home),
+    Libraries(Route.Libraries.route, CommonR.string.shell_tab_libraries, Icons.Outlined.GridView, Icons.Rounded.GridView),
+    ForYou(Route.Recommendations.route, CommonR.string.topBar_forYou, Icons.Outlined.AutoAwesome, Icons.Rounded.AutoAwesome),
+    Calendar(Route.Calendar.route, CommonR.string.topBar_calendar, Icons.Outlined.CalendarMonth, Icons.Rounded.CalendarMonth),
     Downloads(
         Route.Downloads.route,
         CommonR.string.tab_downloads,
         Icons.Outlined.Download,
-        Icons.Filled.Download,
+        Icons.Rounded.Download,
     ),
 }
 
@@ -272,10 +266,8 @@ class BottomNavAccessory(
 /**
  * Floating pill tab bar, matching the iOS app's detached bottom capsule.
  *
- * The bar draws no full-width scrim: tab content scrolls edge-to-edge and
- * shows around the faint artwork-tinted capsule used by detail's X/remote
- * buttons. Bright white glyphs keep the tab symbols legible without turning
- * the material into a pale solid bar.
+ * Content scrolls under the capsule. A dense surface lets a hint of the
+ * artwork show through while keeping the labels legible over bright covers.
  *
  * One progress value, sprung between expanded (0) and minimized (1), drives
  * every moving part. The tabs keep their expanded layout throughout and the
@@ -592,6 +584,7 @@ private fun BoxScope.NavPill(
     isExpandedWindow: Boolean,
     expandedWidth: Dp,
 ) {
+    val colors = MaterialTheme.colorScheme
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val expandedPx = with(density) { expandedWidth.roundToPx() }
@@ -618,10 +611,10 @@ private fun BoxScope.NavPill(
                 val placeable = measurable.measure(Constraints.fixed(width, pillPx))
                 layout(width, pillPx) { placeable.place(0, 0) }
             }
-            .shadow(elevation = 20.dp, shape = CircleShape, clip = false)
+            .shadow(elevation = 12.dp, shape = CircleShape, clip = false)
             .clip(CircleShape)
-            .background(SiloNavPillSurface)
-            .border(1.dp, SiloNavPillBorder, CircleShape)
+            .background(colors.surfaceContainer.copy(alpha = 0.96f))
+            .border(0.75.dp, colors.onSurface.copy(alpha = 0.14f), CircleShape)
             // Minimized, the whole 60dp capsule is the control: a tap in the
             // item inset around the current tab's item expands too. The item
             // itself carries the semantics, so this adds none.
@@ -691,8 +684,7 @@ private fun BoxScope.NavPill(
 private fun PillTabItem(
     tab: Tab,
     selected: Boolean,
-    /** The current tab's item follows the minimize motion: its chip fades and
-     *  its glyphs turn light as it becomes the lone control. */
+    /** Fade the icon indicator as the capsule becomes a single control. */
     minimizeProgress: State<Float>?,
     /** False for the other tabs while minimized: they are fading out under
      *  the current tab's control and must not take touches or TalkBack focus. */
@@ -704,15 +696,11 @@ private fun PillTabItem(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val p = minimizeProgress?.value ?: 0f
-    val tint = when {
-        selected -> lerp(SiloNavPillSelectedContent, Color.White, p)
-        else -> SiloNavPillContent
-    }
-    val chip = if (selected) SiloNavPillSelected.copy(alpha = SiloNavPillSelected.alpha * (1f - p)) else Color.Transparent
+    val colors = MaterialTheme.colorScheme
+    val tint = if (selected) SiloAccent.Blue else colors.onSurface.copy(alpha = 0.76f)
     val interaction = remember { MutableInteractionSource() }
     // selectable (not clickable) so TalkBack announces which tab is active —
-    // the chip and filled icon alone are not perceivable. Minimized, the
+    // the indicator and icon alone are not perceivable. Minimized, the
     // control also exposes the standard Expand action, so TalkBack reports it
     // as collapsed and offers expanding the bar in its own localized wording;
     // a double-tap expands it too.
@@ -741,14 +729,11 @@ private fun PillTabItem(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        // Only the chip and the ripple are clipped to the pill shape. Clipping
-        // the content too cut the ends off a wide label such as "Downloads"
-        // or "Bibliotecas" where the shape curves in.
+        // Keep the ripple on the whole target without clipping wide labels.
         Box(
             modifier = Modifier
                 .matchParentSize()
                 .clip(CircleShape)
-                .background(chip)
                 .indication(interaction, ripple(bounded = true, color = tint)),
         )
         Column(
@@ -769,31 +754,39 @@ private fun PillTabItem(
             verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
         ) {
             val label = stringResource(tab.labelRes)
-            Icon(
-                imageVector = if (selected) tab.selectedIcon else tab.icon,
-                contentDescription = label,
-                tint = tint,
-                modifier = Modifier.size(25.dp),
-            )
+            // Match the minimized control's inner width so the indicator
+            // never forces a short label to scale down as the bar collapses.
+            Box(
+                modifier = Modifier
+                    .size(width = PillHeight - PillItemInset * 2, height = 28.dp)
+                    .drawBehind {
+                        if (selected) {
+                            val progress = minimizeProgress?.value ?: 0f
+                            drawRoundRect(
+                                color = tint.copy(alpha = 0.24f * (1f - progress)),
+                                cornerRadius = CornerRadius(size.height / 2),
+                            )
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (selected) tab.selectedIcon else tab.icon,
+                    contentDescription = label,
+                    tint = tint,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
             Spacer(modifier = Modifier.height(2.dp))
-            // Steps down from 11sp only when a translated label is wider than
-            // its tab or, on the chip, than the chip where the label sits: low
-            // in the chip, its round ends take about 5dp a side at mid-letter
-            // height, at any tab width. The item keeps its expanded width
-            // while minimizing, so the size never changes mid-motion.
             BasicText(
                 text = label,
-                modifier = Modifier.padding(horizontal = if (selected) 5.dp else 0.dp),
-                style = LocalTextStyle.current.merge(
-                    TextStyle(
-                        color = tint,
-                        fontSize = 11.sp,
-                        lineHeight = 13.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
+                style = MaterialTheme.typography.labelMedium.copy(
+                    color = tint,
+                    lineHeight = 1.25.em,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 ),
                 maxLines = 1,
-                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 11.sp, stepSize = 0.5.sp),
+                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp, stepSize = 0.5.sp),
             )
         }
     }

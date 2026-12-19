@@ -181,14 +181,14 @@ val androidTvModule = module {
     // androidModule for why every identity reporter resolves this instead of
     // deriving its own answer.
     single { SiloClientBuildIdentity(BuildConfig.BUILD_NUMBER, BuildConfig.RELEASE_CHANNEL) }
-    // Settings → Experimental → Watch Party: on by default only in debug builds.
+    // Settings → General → Features → Watch Party: on by default across builds.
     single {
         org.siloserver.silo.common.watchparty.WatchPartyExperiment(
             prefs = androidContext().getSharedPreferences(
                 org.siloserver.silo.common.watchparty.WatchPartyExperiment.PREFS_NAME,
                 android.content.Context.MODE_PRIVATE,
             ),
-            defaultEnabled = BuildConfig.DEBUG,
+            defaultEnabled = true,
             onDisabled = { get<org.siloserver.silo.watchtogether.RoomSession>().depart() },
         )
     }
@@ -367,7 +367,7 @@ val androidTvModule = module {
             onAwayIntervalStarted = watchNextSeeder::scheduleProfileExpiryCheck,
         )
     }
-    single { TvActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { TvActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
 
     // Deep-link bridge between MainTvActivity (producer) and TvAppNavigation
     // (consumer). The Activity writes incoming Silo app-scheme URIs here on
@@ -633,6 +633,8 @@ val androidTvModule = module {
             mediaScope = params.values.getOrNull(3) as? String,
             browsePrefs = get(),
             catalogLanguage = get(),
+            mediaActions = get(),
+            userItemState = get(),
         )
     }
     viewModel { params ->
@@ -787,6 +789,7 @@ val androidTvModule = module {
             watchNextSeeder = get(),
             playbackConnection = get(),
             bandwidthProbe = get(),
+            advisoryAgeStore = get(),
         )
     }
     viewModel { TvDiagnosticsViewModel(get()) }

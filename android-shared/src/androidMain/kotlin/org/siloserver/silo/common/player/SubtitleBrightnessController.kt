@@ -39,7 +39,7 @@ class SubtitleBrightnessController(
 
     val brightness: StateFlow<SubtitleBrightness> = store.subtitleBrightnessFlow
         .stateIn(scope, SharingStarted.Eagerly, SubtitleBrightness.DEFAULT)
-    val deviceOverride: StateFlow<Boolean> = store.subtitleBrightnessDeviceOverrideFlow
+    val deviceOverride: StateFlow<Boolean> = store.subtitleUsesDeviceOverrideFlow
         .stateIn(scope, SharingStarted.Eagerly, false)
     val supported: StateFlow<Boolean> = store.subtitleBrightnessSupportedFlow
         .stateIn(scope, SharingStarted.Eagerly, true)
@@ -95,6 +95,6 @@ class SubtitleBrightnessController(
     }
 
     fun setDeviceOverride(enabled: Boolean) {
-        scope.launch { store.setSubtitleBrightnessDeviceOverrideEnabled(enabled) }
+        scope.launch { store.setSubtitleDeviceOverrideEnabled(enabled) }
     }
 }

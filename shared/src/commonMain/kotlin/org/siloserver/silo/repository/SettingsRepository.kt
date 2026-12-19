@@ -66,8 +66,12 @@ class SettingsRepository(
      * family half of the identity rides the `X-Silo-Client-Family` header the
      * auth interceptor attaches.
      */
-    suspend fun setProfileClientValue(key: String, value: JsonElement): ApiResult<StoredSettingValue> =
-        settingsApi.putValue(key, SettingScopeIdentity.profileClient(), value)
+    suspend fun setProfileClientValue(
+        key: String,
+        value: JsonElement,
+        authority: org.siloserver.silo.network.AuthScopeSnapshot? = null,
+    ): ApiResult<StoredSettingValue> =
+        settingsApi.putValue(key, SettingScopeIdentity.profileClient(), value, authority = authority)
 
     suspend fun clearProfileClientValue(key: String): ApiResult<Unit> =
         treatMissingAsCleared(settingsApi.deleteValue(key, SettingScopeIdentity.profileClient()))

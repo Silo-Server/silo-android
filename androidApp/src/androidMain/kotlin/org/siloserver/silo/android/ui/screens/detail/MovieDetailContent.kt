@@ -1,9 +1,12 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.metadata.*
+import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPicker
 import org.siloserver.silo.common.i18n.localizedResources
 import androidx.compose.ui.res.stringResource
-import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
+import org.siloserver.silo.android.ui.components.MediaActionRow
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +23,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
@@ -50,7 +52,6 @@ import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
 import org.siloserver.silo.model.settings.EpisodeSpoilers
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
@@ -90,6 +91,7 @@ fun MovieDetailContent(
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
+    primaryProgress: Float?,
     onFavoriteClick: () -> Unit,
     onWatchlistClick: () -> Unit,
     onToggleWatched: () -> Unit,
@@ -116,9 +118,14 @@ fun MovieDetailContent(
     onDownloadTapped: (() -> Unit)? = null,
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
+    trailerFetch: TrailerFetchState = TrailerFetchState.Hidden,
+    onFindTrailers: () -> Unit = {},
+    onCollectionsChanged: () -> Unit = {},
+    onDownloadOptions: (() -> Unit)? = null,
     translation: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    val addToCollection = rememberCollectionPicker(detail.contentId, detail.title, onCollectionsChanged)
     var showAudioPicker by remember { mutableStateOf(false) }
     var showSubtitlePicker by remember { mutableStateOf(false) }
 
@@ -133,7 +140,7 @@ fun MovieDetailContent(
     val subtitleTracks = selectedVersion?.subtitleTracks.orEmpty()
     val hasTrackSelectors = detail.versions.isNotEmpty()
     val target = MetadataTarget(detail.contentId, detail.type, detail.title, series = detail.seriesId)
-    val hasOverflow = onSeriesClick != null || partyAction != null || (LocalManagement.current != null && target.supported)
+    val hasOverflow = detail.type == "movie" || onSeriesClick != null || partyAction != null || (LocalManagement.current != null && target.supported)
 
     val resources = localizedResources()
     val eyebrow = if (detail.type == "episode") {
@@ -150,7 +157,7 @@ fun MovieDetailContent(
 
     // iOS below-fold section spacing is 36 (hero→first section 32). Use 36
     // uniformly — the closest single-value match to the iOS column rhythm.
-    val feedState = rememberLazyListState()
+    val feedState = rememberDetailListState()
     // Feed the pinned header. Only the first item (the hero) matters: it is
     // taller than the fade range, so once it has scrolled away the header is
     // already fully settled.
@@ -241,10 +248,11 @@ fun MovieDetailContent(
                 },
             ) {
                 HeroActionStack(
-                    primaryLabel = computePlayLabel(resources, detail),
+                    primaryLabel = computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null),
                     onPlay = onPlayClick,
                     onPlayFromBeginning = onPlayFromBeginning,
                     resumeStoppedAtLabel = resumeStoppedAtLabel,
+                    primaryProgress = primaryProgress,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,
                     isWatched = detail.userData?.played == true,
@@ -253,28 +261,23 @@ fun MovieDetailContent(
                     onToggleWatched = onToggleWatched,
                     overflow = if (hasOverflow) {
                         { dismiss ->
-                            ManageRow(target, dismiss = dismiss)
                             if (onSeriesClick != null) {
-                                SiloDropdownMenuItem(
-                                    text = { Text(stringResource(CommonR.string.detail_goToSeries)) },
+                                MediaActionRow(
+                                    text = stringResource(CommonR.string.detail_goToSeries),
+                                    icon = Icons.Outlined.Tv,
+                                    accent = SiloAccent.Blue,
+                                    navigates = true,
                                     onClick = {
                                         dismiss()
                                         onSeriesClick()
                                     },
                                 )
                             }
-                            if (partyAction != null) {
-                                SiloDropdownMenuItem(
-                                    text = { Text(partyAction.label) },
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Groups, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        dismiss()
-                                        partyAction.onClick()
-                                    },
-                                )
+                            if (partyAction != null) DetailPartyActionRow(partyAction, dismiss)
+                            if (detail.type == "movie") {
+                                TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss, onDownloadOptions)
                             }
+                            ManageRow(target, dismiss = dismiss)
                         }
                     } else {
                         null
@@ -291,6 +294,7 @@ fun MovieDetailContent(
                         null
                     },
                 )
+                TrailerFetchStatusPill(trailerFetch)
             }
         }
 

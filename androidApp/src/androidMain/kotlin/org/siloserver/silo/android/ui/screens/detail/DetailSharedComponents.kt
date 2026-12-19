@@ -24,16 +24,20 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
-import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
-import org.siloserver.silo.android.ui.components.SiloDropdownMenu
+import org.siloserver.silo.android.ui.components.MediaActionMenu
+import org.siloserver.silo.android.ui.components.WatchedActionRow
+import org.siloserver.silo.android.ui.components.MediaActionRow
+import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
+import org.siloserver.silo.android.ui.components.CardMenuState
+import org.siloserver.silo.android.ui.components.cardMenuClickable
+import org.siloserver.silo.android.ui.components.CardActionMenu
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -65,6 +69,11 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.FileDownload
+import org.siloserver.silo.android.ui.components.NotInterestedActionRow
+import org.siloserver.silo.android.ui.screens.collections.AddToCollectionRow
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material3.Button
@@ -127,16 +136,17 @@ import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.android.ui.theme.PillShape
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.components.SpoilerImage
-import org.siloserver.silo.common.settings.titleLogoUrl
 import org.siloserver.silo.common.ui.RatingEntry
 import org.siloserver.silo.common.ui.WholeTokenRow
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
+import org.siloserver.silo.common.ui.components.DetailTitleLogo
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.DisplayRating
 import org.siloserver.silo.model.catalog.ExternalRatings
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.titleRatings
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.common.ui.resumeFill
 import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import java.util.Locale
@@ -145,9 +155,6 @@ import android.os.Build
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.common.i18n.text
@@ -446,10 +453,13 @@ private fun ExpandedDetailHero(
                         }
                         belowTitle?.invoke()
                         val metadataTokens = (factsLine + sourceTokens).distinct()
-                        if (metadataTokens.isNotEmpty() || detail.contentRating != null) {
+                        val showAdvisoryAge = org.siloserver.silo.common.settings.LocalShowAdvisoryAge.current
+                        val advisoryAgeChip = detail.advisoryAgeBadgeLabel().takeIf { showAdvisoryAge }
+                        if (metadataTokens.isNotEmpty() || detail.contentRating != null || advisoryAgeChip != null) {
                             SourceRow(
                                 tokens = metadataTokens,
                                 ratingChip = detail.contentRating,
+                                advisoryAgeChip = advisoryAgeChip,
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             )
                         }
@@ -616,22 +626,18 @@ private fun ExpandedHeroTitle(detail: ItemDetail, displayTitle: String) {
         return
     }
 
-    val logoUrl = titleLogoUrl(detail.logoUrl)
-    if (!logoUrl.isNullOrBlank()) {
-        ThumbhashImage(
-            url = logoUrl,
-            thumbhash = null,
-            contentDescription = detail.title,
-            contentScale = ContentScale.Fit,
-            transparent = true,
-            holdPreviousImage = true,
-            modifier = Modifier
-                .fillMaxWidth(0.72f)
-                .height(112.dp),
-        )
-        return
+    DetailTitleLogo(
+        logoUrl = detail.logoUrl,
+        title = displayTitle,
+        logoHeight = 112.dp,
+        logoModifier = Modifier.fillMaxWidth(0.72f),
+    ) {
+        ExpandedHeroTextTitle(displayTitle)
     }
+}
 
+@Composable
+private fun ExpandedHeroTextTitle(displayTitle: String) {
     val (primary, subtitle) = splitHeroTitle(displayTitle)
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -743,14 +749,20 @@ fun DetailHero(
                 EyebrowChip(text = eyebrow)
             }
             val metadataTokens = (factsLine + sourceTokens).distinct()
+            val showAdvisoryAge = org.siloserver.silo.common.settings.LocalShowAdvisoryAge.current
+            val advisoryAgeChip = detail.advisoryAgeBadgeLabel().takeIf { showAdvisoryAge }
             val ratings = detail.titleRatings()
-            if (metadataTokens.isNotEmpty() || detail.contentRating != null || ratings.isNotEmpty()) {
+            if (metadataTokens.isNotEmpty() || detail.contentRating != null || advisoryAgeChip != null || ratings.isNotEmpty()) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    if (metadataTokens.isNotEmpty() || detail.contentRating != null) {
-                        SourceRow(tokens = metadataTokens, ratingChip = detail.contentRating)
+                    if (metadataTokens.isNotEmpty() || detail.contentRating != null || advisoryAgeChip != null) {
+                        SourceRow(
+                            tokens = metadataTokens,
+                            ratingChip = detail.contentRating,
+                            advisoryAgeChip = advisoryAgeChip,
+                        )
                     }
                     DetailRatingsRow(ratings = ExternalRatings.forPhone(ratings))
                 }
@@ -1135,23 +1147,18 @@ private fun HeroTitle(detail: ItemDetail, displayTitle: String) {
         return
     }
 
-    val logoUrl = titleLogoUrl(detail.logoUrl)
-    if (!logoUrl.isNullOrBlank()) {
-        // iOS hero logo height — 160pt on compact phones, full width.
-        ThumbhashImage(
-            url = logoUrl,
-            thumbhash = null,
-            contentDescription = detail.title,
-            contentScale = ContentScale.Fit,
-            transparent = true,
-            holdPreviousImage = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(160.dp),
-        )
-        return
+    DetailTitleLogo(
+        logoUrl = detail.logoUrl,
+        title = displayTitle,
+        logoHeight = 160.dp,
+        logoModifier = Modifier.fillMaxWidth(),
+    ) {
+        HeroTextTitle(displayTitle)
     }
+}
 
+@Composable
+private fun HeroTextTitle(displayTitle: String) {
     // iOS PhoneHeroTitle: primary 30pt heavy, optional subtitle 13pt heavy
     // tracked, spacing 4.
     val (primary, subtitle) = splitHeroTitle(displayTitle)
@@ -1227,6 +1234,7 @@ private fun EyebrowChip(text: String) {
 private fun SourceRow(
     tokens: List<String>,
     ratingChip: String?,
+    advisoryAgeChip: String? = null,
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
 ) {
     // iOS PhoneDetailHero.sourceRow: HStack spacing 8, tokens 14pt medium
@@ -1259,6 +1267,9 @@ private fun SourceRow(
         }
         if (!ratingChip.isNullOrBlank()) {
             ContentRatingChip(text = ratingChip)
+        }
+        if (!advisoryAgeChip.isNullOrBlank()) {
+            ContentRatingChip(text = advisoryAgeChip)
         }
     }
 }
@@ -1350,7 +1361,7 @@ val LocalDetailActionsReady = compositionLocalOf { true }
 internal const val DetailActionDisabledAlpha = 0.45f
 
 /**
- * Solid-white Play pill for a movie, series or box set, matching the iOS
+ * Primary Play pill for a movie, series or box set, matching the iOS
  * `PhoneVideoPlayButton`. Full width, 52dp tall, label inline with the icon.
  *
  * While this phone controls a TV, the pill carries a TV glyph and names the
@@ -1361,7 +1372,7 @@ fun PrimaryPillButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    /** Listening or watching progress, 0..1, drawn as a thin track along the pill's bottom (Apple `progress`). */
+    /** Fraction of the pill shaded behind the icon and label. */
     progress: Float? = null,
     /**
      * False when this Play always starts on the phone (audiobooks), so a
@@ -1387,29 +1398,37 @@ fun PrimaryPillButton(
                 disabledContainerColor = Color.White.copy(alpha = 0.45f),
                 disabledContentColor = Color.Black.copy(alpha = 0.7f),
             ),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 0.dp),
+            contentPadding = PaddingValues(0.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
-                .then(if (progress != null && progress > 0f) Modifier.pillProgressTrack(progress) else Modifier)
                 // TalkBack reads the destination with Play, not as a separate stop.
                 .semantics { remoteStatus?.let { stateDescription = it } },
         ) {
-            // iOS PhonePrimaryPillButton: icon 17pt bold, label 17pt semibold, spacing 10.
-            Icon(
-                imageVector = if (remoteStatus == null) Icons.Filled.PlayArrow else Icons.Filled.OndemandVideo,
-                contentDescription = null,
-                modifier = Modifier.size(17.dp),
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = if (ready) label else stringResource(CommonR.string.common_loading),
-                fontSize = 17.sp,
-                lineHeight = 22.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .resumeFill(if (ready) progress else null)
+                    .padding(horizontal = 24.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // iOS PhonePrimaryPillButton: icon 17pt bold, label 17pt semibold, spacing 10.
+                Icon(
+                    imageVector = if (remoteStatus == null) Icons.Filled.PlayArrow else Icons.Filled.OndemandVideo,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp),
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = if (ready) label else stringResource(CommonR.string.common_loading),
+                    fontSize = 17.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (remoteStatus != null) {
             Row(
@@ -1434,28 +1453,6 @@ fun PrimaryPillButton(
             }
         }
     }
-}
-
-/** Apple `PhonePrimaryPillButton.progressTrack`: a 3dp track inset 24dp, 6dp above the pill's bottom. */
-private fun Modifier.pillProgressTrack(progress: Float): Modifier = drawWithContent {
-    drawContent()
-    val inset = 24.dp.toPx()
-    val width = (size.width - inset * 2).coerceAtLeast(0f)
-    val height = 3.dp.toPx()
-    val top = size.height - 6.dp.toPx() - height
-    val radius = CornerRadius(height / 2, height / 2)
-    drawRoundRect(
-        color = Color.Black.copy(alpha = 0.14f),
-        topLeft = Offset(inset, top),
-        size = Size(width, height),
-        cornerRadius = radius,
-    )
-    drawRoundRect(
-        color = Color.Black.copy(alpha = 0.78f),
-        topLeft = Offset(inset, top),
-        size = Size(maxOf(4.dp.toPx(), width * progress.coerceIn(0f, 1f)), height),
-        cornerRadius = radius,
-    )
 }
 
 /**
@@ -1512,10 +1509,55 @@ fun CircleActionButton(
     }
 }
 
-/**
- * Overflow circle button that opens a dropdown — used for episode →
- * series/season jumps and for grouped audio/subtitle/info actions.
- */
+@Composable
+internal fun TitleMenuActions(
+    detail: ItemDetail,
+    addToCollection: () -> Unit,
+    trailerFetch: TrailerFetchState,
+    onFindTrailers: () -> Unit,
+    dismiss: () -> Unit,
+    onDownloadOptions: (() -> Unit)? = null,
+) {
+    AddToCollectionRow(addToCollection, dismiss)
+    if (onDownloadOptions != null) {
+        MediaActionRow(
+            text = stringResource(CommonR.string.detail_more_downloadOptions),
+            icon = Icons.Outlined.FileDownload,
+            accent = SiloAccent.Mint,
+            onClick = {
+                dismiss()
+                onDownloadOptions()
+            },
+        )
+    }
+    if (trailerFetch.visible) {
+        MediaActionRow(
+            text = stringResource(CommonR.string.detail_more_findTrailers),
+            icon = Icons.Outlined.Movie,
+            accent = SiloAccent.Blue,
+            enabled = !trailerFetch.isFetching,
+            onClick = {
+                dismiss()
+                onFindTrailers()
+            },
+        )
+    }
+    NotInterestedActionRow(detail.contentId, detail.type, detail.userState?.notInterested, dismiss)
+}
+
+@Composable
+internal fun DetailPartyActionRow(action: DetailPartyAction, dismiss: () -> Unit) {
+    MediaActionRow(
+        text = action.label,
+        icon = Icons.Outlined.Groups,
+        accent = SiloAccent.Violet,
+        onClick = {
+            dismiss()
+            action.onClick()
+        },
+    )
+}
+
 @Composable
 fun CircleOverflowButton(
     contentDescription: String = stringResource(CommonR.string.detail_moreOptions),
@@ -1548,7 +1590,7 @@ fun CircleOverflowButton(
             }
             Text(stringResource(CommonR.string.detail_more), fontSize = 10.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.60f))
         }
-        SiloDropdownMenu(
+        MediaActionMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {
@@ -1821,7 +1863,6 @@ fun SectionHeader(
 
 // ── Season chips ──────────────────────────────────────────────
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SeasonChips(
     seasons: List<Season>,
@@ -1894,7 +1935,7 @@ fun SeasonChips(
             val markable = librarySeason != null && onSeasonWatchedChange != null && librarySeason.episodeCount > 0
             // Only a library season has metadata to manage.
             val manageable = librarySeason != null && LocalManagement.current != null
-            var menuExpanded by remember { mutableStateOf(false) }
+            val menu = remember { CardMenuState() }
             // iOS PhoneSeasonChips: 14pt (semibold selected / medium
             // unselected), hpad 16, height 36, unselected fill white-0.06.
             // A season the library has none of keeps its amber or dashed
@@ -1918,15 +1959,12 @@ fun SeasonChips(
                                 Modifier
                             },
                         )
-                        .combinedClickable(
+                        .cardMenuClickable(
+                            menu = menu,
+                            hasMenu = markable || manageable,
                             onClick = {
                                 val run = entry.foldRun
                                 if (run != null) picker?.toggleRun(run) else season?.let { onSeasonSelected(it.seasonNumber) }
-                            },
-                            onLongClick = if (markable || manageable) {
-                                { menuExpanded = true }
-                            } else {
-                                null
                             },
                         ),
                 ) {
@@ -1964,28 +2002,22 @@ fun SeasonChips(
                     }
                 }
                 if (librarySeason != null && (markable || manageable)) {
-                    SiloDropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                    ) {
-                        ManageRow(MetadataTarget(librarySeason.contentId, "season", label, series = LocalSeries.current)) { menuExpanded = false }
-                        if (markable) SiloDropdownMenuItem(
-                            text = {
-                                Text(
-                                    stringResource(
-                                        if (isWatched) {
-                                            CommonR.string.detail_more_markSeasonUnwatched
-                                        } else {
-                                            CommonR.string.detail_more_markSeasonWatched
-                                        },
-                                    ),
-                                )
-                            },
+                    CardActionMenu(menu) {
+                        if (markable) WatchedActionRow(
+                            text = stringResource(
+                                if (isWatched) {
+                                    CommonR.string.detail_more_markSeasonUnwatched
+                                } else {
+                                    CommonR.string.detail_more_markSeasonWatched
+                                },
+                            ),
+                            isWatched = isWatched,
                             onClick = {
-                                menuExpanded = false
+                                menu.dismiss()
                                 onSeasonWatchedChange?.invoke(librarySeason, !isWatched)
                             },
                         )
+                        ManageRow(MetadataTarget(librarySeason.contentId, "season", label, series = LocalSeries.current)) { menu.dismiss() }
                     }
                 }
             }
@@ -2059,18 +2091,16 @@ internal fun episodeCode(resources: Resources, seasonNumber: Int, episodeNumber:
 
 // ── Play label helper ─────────────────────────────────────────
 
-// iOS parity: the play-button label stays neutral ("Play" / "Play S·E") even
-// when there's resume progress. The resume-vs-restart choice is offered in the
-// "Continue Watching?" dialog on tap (see HeroActionStack), not baked into the
-// label — mirrors silo-apple MovieDetailContent.swift +
-// ViewExtensions.continuumResumePlaybackAlert (Jim phone QA 2026-07-10).
+// The same resume decision controls both the wording and the confirmation on tap.
 fun computePlayLabel(
     resources: Resources,
     detail: ItemDetail,
     nextEpisodeLabel: String? = null,
+    resumes: Boolean,
 ): String {
+    val episodeLabel = if (resumes) CommonR.string.detail_resumeEpisodeCode else CommonR.string.detail_playEpisodeCode
     if (detail.type == "series" && nextEpisodeLabel != null) {
-        return resources.getString(CommonR.string.detail_playEpisodeCode, nextEpisodeLabel)
+        return resources.getString(episodeLabel, nextEpisodeLabel)
     }
     if (detail.type == "episode") {
         val s = detail.seasonNumber
@@ -2082,10 +2112,10 @@ fun computePlayLabel(
             } else {
                 episodeCode(resources, s, e)
             }
-            return resources.getString(CommonR.string.detail_playEpisodeCode, code)
+            return resources.getString(episodeLabel, code)
         }
     }
-    return resources.getString(CommonR.string.common_play)
+    return resources.getString(if (resumes) CommonR.string.detail_resume else CommonR.string.common_play)
 }
 
 /** Clock for the "Continue Watching?" dialog's "You stopped at …" line. */

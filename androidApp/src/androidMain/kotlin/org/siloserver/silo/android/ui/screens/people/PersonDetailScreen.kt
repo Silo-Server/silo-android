@@ -23,20 +23,18 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -48,6 +46,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,6 +59,7 @@ import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import org.siloserver.silo.android.ui.components.MediaCard
 import org.siloserver.silo.android.ui.components.rememberBrowseItemCardActions
+import org.siloserver.silo.android.ui.navigation.rememberDetailGridState
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
 import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
@@ -85,7 +86,6 @@ private val LargePadding = 24.dp
  *   - top header: 132dp portrait + name + metadata badges + bio
  *   - filmography: filter row (All / Movies / Series) → poster grid
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PersonDetailScreen(
     onBackClick: () -> Unit,
@@ -110,11 +110,6 @@ fun PersonDetailScreen(
                 )
             }
             state.person != null -> {
-                PullToRefreshBox(
-                    isRefreshing = state.isLoading,
-                    onRefresh = { viewModel.reload() },
-                    modifier = Modifier.fillMaxSize(),
-                ) {
                 PersonDetailContent(
                     person = state.person!!,
                     isRefreshingMetadata = state.isRefreshingMetadata,
@@ -130,26 +125,44 @@ fun PersonDetailScreen(
                     onRetryItems = viewModel::retryItems,
                     onItemClick = onItemClick,
                 )
-                }
             }
             else -> Unit
         }
 
+        val headerButton = Modifier
+            .statusBarsPadding()
+            .padding(horizontal = TopBarEdgeMargin)
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.45f))
         IconButton(
             onClick = onBackClick,
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .statusBarsPadding()
-                .padding(horizontal = TopBarEdgeMargin)
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.45f)),
+            modifier = Modifier.align(Alignment.TopStart).then(headerButton),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(CommonR.string.common_back),
                 tint = Color.White,
             )
+        }
+        if (state.person != null) {
+            val refreshLabel = stringResource(CommonR.string.states_refresh)
+            IconButton(
+                onClick = viewModel::reload,
+                enabled = !state.isLoading,
+                modifier = Modifier.align(Alignment.TopEnd).then(headerButton)
+                    .semantics { contentDescription = refreshLabel },
+            ) {
+                if (state.isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White)
+                }
+            }
         }
     }
 }
@@ -170,7 +183,7 @@ private fun PersonDetailContent(
     onRetryItems: () -> Unit,
     onItemClick: (String) -> Unit,
 ) {
-    val gridState = rememberLazyGridState()
+    val gridState = rememberDetailGridState()
     DeferImagePresentationWhileScrolling(gridState) {
     LazyVerticalGrid(
         // Filmography cards only — the person portrait keeps its fixed size.

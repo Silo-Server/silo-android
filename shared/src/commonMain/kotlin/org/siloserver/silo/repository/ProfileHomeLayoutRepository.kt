@@ -58,11 +58,12 @@ class HomeLayoutChanges(private val cache: HomeCachePort = NoOpHomeCachePort) {
     }
 }
 
-/** The acting profile's Home rows as it sees them, pinned to the profile they were read for. */
+/** One page of settings, pinned to the profile and library that supplied it. */
 data class ProfileHomeLayout(
     val owner: AuthScopeSnapshot,
     val rows: List<ProfileSectionSetting>,
     val scopedReplace: Boolean,
+    val libraryId: Int? = null,
 )
 
 /** Only a failure after starting the replacement can conceal a committed edit. */
@@ -71,29 +72,30 @@ internal data class HomeLayoutSave(
     val putAttempted: Boolean,
 )
 
-/**
- * Reads and writes the acting profile's Home row order and visibility on the
- * server. The server applies them to `/api/v2/home/sections` for that profile
- * on every device, and the admin sees and sets them in the profile's Home
- * sections card, so there is no device-local copy.
- */
+/** Saves the acting profile's row order and visibility for Home or one library. */
 class ProfileHomeLayoutRepository(
     private val api: ProfileSectionsV2Api,
     private val changes: HomeLayoutChanges,
     private val newId: () -> String = ::newOverrideId,
     private val legacy: LegacyHomeLayoutStore? = null,
+    private val sections: SectionRepository? = null,
 ) {
     /**
-     * Held by every editor's saves and reads. The repository outlives each
+     * Held by the same page’s saves and reads across editors. The repository outlives each
      * editor, so an editor reopened while an earlier one still saves reads
      * the layout after that save, not before it.
      */
-    internal val editorLock = Mutex()
+    private val editorLock = Mutex()
+    private val libraryLocks = mutableMapOf<Int, Mutex>()
+    private val locksGuard = Mutex()
+
+    internal suspend fun pageLock(libraryId: Int?): Mutex = if (libraryId == null) editorLock
+        else locksGuard.withLock { libraryLocks.getOrPut(libraryId) { Mutex() } }
 
     internal fun nextUpChanged() = changes.changed()
 
     suspend fun hasHiddenRows(owner: AuthScopeSnapshot): Boolean =
-        api.homeSettings(owner).getOrNull()?.any { it.hidden } == true
+        api.settings(owner).getOrNull()?.any { it.hidden } == true
 
     internal suspend fun pendingLayout(owner: AuthScopeSnapshot): LegacyHomeLayout? {
         if (owner.credentialGenerationId != null || owner.profileId.isNullOrBlank()) return null
@@ -123,13 +125,17 @@ class ProfileHomeLayoutRepository(
         }
     }
 
-    suspend fun load(): ApiResult<ProfileHomeLayout> {
-        val owner = api.capture() ?: return noProfile()
-        migrateLocked(owner)
-        return read(owner)
+    internal suspend fun capture() = api.capture()
+
+    internal suspend fun load(owner: AuthScopeSnapshot, libraryId: Int?): ApiResult<ProfileHomeLayout> {
+        if (libraryId == null) migrateLocked(owner)
+        return read(owner, libraryId)
     }
 
-    private suspend fun read(owner: AuthScopeSnapshot): ApiResult<ProfileHomeLayout> {
+    internal suspend fun libraryPreviews(libraryId: Int, owner: AuthScopeSnapshot) =
+        sections?.libraryPreviews(libraryId, owner)
+
+    private suspend fun read(owner: AuthScopeSnapshot, libraryId: Int? = null): ApiResult<ProfileHomeLayout> {
         // Probe once per editor load. A failed probe must not silently turn
         // a scoped save into a replacement of the entire page.
         val scoped = when (val flags = api.supportsScopedReplace(owner)) {
@@ -137,26 +143,27 @@ class ProfileHomeLayoutRepository(
             is ApiResult.Error -> return flags
             is ApiResult.NetworkError -> return flags
         }
-        return when (val rows = api.homeSettings(owner)) {
-            is ApiResult.Success -> ApiResult.Success(ProfileHomeLayout(owner, rows.data, scoped))
+        return when (val rows = api.settings(owner, libraryId)) {
+            is ApiResult.Success -> ApiResult.Success(ProfileHomeLayout(owner, rows.data, scoped, libraryId))
             is ApiResult.Error -> rows
             is ApiResult.NetworkError -> rows
         }
     }
 
-    /** Rebase the user's choices under editorLock. Another device may have saved since load(). */
+    /** Rebase the user's choices under the page lock. Another device may have saved since load(). */
     internal suspend fun save(
         layout: ProfileHomeLayout,
         edit: HomeSectionEdit,
         importing: Boolean = false,
     ): HomeLayoutSave {
         val owner = layout.owner
-        val current = when (val read = api.homeSettings(owner)) {
+        val libraryId = layout.libraryId
+        val current = when (val read = api.settings(owner, libraryId)) {
             is ApiResult.Success -> read.data
             is ApiResult.Error -> return HomeLayoutSave(read, putAttempted = false)
             is ApiResult.NetworkError -> return HomeLayoutSave(read, putAttempted = false)
         }
-        val saved = when (val read = api.homeOverrides(owner)) {
+        val saved = when (val read = api.overrides(owner, libraryId)) {
             is ApiResult.Success -> read.data
             is ApiResult.Error -> return HomeLayoutSave(read, putAttempted = false)
             is ApiResult.NetworkError -> return HomeLayoutSave(read, putAttempted = false)
@@ -178,7 +185,7 @@ class ProfileHomeLayoutRepository(
         }
         val overrides = buildHomeSectionOverrides(rows, saved, targets, edit.order != null, newId, layout.scopedReplace)
         val listedIds = if (layout.scopedReplace) targets.toList() else null
-        val result = api.replaceHome(owner, overrides, listedIds).map {
+        val result = api.replace(owner, overrides, listedIds, libraryId).map {
             // The server appends replaced custom rows after untouched ones.
             // Equal positions can therefore change order even on a hide.
             val tied = edit.order == null && rows.indices.any { i ->
@@ -186,9 +193,9 @@ class ProfileHomeLayoutRepository(
                 row.isCustom && row.id in targets &&
                     (rows.getOrNull(i - 1)?.position == row.position || rows.getOrNull(i + 1)?.position == row.position)
             }
-            val confirmed = if (tied) api.homeSettings(owner).getOrNull() ?: rows else rows
-            changes.confirmed(owner, confirmed)
-            confirmed
+            val savedRows = if (tied) api.settings(owner, libraryId).getOrNull() ?: rows else rows
+            confirmed(owner, libraryId, savedRows)
+            savedRows
         }
         return HomeLayoutSave(result, putAttempted = true)
     }
@@ -196,22 +203,24 @@ class ProfileHomeLayoutRepository(
     private fun layoutChanged() = ApiResult.Error(0, "layout_changed", "")
 
     /**
-     * After a failed [save] for [owner]: the rows the server now has, or null
+     * After a failed [save] for [layout]: the rows the server now has, or null
      * when they can't be read. A save whose reply was lost may still have
      * landed, or the layout changed elsewhere; when the rows differ from
-     * [previous] (the rows last confirmed), Home re-reads as after a save.
+     * [previous] (the rows last confirmed), the page refreshes as after a save.
      */
-    suspend fun readBack(
-        owner: AuthScopeSnapshot,
+    internal suspend fun readBack(
+        layout: ProfileHomeLayout,
         previous: List<ProfileSectionSetting>,
     ): List<ProfileSectionSetting>? {
-        val rows = (api.homeSettings(owner) as? ApiResult.Success)?.data ?: return null
-        if (!rows.sameHomeLayout(previous)) changes.confirmed(owner, rows)
+        val rows = api.settings(layout.owner, layout.libraryId).getOrNull() ?: return null
+        if (!rows.sameHomeLayout(previous)) confirmed(layout.owner, layout.libraryId, rows)
         return rows
     }
 
-    // No message, so the editor shows its own translated load error.
-    private fun noProfile() = ApiResult.Error(0, "identity_changed", "")
+    private suspend fun confirmed(owner: AuthScopeSnapshot, libraryId: Int?, rows: List<ProfileSectionSetting>) {
+        if (libraryId == null) changes.confirmed(owner, rows)
+        else sections?.libraryLayoutChanged(libraryId, owner)
+    }
 }
 
 @OptIn(kotlin.uuid.ExperimentalUuidApi::class)

@@ -66,15 +66,16 @@ internal class ManagementViewModel(
             }.distinctUntilChanged()
             val settled = barrier.transitions.map { it.phase == IdentityTransitionPhase.DID_CHANGE }
                 .onStart { emit(true) }
-            combine(identities, settled, signals.revision) { identity, ready, _ ->
-                identity.takeIf { ready }
-            }.collectLatest { identity ->
+            combine(identities, settled, signals.revision) { identity, ready, accessRevision ->
+                identity.takeIf { ready } to accessRevision
+            }.collectLatest { (identity, accessRevision) ->
                 management = null
                 val profile = identity?.third?.takeIf(String::isNotBlank) ?: return@collectLatest
                 val owner = tokens.snapshotCurrentScope() ?: return@collectLatest
                 if (owner.serverId != identity.first || owner.profileId != profile ||
                     owner.accountId != identity.second || tokens.hasTemporaryScope()) return@collectLatest
                 val session = api.connect(owner) ?: return@collectLatest
+                if (signals.revision.value != accessRevision) return@collectLatest
                 coroutineScope {
                     management = Management(session, this, revision)
                     try {
@@ -98,7 +99,13 @@ internal class Management(
     val changes = MutableSharedFlow<MetadataChange>()
     val foreground = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val running = mutableStateMapOf<Pair<String, Boolean>, UiText>()
-    val stills get() = api.capabilities?.stills == true
+    // Access is already verified. Only the editor and artwork need the
+    // server's feature flags. Cancel their shared read with this session.
+    var capabilities by mutableStateOf<CurationCapabilities?>(null)
+        private set
+    private val capabilityRead = scope.async { api.capabilities().also { capabilities = it } }
+    suspend fun awaitCapabilities() = capabilityRead.await()
+    val stills get() = capabilities?.stills == true
     fun artwork(target: MetadataTarget) = api.admin && target.slots(stills).isNotEmpty()
 
     fun open(target: MetadataTarget) {
@@ -137,7 +144,7 @@ internal class Management(
             if (!editor.busy && editor.draft?.dirty == false) {
                 val latest = api.detail(target.id, target.library)
                 if (editor === panel && !editor.busy && editor.draft?.dirty == false) {
-                    editor.draft = MetadataDraft(latest, api.capabilities?.slotLocks != false)
+                    editor.draft = MetadataDraft(latest, capabilities?.slotLocks != false)
                 }
             }
             if (editor.draft?.dirty == true) editor.error = uiText(S.curation_translated, target.title)
@@ -204,7 +211,7 @@ internal class Panel(val management: Management, val target: MetadataTarget) {
     var error by mutableStateOf<UiText?>(null)
     var draft by mutableStateOf<MetadataDraft?>(null)
     var discard by mutableStateOf(false)
-    var artworkSlot by mutableStateOf(target.slots(management.stills).firstOrNull())
+    var artworkSlot by mutableStateOf<String?>(null)
     var pendingUploadSlot: String? = null
     var images by mutableStateOf<CurationImages?>(null)
     var artworkDetail by mutableStateOf<kotlinx.serialization.json.JsonObject?>(null)

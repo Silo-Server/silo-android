@@ -11,6 +11,10 @@ class SiloCastPlaybackClock(
     private var optimisticPlaying: OptimisticPlaying? = null
 
     fun ingest(state: SiloCastPlaybackState, nowMs: Long) {
+        if (snapshot?.contentId != state.contentId || snapshot?.sessionId != state.sessionId) {
+            optimisticPlaying = null
+            optimisticTime = null
+        }
         snapshot = state
         snapshotAtMs = nowMs
 

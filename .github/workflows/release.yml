@@ -190,8 +190,8 @@ jobs:
           SILO_GOOGLE_SERVICES_JSON_B64: ${{ secrets.SILO_GOOGLE_SERVICES_JSON_B64 }}
 
       # All unit tests, debug and release variants, on this exact commit before
-      # anything reaches Play. CI's run on main can skip them (a docs-only
-      # change after a cancelled run) and only covers the debug variant.
+      # anything reaches Play. CI runs both variants too, but its run on main
+      # can skip them (a docs-only change after a cancelled run).
       - name: Cache Robolectric Android runtimes
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

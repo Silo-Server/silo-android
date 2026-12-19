@@ -1,6 +1,8 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.metadata.*
+import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPicker
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
 import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -8,6 +10,9 @@ import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import org.siloserver.silo.android.ui.components.MediaActionRow
+import org.siloserver.silo.android.ui.components.WatchedActionRow
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import androidx.compose.foundation.background
@@ -22,12 +27,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,7 +55,6 @@ import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.snapshotFlow
@@ -96,6 +96,7 @@ fun SeriesDetailContent(
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
+    primaryProgress: Float?,
     onEpisodePlayClick: (String, Double?) -> Unit,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: (String, Boolean) -> Unit,
@@ -123,6 +124,9 @@ fun SeriesDetailContent(
     seriesDownloadState: DetailDownloadState = DetailDownloadState(),
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
+    trailerFetch: TrailerFetchState = TrailerFetchState.Hidden,
+    onFindTrailers: () -> Unit = {},
+    onCollectionsChanged: () -> Unit = {},
     translation: (@Composable () -> Unit)? = null,
     // The season whose translation job, which fills its episodes' descriptions, is running.
     translatingSeasonContentId: String? = null,
@@ -135,6 +139,7 @@ fun SeriesDetailContent(
         fallback = SiloBackground,
         thumbhash = detail.backdropThumbhash,
     )
+    val addToCollection = rememberCollectionPicker(detail.contentId, detail.title, onCollectionsChanged)
     var showAudioPicker by remember { mutableStateOf(false) }
     var showSubtitlePicker by remember { mutableStateOf(false) }
 
@@ -333,7 +338,7 @@ fun SeriesDetailContent(
         }
     }
 
-    val feedState = rememberLazyListState()
+    val feedState = rememberDetailListState()
     // A picked season can change the hero's height (one with nothing to play
     // has no Play or version card): the season row stays where it was tapped,
     // whether it is its own feed item or, on a wide screen, inside the hero.
@@ -461,112 +466,86 @@ fun SeriesDetailContent(
                 },
             ) {
                 HeroActionStack(
-                    primaryLabel = selectedEpisode?.let {
-                        stringResource(CommonR.string.detail_playEpisodeCode, episodeNumberText(resources, it, detail.episodeLabels))
-                    } ?: computePlayLabel(resources, detail, nextEpisodeLabel),
+                    primaryLabel = computePlayLabel(
+                        resources,
+                        detail,
+                        nextEpisodeLabel = selectedEpisode?.let {
+                            episodeNumberText(resources, it, detail.episodeLabels)
+                        } ?: nextEpisodeLabel,
+                        resumes = onPlayFromBeginning != null,
+                    ),
                     // A season the library has none of has nothing to play,
                     // and Play must not fall back to the series.
                     onPlay = onPlayClick.takeIf { offersPlay },
                     onPlayFromBeginning = onPlayFromBeginning.takeIf { offersPlay },
                     resumeStoppedAtLabel = resumeStoppedAtLabel,
+                    primaryProgress = primaryProgress,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,
                     isWatched = detail.userData?.played == true,
                     onToggleFavorite = onFavoriteClick,
                     onToggleWatchlist = onWatchlistClick,
                     onToggleWatched = onToggleWatched,
-                    overflow = if (
-                        LocalManagement.current != null || markableSelectedSeason != null || seasonPartyAction != null ||
-                        onShuffleSeries != null || shuffleableSelectedSeason != null
-                    ) {
-                        { dismiss ->
-                            val part = partTabs?.selected
-                            val episodeId = part?.contentId ?: selectedEpisodeContentId
-                            val children = listOfNotNull(
-                                // Only a library season has metadata to manage.
-                                selectedSeason?.takeIf { selectedUnavailableSeason == null }
-                                    ?.let { MetadataTarget(it.contentId, "season", phoneSeasonLabel(resources, it), series = detail.contentId) },
-                                episodeId?.let {
-                                    val number = part?.episodeNumber ?: selectedEpisode?.episodeNumber ?: loadedSelectedEpisodeDetail?.episodeNumber
-                                    val code = number?.let { n -> episodeCode(resources, selectedSeasonNumber, n) }
-                                    val title = part?.title ?: selectedEpisode?.title ?: loadedSelectedEpisodeDetail?.title
-                                    MetadataTarget(it, "episode", listOfNotNull(code, title).joinToString(" · "), series = detail.contentId)
+                    overflow = { dismiss ->
+                        val part = partTabs?.selected
+                        val episodeId = part?.contentId ?: selectedEpisodeContentId
+                        val children = listOfNotNull(
+                            // Only a library season has metadata to manage.
+                            selectedSeason?.takeIf { selectedUnavailableSeason == null }
+                                ?.let { MetadataTarget(it.contentId, "season", phoneSeasonLabel(resources, it), series = detail.contentId) },
+                            episodeId?.let {
+                                val number = part?.episodeNumber ?: selectedEpisode?.episodeNumber ?: loadedSelectedEpisodeDetail?.episodeNumber
+                                val code = number?.let { n -> episodeCode(resources, selectedSeasonNumber, n) }
+                                val title = part?.title ?: selectedEpisode?.title ?: loadedSelectedEpisodeDetail?.title
+                                MetadataTarget(it, "episode", listOfNotNull(code, title).joinToString(" · "), series = detail.contentId)
+                            },
+                        )
+                        if (onShuffleSeries != null) {
+                            MediaActionRow(
+                                text = stringResource(CommonR.string.detail_more_shuffleSeries),
+                                icon = Icons.Filled.Shuffle,
+                                accent = SiloAccent.Blue,
+                                onClick = {
+                                    dismiss()
+                                    onShuffleSeries()
                                 },
                             )
-                            ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)
-                            if (onShuffleSeries != null) {
-                                SiloDropdownMenuItem(
-                                    text = { Text(stringResource(CommonR.string.detail_more_shuffleSeries)) },
-                                    leadingIcon = { Icon(Icons.Filled.Shuffle, contentDescription = null) },
-                                    onClick = {
-                                        dismiss()
-                                        onShuffleSeries()
-                                    },
-                                )
-                            }
-                            if (shuffleableSelectedSeason != null && onShuffleSeason != null) {
-                                SiloDropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            stringResource(
-                                                CommonR.string.detail_more_shuffleSeason,
-                                                phoneSeasonLabel(resources, shuffleableSelectedSeason),
-                                            ),
-                                        )
-                                    },
-                                    leadingIcon = { Icon(Icons.Filled.Shuffle, contentDescription = null) },
-                                    onClick = {
-                                        dismiss()
-                                        onShuffleSeason(shuffleableSelectedSeason)
-                                    },
-                                )
-                            }
-                            if (markableSelectedSeason != null && onSeasonWatchedChange != null) {
-                                val seasonWatched = markableSelectedSeason.userData?.played == true
-                                SiloDropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            stringResourceWithNames(
-                                                if (seasonWatched) {
-                                                    CommonR.string.detail_more_markNamedSeasonUnwatched
-                                                } else {
-                                                    CommonR.string.detail_more_markNamedSeasonWatched
-                                                },
-                                                phoneSeasonLabel(resources, markableSelectedSeason),
-                                            ),
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (seasonWatched) {
-                                                Icons.Outlined.Circle
-                                            } else {
-                                                Icons.Outlined.CheckCircle
-                                            },
-                                            contentDescription = null,
-                                        )
-                                    },
-                                    onClick = {
-                                        dismiss()
-                                        onSeasonWatchedChange(markableSelectedSeason, !seasonWatched)
-                                    },
-                                )
-                            }
-                            if (seasonPartyAction != null) {
-                                SiloDropdownMenuItem(
-                                    text = { Text(seasonPartyAction.label) },
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Groups, contentDescription = null)
-                                    },
-                                    onClick = {
-                                        dismiss()
-                                        seasonPartyAction.onClick()
-                                    },
-                                )
-                            }
                         }
-                    } else {
-                        null
+                        if (shuffleableSelectedSeason != null && onShuffleSeason != null) {
+                            MediaActionRow(
+                                text = stringResource(
+                                    CommonR.string.detail_more_shuffleSeason,
+                                    phoneSeasonLabel(resources, shuffleableSelectedSeason),
+                                ),
+                                icon = Icons.Filled.Shuffle,
+                                accent = SiloAccent.Blue,
+                                onClick = {
+                                    dismiss()
+                                    onShuffleSeason(shuffleableSelectedSeason)
+                                },
+                            )
+                        }
+                        if (markableSelectedSeason != null && onSeasonWatchedChange != null) {
+                            val seasonWatched = markableSelectedSeason.userData?.played == true
+                            WatchedActionRow(
+                                text = stringResourceWithNames(
+                                    if (seasonWatched) {
+                                        CommonR.string.detail_more_markNamedSeasonUnwatched
+                                    } else {
+                                        CommonR.string.detail_more_markNamedSeasonWatched
+                                    },
+                                    phoneSeasonLabel(resources, markableSelectedSeason),
+                                ),
+                                isWatched = seasonWatched,
+                                onClick = {
+                                    dismiss()
+                                    onSeasonWatchedChange(markableSelectedSeason, !seasonWatched)
+                                },
+                            )
+                        }
+                        if (seasonPartyAction != null) DetailPartyActionRow(seasonPartyAction, dismiss)
+                        TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss)
+                        ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)
                     },
                     downloadSlot = if (onSeriesDownloadClick != null || onEpisodeDownloadClick != null) {
                         {
@@ -636,6 +615,7 @@ fun SeriesDetailContent(
                         null
                     },
                 )
+                TrailerFetchStatusPill(trailerFetch)
             }
         }
 

@@ -25,9 +25,6 @@ import dev.chrisbanes.haze.HazeState
 import org.siloserver.silo.android.R
 import org.siloserver.silo.model.profile.Profile
 
-// Space below the status bar for the floating header and its bottom gap.
-val MainAppHeaderBodyHeight = TabHeaderRowHeight + TabHeaderPillGap
-
 /**
  * Shared floating header for the tabs that do not paint their own chrome
  * (For You, Downloads). It matches Libraries: no fill at rest, and progressive
@@ -72,7 +69,7 @@ fun MainAppTopBar(
                     top = statusBarPadding.calculateTopPadding() + TopBarRowTopInset,
                     start = TopBarEdgeMargin,
                     end = TopBarEdgeMargin,
-                    bottom = TabHeaderPillGap,
+                    bottom = TabContentGap,
                 )
                 .fillMaxWidth()
                 .height(TabHeaderRowHeight),

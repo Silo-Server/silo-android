@@ -16,15 +16,17 @@ fixes separate. See `docs/playback/` for playback decisions.
   and checking status. Administration and moderation stay on the web. Keep
   pairing. Adding STATS, other admin tools or login session management
   requires a product decision.
-- Keep Watch Party behind Settings → Experimental → Watch Party on both
-  apps, including detail actions and phone invitations. Default on for debug
-  and off for release. Require server room and playback capabilities. See
+- Expose Watch Party under Settings → General → Features → Watch Party on both
+  apps, including detail actions and phone invitations. Enabled by default across
+  debug and release builds. Require server room and playback capabilities. See
   [qualification](docs/watch-party-implementation-plan.md).
 
 ## Build and test
 
-For large refactors or changes to navigation, behavior or shared contracts, check
-[coordination requirements](CONTRIBUTING.md#before-you-start) before editing.
+For bug fixes, proceed without asking to open an issue. Link an existing
+report when relevant. Apply submission rules to the pull request author.
+Check [coordination requirements](CONTRIBUTING.md#before-you-start) for
+shared contracts and large refactors.
 
 Use Compose and the existing Silo namespace. Both apps share
 `org.siloserver.silo` as the application ID. Preserve distinct module
@@ -44,8 +46,8 @@ tool state and media fixtures out of git.
 
 ## Cross-client parity
 
-For behavior users notice, check Apple, Android, Roku and Web. Track gaps
-[when the PR opens](CONTRIBUTING.md#cross-client-parity).
+For behavior users notice, check Apple, Android, Roku and Web. Record gaps
+[in the PR](CONTRIBUTING.md#cross-client-parity).
 Before changing a visible surface, check [device coverage](CONTRIBUTING.md#show-visible-changes)
 so you can capture the original behavior.
 

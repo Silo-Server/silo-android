@@ -82,6 +82,11 @@ class CatalogApi(client: HttpClient, private val v2: CatalogV2Api = CatalogV2Api
     suspend fun getItemDetail(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<ItemDetail> =
         v2.itemDetail(id, libraryId, widths)
 
+    suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot) = v2.canRefreshTrailers(type, owner)
+    suspend fun refreshTrailers(id: String, owner: AuthScopeSnapshot) = v2.refreshTrailers(id, owner)
+    suspend fun getTrailerDetail(id: String, libraryId: Int?, widths: ArtworkWidths?, owner: AuthScopeSnapshot) =
+        v2.itemDetail(id, libraryId, widths, owner)
+
     suspend fun getItemVersions(id: String, libraryId: Int? = null): ApiResult<List<FileVersion>> = v2.itemVersions(id, libraryId)
 
     suspend fun getItemEpisodes(id: String, libraryId: Int? = null): ApiResult<EpisodesResponse> = v2.itemEpisodes(id, libraryId)
