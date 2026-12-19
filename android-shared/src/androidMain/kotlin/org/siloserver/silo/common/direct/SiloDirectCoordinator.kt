@@ -133,8 +133,8 @@ class SiloDirectCoordinator(
     private val localRouteEntryId = MutableStateFlow<String?>(null)
     /**
      * The server entry and account signing out: no client for them until the
-     * sign-out is over and a newer [update] has come in, unless a refused
-     * discard leaves the same account signed in.
+     * sign-out is over. An update for a new login can arrive while the old
+     * one is leaving, so [signingOut] rechecks the durable login on exit.
      */
     private var retiring: Pair<String, String?>? = null
     private var retired = false
@@ -858,7 +858,8 @@ class SiloDirectCoordinator(
      * that fails or takes over [withdrawTimeoutMs] does not stop it, and
      * neither does a close that fails. Cancellation does, but the client it
      * stopped is closed all the same. If [discard] throws or returns false,
-     * resume Direct only for an account that still holds its own login.
+     * resume Direct only for an account that still holds its own login. After
+     * a successful discard only a different login can resume the account.
      */
     suspend fun signingOut(
         entryId: String,
@@ -900,7 +901,13 @@ class SiloDirectCoordinator(
                 if (retiring !== signOut) return@withContext
                 retired = true
                 val active = account
-                if (discarded || !signOut.matches(active) || !ownLoginOf(active)) return@withContext
+                if (!signOut.matches(active)) return@withContext
+                // A new login can publish an identical account while the old login's discard
+                // is still returning. A stale registry publication alone cannot reopen it.
+                val excluded = if (discarded) {
+                    signOutTarget ?: return@withContext
+                } else null
+                if (!ownLoginOf(active, excluded)) return@withContext
                 // An update or another sign-out during the login check takes precedence.
                 if (retiring !== signOut || account !== active) return@withContext
                 retiring = null
@@ -1100,9 +1107,13 @@ class SiloDirectCoordinator(
         observer = scope.launch {
             created.statuses.collect { if (made == generation) onStatus(created, it) }
         }
-        handOver(created, document)
-        firstCapabilityPending = false
-        publish(reason = null)
+        try {
+            handOver(created, document)
+        } finally {
+            // Cancellation ends this handover too. A refresh reuses the client without running create again.
+            firstCapabilityPending = false
+            publish(reason = null)
+        }
         followPresence()
     }
 
@@ -1117,8 +1128,8 @@ class SiloDirectCoordinator(
         scope.launch { followPresence() }
     }
 
-    private suspend fun ownLoginOf(account: DirectAccount?): Boolean = account != null && try {
-        server.isOwnLogin(account)
+    private suspend fun ownLoginOf(account: DirectAccount?, excluded: SignOutTarget? = null): Boolean = account != null && try {
+        if (excluded == null) server.isOwnLogin(account) else server.hasReplacementLogin(account, excluded)
     } catch (e: CancellationException) {
         throw e
     } catch (e: Throwable) {

@@ -785,6 +785,30 @@ class SiloDirectDefaultTest {
     }
 
     @Test
+    fun `a frozen renewal leaves the next start a full wait before cooldown resumes`() = runTest {
+        var frozenMs = 0L
+        val paths = DirectPathSearch(backgroundScope, search, { currentTime + frozenMs }, { logs += it }, enrolled = { true })
+        paths.observe(searching)
+        advanceTimeBy(search + DirectPathSearch.FINDING_MS)
+
+        suspend fun waitForPath() = paths.await(wake = { error("already running") }, stillCurrent = { true })
+        val interrupted = async { waitForPath() }
+        runCurrent()
+        assertFalse(interrupted.isCompleted)
+        frozenMs = 5_000
+        advanceTimeBy(search + 1)
+        assertEquals(DirectPathSearch.Verdict.Searching, interrupted.await())
+
+        val retry = async { waitForPath() }
+        advanceTimeBy(search - 1)
+        assertFalse(retry.isCompleted)
+        advanceTimeBy(2)
+        retry.await()
+        assertEquals(DirectPathSearch.Verdict.NoPath, paths.verdict())
+        assertEquals(DirectPathSearch.Verdict.NoPath, waitForPath())
+    }
+
+    @Test
     fun `a cleared finding waits again when the server offers Direct again`() = runTest {
         val coordinator = started(searching)
         advanceTimeBy(search + 1)

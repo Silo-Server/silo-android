@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.direct
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -8,6 +10,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -29,6 +32,11 @@ import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.SiloDirectException
 import org.siloserver.silo.common.BuildConfig
+import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.TokenManagerImpl
+import org.siloserver.silo.network.api.AuthApi
+import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.repository.MediaTransportAdvice
 import org.siloserver.silo.repository.SignOutTarget
 
@@ -631,12 +639,27 @@ class SiloDirectCoordinatorTest {
 
     // Sign-out
 
+    private suspend fun captureSignOutTarget(): SignOutTarget {
+        val tokens = object : TokenManager by TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = own
+            override suspend fun loginSessionId(serverId: String) = server.loginId
+        }
+        val http = HttpClient(MockEngine { error("Capturing a sign-out target sends no request") })
+        return try {
+            AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), tokens).captureSignOutTarget()
+        } finally {
+            http.close()
+        }
+    }
+
     @Test
     fun `sign-out withdraws, then closes, then discards the credentials`() = runTest {
         val direct = started()
-        val result = direct.signingOut("entry-1", "local-1") { events += "discard"; true }
+        val target = captureSignOutTarget()
+        val result = direct.signingOut("entry-1", "local-1", target) { events += "discard"; true }
 
         assertTrue(result)
+        assertSame(target, server.withdrawTarget)
         assertEquals(listOf("withdraw", "close https://silo.example/base", "discard"), events.drop(1))
     }
 
@@ -777,7 +800,7 @@ class SiloDirectCoordinatorTest {
     @Test
     fun `no client is made for the account while it signs out`() = runTest {
         val direct = started()
-        direct.signingOut("entry-1", "local-1") {
+        direct.signingOut("entry-1", "local-1", captureSignOutTarget()) {
             // The registry still names the account until the discard is done.
             direct.update(account.copy())
             runCurrent()
@@ -794,6 +817,29 @@ class SiloDirectCoordinatorTest {
         direct.update(account.copy())
         runCurrent()
         assertEquals(2, clients.size)
+    }
+
+    @Test
+    fun `a replacement login published during successful sign-out gets Direct without another update`() = runTest {
+        val direct = started()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, account.localAccountId)
+        runCurrent()
+        val leaving = captureSignOutTarget()
+        val result = direct.signingOut("entry-1", "local-1", leaving) {
+            // The old login was cleared and its successor has already published the same saved account.
+            server.loginId = "login-2"
+            direct.update(account.copy())
+            runCurrent()
+            assertTrue(clients.single().closed)
+            assertFalse(direct.state.value.hasClient)
+            true
+        }
+        runCurrent()
+        assertTrue(result)
+        assertEquals(2, clients.size)
+        val advice = assertIs<MediaTransportAdvice.Send>(direct.mediaTransport(own))
+        assertSame(clients.last(), (advice.binding as DirectBinding).client)
+        assertTrue(advice.binding.isLive)
     }
 
     @Test
@@ -1091,6 +1137,30 @@ class SiloDirectCoordinatorTest {
         assertIs<MediaTransportAdvice.Send>(before.await())
         assertIs<MediaTransportAdvice.Send>(during.await())
         assertEquals(listOf("capability $AVAILABLE", "transport", "transport"), client.calls.takeLast(3))
+    }
+
+    @Test
+    fun `cancelling the first capability handover lets a queued refresh use the same client for playback`() = runTest {
+        val handover = CompletableDeferred<Unit>()
+        handoverGate = handover
+        val direct = coordinator()
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, account.localAccountId)
+        direct.update(account)
+        runCurrent()
+        val client = clients.single()
+        assertEquals("checking_capability", direct.state.value.reason)
+
+        direct.invalidateCapability()
+        runCurrent()
+        assertEquals(1, server.capabilityCalls, "the first handover still holds the lifecycle lock")
+        handoverGate = null
+        handover.cancel()
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+        assertSame(client, clients.single())
+        assertTrue(direct.state.value.hasClient)
+        assertIs<MediaTransportAdvice.Send>(direct.mediaTransport(own))
+        assertEquals(listOf("capability $AVAILABLE", "transport"), client.calls.takeLast(2))
     }
 
     @Test
@@ -1736,9 +1806,11 @@ class SiloDirectCoordinatorTest {
         var withdrawFailure: Exception? = null
         var withdrawHangs = false
         var withdrawGate: CompletableDeferred<WithdrawAnswer>? = null
+        var withdrawTarget: SignOutTarget? = null
         var identifyAnswer = IdentityAnswer.UNKNOWN
         var identifyCalls = 0
         var ownLogin = true
+        var loginId = "login-1"
 
         override suspend fun capability(account: DirectAccount): CapabilityAnswer {
             capabilityCalls++
@@ -1760,6 +1832,7 @@ class SiloDirectCoordinatorTest {
 
         override suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?): WithdrawAnswer {
             events += "withdraw"
+            withdrawTarget = signOutTarget
             withdrawFailure?.let { throw it }
             if (withdrawHangs) awaitCancellation()
             return withdrawGate?.await() ?: WithdrawAnswer.DONE
@@ -1771,6 +1844,9 @@ class SiloDirectCoordinatorTest {
         }
 
         override suspend fun isOwnLogin(account: DirectAccount): Boolean = ownLogin
+
+        override suspend fun hasReplacementLogin(account: DirectAccount, retired: SignOutTarget): Boolean =
+            ownLogin && !retired.isSavedLogin(account.entryId, account.localAccountId, loginId)
     }
 
     // Speed tests (contract v1 step 10)

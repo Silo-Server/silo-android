@@ -25,6 +25,7 @@ internal fun TestScope.directWithClient(account: DirectAccount, events: MutableL
             "withdraw" -> { events += "withdraw"; WithdrawAnswer.DONE }
             "identify" -> IdentityAnswer.UNKNOWN
             "isOwnLogin" -> true
+            "hasReplacementLogin" -> false
             else -> Unit
         }
     }

@@ -208,7 +208,8 @@ internal class DirectPathSearch(
                 wake()
                 begin("start")
             }
-            offered && renewWhenEligible && status?.adviceReason == "path_unconfirmed" -> begin("renewed confirmation")
+            offered && renewWhenEligible && status?.adviceReason == "path_unconfirmed" ->
+                begin("renewed confirmation", renewal = true)
             else -> {
                 log("direct wait: none (engine running, no search)")
                 return Verdict.Searching
@@ -241,7 +242,7 @@ internal class DirectPathSearch(
         return if (changed != null && stillCurrent()) verdict else Verdict.Searching
     }
 
-    private fun begin(why: String): Long {
+    private fun begin(why: String, renewal: Boolean = false): Long {
         began?.let { return it }
         renewWhenEligible = false
         val at = now()
@@ -254,8 +255,8 @@ internal class DirectPathSearch(
             val late = now() - at - boundMs
             val status = status
             when {
-                // The timer fired well after the bound: the process was frozen for part of the search, and the engine with it.
-                late > LATE_MS -> ended("bound passed $late ms late")
+                // A frozen engine provided no fresh evidence. A later start can retry the renewal.
+                late > LATE_MS -> ended("bound passed $late ms late", renew = renewal)
                 // Each search that runs out is fresh evidence: a finding that holds is stamped again.
                 status != null && running(status) && looking(status) ->
                     foundNothing("no path within $boundMs ms ($why)")
@@ -268,9 +269,8 @@ internal class DirectPathSearch(
 
     /** The search under way ran out with the engine looking and no path: starts do not wait until [rearm] or for [FINDING_MS], and those waiting end now. */
     private fun foundNothing(how: String) {
-        end()
+        end(renew = true)
         foundNothingAt = now()
-        renewWhenEligible = true
         log("direct search: $how; starts do not wait for ${FINDING_MS / 60_000} minutes, or until a path, a network change, a client change or a changed offer")
         changes.value++
     }
@@ -279,17 +279,17 @@ internal class DirectPathSearch(
     private fun findingHolds() = foundNothingAt?.let { now() - it < FINDING_MS } == true
 
     /** The search under way ended without a path and without a finding: starts waiting on it end now, and the next one may wait again. */
-    private fun ended(why: String) {
+    private fun ended(why: String, renew: Boolean = false) {
         if (began == null) return
         log("direct search: ended ($why)")
-        end()
+        end(renew)
         changes.value++
     }
 
     /** The search under way is over, and none takes its place. */
-    private fun end() {
+    private fun end(renew: Boolean = false) {
         stop()
-        renewWhenEligible = false
+        renewWhenEligible = renew
         endings++
     }
 

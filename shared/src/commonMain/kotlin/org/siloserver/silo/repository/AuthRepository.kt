@@ -785,9 +785,16 @@ class SignOutTarget internal constructor(
     internal val loginId: String?,
     internal val valid: Boolean,
 ) {
+    private fun isSavedAccount(serverId: String, accountId: String?): Boolean =
+        valid && scope?.serverId == serverId && scope.accountId == accountId
+
     /** True only for the saved account and login that requested this sign-out. */
     fun isSavedLogin(serverId: String, accountId: String?, loginId: String?): Boolean =
-        valid && scope?.serverId == serverId && scope.accountId == accountId && this.loginId == loginId
+        isSavedAccount(serverId, accountId) && this.loginId == loginId
+
+    /** True only for another durable login on the saved account that requested this sign-out. */
+    fun isReplacementLogin(serverId: String, accountId: String?, loginId: String): Boolean =
+        isSavedAccount(serverId, accountId) && this.loginId != loginId
 
     override fun toString(): String = "SignOutTarget(<redacted>)"
 }

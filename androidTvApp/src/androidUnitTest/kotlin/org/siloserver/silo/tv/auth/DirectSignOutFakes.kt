@@ -29,6 +29,7 @@ internal fun TestScope.directWithClient(
             "withdraw" -> { events += "withdraw"; withdrawal }
             "identify" -> IdentityAnswer.UNKNOWN
             "isOwnLogin" -> true
+            "hasReplacementLogin" -> false
             else -> Unit
         }
     }

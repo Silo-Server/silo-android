@@ -291,6 +291,9 @@ interface DirectServer {
      * under a borrowed identity or once another account is active.
      */
     suspend fun isOwnLogin(account: DirectAccount): Boolean
+
+    /** Whether [account] now holds a durable login that supersedes [retired]. */
+    suspend fun hasReplacementLogin(account: DirectAccount, retired: SignOutTarget): Boolean = false
 }
 
 /**

@@ -79,8 +79,10 @@ class AndroidDirectServerTest {
     @Test
     fun `a withdrawal cannot use a replacement login on the same account`() = runTest {
         val leaving = auth.captureSignOutTarget()
+        assertFalse(server.hasReplacementLogin(account, leaving))
         login = "login-2"
         assertTrue(server.isOwnLogin(account))
+        assertTrue(server.hasReplacementLogin(account, leaving))
         assertEquals(WithdrawAnswer.NOT_SENT, server.withdraw(account, leaving))
         assertEquals(WithdrawAnswer.NOT_SENT, server.withdraw(account, null))
         assertTrue(requests.isEmpty())
@@ -98,10 +100,21 @@ class AndroidDirectServerTest {
         for (other in others) {
             inUse = other
             assertFalse(server.isOwnLogin(account), "$other")
+            assertFalse(server.hasReplacementLogin(account, leaving), "$other")
             assertEquals(CapabilityAnswer.NoLogin, server.capability(account), "$other")
             assertEquals(EnrollAnswer.NoLogin, server.enroll(account, "nodekey:1", ConnectionPath.AUTOMATIC), "$other")
             assertEquals(WithdrawAnswer.NOT_SENT, server.withdraw(account, leaving), "$other")
         }
         assertEquals(emptyList(), requests)
+    }
+
+    @Test
+    fun `a different account signing out cannot establish a replacement login`() = runTest {
+        inUse = own.copy(accountId = "local-2")
+        val leaving = auth.captureSignOutTarget()
+        inUse = own
+        login = "login-2"
+        assertTrue(server.isOwnLogin(account))
+        assertFalse(server.hasReplacementLogin(account, leaving))
     }
 }
