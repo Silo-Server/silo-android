@@ -357,8 +357,13 @@ class SubtitleManager(
      * clipped away while the controls show.
      */
     fun liftTextCues(subtitleView: SubtitleView, liftPx: Int) {
-        if (subtitleView.paddingBottom != liftPx) {
+        val changed = subtitleView.paddingBottom != liftPx
+        if (changed) {
             subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, subtitleView.paddingRight, liftPx)
+        }
+        // The canvas can resize while the controls stay open.
+        if (presentation == AndroidSubtitlePresentation.Phone && (changed || liftPx > 0)) {
+            applyAndroidSubtitleTextSize(subtitleView, androidSubtitleTextSize(presentation, appearance.fontSize))
         }
         libassBridge?.fitOverlayAboveHostPadding(subtitleView)
     }
