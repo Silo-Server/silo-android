@@ -184,6 +184,23 @@ class SyncLanTest {
     }
 
     @Test
+    fun aThrottleLongerThanTheSessionEndsThePairing() = runBlocking {
+        withTimeout(5_000) {
+            var reads = 0
+            val service = SyncTransport {
+                if (it.url.encodedPath == "/v1/receive") {
+                    reads++
+                    throw SyncProblem(429, "rate_limited", 500)
+                }
+                SyncResponse(emptyBody, 200, null)
+            }
+            val sender = SyncRelay(service, PairCode(), receiver = false)
+            assertFailsWith<PairExpired> { sender.select("tv") }
+            assertEquals(1, reads)
+        }
+    }
+
+    @Test
     fun disposingAnAccountPickerOrMismatchedPurposeEndsTheSelectedRelay() = runBlocking {
         withTimeout(5_000) {
             for (purpose in listOf("tv", "device")) {

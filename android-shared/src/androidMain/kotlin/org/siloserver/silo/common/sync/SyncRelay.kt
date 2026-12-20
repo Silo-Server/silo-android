@@ -15,6 +15,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 class PairExpired : IOException()
+
+/** The longest a relay session lives: the open window plus the connected window. */
+private const val SESSION_LIFETIME_SECONDS = 420L
 class WrongPairPurpose : IllegalArgumentException()
 
 enum class PairPurpose(internal val wire: String) { Tv("tv"), Device("device"), Page("page") }
@@ -159,9 +162,12 @@ internal class SyncRelay(
                 } catch (e: SyncProblem) {
                     if (e.status == 404 || e.status == 410) throw PairExpired()
                     if (e.status != 429) throw e
-                    // A throttled poll keeps its position. Wait as asked, within the session.
-                    val wait = TimeUnit.SECONDS.toMillis((e.retrySeconds ?: 60L).coerceIn(1L, 300L))
-                    delay(wait.coerceAtMost(remainingMillis()))
+                    // A throttled poll keeps its position. A relay session lasts at most seven
+                    // minutes, so a sender that hasn't heard its expiry yet assumes that bound.
+                    if (deadline == Long.MAX_VALUE) deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(SESSION_LIFETIME_SECONDS)
+                    val wait = TimeUnit.SECONDS.toMillis((e.retrySeconds ?: 60L).coerceAtLeast(1L))
+                    if (wait >= remainingMillis()) throw PairExpired()
+                    delay(wait)
                     continue
                 }
                 updateExpiry(response)
