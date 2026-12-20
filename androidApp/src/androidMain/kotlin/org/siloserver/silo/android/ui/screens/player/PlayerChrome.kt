@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -417,7 +418,7 @@ internal fun PlayerChip(text: String, modifier: Modifier = Modifier) {
             .background(PlayerChrome.Chip)
             .padding(horizontal = 5.dp, vertical = 1.5.dp),
     ) {
-        Text(text = text.uppercase(), style = PlayerType.Chip, maxLines = 1)
+        Text(text = text.uppercase(), style = PlayerType.Chip)
     }
 }
 
@@ -434,6 +435,7 @@ internal fun PlayerTrackRow(
     modifier: Modifier = Modifier,
     detail: String? = null,
     chips: List<String> = emptyList(),
+    maxLines: Int = 2,
     enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
@@ -466,26 +468,26 @@ internal fun PlayerTrackRow(
     ) {
         leading?.invoke()
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = title,
                     style = PlayerType.RowTitle.copy(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
-                    maxLines = 2,
+                    maxLines = maxLines,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
-                chips.forEach { chip ->
-                    Spacer(Modifier.width(6.dp))
-                    PlayerChip(chip)
-                }
+                chips.forEach { chip -> PlayerChip(chip) }
             }
             if (!detail.isNullOrBlank()) {
                 Text(
                     text = detail,
                     style = PlayerType.RowDetail,
-                    maxLines = 2,
+                    maxLines = maxLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )

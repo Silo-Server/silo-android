@@ -106,8 +106,9 @@ fun TracksSheet(
                         val presentation = subtitleTrackPresentation(subtitle, index, trackStrings, status)
                         PlayerTrackRow(
                             title = presentation.title,
-                            chips = presentation.chips,
+                            chips = presentation.chips + presentation.formatAndSource,
                             detail = presentation.detail,
+                            maxLines = Int.MAX_VALUE,
                             selected = index == selectedSubtitleIndex,
                             enabled = !subtitle.unplayable,
                             onClick = { choose { onSelectSubtitle(index) } },

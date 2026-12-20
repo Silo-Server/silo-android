@@ -100,7 +100,7 @@ internal val PlayButtonSize = 64.dp
  * Transport controls over the video, after iOS `MobilePlayerControls`:
  *
  * The times sit over the ends of the seek bar. The three player menus
- * stay below it and center in portrait.
+ * stay below it and center in portrait and on large displays.
  *
  * While the seek bar is being scrubbed everything except the bar fades to 12%
  * so the bubble and the picture carry the moment.
@@ -196,6 +196,8 @@ fun PlayerControls(
         // Header, clocks, seek bar, menus, and the extra utility row in tabletop.
         val rowsHeight = PlayerChrome.TouchSize * (if (tabletopMode) 5 else 4) + PlayButtonSize
         val edgePadding = ((maxHeight - rowsHeight) / 2).coerceIn(0.dp, 12.dp)
+        // Classify the window before padding and cutouts reduce its height.
+        val compactLandscape = maxWidth >= maxHeight && maxHeight < 600.dp
         val contentModifier = if (tabletopMode) {
             Modifier
                 .fillMaxSize()
@@ -209,7 +211,7 @@ fun PlayerControls(
             // the top when the player forces landscape. Respect the actual
             // side insets symmetrically, and only reserve a vertical cutout
             // for portrait windows and large displays.
-            val verticalCutout = if (maxHeight > maxWidth || maxHeight >= 600.dp) {
+            val verticalCutout = if (!compactLandscape) {
                 Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))
             } else {
                 Modifier
@@ -260,7 +262,6 @@ fun PlayerControls(
         }
         BoxWithConstraints(modifier = contentModifier) {
             val showFullUtilityRow = maxWidth >= 600.dp && maxHeight >= 300.dp
-            val portrait = maxHeight > maxWidth
             Column(
                 modifier = if (tabletopMode && maxHeight < rowsHeight) {
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState())
@@ -314,7 +315,7 @@ fun PlayerControls(
                         playbackSpeed = playbackSpeed,
                     )
                     PlayerActionPillRow(
-                        centerActions = portrait,
+                        centerActions = !compactLandscape,
                         audioLabel = audioLabel,
                         subtitleLabel = subtitleLabel,
                         subtitlesActive = subtitlesActive,
