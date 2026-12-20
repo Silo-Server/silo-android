@@ -34,6 +34,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -3778,7 +3780,7 @@ private fun TvRoomIndicator(
  * surface; the pass-out gate now manifests as the overlay appearing WITHOUT a
  * countdown ring (the user must explicitly choose).
  */
-@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TvPlayerNextUpOverlay(
     nextEpisode: NextEpisodeState?,
@@ -4025,11 +4027,8 @@ private fun TvPlayerNextUpOverlay(
                                 TvDialogActionRow(
                                     title = stringResource(CommonR.string.upNext_playNow),
                                     onClick = onPlayNow,
-                                    // Grows with the label so a long translation
-                                    // stays on one line.
                                     modifier = Modifier
-                                        .widthIn(min = 220.dp)
-                                        .width(IntrinsicSize.Max)
+                                        .tvNextUpPillWidth(min = 220.dp)
                                         .focusRequester(primaryFocus),
                                 )
                                 if (countdownSeconds != null) {
@@ -4045,21 +4044,27 @@ private fun TvPlayerNextUpOverlay(
                                     title = stringResource(CommonR.string.upNext_pickAnother),
                                     onClick = onPickAnother,
                                     enabled = !shuffle.pickingAnother,
-                                    modifier = Modifier.width(260.dp),
+                                    modifier = Modifier.tvNextUpPillWidth(min = 260.dp),
                                 )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            // Keep Watching and Exit Playback share a row when both
+                            // fit the panel; longer translations stack them, as on
+                            // Apple TV.
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                            ) {
                                 if (!videoEnded) {
                                     TvDialogActionRow(
                                         title = stringResource(CommonR.string.upNext_keepWatching),
                                         onClick = onKeepWatching,
-                                        modifier = Modifier.width(220.dp),
+                                        modifier = Modifier.tvNextUpPillWidth(min = 220.dp),
                                     )
                                 }
                                 TvDialogActionRow(
-                                    title = stringResource(CommonR.string.common_back),
+                                    title = stringResource(CommonR.string.upNext_close),
                                     onClick = onBack,
-                                    modifier = Modifier.width(140.dp),
+                                    modifier = Modifier.tvNextUpPillWidth(min = 140.dp),
                                 )
                             }
                             shuffle?.message?.let { message ->
@@ -4128,20 +4133,20 @@ private fun TvPlayerNextUpOverlay(
                                     title = stringResource(CommonR.string.upNext_keepWatching),
                                     onClick = onKeepWatching,
                                     modifier = Modifier
-                                        .width(260.dp)
+                                        .tvNextUpPillWidth(min = 260.dp)
                                         .focusRequester(primaryFocus),
                                 )
                                 TvDialogActionRow(
-                                    title = stringResource(CommonR.string.common_back),
+                                    title = stringResource(CommonR.string.upNext_close),
                                     onClick = onBack,
-                                    modifier = Modifier.width(160.dp),
+                                    modifier = Modifier.tvNextUpPillWidth(min = 160.dp),
                                 )
                             } else {
                                 TvDialogActionRow(
-                                    title = stringResource(CommonR.string.common_back),
+                                    title = stringResource(CommonR.string.upNext_close),
                                     onClick = onBack,
                                     modifier = Modifier
-                                        .width(160.dp)
+                                        .tvNextUpPillWidth(min = 160.dp)
                                         .focusRequester(primaryFocus),
                                 )
                             }
@@ -4161,6 +4166,13 @@ private fun TvPlayerNextUpOverlay(
         }
     }
 }
+
+/**
+ * Width of an Up Next action pill: [min] at least, and wider when a translation
+ * needs it, so the label stays on one line (tvOS parity).
+ */
+private fun Modifier.tvNextUpPillWidth(min: Dp): Modifier =
+    widthIn(min = min).width(IntrinsicSize.Max)
 
 /**
  * Full-screen artwork behind the Up Next overlay (tvOS `backgroundArtwork`):
