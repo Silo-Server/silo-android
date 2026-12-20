@@ -406,19 +406,44 @@ class SyncV2AndRateLimitTest {
             override fun write(doc: JsonObject) { saved = doc }
             override fun wrapKey(info: JsonObject) = error("unused")
         }
+        var settlingPrior = false
         val store = SyncStore(vault, SyncTransport { req ->
             when (req.method) {
-                "GET" -> SyncResponse(emptyBody, 304, null)
+                "GET" -> {
+                    if (settlingPrior) throw SyncProblem(429, "rate_limited", 120)
+                    SyncResponse(emptyBody, 304, null)
+                }
                 "DELETE" -> {
                     deleteCalled = true
                     SyncResponse(emptyBody, 204, null)
                 }
                 else -> error("Unexpected ${req.method}")
             }
-        }, "Test", "https://store.example.org", settlePasskeys = { it })
+        }, "Test", "https://store.example.org", settlePasskeys = { current ->
+            if (current.rows("passkey_retirements").single().str("credential") == credId) current
+            else {
+                settlingPrior = true
+                current.with("passkey_retirements" to noItems).also(vault::write)
+            }
+        })
+        // A pending app revocation prevents local exit. No live approval may be retired.
+        val app = emptyBody.set("id", "sample").with("revocations" to JsonArray(listOf(emptyBody)))
+        val blocked = state.with("doc" to doc.with("removed" to doc.value("removed").replaceRow("apps", app)))
+        vault.write(blocked)
+        assertFailsWith<SyncExitPending> { store.delete(blocked, expectedVersion = 1, keepKeys = false) }
+        assertTrue(vault.saved.rows("passkey_retirements").isEmpty())
+
+        vault.write(state)
         assertFailsWith<SyncExitPending> { store.delete(state, expectedVersion = 1) }
         assertFalse(deleteCalled)
         assertEquals(1, vault.saved.rows("passkey_retirements").size)
+
+        // A failed freshness check after older work settles must leave the live passkey alone.
+        val earlier = state.queueRetirementsForPasskeys(listOf(random().b64()), doc)
+        vault.write(earlier)
+        assertEquals(429, assertFailsWith<SyncProblem> { store.delete(earlier, expectedVersion = 1) }.status)
+        assertTrue(vault.saved.rows("passkey_retirements").isEmpty())
+        assertFalse(deleteCalled)
     }
 
     @Test

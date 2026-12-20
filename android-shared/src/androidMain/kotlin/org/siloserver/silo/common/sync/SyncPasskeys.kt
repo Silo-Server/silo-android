@@ -65,15 +65,101 @@ internal fun captureVerifiedAdmins(doc: JsonObject): Map<String, VerifiedAdminMe
     return result
 }
 
+/** The approval window ended. The PRF material is already wiped; a retry needs a fresh passkey verification. */
+internal class PasskeyApprovalExpired : IllegalStateException("Passkey approval session expired")
+
+/**
+ * Approval material owned by its monotonic deadline. The bytes are wiped when the
+ * deadline passes, even while a request that holds this object is suspended, and on
+ * [close]. Wipes run on the shared daemon timer; no thread is created per secret.
+ * The bytes are reachable only inside [withSecret], under the same lock as the wipe,
+ * so no wipe can land while a caller derives keys from them.
+ */
+internal class DeadlineSecret(
+    value: ByteArray,
+    val deadlineNanos: Long,
+    private val clock: () -> Long = System::nanoTime,
+    scheduleTimer: Boolean = true,
+) : Closeable {
+    private val bytes = value.copyOf()
+    private val lock = Any()
+    private var wiped = false
+    private var timerTask: TimerTask? = null
+
+    init {
+        val remainingNanos = deadlineNanos - clock()
+        if (remainingNanos <= 0L) {
+            close()
+        } else if (scheduleTimer) {
+            val task = object : TimerTask() {
+                override fun run() = close()
+            }
+            timerTask = task
+            runCatching { approvalWipeTimer.schedule(task, TimeUnit.NANOSECONDS.toMillis(remainingNanos).coerceAtLeast(1L)) }
+        }
+    }
+
+    /**
+     * Runs [block] on the live bytes, or throws [PasskeyApprovalExpired] once the window
+     * has closed. [block] is not a suspend lambda: hold no lock across I/O, and never
+     * keep the array after it returns.
+     */
+    fun <T> withSecret(block: (ByteArray) -> T): T = synchronized(lock) {
+        if (wiped || clock() >= deadlineNanos) {
+            wipeLocked()
+            throw PasskeyApprovalExpired()
+        }
+        block(bytes)
+    }
+
+    fun <T> withSecretOrNull(block: (ByteArray) -> T): T? = try {
+        withSecret(block)
+    } catch (_: PasskeyApprovalExpired) {
+        null
+    }
+
+    val isLive: Boolean get() = synchronized(lock) {
+        if (wiped || clock() >= deadlineNanos) wipeLocked()
+        !wiped
+    }
+
+    private fun wipeLocked() {
+        if (wiped) return
+        wiped = true
+        timerTask?.cancel()
+        timerTask = null
+        bytes.fill(0)
+    }
+
+    override fun close() = synchronized(lock) { wipeLocked() }
+}
+
 internal class PasskeyResult(
     val id: String,
-    val secret: ByteArray,
+    secret: ByteArray,
     val proof: JsonObject,
     val deadlineNanos: Long,
+    private val clock: () -> Long = System::nanoTime,
+    scheduleTimer: Boolean = true,
 ) {
-    fun clear() {
-        secret.fill(0)
-    }
+    // A private copy. The caller keeps, and wipes, its own array.
+    private val owned = DeadlineSecret(secret, deadlineNanos, clock, scheduleTimer)
+
+    /** Runs [block] on the PRF output while the window is open; see [DeadlineSecret.withSecret]. */
+    fun <T> withSecret(block: (ByteArray) -> T): T = owned.withSecret(block)
+
+    val isLive: Boolean get() = owned.isLive
+
+    /**
+     * The approval session for this ceremony. Once the window has closed, the session
+     * starts closed: the operation itself still completes, without approval material.
+     */
+    fun session(recordId: ByteArray, verifiedAdmins: Map<String, VerifiedAdminMembership>): PasskeyApprovalSession =
+        owned.withSecretOrNull { prf ->
+            PasskeyApprovalSession(recordId, id, prf, verifiedAdmins, clock, deadlineNanos)
+        } ?: PasskeyApprovalSession.expired(recordId, id, clock)
+
+    fun clear() = owned.close()
 }
 
 /**
@@ -118,7 +204,7 @@ internal class PasskeyApprovalSession(
     private fun checkActiveLocked() {
         if (closed || clock() >= deadlineNanos) {
             closeLocked()
-            throw IllegalStateException("Passkey approval session expired")
+            throw PasskeyApprovalExpired()
         }
     }
 
@@ -223,6 +309,26 @@ internal class PasskeyApprovalSession(
         approval
     }
 
+    /**
+     * The optional `passkey_approval` proof, or null once the window has closed, so
+     * the request goes on without it and the server answers `approval_required`.
+     * A changed membership still throws.
+     */
+    fun approveIfActive(
+        liveState: JsonObject,
+        purpose: String,
+        serverId: String,
+        accountId: String,
+        personKeyId: String,
+        deviceKey: String,
+        challenge: String,
+        replyKey: String,
+    ): JsonObject? = try {
+        approve(liveState, purpose, serverId, accountId, personKeyId, deviceKey, challenge, replyKey)
+    } catch (_: PasskeyApprovalExpired) {
+        null
+    }
+
     private fun closeLocked() {
         if (closed) return
         closed = true
@@ -234,6 +340,16 @@ internal class PasskeyApprovalSession(
 
     override fun close() = synchronized(lock) {
         closeLocked()
+    }
+
+    companion object {
+        /**
+         * The session of a ceremony whose window closed before the operation finished.
+         * It holds no approval material and is closed from construction, so it never approves.
+         */
+        fun expired(recordId: ByteArray, credentialId: String, clock: () -> Long = System::nanoTime) =
+            PasskeyApprovalSession(recordId, credentialId, ByteArray(32), emptyMap(), clock, clock() - 1, scheduleTimer = false)
+                .also { check(!it.isActive()) }
     }
 }
 
@@ -294,16 +410,20 @@ internal class PasskeyRequest(
             require(assertion.value("response").str("userHandle") == record)
             assertion.secret()
         }
-        // Monotonic five-minute approval window starts at PRF receipt, before any network write.
-        val deadlineNanos = clock() + TimeUnit.MINUTES.toNanos(PASSKEY_APPROVAL_WINDOW_MINUTES)
-        val response = answer.value("response")
-        val pqKey = SyncSigningKey.passkeyCommitment(secret, recordBytes)
-        // Never send WebAuthn clientExtensionResults: they hold the PRF output.
-        val proof = emptyBody.set("challenge", challenge)
-            .set("client_data_json", response.str("clientDataJSON"))
-            .set("attestation_object", response.str("attestationObject"))
-            .set("pq_key", pqKey)
-        return PasskeyResult(id, secret, proof, deadlineNanos)
+        return try {
+            // Monotonic five-minute approval window starts at PRF receipt, before any network write.
+            val deadlineNanos = clock() + TimeUnit.MINUTES.toNanos(PASSKEY_APPROVAL_WINDOW_MINUTES)
+            val response = answer.value("response")
+            val pqKey = SyncSigningKey.passkeyCommitment(secret, recordBytes)
+            // Never send WebAuthn clientExtensionResults: they hold the PRF output.
+            val proof = emptyBody.set("challenge", challenge)
+                .set("client_data_json", response.str("clientDataJSON"))
+                .set("attestation_object", response.str("attestationObject"))
+                .set("pq_key", pqKey)
+            PasskeyResult(id, secret, proof, deadlineNanos, clock)
+        } finally {
+            secret.fill(0)
+        }
     }
 
     suspend fun open(provider: SyncPasskeys, tokenHash: String): PasskeyResult {
@@ -313,20 +433,24 @@ internal class PasskeyRequest(
         val response = answer.value("response")
         val record = response.str("userHandle").also { it.raw(16) }
         val secret = answer.secret()
-        // Monotonic five-minute approval window starts at PRF receipt, before store open/writes.
-        val deadlineNanos = clock() + TimeUnit.MINUTES.toNanos(PASSKEY_APPROVAL_WINDOW_MINUTES)
-        val pqSig = SyncSigningKey.signPasskeyOpen(secret, challenge, record, id, tokenHash)
-        // Construct the wire proof from the allowlist. Extension results contain the box key material.
-        val proof = buildJsonObject {
-            put("type", "passkey")
-            put("credential_id", id)
-            put("client_data_json", response.str("clientDataJSON"))
-            put("authenticator_data", response.str("authenticatorData"))
-            put("signature", response.str("signature"))
-            put("user_handle", record)
-            put("pq_sig", pqSig)
+        return try {
+            // Monotonic five-minute approval window starts at PRF receipt, before store open/writes.
+            val deadlineNanos = clock() + TimeUnit.MINUTES.toNanos(PASSKEY_APPROVAL_WINDOW_MINUTES)
+            val pqSig = SyncSigningKey.signPasskeyOpen(secret, challenge, record, id, tokenHash)
+            // Construct the wire proof from the allowlist. Extension results contain the box key material.
+            val proof = buildJsonObject {
+                put("type", "passkey")
+                put("credential_id", id)
+                put("client_data_json", response.str("clientDataJSON"))
+                put("authenticator_data", response.str("authenticatorData"))
+                put("signature", response.str("signature"))
+                put("user_handle", record)
+                put("pq_sig", pqSig)
+            }
+            PasskeyResult(id, secret, proof, deadlineNanos, clock)
+        } finally {
+            secret.fill(0)
         }
-        return PasskeyResult(id, secret, proof, deadlineNanos)
     }
 }
 

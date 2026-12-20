@@ -269,14 +269,21 @@ internal class SyncKemKey private constructor(
             require(record.size == 16 && secret.size == 32 && listKey.size == 32 && isValidPublicKey(recipient))
             val pubParams = MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, recipient)
             val enc = MLKEMGenerator(secureRandom).generateEncapsulated(pubParams)
-            val z = enc.secret
-            val epk = enc.encapsulation
-            val key = (z + epk + recipient + secret).derive(record, WRAP_LABEL)
             return try {
-                (epk + key.seal(listKey, aad(WRAP_LABEL, record, epoch))).b64()
+                val z = enc.secret
+                val epk = enc.encapsulation
+                val key = try {
+                    (z + epk + recipient + secret).derive(record, WRAP_LABEL)
+                } finally {
+                    z.fill(0)
+                }
+                try {
+                    (epk + key.seal(listKey, aad(WRAP_LABEL, record, epoch))).b64()
+                } finally {
+                    key.fill(0)
+                }
             } finally {
-                z.fill(0)
-                key.fill(0)
+                enc.destroy()
             }
         }
     }

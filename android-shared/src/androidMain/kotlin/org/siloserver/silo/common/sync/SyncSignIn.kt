@@ -124,7 +124,7 @@ internal class SyncSignIn(private val transport: SyncTransport, private val name
         try {
             val replyKey = reply.publicKey.b64()
             val approval = if (canAttachApproval) {
-                passkeyApproval.approve(
+                passkeyApproval.approveIfActive(
                     liveState = liveState,
                     purpose = purpose,
                     serverId = serverId,

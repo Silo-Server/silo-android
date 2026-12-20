@@ -1008,18 +1008,22 @@ class PhoneSync internal constructor(
             val member = server.account(uid) ?: return@withContext null
             if (saved.optional("join")?.let { it != member.joinAt() } == true) return@withContext null
             val device = vault.signingKey(saved.str("alias"), false)
-            if (doc.publicDevice(local.str("id")).rows("keys").none { it.accountKey() == "$sid/$uid" && it.str("kid") == device.kid })
-                return@withContext null
-            val route = http.selectRoute(server, scope.serverUrl.savedSyncAddress(), false, consent)
-            route.pinSighting(server)?.let { edit ->
-                if (operation == null) vault.write(local.queue(edit))
-                else operation.after += {
-                    val latest = vault.read()
-                    if (latest.book().server(sid) == server) vault.write(latest.queue(edit))
+            val session = try {
+                if (doc.publicDevice(local.str("id")).rows("keys").none { it.accountKey() == "$sid/$uid" && it.str("kid") == device.kid })
+                    return@withContext null
+                val route = http.selectRoute(server, scope.serverUrl.savedSyncAddress(), false, consent)
+                route.pinSighting(server)?.let { edit ->
+                    if (operation == null) vault.write(local.queue(edit))
+                    else operation.after += {
+                        val latest = vault.read()
+                        if (latest.book().server(sid) == server) vault.write(latest.queue(edit))
+                    }
                 }
+                SyncSignIn(route, name).authenticate(route.base, sid, device, null,
+                    expectedAccount = uid, expectedPin = server.optional("tls_pin"))
+            } finally {
+                device.destroy()
             }
-            val session = SyncSignIn(route, name).authenticate(route.base, sid, device, null,
-                expectedAccount = uid, expectedPin = server.optional("tls_pin"))
             val login = session.login ?: return@withContext null
             currentCoroutineContext().ensureActive()
             if (saved.str("login") != tokens.savedLoginId(scope.serverId, accountId) || tokens.hasTemporaryScope() ||

@@ -20,11 +20,20 @@ internal fun JsonObject.passkeyCleanup(sameList: Boolean): JsonObject {
     return only(if (sameList) fields + setOf("local_passkeys", "passkey_retirement_seen") else fields)
 }
 
-internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false): JsonObject {
+internal fun JsonObject.checkExitReady(keepKeys: Boolean) {
     val queued = rows("device_removals").isNotEmpty() ||
         rows("passkey_retirements").isNotEmpty() ||
         rows("edits").any { it.str("type") in setOf("leave", "disconnect") }
     if (queued && "unavailable" !in this) throw SyncExitPending()
+    // A published disconnect may have no remaining edit. Its server job
+    // still needs the original authority until revocation is confirmed.
+    if (!keepKeys && book().value("removed").rows("apps").any { app ->
+            app.rows("revocations").any { it.appPending() }
+        }) throw SyncExitPending()
+}
+
+internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false): JsonObject {
+    checkExitReady(keepKeys)
     val leaving = passkeyCleanup(sameList = true)
         .putField("departures", get("departures"))
         .with("invitations" to JsonArray(rows("invitations").map { it.set("withdraw", stamp()) }))
@@ -38,11 +47,6 @@ internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false
     }
     val own = JsonObject(list.publicDevice(id) - "token_hash" - "wrap_key")
     if (!keepKeys) {
-        // A published disconnect may have no remaining edit. Its server
-        // job and authority are still needed until revocation is confirmed.
-        if (list.value("removed").rows("apps").any { app ->
-                app.rows("revocations").any { it.appPending() }
-            }) throw SyncExitPending()
         val fresh = random(16).b64()
         return leaving.set("vault_version", PHONE_VAULT_VERSION).set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
     }

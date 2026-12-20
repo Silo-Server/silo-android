@@ -8,6 +8,22 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+/** Only a removal for the same join qualifies for the larger revocation limit. */
+internal fun JsonObject.applyQueuedRemovals(jobs: List<JsonObject>, own: String): Pair<JsonObject, Boolean> {
+    var doc = this
+    var applied = false
+    for (job in jobs) {
+        val id = job.str("id")
+        require(id != own)
+        val device = doc.member("devices", id) ?: continue
+        if (device.text("added_at") == job.text("join")) {
+            doc = doc.withoutDevice(id, job.str("at")).bump()
+            applied = true
+        }
+    }
+    return doc to applied
+}
+
 /** A removal acquired from another copy must never be published under the old list key. */
 internal fun JsonObject.requiresRekeySince(remote: JsonObject): Boolean {
     val removed = value("removed")
@@ -243,7 +259,7 @@ internal class SyncStore(
         try {
             repeat(3) {
                 val opened = OpenedList(state.book(), state.str("key").raw(32), record.raw(16), state.number("epoch"))
-                val opener = opened.opener("passkey", result.secret, null, null, result)
+                val opener = result.withSecret { opened.opener("passkey", it, null, null, result) }
                 require(opened.doc.objects("openers").none { it.openerKey() == opener.row.openerKey() })
                 val doc = opened.doc.replaceRow("openers", opener.row) { it.openerKey() }.bump()
                 val body = buildJsonObject {
@@ -258,13 +274,8 @@ internal class SyncStore(
                     val written = write(state.with("doc" to doc), body)
                     val tracked = written.with("local_passkeys" to (written.stringList("local_passkeys") + result.id).distinct().asStrings())
                     vault.write(tracked)
-                    return PasskeyApprovalSession(
-                        recordId = record.raw(16),
-                        credentialId = result.id,
-                        prf = result.secret,
-                        verifiedAdmins = captureVerifiedAdmins(tracked.book()),
-                        deadlineNanos = result.deadlineNanos,
-                    )
+                    // The opener is saved either way; past the deadline the session starts closed.
+                    return result.session(record.raw(16), captureVerifiedAdmins(tracked.book()))
                 } catch (e: SyncProblem) {
                     if (e.status in 400..499 && e.status != 408) vault.write(state)
                     if (e.status != 412) throw e
@@ -296,16 +307,10 @@ internal class SyncStore(
             val version = checkedTag(response)
             val epoch = response.body.number("key_epoch")
             require(version >= state.number("version") && epoch >= state.number("epoch"))
-            val opened = OpenedList.open(response.body, record, "passkey", result.id, result.secret)
+            val opened = result.withSecret { OpenedList.open(response.body, record, "passkey", result.id, it) }
             require(opened.doc.str("wrap_secret") == state.value("doc").str("wrap_secret"))
             if (epoch == state.number("epoch")) require(opened.doc.number("version") >= state.value("doc").number("version"))
-            PasskeyApprovalSession(
-                recordId = record.raw(16),
-                credentialId = result.id,
-                prf = result.secret,
-                verifiedAdmins = captureVerifiedAdmins(opened.doc),
-                deadlineNanos = result.deadlineNanos,
-            )
+            result.session(record.raw(16), captureVerifiedAdmins(opened.doc))
         } finally {
             result.clear()
         }
@@ -318,58 +323,37 @@ internal class SyncStore(
     ): PasskeyApprovalSession {
         local.checkPhoneVaultState()
         if ("record" in local && selected == null) return verifyExistingPasskey(local, provider)
-        var verifiedRecord: ByteArray? = null
-        var verifiedCredential: String? = null
-        var verifiedPrf: ByteArray? = null
+        var verification: PasskeyResult? = null
         var verifiedAdmins: Map<String, VerifiedAdminMembership> = emptyMap()
-        var deadlineNanos = 0L
-        var openedOnce = false
         try {
             registerOpener(local, null, selected) { device, token ->
-                if (!openedOnce) {
+                val previous = verification
+                val response = if (previous == null) {
                     val request = passkeyRequest()
                     val result = request.open(provider, device.str("token_hash"))
-                    try {
-                        val response = http.request("$store/v1/open", "POST", buildJsonObject {
-                            put("device", device)
-                            put("challenge", request.challenge)
-                            put("proof", result.proof)
-                        })
-                        val record = result.proof.str("user_handle")
-                        val opened = OpenedList.open(response.body, record, "passkey", result.id, result.secret)
-                        // Capture verified admin memberships strictly from the opened record before local adoption.
-                        verifiedRecord = record.raw(16)
-                        verifiedCredential = result.id
-                        verifiedPrf = result.secret.copyOf()
-                        verifiedAdmins = captureVerifiedAdmins(opened.doc)
-                        deadlineNanos = result.deadlineNanos
-                        openedOnce = true
-                        checkedTag(response) to opened
-                    } finally {
-                        result.clear()
-                    }
+                    verification = result
+                    http.request("$store/v1/open", "POST", buildJsonObject {
+                        put("device", device)
+                        put("challenge", request.challenge)
+                        put("proof", result.proof)
+                    })
                 } else {
-                    // On a 412 conflict, re-read with the provisional token instead of repeating single-use WebAuthn.
-                    if (System.nanoTime() >= deadlineNanos) throw IllegalStateException("Passkey approval session expired")
-                    val recordId = requireNotNull(verifiedRecord).b64()
-                    val credId = requireNotNull(verifiedCredential)
-                    val prf = requireNotNull(verifiedPrf)
-                    val response = http.request("$store/v1/records/$recordId", headers = mapOf("Sync-Device-Token" to token.b64()))
-                    val opened = OpenedList.open(response.body, recordId, "passkey", credId, prf)
-                    verifiedAdmins = captureVerifiedAdmins(opened.doc)
-                    checkedTag(response) to opened
+                    // On a 412, re-read with the provisional token without repeating WebAuthn.
+                    if (!previous.isLive) throw PasskeyApprovalExpired()
+                    val record = previous.proof.str("user_handle")
+                    http.request("$store/v1/records/$record", headers = mapOf("Sync-Device-Token" to token.b64()))
                 }
+                val result = requireNotNull(verification)
+                val opened = result.withSecret {
+                    OpenedList.open(response.body, result.proof.str("user_handle"), "passkey", result.id, it)
+                }
+                verifiedAdmins = captureVerifiedAdmins(opened.doc)
+                checkedTag(response) to opened
             }
-            return PasskeyApprovalSession(
-                recordId = requireNotNull(verifiedRecord),
-                credentialId = requireNotNull(verifiedCredential),
-                prf = requireNotNull(verifiedPrf),
-                verifiedAdmins = verifiedAdmins,
-                deadlineNanos = deadlineNanos,
-            )
+            val result = requireNotNull(verification)
+            return result.session(result.proof.str("user_handle").raw(16), verifiedAdmins)
         } finally {
-            verifiedPrf?.fill(0)
-            verifiedRecord?.fill(0)
+            verification?.clear()
         }
     }
 
@@ -521,15 +505,9 @@ internal class SyncStore(
     }
 
     private suspend fun repairStale(state: JsonObject, stored: JsonObject): JsonObject {
-        var doc = state.book()
         // Apply pending removals before sealing any new data, including when the merge adds a device back.
-        for (job in state.rows("device_removals")) {
-            val id = job.str("id")
-            require(id != state.str("id"))
-            val device = doc.member("devices", id) ?: continue
-            if (device.text("added_at") == job.text("join")) doc = doc.withoutDevice(id, job.str("at")).bump()
-        }
-        doc = doc.retiring(state.stringList("retire_openers").toSet())
+        val (afterRemovals, removedDevice) = state.book().applyQueuedRemovals(state.rows("device_removals"), state.str("id"))
+        val doc = afterRemovals.retiring(state.stringList("retire_openers").toSet())
         val prepared = JsonObject(state - "device_removals" - "retire_openers").with("doc" to doc, "edits" to noItems)
         val rotate = doc.requiresRekeySince(stored)
         val opened = OpenedList(doc, if (rotate) random() else state.str("key").raw(32),
@@ -538,7 +516,8 @@ internal class SyncStore(
             val secured = retainingAuthority(prepared.queuePasskeyRetirements(state.book(), doc))
             return rotateOnce(secured, opened, null)
         }
-        return write(prepared, emptyBody.set("sealed_list", opened.seal())).also(vault::write)
+        // A queued removal gets the revocation limit, as commitList(..., revoking = true) does on the ordinary path.
+        return write(prepared, emptyBody.set("sealed_list", opened.seal(revoking = removedDevice))).also(vault::write)
     }
 
     private fun JsonObject.retiring(retire: Set<String>): JsonObject {
@@ -767,9 +746,14 @@ internal class SyncStore(
         if (state.rows("passkey_retirements").isNotEmpty()) {
             state = settlePasskeys(state)
             if (state.rows("passkey_retirements").isNotEmpty()) throw SyncExitPending()
+            // Earlier cleanup can take multiple round trips. Recheck the
+            // reviewed version before retiring a live approval.
+            state = refresh(state)
+            if (state.number("version") != expectedVersion) throw SyncReviewChanged()
         }
         val livePasskeys = state.book().objects("openers").filter { it.str("type") == "passkey" }.map { it.str("id") }
         if (livePasskeys.isNotEmpty()) {
+            state.checkExitReady(keepKeys)
             state = retainingAuthority(state.queueRetirementsForPasskeys(livePasskeys, state.book())).also(vault::write)
             state = settlePasskeys(state)
             if (state.rows("passkey_retirements").isNotEmpty()) throw SyncExitPending()
