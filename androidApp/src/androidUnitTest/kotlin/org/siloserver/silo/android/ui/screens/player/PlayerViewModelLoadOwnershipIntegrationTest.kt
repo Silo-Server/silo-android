@@ -84,6 +84,7 @@ import org.siloserver.silo.common.player.video.VideoPlaybackStarter
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroAutoSkipController
+import org.siloserver.silo.domain.player.IntroAutoSkipState
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.catalog.FileVersion
@@ -102,6 +103,7 @@ import org.siloserver.silo.model.playback.SelectedPlaybackTracksV3
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.catalog.TimeRange
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.SiloJson
@@ -153,6 +155,71 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     fun tearDown() {
         db.close()
         Dispatchers.resetMain()
+    }
+
+    @Test
+    fun lockingDoesNotCancelAnAutomaticSkipOrSpendItsUndoWindow() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val vm = playerViewModel(starter, backgroundScope, introMode = IntroSkipMode.ALWAYS).viewModel
+        val store = ViewModelStore().also { it.put("player", vm) }
+        try {
+            vm.loadContent(contentId = "episode", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session"))
+            vm.awaitState { it.sessionId == "session" && !it.isLoading }
+            vm.onTouchLockChanged(true)
+            vm.mutableUiState().update {
+                it.copy(isPlaying = true, isPaused = false, intro = TimeRange(10.0, 30.0), position = 12.0)
+            }
+            runCurrent()
+            val undo = vm.introSkipState.value
+            assertTrue(undo is IntroAutoSkipState.Skipped)
+            testScheduler.advanceTimeBy(20_000)
+            runCurrent()
+            assertEquals(undo, vm.introSkipState.value)
+            vm.onTouchLockChanged(false)
+            runCurrent()
+            assertTrue(vm.introSkipTimerRunning.value)
+            assertEquals(10.0, vm.selectIntroPromptTarget())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun subtitleProbeRetriesAfterFailureAndCachesAConfirmedAnswer() = runTest(dispatcher) {
+        var probes = 0
+        val client = HttpClient(MockEngine.create {
+            dispatcher = this@PlayerViewModelLoadOwnershipIntegrationTest.dispatcher
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/v2/subtitles/ai/status") {
+                    respond("", HttpStatusCode.NotFound)
+                } else if (++probes == 1) {
+                    respond("", HttpStatusCode.ServiceUnavailable)
+                } else {
+                    respond("""{"enabled":false,"transcribe_enabled":true}""", HttpStatusCode.OK, JSON_HEADERS)
+                }
+            }
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        val vm = playerViewModel(DeferredNonCooperativeStarter(), backgroundScope, client = client).viewModel
+        val store = ViewModelStore().also { it.put("player", vm) }
+        try {
+            vm.refreshSubtitleTools()
+            vm.refreshSubtitleTools()
+            runCurrent()
+            assertEquals(1, probes)
+            assertNull(vm.subtitleTools.value.aiStatus)
+
+            vm.refreshSubtitleTools()
+            runCurrent()
+            assertTrue(vm.subtitleTools.value.aiStatus?.transcribeEnabled == true)
+            vm.refreshSubtitleTools()
+            runCurrent()
+            assertEquals(2, probes)
+        } finally {
+            store.clear()
+            client.close()
+        }
     }
 
     @Test
@@ -1074,8 +1141,9 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         network: PlaybackNetworkEvidenceProvider = PlaybackNetworkEvidenceProvider.None,
         /** The reachability probe answers; otherwise it has no server to probe. */
         serverReachable: Boolean = false,
+        client: HttpClient = noOpClient(),
+        introMode: IntroSkipMode = IntroSkipMode.ASK,
     ): PlayerFixture {
-        val client = noOpClient()
         val tokenManager = FakeTokenManager()
         val profileRepository = FakeProfileRepository(client, tokenManager)
         val manager = RecordingPlaybackSessionManager(client, tokenManager)
@@ -1109,7 +1177,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 } else {
                     ServerReachabilityMonitor(org.siloserver.silo.network.apiv2.ApiV2Probe(client)::probeFresh, scope, { null })
                 },
-                playerSettingsStore = FakePlayerSettingsStore(),
+                playerSettingsStore = FakePlayerSettingsStore(introMode = introMode),
                 introAutoSkipController = IntroAutoSkipController(scope),
                 segmentSkipController = IntroAutoSkipController(scope),
                 sessionLifecycle = lifecycle,
@@ -2250,8 +2318,9 @@ private class FakeServerRegistry : ServerRegistry {
 
 private class FakePlayerSettingsStore(
     private val audioLanguage: String = "",
+    introMode: IntroSkipMode = IntroSkipMode.ASK,
 ) : PlayerSettingsStore {
-    override val introSkipModeFlow: Flow<IntroSkipMode> = flowOf(IntroSkipMode.ASK)
+    override val introSkipModeFlow: Flow<IntroSkipMode> = flowOf(introMode)
     override val bufferingQualityModeFlow: Flow<BufferingQualityMode> = flowOf(BufferingQualityMode.Default)
     override val autoSkipCreditsFlow: Flow<Boolean> = flowOf(false)
     override val autoPlayNextFlow: Flow<Boolean> = flowOf(true)

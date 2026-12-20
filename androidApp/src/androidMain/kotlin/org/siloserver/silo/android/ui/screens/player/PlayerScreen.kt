@@ -6,6 +6,7 @@ import org.siloserver.silo.common.i18n.text
 import android.app.Activity
 import android.content.ComponentName
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
@@ -475,6 +476,18 @@ fun PlayerScreen(
     val roomCatchingUp by watchParty?.catchingUp.collectOrDefault(false)
     val roomOfferLowerQuality by watchParty?.offerLowerQuality.collectOrDefault(false)
     val roomSuspended by viewModel.roomSuspended.collectAsState()
+    // The room's countdown can cover this same item without a local Next Up.
+    // The controller listener can also outlive the item it started with.
+    var touchesLocked by remember(
+        uiState.contentId, uiState.showUpNext, uiState.error, castState.isConnected, roomSnapshot?.upNext != null,
+    ) { mutableStateOf(false) }
+    val clearTouchLock by rememberUpdatedState { touchesLocked = false }
+    if (touchesLocked) {
+        DisposableEffect(viewModel) {
+            viewModel.onTouchLockChanged(true)
+            onDispose { viewModel.onTouchLockChanged(false) }
+        }
+    }
 
     // Leaves the player the way Back does. With nothing behind the player
     // (launcher, deep link, or notification open) popBackStack can't land
@@ -638,7 +651,7 @@ fun PlayerScreen(
     // Back in a party opens the party panel over the retained player; the
     // panel's own actions decide whether the player goes away.
     var partyPanelVisible by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = inRoom && !partyPanelVisible) { partyPanelVisible = true }
+    BackHandler(enabled = inRoom && !partyPanelVisible && !touchesLocked) { partyPanelVisible = true }
 
     // Denied, reconnecting, and undelivered inputs each show, repeats included.
     LaunchedEffect(watchParty) {
@@ -1039,45 +1052,26 @@ fun PlayerScreen(
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    // Orientation policy (iOS PlayerOrientationCoordinator parity): entering
-    // the player locks to landscape by default; the persisted "rotateFreely"
-    // opt-out (HUD lock toggle / synced setting) falls back to USER so the
-    // system rotation preference stays in charge. Android 16 ignores requested
-    // orientation on 600dp+ displays, so those layouts stay adaptive and the
-    // overlay disables the lock affordance instead of claiming a no-op lock.
-    // Released on exit by the immersive effect's UNSPECIFIED restore above.
-    // Wait for the persisted preference before touching the activity: the
-    // resolved flow is null until it arrives, and applying the eager locked
-    // default on the first frame would snap rotateFreely users back to
-    // landscape on every player entry.
-    val smallestScreenWidthDp = LocalConfiguration.current.smallestScreenWidthDp
-    val orientationLockSupported = supportsPlayerOrientationLock(
+    // Wait for the saved mode before requesting orientation. Android 16
+    // large screens, tabletop posture and casting own their own geometry.
+    val configuration = LocalConfiguration.current
+    val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val canRotate = supportsPlayerOrientationLock(
         sdkInt = Build.VERSION.SDK_INT,
-        smallestScreenWidthDp = smallestScreenWidthDp,
-    )
-    val orientationLockedResolved by viewModel.orientationLockedResolved.collectAsState()
-    LaunchedEffect(
-        activity,
-        orientationLockedResolved,
-        castState.isConnected,
-        orientationLockSupported,
-        tabletopPosture,
-    ) {
-        // While casting, the screen shows the cast takeover panel, not video —
-        // no reason to force landscape (and it must unlock if already forced).
-        // Large Android 16 displays likewise own their orientation by platform
-        // policy. Tabletop posture also owns its physical orientation; forcing
-        // landscape can rotate a horizontal hinge back into book posture.
-        if (castState.isConnected || !orientationLockSupported || tabletopPosture != null) {
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+    ) && !castState.isConnected && tabletopPosture == null
+    val savedLock by viewModel.orientationLockedResolved.collectAsState()
+    var sessionRotation by remember { mutableStateOf<PlayerRotation?>(null) }
+    val rotation = sessionRotation ?: savedLock?.let(PlayerRotation::fromPreference)
+    LaunchedEffect(activity, rotation, canRotate) {
+        if (!canRotate) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            return@LaunchedEffect
+        } else if (rotation != null) {
+            activity?.requestedOrientation = rotation.request
         }
-        val locked = orientationLockedResolved ?: return@LaunchedEffect
-        activity?.requestedOrientation = if (locked) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_USER
-        }
+    }
+    if (canRotate && rotation != null) {
+        FollowManualRotation(rotation, landscape) { sessionRotation = null }
     }
 
     // The notification's second line, in the app language when the mount reads it.
@@ -1453,6 +1447,7 @@ fun PlayerScreen(
                     viewModel.onBufferingChanged(playbackState == Player.STATE_BUFFERING)
                     if (watchParty != null) sampleRoomEngine(controller)
                     if (playbackState == Player.STATE_ENDED) {
+                        clearTouchLock()
                         viewModel.onPlayingChanged(false)
                         // F2 fallback: surface (or upgrade) the Up Next card if
                         // no credits/prompt-seconds crossing fired first.
@@ -1976,16 +1971,20 @@ fun PlayerScreen(
             // open. The subtitle canvas pads its right side by the overlap so
             // cues re-center in the picture that is still visible.
             var dockedMenuEdgePx by remember { mutableStateOf<Float?>(null) }
+            var controlsReach by remember { mutableIntStateOf(0) }
             val latestDockedMenuEdgePx by rememberUpdatedState(dockedMenuEdgePx)
-            LaunchedEffect(playerViewRef, dockedMenuEdgePx) {
-                playerViewRef?.subtitleView?.let { padSubtitlesClearOfDock(it, dockedMenuEdgePx) }
+            val latestReach by rememberUpdatedState(controlsReach)
+            LaunchedEffect(playerViewRef, dockedMenuEdgePx, controlsReach) {
+                playerViewRef?.subtitleView?.let {
+                    padSubtitlesClearOfControls(subtitleManager, it, dockedMenuEdgePx, controlsReach)
+                }
             }
             // The subtitle manager resizes and moves the canvas on its own
             // (video size, aspect, letterbox), so re-pad after each layout too.
             DisposableEffect(playerViewRef) {
                 val subtitleView = playerViewRef?.subtitleView ?: return@DisposableEffect onDispose { }
                 val listener = android.view.View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                    view.post { padSubtitlesClearOfDock(view, latestDockedMenuEdgePx) }
+                    view.post { padSubtitlesClearOfControls(subtitleManager, subtitleView, latestDockedMenuEdgePx, latestReach) }
                 }
                 subtitleView.addOnLayoutChangeListener(listener)
                 onDispose { subtitleView.removeOnLayoutChangeListener(listener) }
@@ -2188,8 +2187,26 @@ fun PlayerScreen(
                         roomStatus = roomStatus,
                         roomPendingSeekSeconds = roomPendingSeekSeconds,
                         roomSeekOrigin = { live -> watchParty?.relativeSeekOrigin(live) ?: live },
-                        orientationLockSupported =
-                            orientationLockSupported && activeTabletopPaneLayout == null,
+                        orientationLockSupported = canRotate && rotation != null,
+                        isOrientationLocked = rotation?.locked == true,
+                        landscape = landscape,
+                        onToggleOrientationLock = {
+                            if (canRotate && rotation != null) {
+                                val next = rotation.toggleLock()
+                                sessionRotation = next
+                                if (!next.locked || landscape) viewModel.onSetOrientationLocked(next.locked)
+                                viewModel.showControls()
+                            }
+                        },
+                        onRotate = {
+                            if (canRotate && rotation != null) {
+                                sessionRotation = rotation.rotate(landscape)
+                                viewModel.showControls()
+                            }
+                        },
+                        touchesLocked = touchesLocked,
+                        onLockTouches = { touchesLocked = true },
+                        onControlsReachChanged = { controlsReach = it },
                         alwaysShowControls = activeTabletopPaneLayout != null,
                         tabletopMode = activeTabletopPaneLayout != null,
                         onNextUpVideoBoundsChanged = { nextUpVideoBounds = it },
@@ -2296,11 +2313,13 @@ fun PlayerScreen(
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    TextButton(onClick = {
+                    TextButton(enabled = !touchesLocked, onClick = {
                         lowerQualityDeclined = true
                         viewModel.lowerRoomQuality()
                     }) { Text(stringResource(CommonR.string.player_watchParty_lowerQuality)) }
-                    TextButton(onClick = { lowerQualityDeclined = true }) { Text(stringResource(CommonR.string.player_watchParty_lowerQualityDecline)) }
+                    TextButton(enabled = !touchesLocked, onClick = { lowerQualityDeclined = true }) {
+                        Text(stringResource(CommonR.string.player_watchParty_lowerQualityDecline))
+                    }
                 }
             }
         }
@@ -2339,7 +2358,7 @@ fun PlayerScreen(
                     .statusBarsPadding()
                     .padding(top = 16.dp)
                     .widthIn(max = 360.dp)
-                    .clickable { viewModel.dismissVersionSwitchMessage() },
+                    .clickable(enabled = !touchesLocked) { viewModel.dismissVersionSwitchMessage() },
             ) {
                 Text(
                     text = message.text(),
@@ -2348,6 +2367,13 @@ fun PlayerScreen(
                     lineHeight = 17.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
+            }
+        }
+        // Cover the whole window, including the video pane on a folded phone.
+        if (touchesLocked && !isInPictureInPictureMode) {
+            PlayerTouchLock {
+                touchesLocked = false
+                viewModel.showControls()
             }
         }
     }
@@ -2362,14 +2388,15 @@ fun PlayerScreen(
                 listOfNotNull(uiState.displaySubtitle().takeIf { it.isNotBlank() }, uiState.title.takeIf { it.isNotBlank() }).joinToString(" · ")
             } else null,
             playing = uiState.isPlaying,
-            onGuestBack = { partyPanelVisible = true },
+            onGuestBack = { if (!touchesLocked) partyPanelVisible = true },
+            touchesLocked = touchesLocked,
         )
     }
 
     // The party panel (D2) over the retained player. Dismissing it never
     // touches playback; only Leave and End take the player away.
     val party = watchParty
-    if (party != null && partyPanelVisible) {
+    if (party != null && partyPanelVisible && !touchesLocked) {
         val availability by watchPartyAvailability.availability.collectAsState()
         val serverRegistry: ServerRegistry = koinInject()
         val activeServer by serverRegistry.activeEntry.collectAsState()
@@ -2435,11 +2462,16 @@ private fun PlaybackExecutionPlan?.validatedPassthroughCodecs(): List<String> {
 }
 
 /**
- * Pads the subtitle canvas's right side by its overlap with a docked player
- * menu whose left edge is [dockedMenuEdgePx] (root px), so cues re-center in
- * the picture that is still visible. Null clears the padding.
+ * Keep cues in the visible picture beside a docked menu and above the timeline.
+ * Both [dockedMenuEdgePx] and [controlsReach] are measured in root pixels.
  */
-private fun padSubtitlesClearOfDock(subtitleView: android.view.View, dockedMenuEdgePx: Float?) {
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun padSubtitlesClearOfControls(
+    manager: SubtitleManager,
+    subtitleView: androidx.media3.ui.SubtitleView,
+    dockedMenuEdgePx: Float?,
+    controlsReach: Int,
+) {
     val location = IntArray(2)
     subtitleView.getLocationInWindow(location)
     val viewRight = location[0] + subtitleView.width
@@ -2449,6 +2481,9 @@ private fun padSubtitlesClearOfDock(subtitleView: android.view.View, dockedMenuE
     if (subtitleView.paddingRight != overlap) {
         subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, overlap, subtitleView.paddingBottom)
     }
+    val belowCanvas = subtitleView.rootView.height - location[1] - subtitleView.height
+    val lift = if (controlsReach == 0) 0 else (controlsReach - belowCanvas).coerceIn(0, subtitleView.height)
+    manager.liftTextCues(subtitleView, lift)
 }
 
 @Composable

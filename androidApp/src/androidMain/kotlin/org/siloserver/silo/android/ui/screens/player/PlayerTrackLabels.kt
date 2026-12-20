@@ -53,11 +53,12 @@ internal fun trackLabelStrings(): TrackLabelStrings {
     ) }
 }
 
-/** A track laid out for a picker row: title, chips beside it, detail below. */
+/** Format and source belong in the picker, outside the short control label. */
 internal data class TrackPresentation(
     val title: String,
     val chips: List<String> = emptyList(),
     val detail: String? = null,
+    val formatAndSource: List<String> = emptyList(),
 )
 
 /**
@@ -107,13 +108,12 @@ internal fun subtitleTrackPresentation(
         if (parts.forced) add(strings.forced)
         if (parts.sdh) add(strings.sdh)
     }
-    val detail = listOfNotNull(
-        parts.descriptor.takeIf { parts.languageName != null },
-        parts.format,
-        parts.provider ?: subtitleSourceLabel(sub, strings),
-        status,
-    ).distinctBy { it.lowercase(Locale.US) }.joinToString(" · ").ifBlank { null }
-    return TrackPresentation(title = title, chips = chips, detail = detail)
+    val description = parts.descriptor.takeIf { parts.languageName != null }
+    val detail = listOfNotNull(description, status).joinToString(" · ").ifBlank { null }
+    val formatAndSource = listOfNotNull(parts.format, parts.provider ?: subtitleSourceLabel(sub, strings))
+        .filterNot { it.equals(title, ignoreCase = true) || it.equals(description, ignoreCase = true) }
+        .distinctBy { it.lowercase(Locale.US) }
+    return TrackPresentation(title, chips, detail, formatAndSource)
 }
 
 /** The short value for the controls: "English", "English · SDH". */
