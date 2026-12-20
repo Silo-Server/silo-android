@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -23,7 +24,7 @@ import java.util.concurrent.TimeUnit
 /**
  * Owns the WorkManager surface for the Watch Next channel.
  *
- * - [seedNow] enqueues an expedited one-shot sync — call right after
+ * - [seedNow] enqueues a one-shot sync (expedited on Android 12+) — call right after
  *   auth-success and profile-select so the launcher row reflects the
  *   user's actual continue-watching / next-up immediately.
  * - [enqueuePeriodic] keeps a 1h cadence refresh in place; uses KEEP so
@@ -86,7 +87,14 @@ class WatchNextSeeder(
             if (!repository.writeGate.current(generation)) return@launch
             val request = OneTimeWorkRequestBuilder<WatchNextSyncWorker>()
                 .setConstraints(networkConstraints)
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .apply {
+                    // Before Android 12, WorkManager runs expedited work as a foreground
+                    // service and asks the worker for a notification first. This sync has
+                    // none, so the request would fail before it ran.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    }
+                }
                 .build()
             WorkManager.getInstance(context).enqueueUniqueWork(
                 WatchNextSyncWorker.UNIQUE_NAME_ONESHOT,
