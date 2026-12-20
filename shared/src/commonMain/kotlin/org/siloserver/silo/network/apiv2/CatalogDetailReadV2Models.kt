@@ -17,6 +17,8 @@ import org.siloserver.silo.model.catalog.*
 @Serializable
 internal data class ItemDetailReadV2(
     @SerialName("content_id") val contentId: String,
+    @SerialName("play_content_id") val playContentId: String? = null,
+    @SerialName("play_season_number") val playSeasonNumber: Int? = null,
     val type: String,
     val status: String? = null,
     val title: String,
@@ -104,6 +106,8 @@ internal data class ItemDetailReadV2(
 ) {
     fun toDomain() = ItemDetail(
         contentId = contentId,
+        playContentId = playContentId,
+        playSeasonNumber = playSeasonNumber,
         effectiveSubtitleLanguage = effectiveSubtitleLanguage,
         effectiveSubtitleMode = effectiveSubtitleMode,
         effectiveShowForcedSubtitles = effectiveShowForcedSubtitles,

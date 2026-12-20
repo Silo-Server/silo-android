@@ -70,8 +70,8 @@ class SettingsV2Api(
             EffectiveSettingValuesResponse(rows, requireNotNull(body["revision"]).jsonPrimitive.int)
         }
 
-    suspend fun capabilities(): ApiResult<SettingsContractCapabilities> =
-        exchange<SettingsContractCapabilities, SettingsContractCapabilities>(block = { owner ->
+    suspend fun capabilities(expected: AuthScopeSnapshot? = null): ApiResult<SettingsContractCapabilities> =
+        exchange<SettingsContractCapabilities, SettingsContractCapabilities>(expected, block = { owner ->
             client.get("/api/v2/settings/contract/capabilities") { authScope(owner); requireSiloAuth() }
         }) { capabilities, _ -> capabilities }
 

@@ -316,7 +316,22 @@ val androidTvModule = module {
     }
     viewModel {
         val data = get<org.siloserver.silo.repository.PersonalDataRepository>()
-        org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get()) {
+        val catalog = get<org.siloserver.silo.repository.CatalogRepository>()
+        org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(
+            repository = get(),
+            settings = get(),
+            onNextUpRewatchChanged = { owner ->
+                owner.profileId?.let { profileId ->
+                    catalog.invalidateDetailMetadata(
+                        org.siloserver.silo.repository.port.CatalogCacheScope(
+                            owner.serverId,
+                            profileId,
+                            owner.accountId.orEmpty(),
+                        ),
+                    )
+                }
+            },
+        ) {
             val libraries = data.knownUserLibraries().getOrNull().orEmpty()
             org.siloserver.silo.tv.ui.screens.settings.tvHomeRowFilter(libraries)
         }

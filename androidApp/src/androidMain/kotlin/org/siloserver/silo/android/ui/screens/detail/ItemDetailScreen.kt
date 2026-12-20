@@ -123,6 +123,7 @@ import org.siloserver.silo.common.audiobook.AudiobookText
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.model.catalog.resolveSeriesPlayTarget
 
 internal data class SeriesDetailRedirect(
     val seriesContentId: String,
@@ -735,9 +736,14 @@ fun ItemDetailScreen(
                     }
 
                     detail.type == "series" -> {
-                        val nextEpisode = state.episodes.firstOrNull { ep ->
-                            ep.userData?.played != true
-                        } ?: state.episodes.firstOrNull()
+                        val seasonPlayContentId = state.seasons
+                            .firstOrNull { it.seasonNumber == state.selectedSeasonNumber }
+                            ?.playContentId
+                        val nextEpisode = state.episodes.resolveSeriesPlayTarget(
+                            playContentId = detail.playContentId,
+                            fallbackPlayContentId = seasonPlayContentId,
+                            preferInProgressFlag = false,
+                        )
                         val nextEpisodeLabel = nextEpisode?.let { ep ->
                             episodeNumberText(resources, ep, detail.episodeLabels)
                         }

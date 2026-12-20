@@ -39,6 +39,7 @@ import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.model.catalog.SeasonUserData
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.initialSeasonDisplayPlan
+import org.siloserver.silo.model.catalog.resolveSeriesPlayTarget
 import org.siloserver.silo.model.catalog.sortedForDisplay
 import org.siloserver.silo.model.catalog.pendingEpisodeTranslationLanguage
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
@@ -859,7 +860,8 @@ class TvItemDetailViewModel(
             else -> null
         } ?: return
         val cachedSeasons = catalogRepository.getCachedSeasons(seriesId, libraryId = libraryId) ?: return
-        val plan = cachedSeasons.seasons.initialSeasonDisplayPlan(detail.seasonNumber)
+        val preferredSeason = if (detail.type.lowercase() == "series") detail.playSeasonNumber else detail.seasonNumber
+        val plan = cachedSeasons.seasons.initialSeasonDisplayPlan(preferredSeason)
         if (_uiState.value.detail?.contentId != detail.contentId) return
         _uiState.update {
             if (it.detail?.contentId != detail.contentId) {
@@ -933,7 +935,10 @@ class TvItemDetailViewModel(
         // detail request rather than after it.
         val seasonsStarted = _uiState.value.detail?.type?.lowercase() == "series"
         if (seasonsStarted) {
-            loadSeasons(seriesContentId = contentId, preferredSeasonNumber = _uiState.value.selectedSeason)
+            loadSeasons(
+                seriesContentId = contentId,
+                preferredSeasonNumber = _uiState.value.selectedSeason ?: _uiState.value.detail?.playSeasonNumber,
+            )
         }
         detailLoadJob = viewModelScope.launch {
             val similarOwner = recommendationRepository?.captureSimilarAuthority()
@@ -967,21 +972,30 @@ class TvItemDetailViewModel(
                     // Restore a durably-persisted audio/subtitle override (TM4).
                     seedPersistedTrackSelection(detail)
                     when (detail.type.lowercase()) {
-                        "series" -> if (!seasonsStarted) loadSeasons(
-                            seriesContentId = detail.contentId,
-                            // Cached navigation may already have applied an
-                            // entry-route season before this fresh detail
-                            // response arrives. Carry it into the refresh so
-                            // the default/in-progress season cannot replace it.
-                            preferredSeasonNumber = _uiState.value.selectedSeason,
-                        )
+                        "series" -> if (!seasonsStarted) {
+                            loadSeasons(
+                                seriesContentId = detail.contentId,
+                                // Cached navigation may already have applied an
+                                // entry-route season before this fresh detail
+                                // response arrives. Carry it into the refresh so
+                                // the default/in-progress season cannot replace it.
+                                preferredSeasonNumber = _uiState.value.selectedSeason ?: detail.playSeasonNumber,
+                            )
+                        } else {
+                            reconcileServerPlayTarget(detail)
+                        }
                         "season",
                         "episode",
-                        -> detail.seriesId?.takeIf { it.isNotBlank() }?.let { seriesId ->
-                            loadSeasons(
-                                seriesContentId = seriesId,
-                                preferredSeasonNumber = detail.seasonNumber,
-                            )
+                        -> {
+                            detail.seriesId?.takeIf { it.isNotBlank() }?.let { seriesId ->
+                                loadSeasons(
+                                    seriesContentId = seriesId,
+                                    preferredSeasonNumber = detail.seasonNumber,
+                                )
+                            }
+                            if (detail.type.lowercase() == "season") {
+                                reconcileServerPlayTarget(detail)
+                            }
                         }
                     }
                     loadMoreLikeThis(detail, similarOwner, similarRun)
@@ -1267,6 +1281,7 @@ class TvItemDetailViewModel(
                         // That answer can also name an older file or edition than
                         // the one played, and the picks handed back belong to it.
                         if (playbackReturn != null) restartTrackPicksIfShownFileChanged(before, _uiState.value)
+                        reconcileServerPlayTarget(detail)
                     }
                 }
                 is ApiResult.Error -> if (showRefusal && result.isAccessRefusal()) {
@@ -2266,7 +2281,9 @@ class TvItemDetailViewModel(
             _uiState.update { it.copy(seasonsLoading = true) }
             when (val r = catalogRepository.getSeasons(seriesContentId, libraryId = libraryId)) {
                 is ApiResult.Success -> {
-                    val plan = r.data.seasons.initialSeasonDisplayPlan(preferredSeasonNumber)
+                    val effectivePreferredSeason = preferredSeasonNumber
+                        ?: _uiState.value.detail?.takeIf { it.type.lowercase() == "series" }?.playSeasonNumber
+                    val plan = r.data.seasons.initialSeasonDisplayPlan(effectivePreferredSeason)
                     val currentSelection = _uiState.value.selectedSeason
                     // A season the library has none of stays selected: it has no
                     // episodes to load until the new list holds it, and then they load.
@@ -2758,10 +2775,57 @@ class TvItemDetailViewModel(
         )
     }
 
+    /**
+     * Reconciles the auto-selected season and next-up episode against the
+     * server's `play_season_number` and `play_content_id` once fresh detail
+     * arrives (after a provisional seed, or on return after toggling
+     * `ui.next_up_rewatch`). Never overrides explicit user or route picks.
+     */
+    private fun reconcileServerPlayTarget(detail: ItemDetail) {
+        val type = detail.type.lowercase()
+        if (type != "series" && type != "season") return
+        val state = _uiState.value
+        if (type == "series" &&
+            seasonSelectionGeneration == 0L &&
+            pendingReturnEpisodeId == null &&
+            !state.entryEpisodeSelectionApplied &&
+            activeSeriesEpisodeContentId == null
+        ) {
+            val targetSeason = detail.playSeasonNumber
+            if (targetSeason != null &&
+                targetSeason != state.selectedSeason &&
+                state.seasons.any { it.seasonNumber == targetSeason }
+            ) {
+                _uiState.update {
+                    it.copy(
+                        selectedSeason = targetSeason,
+                        episodesLoading = true,
+                        nextUpTargetReady = false,
+                    )
+                }
+                loadEpisodes(detail.contentId, targetSeason)
+                return
+            }
+        }
+        if (activeSeriesEpisodeContentId == null &&
+            !state.episodesLoading &&
+            loadedSeason == state.selectedSeason &&
+            state.episodes.isNotEmpty()
+        ) {
+            refreshNextUp(state.episodes)
+        }
+    }
+
     private fun resolveNextUpEpisode(episodes: List<EpisodeListItem>): EpisodeListItem? {
-        episodes.firstOrNull { it.userData?.isInProgress == true }?.let { return it }
-        episodes.firstOrNull { it.userData?.played != true }?.let { return it }
-        return episodes.firstOrNull()
+        val state = _uiState.value
+        val seasonPlayContentId = state.seasons
+            .firstOrNull { it.seasonNumber == state.selectedSeason }
+            ?.playContentId
+        return episodes.resolveSeriesPlayTarget(
+            playContentId = state.detail?.playContentId,
+            fallbackPlayContentId = seasonPlayContentId,
+            preferInProgressFlag = true,
+        )
     }
 
     private fun loadNextUpPlaybackDetail(

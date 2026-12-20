@@ -110,6 +110,26 @@ class CatalogDetailReadV2Test {
         } finally { client.close() }
     }
 
+    @Test fun seriesDetailAndSeasonsDecodePlayTargets() = runTest {
+        val client = HttpClient(MockEngine { request ->
+            val body = when {
+                request.url.encodedPath.endsWith("/seasons") ->
+                    """{"items":[{"content_id":"s1","play_content_id":"ep-2","season_number":1}]}"""
+                else ->
+                    """{"content_id":"series-1","play_content_id":"ep-2","play_season_number":1,"type":"series","title":"Show","cast":[],"crew":[],"subtitles":[],"versions":[]}"""
+            }
+            respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        try {
+            val api = CatalogV2Api(client, ApiV2Gate.Unrestricted)
+            val detail = assertIs<ApiResult.Success<org.siloserver.silo.model.catalog.ItemDetail>>(api.itemDetail("series-1")).data
+            assertEquals("ep-2", detail.playContentId)
+            assertEquals(1, detail.playSeasonNumber)
+            val seasons = assertIs<ApiResult.Success<org.siloserver.silo.model.catalog.SeasonsResponse>>(api.seriesSeasons("series-1")).data
+            assertEquals("ep-2", seasons.seasons.single().playContentId)
+        } finally { client.close() }
+    }
+
     @Test fun viewerChangeDuringDetailReadRejectsPublication() = runTest {
         var identity = AuthScopeSnapshot("server", "p1", "https://example.invalid", null, identityGeneration = 1)
         val tokens = object : TokenManager by TokenManagerImpl() {

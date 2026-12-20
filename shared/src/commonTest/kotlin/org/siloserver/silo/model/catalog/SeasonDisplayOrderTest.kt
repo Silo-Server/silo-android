@@ -182,4 +182,38 @@ class SeasonDisplayOrderTest {
         assertEquals(0, plan.selectedSeasonNumber)
         assertEquals(0, plan.episodeRequestSeasonNumber)
     }
+
+    @Test
+    fun `series play target honors server playContentId on a fully watched rewatch`() {
+        val watched = LeafItemUserData(played = true)
+        val episodes = listOf(
+            EpisodeListItem("ep-1", 1, 1, userData = watched),
+            EpisodeListItem("ep-2", 1, 2, userData = watched),
+            EpisodeListItem("ep-3", 1, 3, userData = watched),
+        )
+
+        val target = episodes.resolveSeriesPlayTarget(playContentId = "ep-2")
+        assertEquals("ep-2", target?.contentId)
+    }
+
+    @Test
+    fun `series play target falls back to season playContentId then progress heuristic`() {
+        val watched = LeafItemUserData(played = true)
+        val episodes = listOf(
+            EpisodeListItem("ep-1", 1, 1, userData = watched),
+            EpisodeListItem("ep-2", 1, 2, userData = LeafItemUserData(played = false, isInProgress = true, positionSeconds = 42.0)),
+            EpisodeListItem("ep-3", 1, 3, userData = LeafItemUserData(played = false)),
+        )
+
+        // Unknown series playContentId falls back to season playContentId.
+        assertEquals(
+            "ep-3",
+            episodes.resolveSeriesPlayTarget(playContentId = "other-season-ep", fallbackPlayContentId = "ep-3")?.contentId,
+        )
+        // Null playContentId falls back to in-progress, then first unwatched, then first episode.
+        assertEquals("ep-2", episodes.resolveSeriesPlayTarget(playContentId = null, preferInProgressFlag = true)?.contentId)
+        assertEquals("ep-2", episodes.resolveSeriesPlayTarget(playContentId = null, preferInProgressFlag = false)?.contentId)
+        val allWatched = episodes.map { it.copy(userData = watched) }
+        assertEquals("ep-1", allWatched.resolveSeriesPlayTarget(playContentId = null)?.contentId)
+    }
 }

@@ -318,6 +318,10 @@ data class ItemDetail(
      * predates themes or its theme lookup failed.
      */
     val themes: ThemeSelection? = null,
+    /** Server-resolved episode (or leaf item) to play for a series or season; absent otherwise. */
+    @SerialName("play_content_id") val playContentId: String? = null,
+    /** Season of [playContentId] when it names an episode (`0` for specials); absent otherwise. */
+    @SerialName("play_season_number") val playSeasonNumber: Int? = null,
 ) {
     /** Formatted advisory age chip label (e.g., "Common Sense 13+"), or null if absent. */
     fun advisoryAgeBadgeLabel(): String? =
@@ -574,6 +578,8 @@ data class Season(
     @SerialName("user_data") val userData: SeasonUserData? = null,
     /** Localized fields ("overview") whose text was machine-translated by AI. */
     @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
+    /** Server-resolved episode to play next in this season; absent on older servers or empty seasons. */
+    @SerialName("play_content_id") val playContentId: String? = null,
 )
 
 @Serializable
@@ -637,6 +643,38 @@ fun List<Season>.initialSeasonDisplayPlan(
             .selectedSeasonForDisplay(preferredSeasonNumber)
             ?.seasonNumber,
     )
+}
+
+/**
+ * Resolves the default play-target episode from a loaded season's [EpisodeListItem]s.
+ *
+ * Honors the server's [playContentId] (series `play_content_id`) first, then
+ * [fallbackPlayContentId] (the selected season's `play_content_id`), matching
+ * folded multi-episode spans via [EpisodeRange.rowFor]. When neither is present
+ * or matches an episode in this list (e.g. an older server or another season),
+ * falls back to the existing progress heuristic: first in-progress episode,
+ * then first unwatched episode, then the first episode.
+ */
+fun List<EpisodeListItem>.resolveSeriesPlayTarget(
+    playContentId: String?,
+    fallbackPlayContentId: String? = null,
+    preferInProgressFlag: Boolean = false,
+): EpisodeListItem? {
+    if (isEmpty()) return null
+    playContentId?.takeIf { it.isNotBlank() }?.let { targetId ->
+        EpisodeRange.rowFor(this, targetId)?.let { return it }
+    }
+    fallbackPlayContentId?.takeIf { it.isNotBlank() }?.let { targetId ->
+        EpisodeRange.rowFor(this, targetId)?.let { return it }
+    }
+    val inProgress = if (preferInProgressFlag) {
+        firstOrNull { it.userData?.isInProgress == true }
+    } else {
+        firstOrNull { (it.userData?.positionSeconds ?: 0.0) > 0.0 && it.userData?.played != true }
+    }
+    return inProgress
+        ?: firstOrNull { it.userData?.played != true }
+        ?: firstOrNull()
 }
 
 @Serializable
