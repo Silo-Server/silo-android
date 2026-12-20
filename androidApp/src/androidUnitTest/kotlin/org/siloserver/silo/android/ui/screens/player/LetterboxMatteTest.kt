@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import androidx.compose.ui.unit.IntRect
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -230,19 +231,32 @@ class LetterboxMatteTest {
     // ---- cutout -------------------------------------------------------------
 
     @Test
-    fun insetsSymmetricallyForEitherLandscapeRotation() {
-        // The punch-hole lands against the left edge at ROTATION_90 and the
-        // right at ROTATION_270. Both inset the same, or flipping the phone end
-        // for end would shift the picture sideways.
-        assertEquals(CUTOUT_PX, cutoutSafeHorizontalInset(CUTOUT_PX, 0))
-        assertEquals(CUTOUT_PX, cutoutSafeHorizontalInset(0, CUTOUT_PX))
+    fun centeredCameraLimitsThePictureInBothLandscapesAndPortrait() {
+        val pane = IntRect(0, 0, 2400, 1080)
+        for (camera in listOf(IntRect(0, 479, 132, 601), IntRect(2268, 479, 2400, 601))) {
+            assertEquals(VideoInsets(horizontal = 132), cameraClearance(pane, 2.4f, listOf(camera)))
+        }
+        val portrait = IntRect(0, 0, 1080, 2400)
+        val topCamera = IntRect(479, 0, 601, 132)
+        assertEquals(VideoInsets(vertical = 132), cameraClearance(portrait, 4f / 9, listOf(topCamera)))
     }
 
     @Test
-    fun leavesAScreenWithoutASideCutoutAlone() {
-        // Portrait reports the cutout on the top edge, which this ignores: the
-        // video is nowhere near it and must not be pushed down.
-        assertEquals(0, cutoutSafeHorizontalInset(0, 0))
+    fun cornerCameraCanFitInTheLetterboxInsteadOfReducingWidth() {
+        val pane = IntRect(0, 0, 2280, 1080)
+        val camera = IntRect(0, 0, 132, 132)
+        assertEquals(VideoInsets(), cameraClearance(pane, 3f, listOf(camera)))
+        // At 2.4:1, fitting beside the same camera gives more picture than fitting below it.
+        assertEquals(VideoInsets(horizontal = 132), cameraClearance(pane, 2.4f, listOf(camera)))
+    }
+
+    @Test
+    fun onlyCutoutsInsideTheTabletopVideoPaneLimitThePicture() {
+        val pane = IntRect(0, 0, 2152, 1018)
+        val upper = IntRect(0, 0, 136, 136)
+        val lower = IntRect(2016, 1940, 2152, 2076)
+        assertEquals(VideoInsets(), cameraClearance(pane, 2.4f, listOf(lower)))
+        assertEquals(VideoInsets(horizontal = 136), cameraClearance(pane, 2.4f, listOf(upper)))
     }
 
     // ---- estimator ----------------------------------------------------------
