@@ -18,6 +18,14 @@ class DevicePairRequest internal constructor(
 ) : PairRequest {
     override fun disconnect() = channel.disconnect()
     val name = device.str("name").take(128)
+
+    /** Set when the person declines, so ending the pairing tells the device to release the relay. */
+    @Volatile var declined = false
+        private set
+
+    fun decline() {
+        declined = true
+    }
 }
 
 /** Only the explicitly selected personal device intent can receive a list. */

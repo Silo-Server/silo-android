@@ -132,6 +132,58 @@ class SyncLanTest {
     }
 
     @Test
+    fun decliningADeviceRequestLetsTheReceiverCloseTheRelay() = runBlocking {
+        withTimeout(5_000) {
+            for (declined in listOf(false, true)) {
+                val mailboxes = Mailboxes()
+                var closes = 0
+                val service = SyncTransport {
+                    if (it.url.encodedPath == "/v1/close") closes++
+                    mailboxes.execute(it)
+                }
+                val key = PairCode()
+                val receiver = SyncRelay(service, key, receiver = true)
+                receiver.open()
+                val sender = SyncRelay(service, key, receiver = false)
+                val peer = async {
+                    sender.select("device")
+                    assertEquals("deviceInfo", sender.receive().str("type"))
+                    val request = DevicePairRequest(sender, emptyBody.set("name", "Tablet"))
+                    if (declined) request.decline()
+                    request.endPairing()
+                }
+                val select = receiver.receive()
+                receiver.send("hello", emptyBody.set("intent", "device").set("selectNonce", select.str("nonce")))
+                receiver.send("deviceInfo", emptyBody)
+                assertFailsWith<IllegalArgumentException> { receiver.receive() }
+                peer.await()
+                assertEquals(if (declined) 1 else 0, closes)
+            }
+        }
+    }
+
+    @Test
+    fun aThrottledReceiveWaitsForTheRelayDelay() = runBlocking {
+        withTimeout(10_000) {
+            val mailboxes = Mailboxes()
+            var throttled = 0
+            val service = SyncTransport {
+                // The receiver polls first, so only its first receive is refused.
+                if (it.url.encodedPath == "/v1/receive" && throttled++ == 0) throw SyncProblem(429, "rate_limited", 1)
+                mailboxes.execute(it)
+            }
+            val key = PairCode()
+            val receiver = SyncRelay(service, key, receiver = true)
+            receiver.open()
+            val started = System.nanoTime()
+            val sender = async { SyncRelay(service, key, receiver = false).select("tv") }
+            assertEquals("relay", receiver.receive().str("route"))
+            assert(System.nanoTime() - started >= 900_000_000L) { "the retry ignored Retry-After" }
+            sender.cancelAndJoin()
+        }
+    }
+
+    @Test
     fun disposingAnAccountPickerOrMismatchedPurposeEndsTheSelectedRelay() = runBlocking {
         withTimeout(5_000) {
             for (purpose in listOf("tv", "device")) {

@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import java.net.Socket
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,7 +27,7 @@ sealed interface PairRequest {
 suspend fun PairRequest.endPairing() {
     when (this) {
         is TvPairingRequest -> (relay as? SyncRelay)?.endSelection()
-        is DevicePairRequest -> channel.endSelection()
+        is DevicePairRequest -> channel.endSelection(if (declined) "declined" else "user-cancelled")
         is PagePairRequest -> relay.endSelection()
     }
 }
@@ -157,7 +158,11 @@ internal class SyncRelay(
                     } ?: throw PairExpired()
                 } catch (e: SyncProblem) {
                     if (e.status == 404 || e.status == 410) throw PairExpired()
-                    throw e
+                    if (e.status != 429) throw e
+                    // A throttled poll keeps its position. Wait as asked, within the session.
+                    val wait = TimeUnit.SECONDS.toMillis((e.retrySeconds ?: 60L).coerceIn(1L, 300L))
+                    delay(wait.coerceAtMost(remainingMillis()))
+                    continue
                 }
                 updateExpiry(response)
                 pending.addAll(response.body.objects("frames"))
@@ -277,7 +282,7 @@ internal class SyncRelay(
         direct?.close()
     }
 
-    suspend fun endSelection() {
+    suspend fun endSelection(reason: String = "user-cancelled") {
         disconnect()
         if (!selectedRelay) return
         selectedRelay = false
@@ -285,7 +290,7 @@ internal class SyncRelay(
             // Leave unacknowledged frames readable until expiry.
             withTimeoutOrNull(2_000) {
                 try {
-                    send("cancel", emptyBody.set("reason", "user-cancelled"))
+                    send("cancel", emptyBody.set("reason", reason))
                 } catch (_: IOException) {
                     // An expired relay may already have removed the session.
                 }
