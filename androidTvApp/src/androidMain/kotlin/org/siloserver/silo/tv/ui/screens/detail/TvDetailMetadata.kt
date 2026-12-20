@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.EpisodeRange
 import java.util.Locale
@@ -107,6 +109,8 @@ internal object TvDetailMetadata {
         selectedEditionId: String? = null,
         includePlaybackFormats: Boolean = true,
         zone: ZoneId = ZoneId.systemDefault(),
+        /** The library's seasons once read: only they count, not missing or upcoming ones. */
+        librarySeasons: List<Season> = emptyList(),
     ): List<TvHeroFactToken> {
         val tokens = mutableListOf<TvHeroFactToken>()
         val selectedVersion = selectTvDetailDisplayVersion(detail, selectedFileId, selectedEditionId, preferredQuality)
@@ -119,7 +123,7 @@ internal object TvDetailMetadata {
         }
         when {
             detail.type.equals("series", ignoreCase = true) ->
-                detail.seasonCount?.takeIf { it > 0 }?.let {
+                SeasonPicker.seasonCount(librarySeasons, detail.seasonCount)?.let {
                     tokens += TvHeroFactToken.TextToken(
                         resources.getQuantityString(CommonR.plurals.catalog_seasons, it, it),
                     )

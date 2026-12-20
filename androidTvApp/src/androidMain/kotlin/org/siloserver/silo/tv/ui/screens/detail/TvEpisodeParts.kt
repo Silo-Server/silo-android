@@ -82,7 +82,7 @@ internal fun TvEpisodePartTabs(
                             selected = isSelected
                             role = Role.Tab
                         },
-                ) { labelColor ->
+                ) { labelColor, _ ->
                     Text(
                         text = EpisodeRange.partCode(part.episodeNumber).text(),
                         style = MaterialTheme.typography.titleMedium.copy(
@@ -119,7 +119,7 @@ internal fun TvEpisodePartOfLink(
                 contentDescription = spoken
                 role = Role.Button
             },
-    ) { labelColor ->
+    ) { labelColor, _ ->
         val style = MaterialTheme.typography.labelSmall
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
