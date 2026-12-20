@@ -140,6 +140,18 @@ class DownloadWorker(
         return activeServer == serverId && activeProfile == profileId
     }
 
+    /**
+     * Before Android 12, WorkManager runs expedited work as a foreground service and asks
+     * for its notification before [doWork]. [enqueue] no longer expedites there, but a
+     * request an older build queued still does; CoroutineWorker's default throws.
+     */
+    override suspend fun getForegroundInfo(): ForegroundInfo = buildForegroundInfo(
+        inputData.getString(KEY_DOWNLOAD_ID).orEmpty(),
+        inputData.getString(KEY_DISPLAY_TITLE) ?: text.getString(R.string.downloads_notification_defaultTitle),
+        progress = 0,
+        indeterminate = true,
+    )
+
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val downloadId = inputData.getString(KEY_DOWNLOAD_ID)
             ?: return@withContext Result.failure()
@@ -832,7 +844,14 @@ class DownloadWorker(
             val request = OneTimeWorkRequestBuilder<DownloadWorker>()
                 .setInputData(data)
                 .setConstraints(constraints)
-                .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                .apply {
+                    // Before Android 12, expedited work starts as a foreground service before
+                    // doWork checks it can run, so an attempt that retries or fails at once
+                    // would still flash the notification. doWork promotes itself instead.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+                    }
+                }
                 // Linear backoff so a `preparing` transcode is re-probed on a
                 // predictable cadence (see MAX_PREPARE_ATTEMPTS) rather than the
                 // exponentially-widening default that would over-wait a ready row.
