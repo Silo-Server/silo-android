@@ -2474,8 +2474,14 @@ private fun padSubtitlesClearOfControls(
     if (subtitleView.paddingRight != overlap) {
         subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, overlap, subtitleView.paddingBottom)
     }
-    val belowCanvas = subtitleView.rootView.height - location[1] - subtitleView.height
-    val lift = if (controlsReach == 0) 0 else (controlsReach - belowCanvas).coerceIn(0, subtitleView.height / 2)
+    val height = subtitleView.rootView.height
+    val belowCanvas = height - location[1] - subtitleView.height
+    // Use the space above Play when two lines would overlap the transport.
+    val density = subtitleView.resources.displayMetrics.density
+    val radius = (PlayButtonSize.value * density / 2).roundToInt()
+    val gap = height / 2 - radius - controlsReach
+    val clearance = if (gap < 56 * density) height / 2 + radius else controlsReach
+    val lift = if (controlsReach == 0) 0 else (clearance - belowCanvas).coerceIn(0, subtitleView.height * 2 / 3)
     manager.liftTextCues(subtitleView, lift)
 }
 

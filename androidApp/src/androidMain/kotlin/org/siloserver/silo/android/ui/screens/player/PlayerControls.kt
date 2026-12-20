@@ -31,8 +31,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -92,13 +94,13 @@ import java.util.Locale
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.EpisodeLabel
 
-private val PlayButtonSize = 64.dp
+internal val PlayButtonSize = 64.dp
 
 /**
  * Transport controls over the video, after iOS `MobilePlayerControls`:
  *
- * The three player menus stay beside the times under the timeline. In
- * portrait the controls stack in the space below the picture.
+ * The times sit over the ends of the seek bar. The three player menus
+ * stay below it and center in portrait.
  *
  * While the seek bar is being scrubbed everything except the bar fades to 12%
  * so the bubble and the picture carry the moment.
@@ -191,9 +193,8 @@ fun PlayerControls(
             .fillMaxSize()
             .playerScrim(boost = scrimBoost),
     ) {
-        // Short windows can trade edge padding for room to keep all three
-        // rows of touch targets and the play button at their full height.
-        val rowsHeight = PlayerChrome.TouchSize * 3 + PlayButtonSize
+        // Header, clocks, seek bar, menus, and the extra utility row in tabletop.
+        val rowsHeight = PlayerChrome.TouchSize * (if (tabletopMode) 5 else 4) + PlayButtonSize
         val edgePadding = ((maxHeight - rowsHeight) / 2).coerceIn(0.dp, 12.dp)
         val contentModifier = if (tabletopMode) {
             Modifier
@@ -202,7 +203,7 @@ fun PlayerControls(
                 // bar inset here would create a fake gap below the hinge. Only
                 // reserve the real bottom navigation/gesture inset.
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 20.dp, vertical = 10.dp)
+                .padding(horizontal = 20.dp, vertical = minOf(edgePadding, 10.dp))
         } else {
             // Some phones keep reporting the portrait camera inset at
             // the top when the player forces landscape. Respect the actual
@@ -259,9 +260,13 @@ fun PlayerControls(
         }
         BoxWithConstraints(modifier = contentModifier) {
             val showFullUtilityRow = maxWidth >= 600.dp && maxHeight >= 300.dp
-            val canStack = !tabletopMode && maxHeight >= 480.dp
+            val portrait = maxHeight > maxWidth
             Column(
-                modifier = Modifier.fillMaxSize(),
+                modifier = if (tabletopMode && maxHeight < rowsHeight) {
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxSize()
+                },
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = if (tabletopMode) Arrangement.SpaceBetween else Arrangement.Top,
             ) {
@@ -280,6 +285,18 @@ fun PlayerControls(
                             onBottomReachChanged(with(density) { reach.coerceAtLeast(0f).toDp() })
                         },
                 ) {
+                    if (isScrubbing) {
+                        // Leave room for the preview without an invisible time button.
+                        Spacer(Modifier.height(PlayerChrome.TouchSize))
+                    } else {
+                        PlayerTimes(
+                            position = position,
+                            duration = duration,
+                            speed = playbackSpeed,
+                            showTotal = showTotal,
+                            onToggleTime = onToggleTime,
+                        )
+                    }
                     PlayerProgressBar(
                         position = position,
                         duration = duration,
@@ -297,11 +314,7 @@ fun PlayerControls(
                         playbackSpeed = playbackSpeed,
                     )
                     PlayerActionPillRow(
-                        duration = duration,
-                        times = { timeModifier ->
-                            PlayerTimes(position, duration, playbackSpeed, showTotal, onToggleTime, timeModifier)
-                        },
-                        canStack = canStack,
+                        centerActions = portrait,
                         audioLabel = audioLabel,
                         subtitleLabel = subtitleLabel,
                         subtitlesActive = subtitlesActive,
@@ -325,9 +338,9 @@ fun PlayerControls(
             }
         }
         if (!tabletopMode) {
-            // Center on the video. Move up only by the overlap with the
-            // timeline and the action row directly beneath it.
-            val bottomSpace = edgePadding + PlayerChrome.TouchSize * 2 + PlayButtonSize / 2
+            // The labels sit at the bottom of the time row. Move the
+            // transport up only when it would cover them.
+            val bottomSpace = edgePadding + PlayerChrome.TouchSize * 2 + 20.dp + PlayButtonSize / 2
             val y = minOf(0.dp, maxHeight / 2 - bottomSpace)
             Box(modifier = Modifier.align(Alignment.Center).offset(y = y)) { transport() }
         }
@@ -520,41 +533,50 @@ private fun PlayerTimes(
     speed: Double,
     showTotal: Boolean,
     onToggleTime: () -> Unit,
-    modifier: Modifier,
 ) {
     val known = duration.isFinite() && duration > 0
     val elapsed = formatClockTime(if (known) position.coerceIn(0.0, duration) else position)
     val right = if (showTotal && known) formatClockTime(duration) else remainingTimeLabel(position, duration)
     val end = rememberPlayerEndTimeLabel(if (known) duration - position else 0.0, speed)
     // Keep the minus sign beside its digits when the clock label is RTL.
-    val pair = if (isRightToLeftText()) "\u2066$elapsed · $right\u2069" else "$elapsed · $right"
+    val time = if (isRightToLeftText()) "\u2066$right\u2069" else right
     val measure = rememberTextMeasurer()
-    BoxWithConstraints(
-        modifier = modifier
-            .height(PlayerChrome.TouchSize)
-            .clickable(
-                role = Role.Button,
-                onClickLabel = stringResource(CommonR.string.player_progress_toggleTime),
-                onClick = onToggleTime,
-            ),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        val full = listOfNotNull(pair, end).joinToString(" · ")
-        val fits = measure.measure(full, PlayerType.Time, softWrap = false).size.width <= constraints.maxWidth
-        Text(
-            text = if (fits) full else pair,
-            style = PlayerType.Time,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+    LeftToRight {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            Text(text = elapsed, style = PlayerType.Time, maxLines = 1)
+            BoxWithConstraints(modifier = Modifier.weight(1f), contentAlignment = Alignment.BottomEnd) {
+                val full = listOfNotNull(time, end).joinToString(" · ")
+                val fits = measure.measure(full, PlayerType.Time, softWrap = false).size.width <= constraints.maxWidth
+                Box(
+                    modifier = Modifier
+                        .height(PlayerChrome.TouchSize)
+                        .widthIn(min = PlayerChrome.TouchSize)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(CommonR.string.player_progress_toggleTime),
+                            onClick = onToggleTime,
+                        ),
+                    contentAlignment = Alignment.BottomEnd,
+                ) {
+                    Text(
+                        text = if (fits) full else time,
+                        style = PlayerType.Time,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun PlayerActionPillRow(
-    duration: Double,
-    times: @Composable (Modifier) -> Unit,
-    canStack: Boolean,
+    centerActions: Boolean,
     audioLabel: String?,
     subtitleLabel: String?,
     subtitlesActive: Boolean,
@@ -568,11 +590,6 @@ private fun PlayerActionPillRow(
     val labels = listOfNotNull(audio.takeIf { audioLabel != null }, subtitles.takeIf { subtitleLabel != null }, playback)
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
-    // Budget both clocks for the longest timestamp. A changing number of
-    // digits as playback advances must not move or hide a control.
-    val longest = if (duration.isFinite() && duration > 0) formatClockTime(duration) else "00:00:00"
-    val clockPx = measure.measure("$longest · −$longest", PlayerType.Time, softWrap = false).size.width
-    val timeWidth = with(density) { clockPx.toDp() } + 12.dp
     LeftToRight {
         BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
             val gap = 8.dp
@@ -583,47 +600,41 @@ private fun PlayerActionPillRow(
             val textOnly = widths.fold(0.dp) { sum, width -> sum + maxOf(width, PlayerChrome.TouchSize) }
             val full = textOnly + 28.dp * labels.size
             val available = maxWidth - gap * (labels.size - 1)
-            val stacked = canStack && timeWidth + full > available
-            val room = if (stacked) available else available - timeWidth
-            val showLabels = textOnly <= room
-            val showIcons = !showLabels || full <= room
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                if (stacked) times(Modifier)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(gap, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (!stacked) times(Modifier.weight(1f))
-                    if (audioLabel != null) {
-                        PlayerActionPill(
-                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
-                            label = audio,
-                            stateDescription = audioLabel,
-                            onClick = { onOpenTracks(TrackPicker.Audio) },
-                            showIcon = showIcons,
-                            showLabel = showLabels,
-                        )
-                    }
-                    if (subtitleLabel != null) {
-                        PlayerActionPill(
-                            icon = Icons.Rounded.Subtitles,
-                            label = subtitles,
-                            stateDescription = subtitleLabel,
-                            onClick = { onOpenTracks(TrackPicker.Subtitles) },
-                            showIcon = showIcons,
-                            showLabel = showLabels,
-                            active = subtitlesActive,
-                        )
-                    }
+            val showLabels = textOnly <= available
+            val showIcons = !showLabels || full <= available
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(gap, if (centerActions) Alignment.CenterHorizontally else Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (audioLabel != null) {
                     PlayerActionPill(
-                        icon = Icons.Rounded.Tune,
-                        label = playback,
-                        onClick = onOpenSettings,
+                        icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                        label = audio,
+                        stateDescription = audioLabel,
+                        onClick = { onOpenTracks(TrackPicker.Audio) },
                         showIcon = showIcons,
                         showLabel = showLabels,
                     )
                 }
+                if (subtitleLabel != null) {
+                    PlayerActionPill(
+                        icon = Icons.Rounded.Subtitles,
+                        label = subtitles,
+                        stateDescription = subtitleLabel,
+                        onClick = { onOpenTracks(TrackPicker.Subtitles) },
+                        showIcon = showIcons,
+                        showLabel = showLabels,
+                        active = subtitlesActive,
+                    )
+                }
+                PlayerActionPill(
+                    icon = Icons.Rounded.Tune,
+                    label = playback,
+                    onClick = onOpenSettings,
+                    showIcon = showIcons,
+                    showLabel = showLabels,
+                )
             }
         }
     }
