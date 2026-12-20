@@ -51,13 +51,12 @@ internal class PairCode(val id: ByteArray = random(16), val key: ByteArray = ran
 
 /** A new QR code must not bypass a previous refusal from the same relay. */
 internal class RelayOpenDelay(private val now: () -> Long = System::nanoTime) {
-    private var origin: String? = null
-    private var until = 0L
+    private val deadlines = mutableMapOf<String, Long>()
 
     @Synchronized
     fun remaining(base: String): Long {
-        if (origin != base) return 0
-        val nanos = until - now()
+        val nanos = (deadlines[base] ?: return 0) - now()
+        if (nanos <= 0) deadlines.remove(base)
         return if (nanos > 0) TimeUnit.NANOSECONDS.toSeconds(nanos - 1) + 1 else 0
     }
 
@@ -66,10 +65,9 @@ internal class RelayOpenDelay(private val now: () -> Long = System::nanoTime) {
         val seconds = retrySeconds?.takeIf { it >= 0 }?.coerceIn(1, 86_400) ?: 60
         val instant = now()
         val interval = TimeUnit.SECONDS.toNanos(seconds)
-        if (origin != base || until - instant < interval) {
-            origin = base
-            until = instant + interval
-        }
+        deadlines.entries.removeAll { it.value - instant <= 0 }
+        val current = deadlines[base]
+        if (current == null || current - instant < interval) deadlines[base] = instant + interval
     }
 }
 

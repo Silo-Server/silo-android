@@ -24,6 +24,20 @@ internal fun JsonObject.recoveryId(): String? =
 internal fun JsonObject.reconcileWrites(): JsonObject {
     var next = JsonObject(this - "unavailable")
     val version = number("version")
+    // Only a newer authenticated record settles a lost registration response.
+    // A 304 may race the original PUT. Never treat a local attempt as an opener.
+    val attempts = value("passkey_attempts")
+    if (attempts.isNotEmpty()) {
+        val settled = attempts.keys.filter { version > attempts.number(it) }.toSet()
+        if (settled.isNotEmpty()) {
+            val confirmed = book().objects("openers").filter { it.str("type") == "passkey" }
+                .map { it.str("id") }.filter { it in settled }
+            if (confirmed.isNotEmpty()) {
+                next = next.with("local_passkeys" to (stringList("local_passkeys") + confirmed).distinct().asStrings())
+            }
+            next = next.putField("passkey_attempts", JsonObject(attempts - settled).takeIf { it.isNotEmpty() })
+        }
+    }
     if ("pending_delete" in this && version > value("pending_delete").number("version"))
         next = JsonObject(next - "pending_delete").set("review_again", "delete")
     if ("pending_recovery" in this && version > value("pending_recovery").number("version")) {
@@ -236,9 +250,13 @@ internal class SyncStore(
                     put("sealed_list", OpenedList(doc, opened.listKey, opened.record, opened.epoch).seal())
                     put("add_openers", JsonArray(listOf(opener.upload)))
                 }
+                // Journal only the credential ID and expected record version. The
+                // encrypted local list remains unchanged until the store accepts it.
+                val attempts = state.value("passkey_attempts").set(result.id, state.number("version"))
+                vault.write(state.with("passkey_attempts" to attempts))
                 try {
                     val written = write(state.with("doc" to doc), body)
-                    val tracked = written.with("local_passkeys" to (written.stringList("local_passkeys") + result.id).asStrings())
+                    val tracked = written.with("local_passkeys" to (written.stringList("local_passkeys") + result.id).distinct().asStrings())
                     vault.write(tracked)
                     return PasskeyApprovalSession(
                         recordId = record.raw(16),
@@ -248,6 +266,7 @@ internal class SyncStore(
                         deadlineNanos = result.deadlineNanos,
                     )
                 } catch (e: SyncProblem) {
+                    if (e.status in 400..499 && e.status != 408) vault.write(state)
                     if (e.status != 412) throw e
                     state = refresh(state)
                 }

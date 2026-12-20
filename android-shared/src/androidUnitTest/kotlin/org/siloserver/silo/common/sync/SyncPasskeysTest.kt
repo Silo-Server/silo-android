@@ -95,6 +95,41 @@ class SyncPasskeysTest {
     }
 
     @Test
+    fun lostRegistrationKeepsOnlyLocalProvenanceUntilANewerRecordConfirmsIt() = runBlocking {
+        val vault = Vault()
+        var uploaded: JsonObject? = null
+        val store = SyncStore(vault, SyncTransport { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/options") -> SyncResponse(options.set("record_id", record), 200, null)
+                path == "/v1/records" -> SyncResponse(
+                    emptyBody.set("record_id", record).set("version", 1).set("key_epoch", 1), 201, null)
+                request.method == "GET" -> SyncResponse(emptyBody, 304, null)
+                request.method == "PUT" -> {
+                    val body = Buffer().apply { request.body!!.writeTo(this) }.readByteArray().json()
+                    assertFalse("passkey_attempts" in body)
+                    assertEquals(1L, vault.state.value("passkey_attempts").number(id))
+                    assertFalse(output in vault.state.toString())
+                    uploaded = SyncRecord.open(body.str("sealed_list"), vault.state.str("key").raw(32), record.raw(16), 1)
+                    throw java.io.IOException()
+                }
+                else -> error("Unexpected request")
+            }
+        }, "Test")
+        val created = store.create(local())
+        assertFailsWith<java.io.IOException> { store.addPasskey(created, Provider(true), "Test") }
+        val unchanged = store.refresh(vault.state)
+        assertTrue("passkey_attempts" in unchanged)
+        assertFalse("local_passkeys" in unchanged)
+        val refused = unchanged.set("version", 2).reconcileWrites()
+        assertFalse("passkey_attempts" in refused)
+        assertFalse("local_passkeys" in refused)
+        val confirmed = unchanged.with("doc" to requireNotNull(uploaded)).set("version", 2).reconcileWrites()
+        assertFalse("passkey_attempts" in confirmed)
+        assertEquals(listOf(id), confirmed.stringList("local_passkeys"))
+    }
+
+    @Test
     fun appTransferRetiresTheOldOpenerEvenAfterAnInterruptedRekey() = runBlocking {
         val platform = Platform()
         val vault = Vault()

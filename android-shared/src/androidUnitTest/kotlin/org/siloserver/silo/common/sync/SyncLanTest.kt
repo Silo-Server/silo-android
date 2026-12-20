@@ -234,7 +234,11 @@ class SyncLanTest {
         assertEquals(3, opens)
         wait.refused(origin, null)
         wait.refused(origin, 1)
+        wait.refused("https://other.example", 1)
         assertEquals(60L, wait.remaining(origin))
+        now += 1_000_000_000
+        assertEquals(0L, wait.remaining("https://other.example"))
+        assertEquals(59L, wait.remaining(origin))
     }
 
     @Test
