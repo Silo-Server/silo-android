@@ -2,20 +2,16 @@ package org.siloserver.silo.android.ui.screens.player
 
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -36,7 +32,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -50,7 +45,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -67,7 +61,6 @@ import kotlin.math.roundToInt
 import org.siloserver.silo.android.ui.components.LeftToRight
 import org.siloserver.silo.android.ui.util.formatClockTime
 import org.siloserver.silo.common.i18n.LocaleFormat
-import org.siloserver.silo.common.i18n.isRightToLeftText
 import org.siloserver.silo.common.player.rememberPlayerEndTimeLabel
 import org.siloserver.silo.domain.player.MarkerKind
 import org.siloserver.silo.domain.player.MarkerTimeline
@@ -75,11 +68,9 @@ import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.common.R as CommonR
 
 /**
- * The seek bar. Like iOS, the whole bar is the handle: it grows from 5 to
- * 11dp under the finger, a bubble above shows the target time, the chapter,
- * and how far the scrub has moved, and a tick marks where it started. Chapters
- * show as gaps in the bar rather than tick marks, and a light haptic fires as
- * the scrub crosses into a new chapter. When the server publishes seek-bar
+ * The full bar is the handle. Dragging up slows horizontal travel. The preview
+ * shows the target time, chapter and displacement, and a tick marks where the
+ * drag started. A light haptic fires at each new chapter. For seek-bar
  * previews, [thumbnail] (the picture at [onScrubTarget]'s time) tops the
  * bubble, as on iOS, and the bubble grows upward from where the text-only
  * one sits.
@@ -99,37 +90,10 @@ fun PlayerProgressBar(
     enabled: Boolean = true,
     chapters: List<VersionChapter> = emptyList(),
     markers: MarkerTimeline = MarkerTimeline.EMPTY,
-    showTimes: Boolean = true,
     onScrubbingChange: (Boolean) -> Unit = {},
     thumbnail: ImageBitmap? = null,
     onScrubTarget: (Double?) -> Unit = {},
     playbackSpeed: Double = 1.0,
-) {
-    // A timeline runs left to right in every language: the bar is drawn and
-    // hit-tested from the left edge, so its times sit the same way round.
-    LeftToRight {
-        ProgressBarContent(
-            position, duration, onSeek, modifier, bufferedPosition, enabled, chapters, markers,
-            showTimes, onScrubbingChange, thumbnail, onScrubTarget, playbackSpeed,
-        )
-    }
-}
-
-@Composable
-private fun ProgressBarContent(
-    position: Double,
-    duration: Double,
-    onSeek: (Double) -> Unit,
-    modifier: Modifier,
-    bufferedPosition: Double,
-    enabled: Boolean,
-    chapters: List<VersionChapter>,
-    markers: MarkerTimeline,
-    showTimes: Boolean,
-    onScrubbingChange: (Boolean) -> Unit,
-    thumbnail: ImageBitmap?,
-    onScrubTarget: (Double?) -> Unit,
-    playbackSpeed: Double,
 ) {
     var isSeeking by remember { mutableStateOf(false) }
     var seekPosition by remember { mutableDoubleStateOf(0.0) }
@@ -137,9 +101,8 @@ private fun ProgressBarContent(
     var barWidthPx by remember { mutableFloatStateOf(0f) }
     var bubbleWidthPx by remember { mutableIntStateOf(0) }
     var lastChapter by remember { mutableIntStateOf(-1) }
-    var showTotal by remember { mutableStateOf(false) }
+    var scrubSpeed by remember { mutableStateOf(ScrubSpeed.Full) }
     val haptics = LocalHapticFeedback.current
-    val density = LocalDensity.current
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnScrubbing by rememberUpdatedState(onScrubbingChange)
     val latestOnScrubTarget by rememberUpdatedState(onScrubTarget)
@@ -160,67 +123,23 @@ private fun ProgressBarContent(
     }
 
     val barHeight by animateDpAsState(
-        targetValue = if (isSeeking) 11.dp else 5.dp,
+        targetValue = if (isSeeking) 12.dp else 6.dp,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "seekBarHeight",
     )
-    val timesAlpha by animateFloatAsState(if (isSeeking) 0f else 1f, label = "seekTimesAlpha")
-
-    fun positionAt(x: Float): Double =
-        if (barWidthPx <= 0f) 0.0 else (x / barWidthPx).coerceIn(0f, 1f).toDouble() * duration
 
     fun chapterIndexAt(seconds: Double): Int = latestChapters.indexOfLast { it.startSeconds <= seconds }
 
-    val endTimeLabel = rememberPlayerEndTimeLabel(
-        remainingSec = if (hasKnownDuration) duration - displayPosition else 0.0,
-        speed = playbackSpeed,
-    )
     val positionDescription = stringResource(CommonR.string.player_progress_position)
     // Formatted inside semantics, as before, rather than on every position tick.
     val resources = LocalResources.current
 
-    Column(modifier = modifier.fillMaxWidth()) {
-        if (showTimes) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .alpha(timesAlpha),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = formatClockTime(displayPosition),
-                    style = PlayerType.Time,
-                    modifier = Modifier.weight(1f),
-                )
-                // Tap to switch between time left and total length (iOS).
-                val time = if (showTotal && hasKnownDuration) {
-                    formatClockTime(duration)
-                } else {
-                    remainingTimeLabel(displayPosition, duration)
-                }
-                // Beside a right-to-left "Ends" label the "−" would move to
-                // the far end of the time, so the time keeps its own run.
-                val isolatedTime = if (endTimeLabel != null && isRightToLeftText()) {
-                    "\u2066$time\u2069" // i18n-ignore: isolate marks
-                } else {
-                    time
-                }
-                Text(
-                    text = listOfNotNull(isolatedTime, endTimeLabel).joinToString(" · "),
-                    style = PlayerType.Time.copy(color = PlayerChrome.Graphite),
-                    modifier = Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClickLabel = stringResource(CommonR.string.player_progress_toggleTime),
-                    ) { showTotal = !showTotal },
-                )
-            }
-        }
-
+    // Media time always advances from the left, including in RTL locales.
+    LeftToRight {
         Box(
-            modifier = Modifier
+            modifier = modifier
                 .fillMaxWidth()
-                .height(36.dp)
+                .height(PlayerChrome.TouchSize)
                 .onSizeChanged { barWidthPx = it.width.toFloat() }
                 .semantics {
                     contentDescription = positionDescription
@@ -248,7 +167,9 @@ private fun ProgressBarContent(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
                         scrubStart = latestPosition
-                        seekPosition = positionAt(down.position.x)
+                        val drag = MobileScrubDrag(down.position.x, size.width.toFloat())
+                        scrubSpeed = drag.speed
+                        seekPosition = drag.fraction * duration
                         lastChapter = chapterIndexAt(seekPosition)
                         isSeeking = true
                         latestOnScrubbing(true)
@@ -269,7 +190,9 @@ private fun ProgressBarContent(
                                 }
                                 if (change.positionChange() != Offset.Zero) {
                                     change.consume()
-                                    seekPosition = positionAt(change.position.x)
+                                    drag.move(change.position.x, (down.position.y - change.position.y).toDp().value)
+                                    scrubSpeed = drag.speed
+                                    seekPosition = drag.fraction * duration
                                     latestOnScrubTarget(seekPosition)
                                     val chapter = chapterIndexAt(seekPosition)
                                     if (chapter != lastChapter) {
@@ -318,7 +241,7 @@ private fun ProgressBarContent(
                         emptyList()
                     },
                     startFraction = if (isSeeking && hasKnownDuration) (scrubStart / duration).toFloat() else null,
-                    showHead = seekable && !isSeeking,
+                    showHead = seekable,
                     dimmed = !enabled,
                 )
             }
@@ -328,6 +251,7 @@ private fun ProgressBarContent(
                 val half = bubbleWidthPx / 2f
                 val clampedX = if (barWidthPx > bubbleWidthPx) x.coerceIn(half, barWidthPx - half) else barWidthPx / 2f
                 val delta = seekPosition - scrubStart
+                val endTimeLabel = rememberPlayerEndTimeLabel(duration - seekPosition, playbackSpeed)
                 val chapterTitle = chapterTitleAt(chapters, seekPosition)
                 // A preview grows the bubble upward: its bottom edge stays put.
                 // The end time line does the same.
@@ -370,7 +294,16 @@ private fun ProgressBarContent(
                     }
                     Text(text = formatClockTime(seekPosition), style = PlayerType.BubbleTime)
                     Text(
-                        text = listOfNotNull(chapterTitle, formatSeekDelta(delta)).joinToString(" · "),
+                        text = listOfNotNull(
+                            when (scrubSpeed) {
+                                ScrubSpeed.Full -> null
+                                ScrubSpeed.Half -> stringResource(CommonR.string.player_scrubber_halfSpeed)
+                                ScrubSpeed.Quarter -> stringResource(CommonR.string.player_scrubber_quarterSpeed)
+                                ScrubSpeed.Fine -> stringResource(CommonR.string.player_scrubber_fineSpeed)
+                            },
+                            chapterTitle,
+                            formatSeekDelta(delta),
+                        ).joinToString(" · "),
                         style = PlayerType.BubbleDetail,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -415,40 +348,29 @@ private fun DrawScope.drawSeekBar(
     val width = size.width
     val top = (size.height - barHeightPx) / 2f
     val radius = CornerRadius(barHeightPx / 2f)
-    val gap = 2.dp.toPx()
-    // Chapter boundaries become gaps only while every segment stays long
-    // enough to read as a segment; a title with dozens of short chapters
-    // falls back to one continuous bar.
-    val boundaries = chapterFractions.filter { it > 0.001f && it < 0.999f }.sorted()
-    val edges = (listOf(0f) + boundaries + listOf(1f)).map { it * width }
-    val useGaps = boundaries.isNotEmpty() &&
-        edges.zipWithNext().all { (a, b) -> b - a >= barHeightPx * 2f + gap }
-    val segments = if (useGaps) edges.zipWithNext() else listOf(0f to width)
     val alpha = if (dimmed) 0.35f else 1f
 
-    segments.forEachIndexed { index, (rawStart, rawEnd) ->
-        val start = if (index == 0) rawStart else rawStart + gap / 2f
-        val end = if (index == segments.lastIndex) rawEnd else rawEnd - gap / 2f
-        val segmentSize = Size(end - start, barHeightPx)
-        val segmentTopLeft = Offset(start, top)
-        fun fill(color: Color, untilX: Float, fromX: Float = start) {
-            if (untilX <= fromX) return
-            clipRect(left = fromX, top = 0f, right = untilX.coerceAtMost(end), bottom = size.height) {
-                drawRoundRect(color = color, topLeft = segmentTopLeft, size = segmentSize, cornerRadius = radius)
-            }
-        }
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.22f * alpha),
-            topLeft = segmentTopLeft,
-            size = segmentSize,
-            cornerRadius = radius,
-        )
-        fill(Color.White.copy(alpha = 0.22f * alpha), bufferedFraction * width)
-        fill(PlayerChrome.Paper.copy(alpha = alpha), playedFraction * width)
-        markers.forEach { (from, to, color) ->
-            fill(color.copy(alpha = 0.45f * alpha), untilX = to * width, fromX = maxOf(start, from * width))
+    fun fill(color: Color, end: Float, start: Float = 0f) {
+        if (end <= start) return
+        clipRect(left = start * width, top = 0f, right = end * width, bottom = size.height) {
+            drawRoundRect(color, Offset(0f, top), Size(width, barHeightPx), radius)
         }
     }
+    fill(Color.White.copy(alpha = 0.22f * alpha), 1f)
+    fill(Color.White.copy(alpha = 0.22f * alpha), bufferedFraction)
+    fill(Color.White.copy(alpha = alpha), playedFraction)
+    chapterFractions.forEach { fraction ->
+        if (fraction > playedFraction && fraction < 1f) {
+            val x = fraction * width
+            drawLine(
+                color = PlayerChrome.Paper.copy(alpha = 0.7f * alpha),
+                start = Offset(x, top - 2.dp.toPx()),
+                end = Offset(x, top + barHeightPx + 2.dp.toPx()),
+                strokeWidth = 2.dp.toPx(),
+            )
+        }
+    }
+    markers.forEach { (from, to, color) -> fill(color.copy(alpha = 0.55f * alpha), to, from) }
 
     startFraction?.let { fraction ->
         val x = fraction * width
@@ -464,7 +386,7 @@ private fun DrawScope.drawSeekBar(
     if (showHead) {
         val center = Offset(playedFraction * width, size.height / 2f)
         drawCircle(color = Color.Black.copy(alpha = 0.35f), radius = 8.dp.toPx(), center = center)
-        drawCircle(color = PlayerChrome.Paper, radius = 6.5.dp.toPx(), center = center)
+        drawCircle(color = Color.White, radius = 6.dp.toPx(), center = center)
     }
 }
 

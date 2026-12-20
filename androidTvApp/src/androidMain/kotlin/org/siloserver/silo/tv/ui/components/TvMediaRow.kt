@@ -33,6 +33,8 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.model.section.SectionItem
+import org.siloserver.silo.model.section.EpisodeCardLabel
+import org.siloserver.silo.model.section.episodeCardLabel
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.overlays.OverlayDataExtractor
@@ -64,13 +66,15 @@ private data class TvMediaRowItemModel(
     /** With [shelfEpisodeTag], the line under the shelf title. */
     val shelfSubtitle: String?,
     /** The episode tag that leads the subtitle on a progress row ("S01E02 • Title"). */
-    val shelfEpisodeTag: TvHeroFactToken.ResToken?,
+    val shelfEpisodeTag: TvHeroFactToken?,
     val overlay: OverlayData,
     val contentType: String,
     /** Spoiler protection: blur this card's still (an unstarted episode). */
     val hidesArtwork: Boolean,
     /** The same for the poster layout, which shows the item's own poster. */
     val hidesPoster: Boolean,
+    /** The series and episode title a poster card shows for an episode. */
+    val episodeLabel: EpisodeCardLabel?,
 )
 
 /**
@@ -204,12 +208,13 @@ fun TvMediaRow(
                 backdropThumbhash = item.bestBackdropThumbhash(),
                 shelfTitle = item.shelfTitle(showProgress = showProgress),
                 shelfSubtitle = item.shelfSubtitle(showProgress = showProgress),
-                shelfEpisodeTag = if (showProgress) tvEpisodeTagToken(item.seasonNumber, item.episodeNumber) else null,
+                shelfEpisodeTag = if (showProgress) tvEpisodeTagToken(item.seasonNumber, item.episodeNumber, item.episodeLabels, item.airDate) else null,
                 overlay = OverlayDataExtractor.fromSectionItem(item),
                 contentType = "${cardLayout.name}:${style.name}:${item.type}",
                 // Protect the selected still while preserving series fallback art.
                 hidesArtwork = spoilerPrefs.hidesImage(unwatchedEpisode, EpisodeSpoilers.selectedImageIsStill(item)),
                 hidesPoster = spoilerPrefs.hidesImage(unwatchedEpisode, item.posterIsEpisodeStill),
+                episodeLabel = item.episodeCardLabel(),
             )
         }
     }
@@ -440,7 +445,7 @@ fun TvMediaRow(
                         imageThumbhash = rowItem.backdropThumbhash,
                         subtitle = rowItem.shelfEpisodeTag
                             ?.let { tag ->
-                                listOfNotNull(tag.resolved(), rowItem.shelfSubtitle?.let { bidiIsolated(it, isRightToLeftText()) })
+                                listOfNotNull(tag.tagText(), rowItem.shelfSubtitle?.let { bidiIsolated(it, isRightToLeftText()) })
                                     .joinToString(" • ")
                             }
                             ?: rowItem.shelfSubtitle,
@@ -464,6 +469,8 @@ fun TvMediaRow(
                             seriesTitle = item.seriesTitle,
                             seasonNumber = item.seasonNumber,
                             episodeNumber = item.episodeNumber,
+                            episodeLabels = item.episodeLabels,
+                            airDate = item.airDate,
                             mediaType = item.type,
                             progress = rowItem.progress,
                             year = item.year.takeIf { it > 0 },
@@ -478,7 +485,12 @@ fun TvMediaRow(
                         )
                         TvRowStyle.Poster -> TvMediaCard(
                             hideArtwork = rowItem.hidesPoster,
-                            title = item.title,
+                            title = rowItem.episodeLabel?.seriesTitle ?: item.title,
+                            caption = rowItem.episodeLabel?.let {
+                                tvEpisodeTitleLine(item.seasonNumber, item.episodeNumber, it.episodeTitle.orEmpty(), item.episodeLabels, item.airDate)
+                            },
+                            // An episode caption stays on one line, so a long title cannot make its card taller than the row.
+                            captionMaxLines = 1,
                             posterUrl = item.posterUrl,
                             posterThumbhash = item.posterThumbhash,
                             year = item.year.takeIf { it > 0 },

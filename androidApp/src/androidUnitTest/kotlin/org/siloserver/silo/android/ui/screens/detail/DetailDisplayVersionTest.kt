@@ -2,6 +2,10 @@ package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.LeafItemUserData
+import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.catalog.SpannedEpisode
+import org.siloserver.silo.model.catalog.WatchDetail
 import org.siloserver.silo.playback.detailPlaybackFileId
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -72,5 +76,52 @@ class DetailDisplayVersionTest {
         assertEquals(1080, detailPlaybackFileId(versions[0], pinned = false, tracksPicked = false, lastFileId = 720))
         assertEquals(720, detailPlaybackFileId(versions[1], pinned = true, tracksPicked = false, lastFileId = 720))
         assertEquals(720, detailPlaybackFileId(versions[1], pinned = false, tracksPicked = true, lastFileId = 720))
+    }
+
+    @Test
+    fun tvKeepsTrackOrdinalsOnTheDisplayedFileWhenFreshProgressMovesToAnotherPart() {
+        val first = FileVersion(fileId = 10, presentationKind = "multipart_movie", presentationPartIndex = 1)
+        val second = first.copy(fileId = 11, presentationPartIndex = 2)
+        val files = listOf(first, second)
+        val movie = ItemDetail("movie", "movie", title = "Movie", versions = files)
+        val fresh = WatchDetail(
+            "movie", "movie", title = "Movie", versions = files,
+            userData = LeafItemUserData(lastFileId = 11, positionSeconds = 120.0),
+        )
+        fun launch(state: ItemDetailUiState) =
+            state.tvPlayback(DetailTvAction.Play("movie"), fresh, libraryId = null, preferredQuality = "auto")
+        val auto = ItemDetailUiState(detail = movie, selectedVersionIndex = 1)
+        assertEquals(11, launch(auto)?.fileId)
+        assertEquals(120.0, launch(auto)?.resumePosition)
+        val audio = launch(auto.copy(hasExplicitAudioSelection = true, selectedAudioIndex = 2))
+        assertEquals(10, audio?.fileId)
+        assertEquals(true, audio?.pinsVersion)
+        assertEquals(2, audio?.audioTrackIndex)
+        assertEquals(0.0, audio?.resumePosition)
+        val subtitles = launch(auto.copy(hasExplicitSubtitleSelection = true, selectedSubtitleIndex = 1))
+        assertEquals(10, subtitles?.fileId)
+        assertEquals(1, subtitles?.subtitleTrackIndex)
+    }
+
+    @Test
+    fun tvUsesTheSeasonRowsEditionForAnEpisodeInASharedFile() {
+        val a = FileVersion(fileId = 10, editionKey = "short", editionRaw = "Short")
+        val b = FileVersion(fileId = 11, editionKey = "extended", editionRaw = "Extended")
+        val row = EpisodeListItem(
+            "first", 1, 1, spannedEpisodes = listOf(SpannedEpisode("second", 2)),
+            userData = LeafItemUserData(lastFileId = 11, positionSeconds = 120.0),
+        )
+        val state = ItemDetailUiState(
+            detail = ItemDetail("show", "series", title = "Show"),
+            episodes = listOf(row), selectedEpisodeContentId = "second",
+            selectedEpisodeDetail = ItemDetail(
+                "second", "episode", title = "Second", versions = listOf(a, b),
+                userData = LeafItemUserData(lastFileId = 10),
+            ),
+        )
+        val fresh = WatchDetail("second", "episode", "Second", versions = listOf(a, b))
+        val request = state.tvPlayback(DetailTvAction.Play("second"), fresh, null, "auto")
+        assertEquals(11, request?.fileId)
+        assertEquals(120.0, request?.resumePosition)
     }
 }

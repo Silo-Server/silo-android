@@ -274,6 +274,10 @@ class SiloCastMessageTest {
             ),
         )
         assertWireEquals(
+            """{"type":"handoff_approved","v":2,"handoffApproved":{"requestId":"req-1"}}""",
+            SiloCastMessage.HandoffApproved(SiloCastHandoffApproved("req-1")),
+        )
+        assertWireEquals(
             """{"type":"handoff_ready","v":2,"handoffReady":{"requestId":"req-1","serverId":"srv-1","profileId":"profile-1","sessionExpiresAt":"2099-01-02T00:00:00Z","reused":false}}""",
             SiloCastMessage.HandoffReady(
                 SiloCastHandoffReady("req-1", "srv-1", "profile-1", "2099-01-02T00:00:00Z", false),
@@ -295,7 +299,7 @@ class SiloCastMessageTest {
         }
         assertEquals(
             setOf(
-                "hello", "handoff_offer", "handoff_challenge", "handoff_ready", "handoff_cancel",
+                "hello", "handoff_offer", "handoff_challenge", "handoff_approved", "handoff_ready", "handoff_cancel",
                 "launch", "control", "state", "error", "presence", "ping", "pong", "close",
             ),
             SiloCastMessage.knownTypes,
@@ -312,7 +316,7 @@ class SiloCastMessageTest {
                 "role":"phone","deviceName":"Pixel 9","deviceId":"android-abc",
                 "serverId":"srv-1","serverName":"Home","supportedVersions":[2],
                 "serverIdentity":"deploy-1",
-                "features":["close_reason","resume_token","replace_confirmation"],
+                "features":["close_reason","resume_token","replace_confirmation","handoff_approved"],
                 "passive":true
             }}
             """,
@@ -451,10 +455,10 @@ class SiloCastMessageTest {
     @Test
     fun featureAndReasonNamesMatchApple() {
         assertEquals(
-            listOf("multi_controller", "close_reason", "resume_token", "replace_confirmation", "presence"),
+            listOf("multi_controller", "close_reason", "resume_token", "replace_confirmation", "presence", "handoff_approved"),
             SiloCastFeature.receiverFeatures,
         )
-        assertEquals(listOf("close_reason", "resume_token", "replace_confirmation"), SiloCastFeature.phoneFeatures)
+        assertEquals(listOf("close_reason", "resume_token", "replace_confirmation", "handoff_approved"), SiloCastFeature.phoneFeatures)
         assertEquals(
             listOf("replaced", "tv_disconnected", "too_many_controllers", "timeout", "unauthorized", "launch_timeout"),
             listOf(

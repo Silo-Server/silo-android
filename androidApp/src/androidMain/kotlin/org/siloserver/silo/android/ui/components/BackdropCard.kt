@@ -6,11 +6,9 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.border
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -30,10 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,8 +45,11 @@ import org.siloserver.silo.common.overlays.CardOverlayVariant
 import org.siloserver.silo.common.overlays.CardOverlays
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
 import org.siloserver.silo.model.catalog.MediaItemUserState
+import org.siloserver.silo.overlays.CardWatchStatus
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.common.ui.components.WatchProgressBar
+import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.common.i18n.text
 
 /**
  * Reserved height for the text block under a backdrop card: title (bodySmall)
@@ -73,7 +71,6 @@ private fun backdropInfoBlockHeight(): Dp =
  * Landscape card for "Continue Watching" / "Next Up" sections.
  * Shows a 16:9 backdrop with a play button overlay, progress bar, and title.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BackdropCard(
     title: String,
@@ -84,6 +81,9 @@ fun BackdropCard(
     seriesTitle: String? = null,
     seasonNumber: Int? = null,
     episodeNumber: Int? = null,
+    /** The series' `episode_labels`; "air_date" (sports) shows [airDate] in place of the numbers: "Nov 15, 2026 • Title". */
+    episodeLabels: String? = null,
+    airDate: String? = null,
     progress: Float? = null,
     remainingMinutes: Int? = null,
     onClick: () -> Unit,
@@ -100,13 +100,14 @@ fun BackdropCard(
     onOverlayClick: (() -> Unit)? = null,
 ) {
     val overlayState = LocalCardOverlayUiState.current
-    var menuExpanded by remember { mutableStateOf(false) }
+    val menu = remember { CardMenuState() }
     Column(
         modifier = modifier
             .width(width)
-            .combinedClickable(
+            .cardMenuClickable(
+                menu = menu,
+                hasMenu = actions.hasMenu(),
                 onClick = onClick,
-                onLongClick = if (actions.isEmpty) null else { { menuExpanded = true } },
             ),
     ) {
         Box(
@@ -144,17 +145,12 @@ fun BackdropCard(
                     ),
             )
 
-            // Continue Watching / Next Up use the same server-configured
-            // badges as Apple, tvOS, and Android TV. The wide preset leaves
-            // the lower corners clear of the resume progress treatment.
-            if (overlayState.enabled && overlay != null) {
-                CardOverlays(
-                    data = overlay,
-                    prefs = overlayState.prefs,
-                    variant = CardOverlayVariant.Wide,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
+            CardOverlays(
+                data = overlay.takeIf { overlayState.enabled },
+                prefs = overlayState.prefs,
+                variant = CardOverlayVariant.Wide,
+                watchStatus = CardWatchStatus.of(userState),
+            )
 
             // Play button circle
             Box(
@@ -201,10 +197,8 @@ fun BackdropCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                val episodeTag = formatEpisodeTag(seasonNumber, episodeNumber)
-                val subtitle = if (episodeTag != null) "$episodeTag \u2022 $title" else title
                 Text(
-                    text = subtitle,
+                    text = episodeCaption(seasonNumber, episodeNumber, title, episodeLabels, airDate).orEmpty(),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -234,23 +228,49 @@ fun BackdropCard(
         }
 
         MediaCardContextMenu(
-            expanded = menuExpanded,
-            onDismiss = { menuExpanded = false },
+            menu = menu,
             actions = actions,
             isPlayed = userState?.played == true,
             isFavorite = userState?.isFavorite == true,
+            isNotInterested = userState?.notInterested,
             isInWatchlist = userState?.inWatchlist == true,
         )
     }
 }
 
-/** "S01E02", "S01" or "E02" (each number at least two digits); null without either. */
+/**
+ * "S01E02 \u2022 Title", an episode card's line under its series title;
+ * whichever part exists when the other is missing.
+ */
 @Composable
-private fun formatEpisodeTag(season: Int?, episode: Int?): String? {
+internal fun episodeCaption(
+    season: Int?,
+    episode: Int?,
+    title: String?,
+    episodeLabels: String? = null,
+    airDate: String? = null,
+): String? {
+    val episodeTag = formatEpisodeTag(season, episode, episodeLabels, airDate)
+    return when {
+        episodeTag == null -> title
+        title == null -> episodeTag
+        // Isolate (FSI…PDI) the server title so a right-to-left title keeps its
+        // punctuation at its own end after the left-to-right tag. A lone title
+        // stays bare so its own script still sets the paragraph direction.
+        else -> "$episodeTag \u2022 \u2068$title\u2069"
+    }
+}
+
+/**
+ * "S01E02" (or the air date for a date-labeled series), "S01" or "E02" (each
+ * number at least two digits); null without either.
+ */
+@Composable
+private fun formatEpisodeTag(season: Int?, episode: Int?, episodeLabels: String?, airDate: String?): String? {
     val s = season?.let { LocaleFormat.codeNumber(it, minDigits = 2) }
     val e = episode?.let { LocaleFormat.codeNumber(it, minDigits = 2) }
     return when {
-        s != null && e != null -> stringResource(CommonR.string.catalog_episodeTag, s, e)
+        season != null && episode != null -> EpisodeLabel.text(season, episode, episodeLabels, airDate).text()
         s != null -> stringResource(CommonR.string.calendar_seasonShort, s)
         e != null -> stringResource(CommonR.string.calendar_episodeShort, e)
         else -> null

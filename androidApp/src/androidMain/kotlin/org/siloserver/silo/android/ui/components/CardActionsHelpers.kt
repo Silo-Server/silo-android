@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -12,6 +13,7 @@ import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.model.catalog.MediaItemUserState
+import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -55,8 +57,9 @@ fun rememberBrowseItemCardActions(
         mutableStateOf(item)
     }
 
-    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope) {
+    val actions = remember(item.contentId, item.type, item.title, item.userState, item.positionSeconds, coordinator, scope) {
         MediaCardActions(
+            metadata = MetadataTarget(item.contentId, item.type, item.title, card = true),
             onSetWatched = { watched ->
                 val writeIntent = coordinator.beginWatched(item.contentId, watched)
                 val previous = state
@@ -90,8 +93,7 @@ fun rememberBrowseItemCardActions(
     val membershipActions by coordinator.memberships.actions.collectAsState()
     var displayed = state.userState ?: MediaItemUserState()
     membershipActions.values.filter { it.intent.key.itemId == item.contentId && it.baseline != null && coordinator.memberships.current(it.intent) }.forEach {
-        displayed = if (it.intent.key.kind == org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE)
-            displayed.copy(isFavorite = it.baseline!!.present) else displayed.copy(inWatchlist = it.baseline!!.present)
+        displayed = displayed.withMembership(it.intent.key.kind, it.baseline!!.present)
     }
     return Triple(actions, displayed, state.positionSeconds)
 }

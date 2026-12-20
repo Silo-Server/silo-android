@@ -23,7 +23,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.android.ext.android.inject
 import org.siloserver.silo.common.settings.SeekIntervalStore
@@ -47,6 +46,7 @@ import kotlin.math.roundToLong
 class SiloCastMediaSessionService : MediaSessionService() {
     private val controller: SiloCastController by inject()
     private val catalogRepository: CatalogRepository by inject()
+    private val spoilerStore: org.siloserver.silo.common.settings.EpisodeSpoilerStore by inject()
     private val seekIntervalStore: SeekIntervalStore by inject()
 
     private lateinit var player: SiloCastRemotePlayer
@@ -102,16 +102,17 @@ class SiloCastMediaSessionService : MediaSessionService() {
             }
         }
         artworkJob = scope.launch {
-            controller.state
-                .map { it.playbackState?.contentId }
+            kotlinx.coroutines.flow.combine(controller.state, spoilerStore.state) { remote, spoilers ->
+                remote.playbackState?.contentId to spoilers.prefs
+            }
                 .distinctUntilChanged()
-                .collectLatest { contentId ->
+                .collectLatest { (contentId, prefs) ->
                     artworkContentId = contentId
                     artworkUrl = null
                     player.updateArtwork(contentId = contentId, artworkUrl = null)
                     if (contentId.isNullOrBlank()) return@collectLatest
 
-                    val artwork = resolveCastArtwork(catalogRepository, contentId)
+                    val artwork = resolveCastArtwork(catalogRepository, contentId, prefs)
                     if (artworkContentId == contentId) {
                         // Wide backdrop is intentional for Android's wide
                         // system media canvas; the poster is only a fallback.

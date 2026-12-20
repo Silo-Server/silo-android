@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import androidx.compose.ui.unit.IntRect
 import kotlin.math.roundToInt
 
 /**
@@ -194,28 +195,39 @@ internal fun expandedImageSize(
     return ExpandedImageSize(width = width, height = height)
 }
 
+/** Pixels reserved at both ends of each axis to keep the picture centered. */
+internal data class VideoInsets(val horizontal: Int = 0, val vertical: Int = 0)
+
 /**
- * Symmetric horizontal inset that keeps an expanded picture clear of a display
- * cutout, given the cutout insets the platform reports for the CURRENT rotation.
- *
- * Applied symmetrically, which costs twice the cutout width, and that is a
- * deliberate trade. A punch-hole sits on one edge only, so insetting just that
- * edge would buy back the other half — on the reference device 2981px of image
- * instead of 2842px, about 10% more area. It would also leave the picture flush
- * against one bezel with a black stripe down the other, and that stripe reads as
- * a rendering fault rather than a decision. Worse, the two landscape rotations
- * put the cutout on opposite edges (ROTATION_90 left, ROTATION_270 right), so a
- * single-edge inset makes the image jump sideways by the full inset when the
- * phone is flipped end for end. A centred image costs a little width and stays
- * put, which is the right default for something you sit and watch.
- *
- * Insets only horizontally: the player is landscape by default, where the
- * cutout is on a side edge and the picture reaches the sides. In portrait the
- * cutout is on the top edge and the video is nowhere near it, so the reported
- * top inset is deliberately ignored rather than pushing the picture down.
+ * A centered picture can clear a corner camera either beside it or above/below
+ * it. Compare the two limits in picture widths. Keeping the larger limit for
+ * each cutout lets a natural letterbox or pillarbox absorb the camera.
+ * Both the pane and the cutouts are in window coordinates.
  */
-internal fun cutoutSafeHorizontalInset(cutoutLeftPx: Int, cutoutRightPx: Int): Int =
-    maxOf(cutoutLeftPx, cutoutRightPx, 0)
+internal fun cameraClearance(
+    pane: IntRect,
+    aspect: Float,
+    cutouts: List<IntRect>,
+    waterfall: VideoInsets = VideoInsets(),
+): VideoInsets {
+    var horizontal = waterfall.horizontal
+    var vertical = waterfall.vertical
+    for (cutout in cutouts) {
+        if (!pane.overlaps(cutout)) continue
+        val dx = minOf(cutout.right - pane.left, pane.right - cutout.left)
+        val dy = minOf(cutout.bottom - pane.top, pane.bottom - cutout.top)
+        val widthBeside = pane.width - 2 * dx
+        val heightAboveOrBelow = pane.height - 2 * dy
+        // Keep the subtitle canvas intact when the picture already clears the camera.
+        if (widthBeside >= pane.height * aspect || heightAboveOrBelow * aspect >= pane.width) continue
+        if (widthBeside >= heightAboveOrBelow * aspect) {
+            horizontal = maxOf(horizontal, dx)
+        } else {
+            vertical = maxOf(vertical, dy)
+        }
+    }
+    return VideoInsets(horizontal, vertical)
+}
 
 /**
  * Tracks the encoded matte across frames and reports the content rect to fit.

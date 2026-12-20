@@ -59,7 +59,7 @@ data class SubtitleAppearance(
     val fontColor: String = "#ffffff",
     val textOpacity: Int = 100,
     val backgroundColor: String = "#000000",
-    val backgroundStyle: SubtitleBackgroundStylePreset = SubtitleBackgroundStylePreset.Shadow,
+    val backgroundStyle: SubtitleBackgroundStylePreset = SubtitleBackgroundStylePreset.Box,
     val backgroundOpacity: Int = 75,
     val textOutline: Boolean = false,
     val textOutlineColor: String = "#000000",

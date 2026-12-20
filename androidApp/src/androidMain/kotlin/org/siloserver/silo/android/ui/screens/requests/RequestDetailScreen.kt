@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.screens.detail.AdaptiveDetailHero
 import org.siloserver.silo.android.ui.screens.detail.DetailLoadingSkeleton
@@ -173,7 +173,7 @@ private fun RequestDetailContent(
 ) {
     val itemDetail = remember(detail) { detail.toHeroDetail() }
     val dominantColor by rememberDominantColor(imageUrl = itemDetail.backdropUrl, fallback = SiloBackground)
-    val feedState = rememberLazyListState()
+    val feedState = rememberDetailListState()
     val density = LocalDensity.current
     LaunchedEffect(feedState, scroll, density) {
         snapshotFlow {

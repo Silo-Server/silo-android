@@ -84,6 +84,7 @@ import org.siloserver.silo.common.player.video.VideoPlaybackStarter
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroAutoSkipController
+import org.siloserver.silo.domain.player.IntroAutoSkipState
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.catalog.FileVersion
@@ -102,6 +103,7 @@ import org.siloserver.silo.model.playback.SelectedPlaybackTracksV3
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.catalog.TimeRange
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.SiloJson
@@ -156,6 +158,71 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun lockingDoesNotCancelAnAutomaticSkipOrSpendItsUndoWindow() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val vm = playerViewModel(starter, backgroundScope, introMode = IntroSkipMode.ALWAYS).viewModel
+        val store = ViewModelStore().also { it.put("player", vm) }
+        try {
+            vm.loadContent(contentId = "episode", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session"))
+            vm.awaitState { it.sessionId == "session" && !it.isLoading }
+            vm.onTouchLockChanged(true)
+            vm.mutableUiState().update {
+                it.copy(isPlaying = true, isPaused = false, intro = TimeRange(10.0, 30.0), position = 12.0)
+            }
+            runCurrent()
+            val undo = vm.introSkipState.value
+            assertTrue(undo is IntroAutoSkipState.Skipped)
+            testScheduler.advanceTimeBy(20_000)
+            runCurrent()
+            assertEquals(undo, vm.introSkipState.value)
+            vm.onTouchLockChanged(false)
+            runCurrent()
+            assertTrue(vm.introSkipTimerRunning.value)
+            assertEquals(10.0, vm.selectIntroPromptTarget())
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun subtitleProbeRetriesAfterFailureAndCachesAConfirmedAnswer() = runTest(dispatcher) {
+        var probes = 0
+        val client = HttpClient(MockEngine.create {
+            dispatcher = this@PlayerViewModelLoadOwnershipIntegrationTest.dispatcher
+            addHandler { request ->
+                if (request.url.encodedPath != "/api/v2/subtitles/ai/status") {
+                    respond("", HttpStatusCode.NotFound)
+                } else if (++probes == 1) {
+                    respond("", HttpStatusCode.ServiceUnavailable)
+                } else {
+                    respond("""{"enabled":false,"transcribe_enabled":true}""", HttpStatusCode.OK, JSON_HEADERS)
+                }
+            }
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        val vm = playerViewModel(DeferredNonCooperativeStarter(), backgroundScope, client = client).viewModel
+        val store = ViewModelStore().also { it.put("player", vm) }
+        try {
+            vm.refreshSubtitleTools()
+            vm.refreshSubtitleTools()
+            runCurrent()
+            assertEquals(1, probes)
+            assertNull(vm.subtitleTools.value.aiStatus)
+
+            vm.refreshSubtitleTools()
+            runCurrent()
+            assertTrue(vm.subtitleTools.value.aiStatus?.transcribeEnabled == true)
+            vm.refreshSubtitleTools()
+            runCurrent()
+            assertEquals(2, probes)
+        } finally {
+            store.clear()
+            client.close()
+        }
+    }
+
+    @Test
     fun recreatedScreenObservesAppliedSubtitleMountWithoutRemountingRetainedPlayback() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)
@@ -190,6 +257,185 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             starter.awaitRequestCount(2)
             starter.complete(1, ready(starter.request(1), "next-session"))
             viewModel.awaitState { it.sessionId == "next-session" && !it.isLoading }
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun sequencedSessionRenewalPreservesPausedStateAndRespectsViewerToggleDuringLoad() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        fixture.manager.sequenced = true
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            fun sessionResponse(id: String) = PlaybackSessionResponse(
+                sessionId = id,
+                userId = 1,
+                profileId = PROFILE_ID,
+                mediaFileId = 1,
+                playMethod = PlayMethod.DIRECT,
+                streamUrl = "https://example.invalid/stream/$id",
+            )
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            val firstReady = ready(starter.request(0), "session-1")
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                sessionResponse("session-1"),
+            )
+            starter.complete(0, firstReady)
+            viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            assertFalse(viewModel.uiState.value.isPaused)
+
+            // Viewer pauses, then the server evicts the sequenced session (404 not_found).
+            viewModel.onPlayPause()
+            assertTrue(viewModel.uiState.value.isPaused)
+            fixture.lifecycle.reportPosition(45.0, 200.0, isPaused = true, expectedSessionId = "session-1")
+            fixture.manager.progressResult = ApiResult.Error(404, "not_found", "Session expired")
+
+            runCurrent()
+            testScheduler.advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+            runCurrent()
+            starter.awaitRequestCount(2)
+            // Keep session-2 healthy while it mounts in the UI, then evict it below.
+            fixture.manager.progressResult = ApiResult.Success(Unit)
+            val secondReady = ready(starter.request(1), "session-2")
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                sessionResponse("session-2"),
+            )
+            starter.complete(1, secondReady)
+            viewModel.awaitState { it.sessionId == "session-2" && !it.isLoading }
+            assertTrue(viewModel.uiState.value.isPaused, "paused renewal must stay paused")
+            assertFalse(viewModel.uiState.value.isPlaying, "paused renewal must not report isPlaying")
+
+            // Trigger another renewal while paused, and have the viewer press Play mid-load:
+            // explicit viewer intent during load must win over the initial paused state.
+            fixture.lifecycle.reportPosition(45.0, 200.0, isPaused = true, expectedSessionId = "session-2")
+            fixture.manager.progressResult = ApiResult.Error(404, "not_found", "Session expired")
+            runCurrent()
+            testScheduler.advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+            runCurrent()
+            starter.awaitRequestCount(3)
+            fixture.manager.progressResult = ApiResult.Success(Unit)
+            viewModel.onPlayPause() // viewer unpauses while renewal is in flight
+            assertFalse(viewModel.uiState.value.isPaused)
+            val thirdReady = ready(starter.request(2), "session-3")
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                sessionResponse("session-3"),
+            )
+            starter.complete(2, thirdReady)
+            viewModel.awaitState { it.sessionId == "session-3" && !it.isLoading }
+            assertFalse(viewModel.uiState.value.isPaused, "viewer unpause during load must win")
+            assertTrue(viewModel.uiState.value.isPlaying)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun missingSessionDoesNotRestartDamagedVideo() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        fixture.manager.sequenced = true
+        val vm = fixture.viewModel
+        val store = ViewModelStore().also { it.put("player", vm) }
+        try {
+            vm.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                PlaybackSessionResponse(
+                    sessionId = "session-1",
+                    userId = 1,
+                    profileId = PROFILE_ID,
+                    mediaFileId = 1,
+                    playMethod = PlayMethod.DIRECT,
+                    streamUrl = "https://example.invalid/stream/session-1",
+                ),
+            )
+            starter.complete(0, ready(starter.request(0), "session-1"))
+            vm.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            val damage = PlayerMessage.Res(org.siloserver.silo.common.R.string.player_error_damagedVideo)
+            vm.mutableUiState().value = vm.uiState.value.copy(error = damage, isPlaying = false)
+            assertFalse(vm.claimSubtitleRefresh(1))
+            fixture.lifecycle.reportPosition(45.0, 200.0, isPaused = true, expectedSessionId = "session-1")
+            fixture.manager.progressResult = ApiResult.Error(404, "not_found", "Session expired")
+            runCurrent()
+            testScheduler.advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+            runCurrent()
+            assertEquals(1, starter.startedRequestCount)
+            assertEquals(damage, vm.uiState.value.error)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun staleMountPlayerErrorAndPreflightAreIgnoredOutsideNextUpTransition() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-1"))
+            viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            val currentMount = viewModel.uiState.value.mediaMountGeneration
+            assertFalse(viewModel.uiState.value.isNextUpTransitioning)
+
+            // Late error and preflight verdict carrying a retired mount token must be dropped
+            // unconditionally, even outside a Next Up transition.
+            val staleMount = currentMount - 1
+            viewModel.onPlayerError(
+                androidx.media3.common.PlaybackException(
+                    "stale decoder error",
+                    null,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                ),
+                mediaMountGeneration = staleMount,
+            )
+            viewModel.onUnsupportedPlayback(
+                Playability.UnsupportedDvProfile(7),
+                mediaMountGeneration = staleMount,
+            )
+            runCurrent()
+
+            assertNull(viewModel.uiState.value.error)
+            assertEquals("session-1", viewModel.uiState.value.sessionId)
+            assertEquals(1, starter.startedRequestCount)
         } finally {
             store.clear()
         }
@@ -895,8 +1141,9 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         network: PlaybackNetworkEvidenceProvider = PlaybackNetworkEvidenceProvider.None,
         /** The reachability probe answers; otherwise it has no server to probe. */
         serverReachable: Boolean = false,
+        client: HttpClient = noOpClient(),
+        introMode: IntroSkipMode = IntroSkipMode.ASK,
     ): PlayerFixture {
-        val client = noOpClient()
         val tokenManager = FakeTokenManager()
         val profileRepository = FakeProfileRepository(client, tokenManager)
         val manager = RecordingPlaybackSessionManager(client, tokenManager)
@@ -930,8 +1177,9 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 } else {
                     ServerReachabilityMonitor(org.siloserver.silo.network.apiv2.ApiV2Probe(client)::probeFresh, scope, { null })
                 },
-                playerSettingsStore = FakePlayerSettingsStore(),
+                playerSettingsStore = FakePlayerSettingsStore(introMode = introMode),
                 introAutoSkipController = IntroAutoSkipController(scope),
+                segmentSkipController = IntroAutoSkipController(scope),
                 sessionLifecycle = lifecycle,
                 sleepTimer = SleepTimerController(scope),
                 subtitlesRepository = SubtitlesRepository(
@@ -1035,7 +1283,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             startShuffledEpisode(starter, viewModel)
             viewModel.awaitState { it.nextEpisode != null }
             val state = viewModel.uiState.value
-            assertEquals("Show · Season 1", state.shuffle?.scopeLabel)
+            assertEquals("Show · Season 1", state.shuffle?.scopeLabel?.text { "Season $it" })
             val next = requireNotNull(state.nextEpisode)
             assertEquals("movie-b", next.contentId)
             // A movie heads the card with its own title, without an S:E line.
@@ -1978,10 +2226,17 @@ private class RecordingPlaybackSessionManager(
     tokenManager,
 ) {
     var sequenced = false
+    var progressResult: ApiResult<Unit> = ApiResult.Success(Unit)
     var stopResult: ApiResult<Unit> = ApiResult.Success(Unit)
     /** Holds every stop until completed, to model a slow stop request. */
     var stopGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     override fun isSequenced(sessionId: String): Boolean = sequenced
+
+    override suspend fun reportProgress(
+        sessionId: String,
+        position: Double,
+        isPaused: Boolean,
+    ): ApiResult<Unit> = progressResult
 
     private val stopped = mutableListOf<String>()
     private val stopActiveContexts = mutableListOf<Boolean>()
@@ -1993,7 +2248,11 @@ private class RecordingPlaybackSessionManager(
     val stopContextsActive: List<Boolean>
         get() = synchronized(stopActiveContexts) { stopActiveContexts.toList() }
 
-    override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+    override suspend fun stopSession(
+        sessionId: String,
+        finalPosition: Double?,
+        finalIsPaused: Boolean?,
+    ): ApiResult<Unit> {
         val contextActive = currentCoroutineContext().isActive
         synchronized(stopped) {
             stopped += sessionId
@@ -2059,8 +2318,9 @@ private class FakeServerRegistry : ServerRegistry {
 
 private class FakePlayerSettingsStore(
     private val audioLanguage: String = "",
+    introMode: IntroSkipMode = IntroSkipMode.ASK,
 ) : PlayerSettingsStore {
-    override val introSkipModeFlow: Flow<IntroSkipMode> = flowOf(IntroSkipMode.ASK)
+    override val introSkipModeFlow: Flow<IntroSkipMode> = flowOf(introMode)
     override val bufferingQualityModeFlow: Flow<BufferingQualityMode> = flowOf(BufferingQualityMode.Default)
     override val autoSkipCreditsFlow: Flow<Boolean> = flowOf(false)
     override val autoPlayNextFlow: Flow<Boolean> = flowOf(true)

@@ -10,13 +10,19 @@ The local build script is intended to build FFmpeg in LGPL-only mode. Do not ena
 
 Rebuild and source instructions are in [scripts/README-ffmpeg-aar.md](scripts/README-ffmpeg-aar.md).
 
+## FFmpeg IEC 61937 Muxer (Kotlin port)
+
+The IEC 61937 packers in `android-shared/src/androidMain/kotlin/org/siloserver/silo/common/player/audio/iec61937/` are Kotlin ports of FFmpeg's IEC 61937 muxer, `libavformat/spdifenc.c` and `libavformat/spdif.h`, with the DTS sample-rate table and sync words from `libavcodec/dca_sample_rate_tab.h` and `libavcodec/dca_syncwords.h`, taken from FFmpeg trunk at commit `dba2c91b68b4`. Those files are licensed under the GNU Lesser General Public License version 2.1 or later and are Copyright (c) 2009 Bartlomiej Wolowiec, Copyright (c) 2010, 2020 Anssi Hannula, and Copyright (c) 2010 Carl Eugen Hoyos. Each ported file keeps that notice in its header.
+
 ## libass Subtitles
 
 Silo uses [`ass-media` 0.5.1](https://github.com/peerless2012/libass-android) under the MIT license to integrate authored ASS/SSA subtitle rendering with AndroidX Media3. Its native package includes [`libass`](https://github.com/libass/libass), distributed under the ISC license, plus libass's font and text-shaping dependencies under their respective upstream licenses.
 
 ## libdovi
 
-The Dolby Vision bridge AAR is built from the `dolby_vision` crate in [`quietvoid/dovi_tool` 2.3.1](https://github.com/quietvoid/dovi_tool/tree/b25558062e4a56973482ec70133bd7b891320e48/dolby_vision), distributed under the MIT license. The upstream source commit, archive and lockfiles, the OSV-clean build lock, toolchains, native outputs, and packaged AAR are pinned in `android-shared/src/native/dovi/provenance.json`. The build lock records remediations for RUSTSEC-2026-0190, RUSTSEC-2026-0105, and RUSTSEC-2026-0204.
+The Dolby Vision bridge AAR is built from the `dolby_vision` crate in [`quietvoid/dovi_tool` 2.3.1](https://github.com/quietvoid/dovi_tool/tree/b25558062e4a56973482ec70133bd7b891320e48/dolby_vision), distributed under the MIT license. The upstream source commit, archive and lockfiles, the build lock, toolchains, native outputs, and packaged AAR are pinned in `android-shared/src/native/dovi/provenance.json`. The build lock records remediations for RUSTSEC-2026-0190, RUSTSEC-2026-0105, and RUSTSEC-2026-0204.
+
+The packaged AAR uses the lock recorded in `outputs.packagedCargoLockSha256`. The current lock in `source.cargoLockSha256` updates serde_json to 1.0.157 to address RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Only the benchmark harness depends on it for this build.
 
 ## TMDB Logo
 
@@ -29,6 +35,15 @@ The card-overlay glyphs in `android-shared/src/androidMain/kotlin/org/siloserver
 ## Fonts
 
 The phone and TV apps bundle [Inter](https://github.com/rsms/inter) (`res/font/inter_*`, including Inter Tight) and [Outfit](https://github.com/Outfitio/Outfit-Fonts) (`res/font/outfit_*.ttf`). Both are distributed under the SIL Open Font License 1.1.
+
+Arabic subtitles use Noto Sans Arabic UI 2.011 and Noto Naskh Arabic UI 2.017 from [notofonts/arabic](https://github.com/notofonts/arabic) (`android-shared/src/androidMain/res/font/noto_*_arabic_subtitle.ttf`), Copyright 2022 The Noto Project Authors, distributed under the SIL Open Font License 1.1, whose full text ships in both apps as `android-shared/src/androidMain/res/raw/noto_arabic_license.txt`. Each file is the release's unhinted Regular TTF, subset with fontTools to the Arabic code points the subtitles draw in that face, keeping the fonts' copyright and license name records:
+
+```sh
+pyftsubset <font> --unicodes=U+0600-06FF,U+0750-077F,U+0870-088E,U+0890-0891,U+0897-08E1,U+08E3-08FF,U+200C-200E,U+204F,U+2E41,U+FB50-FDFF,U+FE70-FE74,U+FE76-FEFC \
+  --layout-features='*' --name-IDs='*' --name-languages='*' --output-file=<name>.ttf
+```
+
+The subsets then have their line metrics set to the Android system generics' (hhea and OS/2 typo ascender 928, descender −244, line gap 0) and their `head` bounds to yMax 1056, yMin −271 (saved without recalculating bounds), so an Arabic subtitle keeps the line height it had when the system's Arabic font drew it.
 
 ## Gradle Wrapper
 

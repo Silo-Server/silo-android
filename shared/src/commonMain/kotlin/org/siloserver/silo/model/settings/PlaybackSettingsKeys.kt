@@ -52,8 +52,10 @@ object PlaybackSettingsKeys {
      * server's settings manifest rather than by its revision number.
      */
     val ManifestDetectedKeys: Set<String> = setOf(BufferingQualityMode)
+    const val AutoSkipRecap = SettingKeys.PLAYBACK_AUTO_SKIP_RECAP
     const val AutoSkipCredits = "playback.auto_skip_credits"
     const val AutoPlayNext = "playback.auto_play_next"
+    const val NextUpEnabled = SettingKeys.PLAYBACK_NEXT_UP_ENABLED
     // Renamed at the settings cutover: every other key carries a domain prefix
     // and this one did not, so the contract registers it as
     // playback.subtitle_appearance. Old servers are gone by the time this
@@ -61,6 +63,15 @@ object PlaybackSettingsKeys {
     // installed build already wrote is still on disk under the old spelling,
     // so [RenamedLocalKeys] copies it forward once.
     const val SubtitleAppearance = "playback.subtitle_appearance"
+
+    /**
+     * Per-dynamic-range subtitle brightness, contract revision 32 — see
+     * [org.siloserver.silo.model.settings.SubtitleBrightness]. Its own key so
+     * a device can override it without also pinning the subtitle appearance,
+     * and the reverse; [DeviceSettingRevisions] keeps it away from older
+     * servers.
+     */
+    const val SubtitleBrightness = "playback.subtitle_brightness"
     const val HdrEnabled = "player.hdr_enabled"
     const val PlaybackSpeed = "player.playback_speed"
     const val AudioSyncMs = "player.audio_sync_ms"
@@ -206,6 +217,23 @@ object PlaybackSettingsKeys {
      */
     const val TrueBlackBars = "player.true_black_bars"
 
+    /**
+     * Local-only per-profile TV setting, off by default ("Direct HD Audio
+     * Passthrough"). Silo packs Dolby TrueHD, DTS and DTS-HD into IEC 61937
+     * itself and writes the bursts to an `ENCODING_IEC61937` AudioTrack, and
+     * advertises passthrough for those codecs on an HDMI route
+     * (silo-android#823).
+     *
+     * Some platforms convert those formats in the audio HAL whatever the app
+     * asks: Fire OS 7 with Surround Sound set to Dolby Digital Plus turns
+     * TrueHD into DD+ and DTS-HD into its DTS core, and its forced surround
+     * policy hides what the receiver decodes. No platform signal says the
+     * receiver decodes TrueHD or DTS-HD there, so the user vouches for it.
+     * Each profile opts in separately on this TV. The choice depends on the
+     * attached receiver, so it never syncs through [DeviceSettings].
+     */
+    const val AppPackedAudioPassthrough = "player.app_packed_audio_passthrough"
+
     val DeviceSettings = listOf(
         PreferredQuality,
         MaxBitrateKbps,
@@ -215,9 +243,12 @@ object PlaybackSettingsKeys {
         AutoSkipIntro,
         IntroSkipMode,
         BufferingQualityMode,
+        AutoSkipRecap,
         AutoSkipCredits,
         AutoPlayNext,
+        NextUpEnabled,
         SubtitleAppearance,
+        SubtitleBrightness,
         HdrEnabled,
         PlaybackSpeed,
         AudioSyncMs,
@@ -259,10 +290,13 @@ object PlaybackSettingsKeys {
         AutoSkipIntro,
         IntroSkipMode,
         BufferingQualityMode,
+        AutoSkipRecap,
         AutoSkipCredits,
         AutoPlayNext,
+        NextUpEnabled,
         NextUpPromptSeconds,
         SubtitleAppearance,
+        SubtitleBrightness,
         ThemeMusicEnabled,
         ThemeMusicLoop,
         // Profile scope from manifest revision 19.
@@ -270,16 +304,45 @@ object PlaybackSettingsKeys {
     )
 
     /**
+     * Strictly the remote Playback keys cleared by "Reset playback for this
+     * device". Excludes subtitle appearance/brightness/timing, theme music,
+     * and hardware display calibration (HDR, Dolby Vision, Profile 7 fallback,
+     * Match frame rate) so resetting playback overrides never wipes subtitles
+     * or hardware calibration.
+     */
+    val PlaybackResetDeviceSettings: Set<String> = setOf(
+        PreferredQuality,
+        MaxBitrateKbps,
+        CellularPreferredQuality,
+        CellularMaxBitrateKbps,
+        AudioLanguage,
+        AutoSkipIntro,
+        IntroSkipMode,
+        BufferingQualityMode,
+        AutoSkipRecap,
+        AutoSkipCredits,
+        AutoPlayNext,
+        NextUpEnabled,
+        NextUpPromptSeconds,
+        PlaybackSpeed,
+        AudioSyncMs,
+        VideoGravity,
+        OrientationMode,
+        SleepTimerDefaultMinutes,
+    )
+
+    /**
      * The keys one control writes together, so going back to the profile's
      * value has to clear them together. Cellular quality is one preset picker
-     * over two axes, and the intro-skip enum has the deprecated boolean the
-     * server mirrors beside it; clearing only one of a pair would leave half a
-     * device choice behind. The main resolution and bitrate are two pickers,
-     * so each clears alone.
+     * over two axes, the intro-skip enum has the deprecated boolean the server
+     * mirrors beside it, Next episode combines NextUpEnabled and AutoPlayNext,
+     * and Theme music combines ThemeMusicEnabled and ThemeMusicLoop.
      */
     fun deviceOverrideGroup(key: String): List<String> = when (key) {
         CellularPreferredQuality, CellularMaxBitrateKbps -> listOf(CellularPreferredQuality, CellularMaxBitrateKbps)
         IntroSkipMode, AutoSkipIntro -> listOf(IntroSkipMode, AutoSkipIntro)
+        NextUpEnabled, AutoPlayNext -> listOf(NextUpEnabled, AutoPlayNext)
+        ThemeMusicEnabled, ThemeMusicLoop -> listOf(ThemeMusicEnabled, ThemeMusicLoop)
         else -> listOf(key)
     }
 

@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +71,7 @@ internal data class MobileSubtitleStageRequest(
     val subtitleTrackIndex: Int,
     /** Picks a quality other than the committed one. */
     val qualityChanged: Boolean = false,
+    val qualityFromMenu: Boolean = false,
     /** Picks an audio track other than the committed one. */
     val audioChanged: Boolean = false,
 )
@@ -446,13 +448,17 @@ internal class MobileSubtitleTransactionAdapter(
      * choice — the replan names it as an audio change too, or the server
      * plans the new quality with the track the viewer moved away from.
      */
-    fun selectQuality(qualityPreference: String?, chosenAudioTrackIndex: Int? = null) {
+    fun selectQuality(
+        qualityPreference: String?,
+        chosenAudioTrackIndex: Int? = null,
+        fromMenu: Boolean = true,
+    ) {
         val pending = transition.pending
         val sentAudio = if (pending != null) pending.audioTrackIndex else transition.committed.audioTrackIndex
         if (chosenAudioTrackIndex != null && chosenAudioTrackIndex != sentAudio) {
             mutate(UpdateAudioPreference(chosenAudioTrackIndex), explicit = true)
         }
-        mutate(UpdateQualityPreference(qualityPreference), explicit = true)
+        mutate(UpdateQualityPreference(qualityPreference, fromMenu), explicit = true)
     }
 
     /**
@@ -774,6 +780,7 @@ internal class MobileSubtitleTransactionAdapter(
             positionSeconds = requestContext.positionSeconds,
             audioTrackIndex = requested.audioTrackIndex,
             qualityPreference = requested.qualityPreference,
+            qualityFromMenu = requested.qualityFromMenu,
             subtitleTrackIndex = requested.identity.serverTrackIndex(),
             qualityChanged = changesQuality(requested),
             audioChanged = requested.audioTrackIndex != transition.committed.audioTrackIndex,
@@ -1226,17 +1233,41 @@ internal class MobileSubtitleTransactionAdapter(
             // the onTracksChanged callback may not arrive inside the window at
             // all, so ask rather than wait to be told. The window starts at the
             // first check that finds tracks (or now, if they are already
-            // there), so tracks published just before a check still get a
-            // whole window for their selection to confirm.
+            // there), so tracks published just before a check — including just
+            // before the overall wait cap — still get a whole window for their
+            // selection to confirm.
             var tracksSeen = hasMountableTracks()
             while (true) {
                 delay(LOCAL_MOUNT_TIMEOUT_MS)
                 waited += LOCAL_MOUNT_TIMEOUT_MS
-                if (tracksSeen || waited >= MAX_LOCAL_MOUNT_WAIT_MS) break
+                if (tracksSeen) break
                 tracksSeen = hasMountableTracks()
+                if (!tracksSeen && waited >= MAX_LOCAL_MOUNT_WAIT_MS) break
             }
+            val selection = pendingLocalSelection?.takeIf { it.generation == generation }
+            val restore = pendingLocalRestore?.takeIf { it.generation == generation }
+            val kind = when {
+                selection != null -> "selection"
+                restore != null -> "restore"
+                else -> "none"
+            }
+            val target = (selection?.identity ?: restore?.identity)?.let(::formatSubtitleIdentityForDiagnostic) ?: "none"
+            val summary = "Subtitle mount deadline expired: gen=$generation kind=$kind target=$target " +
+                "tracksSeen=$tracksSeen hasTracksNow=${hasMountableTracks()} waitedMs=$waited " +
+                "inPlace=${selection?.inPlaceSwitch == true}"
+            runCatching { Log.w("MobileSubtitleTx", summary) }
             failLocalMount(generation)
         }
+    }
+
+    private fun formatSubtitleIdentityForDiagnostic(identity: SubtitleIdentity): String = when (identity) {
+        SubtitleIdentity.Off -> "Off"
+        is SubtitleIdentity.ServerSidecar -> "ServerSidecar(idx=${identity.serverIndex})"
+        is SubtitleIdentity.ServerBurnIn -> "ServerBurnIn(idx=${identity.serverIndex})"
+        is SubtitleIdentity.Embedded ->
+            "Embedded(idx=${identity.serverIndex},cid=${identity.containerTrackId},hls=${identity.hlsRendition != null})"
+        is SubtitleIdentity.Downloaded -> "Downloaded(id=${identity.downloadId})"
+        is SubtitleIdentity.LocalMedia3 -> "LocalMedia3(tid=${identity.media.trackId})"
     }
 
     private fun invalidateLocalMount() {
@@ -1343,7 +1374,7 @@ internal class MobileSubtitleTransactionAdapter(
 internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
     private val manager: PlaybackSessionManager,
     /**
-     * The pair an Auto picked in the player sends; null for other picks.
+     * The pair a quality picked in the player sends; null keeps the session's cap.
      * Asked only when the request changes the quality: a track change keeps
      * the session's quality and cap.
      */
@@ -1365,7 +1396,11 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
             audioTrackIndex = request.audioTrackIndex,
             subtitleTrackIndex = request.subtitleTrackIndex,
             qualityPreference = request.qualityPreference,
-            qualityPair = if (request.qualityChanged) inPlayerQuality(request.qualityPreference) else null,
+            qualityPair = if (request.qualityChanged && request.qualityFromMenu) {
+                inPlayerQuality(request.qualityPreference)
+            } else {
+                null
+            },
         )
     ) {
         is ApiResult.Success -> {

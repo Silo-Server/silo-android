@@ -2,6 +2,8 @@ package org.siloserver.silo.common.player.audio
 
 import androidx.media3.common.Format
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.AudioOffloadSupport
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.ForwardingAudioSink
 
@@ -85,13 +87,24 @@ object PassthroughSuppressionRegistry : PassthroughSuppressionScope {
 @UnstableApi
 class PassthroughSuppressingAudioSink(
     private val delegate: AudioSink,
+    private val audioCapabilities: (() -> AudioCapabilities?)? = null,
     private val forceDecode: (Format) -> Boolean = { false },
 ) : ForwardingAudioSink(delegate) {
+    override fun getAudioCapabilities(): AudioCapabilities? =
+        audioCapabilities?.invoke() ?: super.getAudioCapabilities()
+
     override fun supportsFormat(format: Format): Boolean =
         getFormatSupport(format) != AudioSink.SINK_FORMAT_UNSUPPORTED
 
+    private fun mustDecode(format: Format): Boolean =
+        PassthroughSuppressionRegistry.isSuppressed(format) || forceDecode(format)
+
+    // Media3 checks offload independently of ordinary sink support when selecting bypass.
+    override fun getFormatOffloadSupport(format: Format): AudioOffloadSupport =
+        if (mustDecode(format)) AudioOffloadSupport.DEFAULT_UNSUPPORTED else delegate.getFormatOffloadSupport(format)
+
     override fun getFormatSupport(format: Format): Int =
-        if (PassthroughSuppressionRegistry.isSuppressed(format) || forceDecode(format)) {
+        if (mustDecode(format)) {
             // Returning SUPPORTED_WITH_TRANSCODING still makes
             // MediaCodecAudioRenderer treat the encoded format as sink-
             // playable and select bypass/passthrough again. Mark only the

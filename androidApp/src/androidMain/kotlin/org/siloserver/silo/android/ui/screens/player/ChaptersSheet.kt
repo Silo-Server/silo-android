@@ -49,6 +49,7 @@ fun ChaptersSheet(
     chapters: List<VersionChapter>,
     onSelect: (chapterIndex: Int) -> Unit,
     onDismiss: () -> Unit,
+    onBack: () -> Unit,
     position: Double = 0.0,
     /** The title's length: the last chapter's end when the server gives none. */
     duration: Double = 0.0,
@@ -63,7 +64,12 @@ fun ChaptersSheet(
     )
 
     PlayerMenu(controller = controller, tabletopPaneHeight = tabletopPaneHeight) {
-        PlayerPanelHeader(title = stringResource(CommonR.string.options_chapters), onClose = { controller.dismiss() })
+        PlayerPanelHeader(
+            title = stringResource(CommonR.string.options_chapters),
+            onClose = { controller.dismiss() },
+            onBack = { controller.dismiss(then = onBack) },
+            backDescription = stringResource(CommonR.string.player_menu_backToSettings),
+        )
         val current = chapters.getOrNull(currentChapterIndex)
         val countLabel = pluralStringResource(CommonR.plurals.player_chapters_count, chapters.size, chapters.size)
         Text(

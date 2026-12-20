@@ -654,11 +654,11 @@ class LibrariesViewModelTest {
         """.trimIndent()
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         val cache = InMemoryLibraryCache()
-        val viewModel = fixture.viewModel(catalogCache = cache)
+        val viewModel = fixture.viewModel(catalogCache = cache, showAudiobooks = false)
         val store = ViewModelStore().also { it.put("libraries", viewModel) }
         try {
             fixture.awaitRequest("libraries")
-            // Audiobooks are hidden by default, so only 1 and 2 are on screen.
+            // Audiobooks are explicitly hidden in this test, so only 1 and 2 are on screen.
             viewModel.uiState.first { !it.isLoadingLibraries && it.libraries.size == 2 }
 
             // A short response that keeps every visible library but drops the
@@ -861,10 +861,22 @@ class LibrariesViewModelTest {
         fun viewModel(
             browsePrefs: BrowsePrefsStore? = null,
             catalogCache: CatalogCachePort = NoOpCatalogCachePort,
+            showAudiobooks: Boolean = true,
         ) = LibrariesViewModel(
             personalDataRepository = PersonalDataRepository(PersonalDataApi(client), catalogCache = catalogCache),
             sectionRepository = SectionRepository(SectionApi(client, sectionItems = LibrarySectionItemsV2Api(client, tokens, ApiV2Gate.Unrestricted))),
             catalogRepository = CatalogRepository(CatalogApi(client)),
+            playerSettingsStore = if (showAudiobooks) {
+                null
+            } else {
+                val idle = java.lang.reflect.Proxy.newProxyInstance(
+                    org.siloserver.silo.common.settings.PlayerSettingsStore::class.java.classLoader,
+                    arrayOf(org.siloserver.silo.common.settings.PlayerSettingsStore::class.java),
+                ) { _, _, _ -> kotlinx.coroutines.flow.emptyFlow<Any>() } as org.siloserver.silo.common.settings.PlayerSettingsStore
+                object : org.siloserver.silo.common.settings.PlayerSettingsStore by idle {
+                    override val showAudiobooksFlow = kotlinx.coroutines.flow.flowOf(false)
+                }
+            },
             browsePrefs = browsePrefs,
         )
 

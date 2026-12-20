@@ -98,6 +98,9 @@ class PlaybackSessionLifecycle(
 
     @Volatile private var lastStartParams: StartParams? = null
 
+    /** A restart must read resume data after this title's final progress flush. */
+    fun isCurrentTitle(contentId: String): Boolean = lastStartParams?.contentId == contentId
+
     /** The playing session's start pinned its file (`allow_alternate_versions: false`). */
     val sessionPinsVersion: Boolean get() = lastStartParams?.allowAlternateVersions == false
     @Volatile private var lastReportedPosition: Double? = null
@@ -224,6 +227,7 @@ class PlaybackSessionLifecycle(
         manageProgress: Boolean = true,
         stopSessionOnStop: Boolean = true,
         deferPublication: Boolean = false,
+        replanOf: String? = null,
         isCurrent: () -> Boolean,
         expectedMetadataOwnerCurrent: suspend () -> Boolean = { true },
     ): Boolean {
@@ -238,7 +242,7 @@ class PlaybackSessionLifecycle(
             } else {
                 null
             }
-            // A protocol-v3 replan keeps the same server session id. Keep its
+            // When a protocol-v3 replan keeps the server session id, keep its
             // reporter alive as well: cancelling an in-flight Ktor POST can
             // leave the server with a truncated JSON body, and the network
             // wrapper turns that local cancellation into a NetworkError. That
@@ -253,10 +257,16 @@ class PlaybackSessionLifecycle(
                 reporterJob = null
             }
             _notice.value = null
-            // A replan, seek or subtitle change keeps the session, and the
-            // server keeps its start's version pin through it; so must a renewal.
-            lastStartParams = if (lastAdoptedSessionId == session.sessionId && params.allowAlternateVersions == null) {
-                params.copy(allowAlternateVersions = lastStartParams?.allowAlternateVersions)
+            // Replans can replace the session id. Read preparation under the
+            // same lock as confirmation so an earlier confirmation also wins.
+            // A fresh start of the same file must not inherit another start.
+            val sameSourceReplan = replanOf != null && replanOf == lastAdoptedSessionId &&
+                lastStartParams?.contentId == params.contentId && lastStartParams?.fileId == params.fileId
+            lastStartParams = if (lastAdoptedSessionId == session.sessionId || sameSourceReplan) {
+                params.copy(
+                    allowAlternateVersions = params.allowAlternateVersions ?: lastStartParams?.allowAlternateVersions,
+                    preparingParty = lastStartParams?.preparingParty == true,
+                )
             } else {
                 params
             }
@@ -573,20 +583,39 @@ class PlaybackSessionLifecycle(
             // away from.
             val sessionId = (_state.value as? SessionState.Active)?.session?.sessionId
                 ?: lastAdoptedSessionId
-            // Fire the final snapshot regardless — even during Reconnecting we
-            // want to durably record where the user was so a fresh login resumes
-            // there.
-            if (!unpublished && flushProgressOnStop) {
+            val flushPosition = flushProgressOnStop && lastStartParams?.preparingParty != true
+            val sequencedStopWithFinalSample =
+                sessionId != null &&
+                    stopActiveSessionOnStop &&
+                    !unpublished &&
+                    flushPosition &&
+                    sessionManager.isSequenced(sessionId)
+            // Sequenced exits journal the final (position, isPaused) directly
+            // into PlaybackStopV2 before any network I/O instead of sending a
+            // separate POST /progress that can fail behind an older pending
+            // sample during a transient outage. Non-sequenced sessions (and
+            // flush-only stops that leave the server session open) keep
+            // flushFinalProgress().
+            if (!unpublished && flushPosition && !sequencedStopWithFinalSample) {
                 flushFinalProgress()
             }
 
             // A failed stop stays in the playback journal, which retries it before the next
             // start; the server expires the session if that never comes.
             if (sessionId != null && stopActiveSessionOnStop) {
-                when (val r = sessionManager.stopSession(sessionId)) {
-                    is ApiResult.Error -> Log.w(TAG, "stopSession error: ${r.code} ${r.message}")
+                val stopResult = if (sequencedStopWithFinalSample) {
+                    sessionManager.stopSession(
+                        sessionId = sessionId,
+                        finalPosition = lastReportedPosition,
+                        finalIsPaused = lastIsPaused,
+                    )
+                } else {
+                    sessionManager.stopSession(sessionId)
+                }
+                when (stopResult) {
+                    is ApiResult.Error -> Log.w(TAG, "stopSession error: ${stopResult.code} ${stopResult.message}")
                     is ApiResult.NetworkError ->
-                        Log.w(TAG, "stopSession network error: ${r.exception}")
+                        Log.w(TAG, "stopSession network error: ${stopResult.exception}")
                     else -> {}
                 }
             }
@@ -687,6 +716,22 @@ class PlaybackSessionLifecycle(
 
     // ---- Internal: progress reporter ----------------------------------------
 
+    /** A canceled preparation never writes progress, including the stop payload. */
+    suspend fun confirmPartyPlayback(sessionId: String, stillMounted: () -> Boolean = { true }): Boolean = mutex.withLock {
+        if (lastAdoptedSessionId != sessionId || !stillMounted()) return@withLock false
+        lastStartParams = lastStartParams?.copy(preparingParty = false)
+        // A subtitle replan can roll back the tracks, but the same session
+        // has already started. Preserve that fact in its rollback snapshot.
+        val pending = pendingActiveSessionPublication
+        val prior = pending?.predecessor
+        if (prior?.lastAdoptedSessionId == sessionId && prior.lastStartParams?.preparingParty == true) {
+            pendingActiveSessionPublication = pending.copy(
+                predecessor = prior.copy(lastStartParams = prior.lastStartParams.copy(preparingParty = false)),
+            )
+        }
+        true
+    }
+
     private fun startProgressReporter() {
         reporterJob?.cancel()
         reporterJob = scope.launch {
@@ -694,6 +739,7 @@ class PlaybackSessionLifecycle(
             while (isActive) {
                 delay(PROGRESS_REPORT_INTERVAL_MS)
                 val sess = (_state.value as? SessionState.Active)?.session ?: continue
+                if (lastStartParams?.preparingParty == true) continue
                 val pos = lastReportedPosition ?: continue
                 val result = sessionManager.reportProgress(
                     sessionId = sess.sessionId,
@@ -727,7 +773,16 @@ class PlaybackSessionLifecycle(
                     _sessionEndedEvents.tryEmit(PlaybackSessionEnded(sess.sessionId, serverEnd))
                     continue
                 }
-                if (sessionManager.isSequenced(sess.sessionId)) {
+                val isSequenced = sessionManager.isSequenced(sess.sessionId)
+                // Before the sequenced branch: a 404 session-missing response means
+                // the server evicted the session (e.g. restart or expiry) and must
+                // renew rather than warn "progress pending" forever.
+                if (isPlaybackSessionMissing(result, sequenced = isSequenced)) {
+                    sequencedFailures = 0
+                    handleSessionMissing(sess.sessionId)
+                    continue
+                }
+                if (isSequenced) {
                     // The journal resends the pending sample on the next tick,
                     // so one failed tick loses nothing. Warn only once failures
                     // persist, not on a single transient one.
@@ -748,7 +803,6 @@ class PlaybackSessionLifecycle(
                     continue
                 }
                 when {
-                    isPlaybackSessionMissing(result) -> handleSessionMissing(sess.sessionId)
                     result is ApiResult.NetworkError -> {
                         Log.w(TAG, "reportProgress network error: ${result.exception}")
                         beginOutageRecovery(sess)
@@ -801,11 +855,13 @@ class PlaybackSessionLifecycle(
             recoveryJob?.cancel()
             scope.launch(start = CoroutineStart.LAZY) {
                 if (!ownsProgressReply(staleSessionId)) return@launch
-                syncProgressSnapshot(
-                    contentId = params.contentId,
-                    position = persistencePosition,
-                    duration = persistenceDuration,
-                )
+                if (!sessionManager.isSequenced(staleSessionId)) {
+                    syncProgressSnapshot(
+                        contentId = params.contentId,
+                        position = persistencePosition,
+                        duration = persistenceDuration,
+                    )
+                }
                 if (!ownsProgressReply(staleSessionId)) return@launch
                 _missingSessionEvents.emit(
                     MissingSessionRenewal(
@@ -957,10 +1013,16 @@ class PlaybackSessionLifecycle(
         }
     }
 
-    private fun isPlaybackSessionMissing(result: ApiResult<*>): Boolean {
+    private fun isPlaybackSessionMissing(
+        result: ApiResult<*>,
+        sequenced: Boolean = false,
+    ): Boolean {
         val error = result as? ApiResult.Error ?: return false
-        return error.code == 404 &&
-            (error.error == "playback_session_not_found" || error.detail == "Playback session not found")
+        return error.code == 404 && (
+            error.error == "playback_session_not_found" ||
+                error.detail == "Playback session not found" ||
+                (sequenced && error.error == "not_found")
+            )
     }
 
     private fun nowMs(): Long = System.currentTimeMillis()
@@ -1080,6 +1142,7 @@ data class StartParams(
      * session's.
      */
     val allowAlternateVersions: Boolean? = null,
+    val preparingParty: Boolean = false,
 )
 
 /**

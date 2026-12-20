@@ -780,6 +780,15 @@ class MobileSubtitleTransactionAdapterTest {
         runCurrent()
         assertTrue(harness.port.requests.last().qualityChanged)
         assertEquals("quality_changed", harness.port.requests.last().replanClassification())
+        assertTrue(harness.port.requests.last().qualityFromMenu)
+        harness.port.failStage(ApiResult.NetworkError(IllegalStateException("offline")))
+        runCurrent()
+
+        // A room offer for the refused rung must keep the session cap.
+        harness.adapter.selectQuality("720p-medium", fromMenu = false)
+        runCurrent()
+        assertTrue(harness.port.requests.last().qualityChanged)
+        assertFalse(harness.port.requests.last().qualityFromMenu)
     }
 
     @Test
@@ -1684,6 +1693,21 @@ class MobileSubtitleTransactionAdapterTest {
         advanceTimeBy(1)
         runCurrent()
         assertEquals(listOf(4, 4, 4), failures)
+
+        // Tracks appearing 100 ms before the 30 s cap still get a full 5 s confirmation window.
+        var lateTracks = false
+        val late = harness(backgroundScope, onEmbeddedFailure = failures::add, hasMountableTracks = { lateTracks })
+        late.adapter.resetContent(context(), committedIdentity = native)
+        late.adapter.restoreCommittedLocalMount()
+        advanceTimeBy(29_900)
+        runCurrent()
+        lateTracks = true
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf(4, 4, 4), failures)
+        advanceTimeBy(100)
+        runCurrent()
+        assertEquals(listOf(4, 4, 4, 4), failures)
     }
 
     @Test

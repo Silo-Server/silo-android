@@ -72,7 +72,7 @@ class TvLibraryTabTypeTest {
     @Test
     fun `tab metadata is populated`() {
         assertEquals("Movies", resources.getString(TvLibraryTabType.Movies.titleRes))
-        assertEquals("SERIES LIBRARIES", resources.getString(TvLibraryTabType.Series.librariesHeaderRes))
+        assertEquals("Series", resources.getString(TvLibraryTabType.Series.titleRes))
         // Every tab resolves a distinct, non-null icon vector.
         assertEquals(
             TvLibraryTabType.entries.size,

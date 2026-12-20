@@ -20,6 +20,7 @@ import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.EpisodeCardCaption
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.catalog.SpannedEpisode
 import org.siloserver.silo.model.catalog.boxSetFilmCount
 import org.siloserver.silo.model.catalog.cardCaption
 import org.siloserver.silo.model.catalog.extraKindLabel
@@ -122,7 +123,7 @@ class SharedPresentationTextTest {
     fun skipIntervalsCardsAndLanguages() {
         assertEquals(listOf("5 seconds", "10 seconds", "90 seconds"), listOf(5, 10, 90).map { SeekIntervals.label(it) }.en())
         assertEquals(listOf("Compact", "Standard", "Large"), CardPosterSize.entries.map { it.displayName }.en())
-        assertEquals("No preference", LanguageOptions.options(SettingKeys.PLAYBACK_AUDIO_LANGUAGE).first().second.en())
+        assertEquals("Original language", LanguageOptions.options(SettingKeys.PLAYBACK_AUDIO_LANGUAGE).first().second.en())
         assertEquals("None", LanguageOptions.label(null, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE).en())
         assertEquals("Library default", LanguageOptions.label("", SettingKeys.CATALOG_METADATA_LANGUAGE).en())
         assertEquals("Match device", LanguageOptions.label(null, SettingKeys.UI_APP_LANGUAGE).en())
@@ -192,6 +193,16 @@ class SharedPresentationTextTest {
         assertEquals("S01E02 · Pilot", EpisodeCardCaption.title(episode).en())
         assertEquals("S01E02", EpisodeCardCaption.title(episode.copy(title = null)).en())
         assertEquals("S12E104", EpisodeCardCaption.title(episode.copy(seasonNumber = 12, episodeNumber = 104, title = "")).en())
+        val twoPart = episode.copy(
+            episodeNumber = 4,
+            title = "Aliens of London (1)",
+            episodeNumberEnd = 5,
+            spannedEpisodes = listOf(SpannedEpisode("e5", episodeNumber = 5, title = "World War Three (2)")),
+        )
+        // A multi-episode card reads like its single-episode neighbours ("S01E03"),
+        // named by its first episode's own title.
+        assertEquals("S01E04–E05 · Aliens of London (1)", EpisodeCardCaption.title(twoPart).en())
+        assertEquals("S01E04–E05", EpisodeCardCaption.title(twoPart.copy(title = null, spannedEpisodes = emptyList())).en())
         assertEquals("Feb 18, 2026  ·  52m", EpisodeCardCaption.metadata("Feb 18, 2026", 52).en())
         assertEquals("1h 5m", EpisodeCardCaption.metadata(null, 65).en())
         assertEquals("1h 0m", EpisodeCardCaption.metadata(" ", 60).en())

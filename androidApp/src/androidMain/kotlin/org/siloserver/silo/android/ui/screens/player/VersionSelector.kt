@@ -23,13 +23,19 @@ fun VersionSelector(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     onDismiss: () -> Unit,
+    onBack: () -> Unit,
     tabletopPaneHeight: Dp? = null,
 ) {
     val controller = rememberPlayerMenuController(onDismiss)
     val unknownResolution = stringResource(CommonR.string.player_versions_unknownResolution)
 
     PlayerMenu(controller = controller, tabletopPaneHeight = tabletopPaneHeight) {
-        PlayerPanelHeader(title = stringResource(CommonR.string.detail_version), onClose = { controller.dismiss() })
+        PlayerPanelHeader(
+            title = stringResource(CommonR.string.detail_version),
+            onClose = { controller.dismiss() },
+            onBack = { controller.dismiss(then = onBack) },
+            backDescription = stringResource(CommonR.string.player_menu_backToSettings),
+        )
         PlayerMenuScrollColumn {
             Spacer(Modifier.height(4.dp))
             versions.forEachIndexed { index, version ->

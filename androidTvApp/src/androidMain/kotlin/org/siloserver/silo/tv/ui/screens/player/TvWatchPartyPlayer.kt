@@ -76,6 +76,8 @@ internal class TvRoomPlayerPort(private val viewModel: TvPlayerViewModel) : Room
     override fun setCorrectionRate(rate: Double?) = viewModel.setRoomCorrectionRate(rate)
 
     override fun isBuffered(sourceSeconds: Double): Boolean = viewModel.isRoomPositionBuffered(sourceSeconds)
+
+    override suspend fun confirmPartyPlayback(sessionId: String) = viewModel.confirmPartyPlayback(sessionId)
 }
 
 /**
@@ -132,9 +134,8 @@ internal class TvWatchPartyScreenController(
         return playback.requestPlayPause(pause = !play) == RoomTransportResult.Sent
     }
 
-    /** Ask the room to seek (host only). Returns true when the request was sent. */
-    fun seek(sourceSeconds: Double): Boolean =
-        playback.requestSeek(sourceSeconds) == RoomTransportResult.Sent
+    fun seek(sourceSeconds: Double, intent: RoomTransportIntent = RoomTransportIntent.Seek): Boolean =
+        playback.requestSeek(sourceSeconds, intent) == RoomTransportResult.Sent
 
     /** Every seek this screen hands to Media3, so its discontinuity is not mistaken for an outside seek. */
     fun recordIssuedSeek(playerPositionMs: Long) = issuedSeeks.note(playerPositionMs)
@@ -267,9 +268,12 @@ internal fun TvPlaybackSpeedEffect(
 ) {
     val correctionRate by viewModel.roomCorrectionRate.collectAsState()
     val speed = if (inWatchParty) correctionRate ?: 1.0 else savedSpeed
+    // Media3 replaces a speed the audio path could not play with 1x, and keeps
+    // 1x when a new path could: apply it again whenever a new AudioTrack starts.
+    val audioOutput by viewModel.audioOutput.collectAsState()
     // PlaybackParameters because MediaController has no setter that keeps
     // pitch correction defaults.
-    LaunchedEffect(player, speed) {
+    LaunchedEffect(player, speed, audioOutput) {
         player?.playbackParameters = PlaybackParameters(speed.toFloat())
     }
 }
@@ -318,8 +322,10 @@ internal fun switchTvPlaybackQuality(
     viewModel: TvPlayerViewModel,
     watchParty: TvWatchPartyScreenController?,
     id: String,
+    // The lower-quality offer, which keeps the session's bitrate cap.
+    roomOffer: Boolean = false,
 ) {
-    if (viewModel.switchQuality(id)) watchParty?.onQualityChanged()
+    if (viewModel.switchQuality(id, roomOffer)) watchParty?.onQualityChanged()
 }
 
 /** How often the room observation samples the player. */
@@ -361,7 +367,7 @@ internal fun TvWatchPartyEffects(
     // party leaves the player.
     LaunchedEffect(watchParty) {
         watchParty.playback.room.collect { room ->
-            if (room?.phase == RoomPhase.Lobby) latestReturnToLobby()
+            if (room?.roomId == roomId && room.confirmedLobby) latestReturnToLobby()
         }
     }
     LaunchedEffect(watchParty) {
@@ -434,8 +440,23 @@ private fun org.siloserver.silo.model.watchtogether.RoomSnapshot?.isPlayingRoom(
 
 internal const val TV_WATCH_PARTY_LAUNCH_REFUSAL = "Leave the Watch Party to play something else."
 
-/** Whether a freshly published session starts paused: always in a Watch Party, where only the room plays. */
-internal fun tvPausedWhenReady(inWatchParty: Boolean): Boolean = inWatchParty
+/**
+ * Whether a freshly published session starts paused: always in a Watch Party,
+ * where only the room plays; otherwise preserves [preservePaused] across
+ * renewals unless the viewer explicitly changed play/pause intent while the
+ * load was in flight.
+ */
+internal fun tvPausedWhenReady(
+    inWatchParty: Boolean,
+    preservePaused: Boolean? = null,
+    playIntentChangedDuringLoad: Boolean = false,
+    currentPaused: Boolean = false,
+): Boolean = when {
+    inWatchParty -> true
+    playIntentChangedDuringLoad -> currentPaused
+    preservePaused != null -> preservePaused
+    else -> false
+}
 
 /**
  * The context a room start sends. The first start of a revision uses the room

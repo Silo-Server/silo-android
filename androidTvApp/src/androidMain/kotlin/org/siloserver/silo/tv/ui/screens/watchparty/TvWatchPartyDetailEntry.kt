@@ -109,7 +109,7 @@ internal fun rememberTvWatchPartyDetailOption(
     val stagingSupported = (available as? WatchPartyAvailability.Available)?.features?.stagedSelection == true
     val knownMode = current.selectionMode == RoomSelectionMode.HostPick || current.selectionMode == RoomSelectionMode.Vote
     return when {
-        host && current.phase == RoomPhase.Lobby && current.selectionMode == RoomSelectionMode.HostPick &&
+        host && current.confirmedLobby && current.selectionMode == RoomSelectionMode.HostPick &&
             stagingSupported ->
             TvWatchPartyDetailOption(
                 title = stringResource(CommonR.string.watchParty_entry_addToParty),
@@ -127,7 +127,7 @@ internal fun rememberTvWatchPartyDetailOption(
                 },
             )
         current.selfRole != MemberRole.Unknown && knownMode &&
-            (current.phase == RoomPhase.Lobby || current.phase == RoomPhase.Playing) ->
+            (current.confirmedLobby || current.phase == RoomPhase.Playing) ->
             TvWatchPartyDetailOption(
                 title = stringResource(CommonR.string.watchParty_entry_suggest),
                 subtitle = stringResource(CommonR.string.watchParty_entry_suggestSubtitle),

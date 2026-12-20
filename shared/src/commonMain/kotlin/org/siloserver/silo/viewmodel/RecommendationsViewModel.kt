@@ -2,11 +2,15 @@ package org.siloserver.silo.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.model.recommendation.DiscoverRow
 import org.siloserver.silo.model.recommendation.TasteProfile
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.RecommendationRepository
+import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -14,6 +18,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -27,15 +34,54 @@ data class RecommendationsUiState(
     val sections: List<ResolvedSection> = emptyList(),
     val tasteProfile: TasteProfile? = null,
     val error: UiText? = null,
+    val membershipRead: RecommendationMembershipRead? = null,
 )
+
+/** Only confirmations newer than the rows override the profile's server response. */
+data class RecommendationMembershipRead(
+    val generation: Long,
+    val witnesses: Set<MembershipActions.Intent>,
+) {
+    fun project(
+        sections: List<ResolvedSection>,
+        actions: Map<MembershipActions.Key, MembershipActions.Action>,
+        currentGeneration: Long,
+        discover: Boolean,
+    ): List<ResolvedSection> {
+        if (generation != currentGeneration) return emptyList()
+        val kind = MembershipPort.Kind.NOT_INTERESTED
+        return sections.mapNotNull { section ->
+            // Discover recommends every row. Libraries use Home's section types.
+            val hide = discover || section.sectionType.lowercase() in NotInterested.hidingSectionTypes
+            val cards = section.items.mapNotNull { item ->
+                val change = actions[MembershipActions.Key(item.contentId, kind)]?.baseline
+                    ?.takeIf { it.generation == generation && it !in witnesses }
+                val marked = change?.present ?: item.userState?.notInterested
+                when {
+                    hide && marked == true -> null
+                    change == null -> item
+                    else -> item.copy(userState = item.userState?.withMembership(kind, change.present))
+                }
+            }
+            section.withRemainingCards(cards)
+        }
+    }
+}
 
 class RecommendationsViewModel(
     private val recommendationRepository: RecommendationRepository,
     catalogLanguage: org.siloserver.silo.domain.settings.CatalogLanguageRevision? = null,
+    private val memberships: MembershipActions? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(RecommendationsUiState())
-    val uiState: StateFlow<RecommendationsUiState> = _uiState.asStateFlow()
+    val uiState: StateFlow<RecommendationsUiState> = memberships?.let { membership ->
+        combine(_uiState, membership.actions, membership.generation) { state, actions, generation ->
+            val read = state.membershipRead ?: return@combine state
+            if (read.generation != generation) return@combine state.copy(sections = emptyList(), tasteProfile = null)
+            state.copy(sections = read.project(state.sections, actions, generation, discover = true))
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value)
+    } ?: _uiState.asStateFlow()
 
     private var loadGeneration = 0L
     private var loadJob: kotlinx.coroutines.Job? = null
@@ -65,6 +111,11 @@ class RecommendationsViewModel(
             _uiState.update { it.copy(isLoading = false, isRefreshing = false, sections = emptyList(), error = UiText.Key(SharedString.RecommendationsSignedOut)) }
             return@coroutineScope
         }
+        val read = memberships?.let { RecommendationMembershipRead(owner.identityGeneration, it.readWitnesses()) }
+        if (read != null && _uiState.value.membershipRead?.generation != read.generation) {
+            // Never retain another profile's rows if this refresh fails.
+            _uiState.update { it.copy(sections = emptyList(), membershipRead = read) }
+        }
         val discoverResultDeferred = async { recommendationRepository.getDiscover(owner) }
         val tasteProfileResultDeferred = async {
             recommendationRepository.getTasteProfile(owner)
@@ -91,6 +142,7 @@ class RecommendationsViewModel(
                         isLoading = false,
                         isRefreshing = false,
                         sections = sections,
+                        membershipRead = read,
                         tasteProfile = tasteProfile,
                         error = null,
                     )

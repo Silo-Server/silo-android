@@ -34,6 +34,8 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.Season
 import kotlin.math.absoluteValue
+import androidx.compose.runtime.CompositionLocalProvider
+import org.siloserver.silo.common.episodegaps.EpisodeGapRail
 
 /**
  * Shared season selector and episode pager used by series and episode details.
@@ -57,9 +59,14 @@ internal fun SeasonEpisodePager(
     allowsSeasonPaging: Boolean = true,
     /** Tablet/fold rail selection follows taps rather than centre position. */
     tapToFocusEpisode: Boolean = false,
-) {
+    /** The series' `episode_labels`; "air_date" (sports) leads each card with its title, not its code. */
+    episodeLabels: String? = null,
+    /** The selected season's upcoming and missing episodes; only a single-season page shows them. */
+    gapRail: EpisodeGapRail? = null,
+) = CompositionLocalProvider(LocalEpisodeLabels provides episodeLabels) {
     if (seasons.size <= 1 || !allowsSeasonPaging) {
         SeasonEpisodePage(
+            gapRail = gapRail,
             episodes = episodes,
             isLoading = isLoadingEpisodes,
             onEpisodePlayClick = onEpisodePlayClick,
@@ -69,7 +76,7 @@ internal fun SeasonEpisodePager(
             selectsCenteredEpisode = selectsCenteredEpisode,
             tapToFocusEpisode = tapToFocusEpisode,
         )
-        return
+        return@CompositionLocalProvider
     }
 
     val initialPage = seasons.indexOfFirst { it.seasonNumber == selectedSeasonNumber }
@@ -191,12 +198,13 @@ private fun SeasonEpisodePage(
     selectsCenteredEpisode: Boolean,
     tapToFocusEpisode: Boolean,
     modifier: Modifier = Modifier,
+    gapRail: EpisodeGapRail? = null,
 ) {
     when {
         isLoading -> {
             EpisodeListSkeleton(modifier = modifier)
         }
-        episodes.isEmpty() -> {
+        episodes.isEmpty() && gapRail == null -> {
             Text(
                 text = stringResource(CommonR.string.detail_episodes_empty),
                 style = MaterialTheme.typography.bodySmall,
@@ -213,6 +221,7 @@ private fun SeasonEpisodePage(
                 highlightContentId = highlightContentId,
                 selectsCenteredEpisode = selectsCenteredEpisode,
                 tapToFocusEpisode = tapToFocusEpisode,
+                gapRail = gapRail,
                 modifier = modifier,
             )
         }

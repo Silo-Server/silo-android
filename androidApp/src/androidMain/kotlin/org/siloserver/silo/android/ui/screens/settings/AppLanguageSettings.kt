@@ -12,32 +12,38 @@ import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.appLanguageOptions
 
 /**
- * The App language group of the Interface page (`ui.app_language`). Saves this
- * device's choice for the profile, the same value as Settings → Apps → Silo →
- * Language. Renders nothing until the server confirms the key (revision 28).
+ * App language row inside General → Languages (`ui.app_language`).
  */
 @Composable
-internal fun AppLanguageSettingsSection(store: AppLanguageStore) {
+internal fun AppLanguageSettingsRow(
+    store: AppLanguageStore,
+    showDivider: Boolean = false,
+): Boolean {
     val state by store.state.collectAsState()
-    if (!state.supported) return
-    val activity = LocalActivity.current ?: return
+    if (!state.supported) return false
+    val activity = LocalActivity.current ?: return false
     val title = stringResource(CommonR.string.settings_control_appLanguage)
-    val options = appLanguageOptions(stringResource(CommonR.string.settings_appLanguage_matchDevice), state, store.offeredPseudoLocales(state))
+    val options = appLanguageOptions(
+        stringResource(CommonR.string.settings_appLanguage_matchDevice),
+        state,
+        store.offeredPseudoLocales(state),
+    )
     val appliedPseudo = remember(state, LocalConfiguration.current) { store.appliedPseudoLocale() }
     val selectedId = appliedPseudo ?: state.choice.orEmpty()
     val selected = options.firstOrNull { it.id == selectedId } ?: options.first()
 
-    SettingsSection(title = title, footer = stringResource(CommonR.string.android_settings_appLanguageFooter)) {
-        SettingsIndexedDropdownRow(
-            label = title,
-            value = selected.label,
-            options = options.map { it.label },
-            selectedIndex = options.indexOf(selected),
-            onIndexSelected = { index ->
-                options[index]
-                    .takeIf { it != selected }
-                    ?.let { store.choose(activity, it.id.ifEmpty { null }) }
-            },
-        )
-    }
+    SettingsIndexedDropdownRow(
+        label = title,
+        description = stringResource(CommonR.string.settings_general_appLanguageFooter),
+        value = selected.label,
+        options = options.map { it.label },
+        selectedIndex = options.indexOf(selected),
+        onIndexSelected = { index ->
+            options[index]
+                .takeIf { it != selected }
+                ?.let { store.choose(activity, it.id.ifEmpty { null }) }
+        },
+        showDivider = showDivider,
+    )
+    return true
 }

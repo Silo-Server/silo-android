@@ -13,13 +13,76 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.network.*
+import org.siloserver.silo.repository.toCached
 import kotlin.test.*
 
 @RunWith(RobolectricTestRunner::class)
 class DurableLoginAuthorityTest {
     private val prefs = ApplicationProvider.getApplicationContext<Context>()
         .getSharedPreferences("authority-${java.util.UUID.randomUUID()}", Context.MODE_PRIVATE)
+
+    private val oldUrl = "https://old.example.test"
+    private val newUrl = "https://new.example.test"
+    private val savedId = AndroidServerRegistry.idFor(oldUrl)
+
+    private fun movedRegistry(): AndroidServerRegistry {
+        val state = """
+            {
+              "entries":[{"id":"$savedId","url":"$newUrl","verifiedServerId":"deployment"}],
+              "activeServerId":"$savedId","activeAccountId":"local",
+              "accounts":[{
+                "localAccountId":"local","serverId":"$savedId","serverUserId":"user","profileId":"p",
+                "cachedProfiles":[{"id":"p","name":"Sam","syncId":"original","hasPin":true}]
+              }]
+            }
+        """.trimIndent()
+        check(prefs.edit().putBoolean(AndroidServerRegistry.KEY_MIGRATED, true)
+            .putBoolean(AndroidServerRegistry.KEY_ACCOUNTS_MIGRATED, true)
+            .putString(AndroidServerRegistry.KEY_REGISTRY_STATE, state).commit())
+        return AndroidServerRegistry(prefs)
+    }
+
+    @Test
+    fun manualLoginAtMovedAddressKeepsDownloadScopeAcrossRestart() = runTest {
+        val registry = movedRegistry()
+        val tokens = EncryptedTokenManagerImpl(prefs, registry)
+        tokens.replaceAccountSession(
+            serverUrl = "https://NEW.example.test/", accessToken = "access", refreshToken = "refresh",
+            expiresIn = 3600, profileId = "p", profileToken = "proof", account = AccountSignIn("user", "Sam"),
+        )
+        val reopened = AndroidServerRegistry(prefs)
+        assertEquals(newUrl, reopened.entries.value.single().url)
+        val account = reopened.accounts.value.single()
+        assertEquals(Triple(savedId, "local", "p"), Triple(account.serverId, account.localAccountId, account.profileId))
+        assertEquals("original", account.cachedProfiles.single().syncId)
+    }
+
+    @Test
+    fun addingFormerAddressAllocatesItsOwnStableId() = runTest {
+        val registry = movedRegistry()
+        val other = registry.addOrUpdate(oldUrl)
+        assertNotEquals(savedId, other)
+        val reopened = AndroidServerRegistry(prefs)
+        assertEquals(other, reopened.addOrUpdate(oldUrl))
+        assertEquals(newUrl, reopened.entries.value.single { it.id == savedId }.url)
+        assertEquals(savedId, reopened.accounts.value.single().serverId)
+        assertNull(reopened.entries.value.single { it.id == other }.verifiedServerId)
+    }
+
+    @Test
+    fun profileRefreshRetainsMissingIdentifierAndAcceptsReplacement() = runTest {
+        val registry = movedRegistry()
+        val renamed = Profile(id = "p", name = "Renamed")
+        registry.setCachedProfiles("local", listOf(renamed.toCached(), renamed.copy(id = "other").toCached()))
+        val reopened = AndroidServerRegistry(prefs)
+        val profiles = reopened.accounts.value.single().cachedProfiles
+        assertEquals(listOf("original", null), profiles.map { it.syncId })
+        assertFalse(profiles.first().hasPin)
+        reopened.setCachedProfiles("local", listOf(renamed.copy(syncId = "updated").toCached()))
+        assertEquals("updated", AndroidServerRegistry(prefs).accounts.value.single().cachedProfiles.single().syncId)
+    }
 
     @Test
     fun invalidatedInvitationAttemptCannotInstallAfterWaitingForIdentityLock() = runTest {

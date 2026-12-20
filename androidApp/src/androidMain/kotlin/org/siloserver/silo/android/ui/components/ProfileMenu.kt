@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,31 +31,9 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 
 /**
- * The profile-avatar dropdown, in one place.
- *
- * Home, Libraries and the shared top bar each paint their own avatar button —
- * a chip on the floating bar, a bare 40dp target on the two screens that own
- * their chrome — but the menu behind all three was the same six items copied
- * three times, which is how "Switch Profile" survived the move to sentence
- * case in three files at once. The anchors stay where they are; the menu is
- * this.
- *
- * Item order and gating are unchanged. A null [onRequestsClick] is a server
- * with `requests_enabled` off, and a null [onWatchPartyClick] is the
- * Settings → Experimental → Watch Party gate; neither is ever shown unconditionally, and
- * nothing new was added. Reading/ebooks are phone-only and reached from
- * Libraries, and Requests keeps its two entry points (this menu and search).
- *
- * Sign out is gated by [SignOutConfirmDialog] — the same dialog the settings
- * Account card raises, so the confirmation does not depend on the route taken.
- * It signs out of the active account only (multi-account spec §4.3). Switch
- * profile opens the open account's picker; Change account (in Switch
- * Server's old place) lists every saved server's accounts.
- *
- * The profile row follows the open account ([profileMenuRow]): Switch profile
- * while it has several profiles; Add profile while it has one and room for
- * another, since there is nothing to switch to; no row while it has one and
- * its limit is one. Change account is always there.
+ * Profile dropdown shared by Home, Libraries and the top bar.
+ * Requests and Watch Party appear when their callbacks are available.
+ * [profileMenuRow] chooses Switch profile, Add profile or neither for the active account.
  */
 @Composable
 fun ProfileMenu(
@@ -89,15 +68,6 @@ fun ProfileMenu(
         name.isNotBlank() && accounts.count { it.serverId == activeServer?.id } > 1
     }
 
-    // Whether anything sits above the account actions.
-    //
-    // The menu carries exactly one hairline, and this is what decides whether
-    // it is drawn at all. A settings card rules every row but its first and
-    // separates *groups* by being a different card; a single popup cannot be
-    // two cards, so ruling every row here would spend the same line on both
-    // jobs and the feature/account split would stop reading as a split. The
-    // old menu drew its divider unconditionally, so a server with requests
-    // disabled opened onto a stray rule above its first item.
     val hasFeatureGroup = onRequestsClick != null || onWatchPartyClick != null
 
     SiloDropdownMenu(
@@ -122,6 +92,7 @@ fun ProfileMenu(
             SiloMenuItem(
                 label = stringResource(CommonR.string.menu_requests),
                 icon = Icons.Rounded.Inbox,
+                iconTint = SiloAccent.Mint,
                 onClick = {
                     onDismissRequest()
                     onRequestsClick()
@@ -132,6 +103,7 @@ fun ProfileMenu(
             SiloMenuItem(
                 label = stringResource(CommonR.string.menu_profileMenu_watchParty),
                 icon = Icons.Rounded.Groups,
+                iconTint = SiloAccent.Violet,
                 onClick = {
                     onDismissRequest()
                     onWatchPartyClick()
@@ -151,6 +123,7 @@ fun ProfileMenu(
             ProfileMenuRow.SwitchProfile -> SiloMenuItem(
                 label = stringResource(CommonR.string.menu_profileMenu_switchProfile),
                 icon = Icons.Rounded.People,
+                iconTint = SiloAccent.Mint,
                 onClick = {
                     onDismissRequest()
                     onSwitchProfileClick()
@@ -160,6 +133,7 @@ fun ProfileMenu(
             ProfileMenuRow.AddProfile -> SiloMenuItem(
                 label = stringResource(CommonR.string.profiles_addProfile),
                 icon = Icons.Rounded.PersonAdd,
+                iconTint = SiloAccent.Mint,
                 onClick = {
                     onDismissRequest()
                     addProfile()
@@ -170,6 +144,7 @@ fun ProfileMenu(
         SiloMenuItem(
             label = stringResource(CommonR.string.changeAccount_menu),
             icon = Icons.Rounded.SwitchAccount,
+            iconTint = SiloAccent.Amber,
             onClick = {
                 onDismissRequest()
                 onChangeAccountClick()

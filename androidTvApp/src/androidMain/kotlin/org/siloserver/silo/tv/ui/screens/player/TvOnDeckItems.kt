@@ -1,8 +1,11 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.settings.EpisodeSpoilers
+import org.siloserver.silo.overlays.OverlayData
+import org.siloserver.silo.overlays.OverlayDataExtractor
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.common.i18n.LocaleFormat
 
@@ -19,6 +22,8 @@ data class TvOnDeckItem(
     val artUrl: String?,
     val artThumbhash: String?,
     val progressFraction: Float?,
+    val userState: MediaItemUserState?,
+    val overlay: OverlayData,
     /** An episode the profile has not started; spoiler protection may hide [artUrl]. */
     val unwatchedEpisode: Boolean = false,
     /** Whether [artUrl] is the episode's own still (null when the server doesn't say). */
@@ -28,6 +33,10 @@ data class TvOnDeckItem(
     val seriesBackdropThumbhash: String? = null,
     val seasonNumber: Int? = null,
     val episodeNumber: Int? = null,
+    /** The series' `episode_labels`; "air_date" (sports) shows [airDate] in place of the numbers. */
+    val episodeLabels: String? = null,
+    /** The episode's air date, YYYY-MM-DD. */
+    val airDate: String? = null,
 )
 
 /**
@@ -66,9 +75,13 @@ internal fun List<ResolvedSection>.toTvOnDeckItems(contentId: String, seriesId: 
                 year = item.year.takeIf { it > 0 && (item.seasonNumber == null || item.episodeNumber == null) },
                 seasonNumber = item.seasonNumber.takeIf { item.episodeNumber != null },
                 episodeNumber = item.episodeNumber.takeIf { item.seasonNumber != null },
+                episodeLabels = item.episodeLabels,
+                airDate = item.airDate,
                 artUrl = item.backdropUrl,
                 artThumbhash = item.backdropThumbhash,
                 progressFraction = progress,
+                userState = item.userState,
+                overlay = OverlayDataExtractor.fromSectionItem(item),
                 unwatchedEpisode = item.type.equals("episode", ignoreCase = true) &&
                     EpisodeSpoilers.isUnwatched(item),
                 artIsEpisodeStill = item.backdropIsEpisodeStill,

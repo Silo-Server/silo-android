@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.settings
 
+import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -8,6 +9,8 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import org.siloserver.silo.domain.settings.TitleArtController
 
 /**
@@ -21,6 +24,10 @@ import org.siloserver.silo.domain.settings.TitleArtController
  */
 val LocalShowTitleArt: ProvidableCompositionLocal<Boolean> =
     compositionLocalOf { TitleArtController.DEFAULT_SHOW_TITLE_ART }
+
+// Full artwork URLs include the server and signature. Drop missing entries
+// with the profile session and bound how many signed URLs stay in memory.
+internal val LocalMissingTitleLogos = staticCompositionLocalOf<LruCache<String, Boolean>?> { null }
 
 /**
  * The logo a title surface may draw for [logoUrl]: null when "Show title art"
@@ -50,5 +57,10 @@ fun ProvideTitleArt(
         if (sessionKey != null) store.hydrateIfNeeded()
     }
     val state by store.state.collectAsState()
-    CompositionLocalProvider(LocalShowTitleArt provides state.showTitleArt, content = content)
+    val missingLogos = remember(sessionKey) { LruCache<String, Boolean>(256) }
+    CompositionLocalProvider(
+        LocalShowTitleArt provides state.showTitleArt,
+        LocalMissingTitleLogos provides missingLogos,
+        content = content,
+    )
 }

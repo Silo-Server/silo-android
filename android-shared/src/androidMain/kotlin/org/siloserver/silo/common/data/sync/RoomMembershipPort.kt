@@ -54,10 +54,13 @@ class RoomMembershipPort(
 
     override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> {
         if (authority != runtime.captureAuthority()) return ApiResult.Error(0, "identity_changed", "The viewer changed")
-        val result = if (kind == MembershipPort.Kind.FAVORITE) api.favorite(itemId, authority.scope)
-            else api.watchlist(itemId, authority.scope)
+        val result = when (kind) {
+            MembershipPort.Kind.FAVORITE -> api.favorite(itemId, authority.scope).map { it != null }
+            MembershipPort.Kind.WATCHLIST -> api.watchlist(itemId, authority.scope).map { it != null }
+            MembershipPort.Kind.NOT_INTERESTED -> api.notInterested(itemId, authority.scope).map { it != null }
+        }
         if (authority != runtime.captureAuthority()) return ApiResult.Error(0, "identity_changed", "The viewer changed")
-        return result.map { it != null }
+        return result
     }
 
     override suspend fun pending(authority: DurableLoginAuthority, limit: Int): List<MembershipPort.Command> {

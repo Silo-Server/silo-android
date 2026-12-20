@@ -39,6 +39,8 @@ class AuthenticatedDataSourceFactory(
     private val isResumableDirectPlayUri: (Uri) -> Boolean = { false },
     /** Added to every data source this factory creates, such as [PlaybackThroughputMeter]. */
     private val transferListener: TransferListener? = null,
+    /** Supplied only for original video, never for sidecars or auxiliary downloads. */
+    private val rangeFactory: HttpDataSource.Factory? = null,
 ) : DataSource.Factory {
 
     override fun createDataSource(): DataSource {
@@ -46,6 +48,7 @@ class AuthenticatedDataSourceFactory(
             factory = httpDataSourceFactory,
             authSession = authSession,
             isResumableDirectPlayUri = isResumableDirectPlayUri,
+            rangeFactory = rangeFactory,
         )
         val file = FileDataSource()
         val content = ContentDataSource(context)
@@ -70,12 +73,16 @@ internal class RefreshingHttpDataSource(
     private val factory: HttpDataSource.Factory,
     private val authSession: MediaAuthSession,
     private val isResumableDirectPlayUri: (Uri) -> Boolean = { false },
+    private val rangeFactory: HttpDataSource.Factory? = null,
 ) : HttpDataSource {
     private val transferListeners = mutableListOf<TransferListener>()
     private val requestProperties = linkedMapOf<String, String>()
     private var active: HttpDataSource? = null
     private var entityUri: Uri? = null
     private var entityEtag: String? = null
+    private var parallelRequest: DataSpec? = null
+    private var delivered = 0L
+    private var singleOnlyUri: Uri? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
         transferListeners += transferListener
@@ -98,7 +105,11 @@ internal class RefreshingHttpDataSource(
             prepareEntityGuard(dataSpec.uri)
         }
         val failedSnapshot = runBlocking { authSession.snapshot() }
-        val first = newDataSource()
+        val useRanges = rangeFactory != null && guardEnabled && !auxiliary && singleOnlyUri != dataSpec.uri &&
+            dataSpec.canSplitRanges()
+        parallelRequest = dataSpec.takeIf { useRanges }
+        delivered = 0L
+        val first = newDataSource(useRanges)
         active = first
         return try {
             first.openWithGuards(dataSpec, failedSnapshot, guardEnabled)
@@ -114,14 +125,38 @@ internal class RefreshingHttpDataSource(
                 throw error
             }
             first.close()
-            val retry = newDataSource()
+            val retry = newDataSource(useRanges)
             active = retry
             retry.openWithGuards(dataSpec, runBlocking { authSession.snapshot() }, guardEnabled)
         }
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        active?.read(buffer, offset, length) ?: C.RESULT_END_OF_INPUT
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val source = active ?: return C.RESULT_END_OF_INPUT
+        val request = parallelRequest ?: return source.read(buffer, offset, length)
+        try {
+            val count = source.read(buffer, offset, length)
+            if (count > 0) delivered += count
+            return count
+        } catch (error: IOException) {
+            // OkHttpDataSource wraps body failures. Reopen through the normal auth and
+            // refresh path, starting at the byte Media3 needs, not the end of read ahead.
+            val failure = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<RangeReadException>()
+                .firstOrNull() ?: throw error
+            val tag = entityEtag ?: throw error
+            val rest = request.subrange(delivered)
+            singleOnlyUri = request.uri
+            close()
+            val remaining = open(rest)
+            val expected = "bytes ${rest.position}-${failure.size - 1}/${failure.size}"
+            if (responseCode != 206 || responseHeaders.headerValue("ETag") != tag ||
+                responseHeaders.headerValue("Content-Range") != expected || remaining != failure.size - rest.position
+            ) {
+                failEntityChanged()
+            }
+            return checkNotNull(active).read(buffer, offset, length)
+        }
+    }
 
     override fun getUri(): Uri? = active?.uri
 
@@ -150,9 +185,17 @@ internal class RefreshingHttpDataSource(
         active = null
     }
 
-    private fun newDataSource(): HttpDataSource = factory.createDataSource().also { dataSource ->
-        requestProperties.forEach(dataSource::setRequestProperty)
-        transferListeners.forEach(dataSource::addTransferListener)
+    private fun newDataSource(parallel: Boolean): HttpDataSource {
+        val transport = if (parallel) checkNotNull(rangeFactory) else factory
+        return transport.createDataSource().also { dataSource ->
+            requestProperties.forEach(dataSource::setRequestProperty)
+            transferListeners.forEach { listener ->
+                // Keep multi-connection rates out of the single-connection speed estimate.
+                dataSource.addTransferListener(
+                    if (parallel && listener is PlaybackThroughputMeter) listener.activityOnly() else listener,
+                )
+            }
+        }
     }
 
     private fun prepareEntityGuard(openedUri: Uri) {
@@ -325,6 +368,10 @@ private class RoutedDataSource(
 
     override fun getUri(): Uri? = active?.uri
 
+    // DataSource's default answers no headers. Media3 picks a progressive extractor by
+    // Content-Type, so without them an AVI whose CBR MP3 audio sniffs as MP3 plays without video.
+    override fun getResponseHeaders(): Map<String, List<String>> = active?.responseHeaders.orEmpty()
+
     override fun close() {
         active?.close()
         active = null
@@ -428,6 +475,8 @@ internal class SubripNormalizingDataSource(
     }
 
     override fun getUri(): Uri? = normalizedData?.let { uri } ?: upstream.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
 
     override fun close() {
         if (normalizedData == null) {

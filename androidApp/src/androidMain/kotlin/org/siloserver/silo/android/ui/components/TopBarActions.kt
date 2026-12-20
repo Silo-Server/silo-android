@@ -6,10 +6,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SettingsRemote
@@ -38,6 +41,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeTint
@@ -61,7 +68,7 @@ val TopBarActionSpacing = 4.dp
 
 /**
  * Page edge margin for top controls. Home, the shared tab bar, Libraries'
- * selector row, and the back buttons on item/person detail all use it, so the
+ * title, and the back buttons on item/person detail all use it, so the
  * controls do not shift horizontally when moving between pages.
  */
 val TopBarEdgeMargin = 16.dp
@@ -74,29 +81,17 @@ val TopBarEdgeMargin = 16.dp
  */
 val TopBarRowTopInset = 0.dp
 
-/*
- * Vertical grid shared by the phone tabs (Home, Libraries, For You,
- * Downloads), measured down from the bottom of the status bar:
- *
- *   header row   0..48   title or wordmark, actions centred in it
- *   pill row    56..96   Libraries' subtabs, For You's Watchlist/Favorites
- *   content     120..    first row (Home reserves the pill band empty)
- *
- * Every tab's first row starts at [TabContentTop], so rows do not jump
- * vertically when switching tabs.
- */
-
 /** Height of the row that holds the page title and the trailing actions. */
 val TabHeaderRowHeight = 48.dp
 
-/** Gap between the header row and the pill row. */
+/** Gap above the optional Movies / Series switch in Libraries. */
 val TabHeaderPillGap = 8.dp
 
-/** Height of the pill row under the header. */
-val TabPillRowHeight = 40.dp
+/** Gap between the last header control and the first content row. */
+val TabContentGap = 12.dp
 
-/** Gap between the pill row and the first content row. */
-val TabContentGap = 24.dp
+/** Space below the status bar for tabs with a single header row. */
+val TabContentTop = TopBarRowTopInset + TabHeaderRowHeight + TabContentGap
 
 /** Scroll distance over which a tab header's glass fades in. */
 val TopBarGlassFadeDistance = 80.dp
@@ -140,9 +135,6 @@ private fun ReportTabHeaderScrim(key: Any, position: () -> Pair<Int, Int>) {
     }
 }
 
-/** Top of the first content row, below the status bar. */
-val TabContentTop = TabHeaderRowHeight + TabHeaderPillGap + TabPillRowHeight + TabContentGap
-
 /**
  * A plain 40dp hit target: the glyph only, no disc, no border, no shadow.
  * The one exception is [isActive], where a filled disc is carrying state
@@ -174,6 +166,45 @@ fun TopBarIconButton(
             content = content,
         )
     }
+}
+
+/** The selected page opens a menu of sections and their available filters. */
+@Composable
+internal fun SectionToolbarMenu(
+    title: String,
+    icon: ImageVector,
+    content: @Composable ColumnScope.(close: () -> Unit) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val close = { expanded = false }
+    val sections = stringResource(CommonR.string.library_page_a11ySections)
+    Box(modifier = Modifier.padding(end = TopBarActionSpacing)) {
+        TopBarIconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.semantics { stateDescription = title },
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(icon, contentDescription = sections, modifier = Modifier.size(22.dp))
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
+            }
+        }
+        SiloDropdownMenu(expanded = expanded, onDismissRequest = close) {
+            content(close)
+        }
+    }
+}
+
+@Composable
+internal fun SectionMenuHeading(title: String) {
+    Text(
+        text = title,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 4.dp)
+            .semantics { heading() },
+    )
 }
 
 /** The 36dp avatar disc that anchors the profile menu (iOS `ProfileAvatarView` size 36). */
