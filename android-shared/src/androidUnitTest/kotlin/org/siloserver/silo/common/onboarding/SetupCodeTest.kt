@@ -97,4 +97,24 @@ class SetupCodeTest {
         val input = SetupInput("https://media.example.com", appCode = "2t5oNw5THx0tyCc3SnhX0kz2PYJup7MIdr0Mmx9ps0o")
         assertTrue("2t5o" !in input.toString())
     }
+
+    @Test
+    fun aSetupReferrerNamesItsServer() {
+        assertEquals(
+            "https://media.example.com",
+            setupReferrerAddressOrNull("code=2t5oNw5THx0tyCc3SnhX0kz2PYJup7MIdr0Mmx9ps0o&server=https%3A%2F%2Fmedia.example.com&v=1"),
+        )
+        assertEquals("https://example.com/silo", setupReferrerAddressOrNull("v=1&server=https%3A%2F%2Fexample.com%2Fsilo"))
+    }
+
+    @Test
+    fun otherReferrersAreNotSilos() {
+        assertNull(setupReferrerAddressOrNull(null))
+        assertNull(setupReferrerAddressOrNull("utm_source=google-play&utm_medium=organic"))
+        assertNull(setupReferrerAddressOrNull("server=https%3A%2F%2Fmedia.example.com"))
+        assertNull(setupReferrerAddressOrNull("v=2&server=https%3A%2F%2Fmedia.example.com"))
+        assertNull(setupReferrerAddressOrNull("v=1"))
+        assertNull(setupReferrerAddressOrNull("v=1&server=javascript%3Aalert(1)"))
+        assertNull(setupReferrerAddressOrNull("v=1&server=https%3A%2F%2Fu%40example.com"))
+    }
 }
