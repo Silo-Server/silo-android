@@ -580,7 +580,15 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                                         adding = false,
                                         imports = null,
                                         confirm = ::confirm,
-                                        onDone = { signed(sync.state.value.access[account] == AccountAccess.Connected) },
+                                        onDone = {
+                                            when (sync.state.value.access[account]) {
+                                                AccountAccess.Connected -> signed(true)
+                                                AccountAccess.Approval -> signed(false)
+                                                AccountAccess.Offline, AccountAccess.Waiting -> failure = CommonR.string.sync_retry
+                                                AccountAccess.ChangedKey, AccountAccess.SignIn -> Unit
+                                                null -> home(CommonR.string.sync_reviewAgain)
+                                            }
+                                        },
                                         account = account,
                                     )
                                 }
