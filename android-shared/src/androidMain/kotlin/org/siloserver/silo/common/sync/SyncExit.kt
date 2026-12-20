@@ -15,13 +15,19 @@ class SyncExitReview internal constructor(
 class SyncReviewChanged internal constructor() : Exception()
 class SyncExitPending internal constructor() : Exception()
 
+internal fun JsonObject.passkeyCleanup(sameList: Boolean): JsonObject {
+    val fields = setOf("passkey_retirements", "approval_servers")
+    return only(if (sameList) fields + setOf("local_passkeys", "passkey_retirement_seen") else fields)
+}
+
 internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false): JsonObject {
     val queued = rows("device_removals").isNotEmpty() ||
         rows("passkey_retirements").isNotEmpty() ||
         rows("edits").any { it.str("type") in setOf("leave", "disconnect") }
     if (queued && "unavailable" !in this) throw SyncExitPending()
-    val jobs = only(setOf("departures", "invitations", "passkey_retirements", "approval_servers", "local_passkeys", "passkey_retirement_seen"))
-    val leaving = jobs.with("invitations" to JsonArray(jobs.rows("invitations").map { it.set("withdraw", stamp()) }))
+    val leaving = passkeyCleanup(sameList = true)
+        .putField("departures", get("departures"))
+        .with("invitations" to JsonArray(rows("invitations").map { it.set("withdraw", stamp()) }))
     val id = str("id")
     var list = book()
     // A missing record cannot accept an upload. Materialize the local requests

@@ -131,6 +131,14 @@ private suspend fun PhoneSync.pageReceipts(state: JsonObject): Map<String, Long>
     return receipts
 }
 
+// A previous record's cleanup can outlive it on this phone. A paired
+// browser may see pending work only for a membership in the current list.
+private fun JsonObject.visibleRetirements(jobs: List<JsonObject>) = jobs.filter { job ->
+    val server = server(job.str("server_id"))
+    server != null && server.text("added_at") == job.text("server_join") &&
+        server.account(job.str("account_id"))?.joinAt() == job.text("join")
+}
+
 internal fun JsonObject.pageView(
     currentId: String, departures: List<JsonObject> = emptyList(), through: Map<String, Long> = emptyMap(),
     unverified: Set<String> = emptySet(),
@@ -140,7 +148,7 @@ internal fun JsonObject.pageView(
     val profiles = value("profiles")
     return buildJsonObject {
         put("version", doc.number("version"))
-        val pending = doc.pagePending(departures, through, passkeyRetirements)
+        val pending = doc.pagePending(departures, through, doc.visibleRetirements(passkeyRetirements))
         if (pending.isNotEmpty()) put("pending", pending)
         put("servers", JsonArray(doc.objects("servers").map { s ->
             buildJsonObject {
@@ -599,7 +607,10 @@ private suspend fun PhoneSync.browser(relay: SyncRelay, review: PageReview, orig
             val unsaved = local != null && (local.rows("edits").isNotEmpty() || local.rows("device_removals").isNotEmpty())
             if (unsaved) localView = local
             val pending = unsaved || (status == "done" && local != null &&
-                local.book().pagePending(local.rows("departures"), pageReceipts(local), local.rows("passkey_retirements")).isNotEmpty())
+                local.book().run {
+                    pagePending(local.rows("departures"), pageReceipts(local),
+                        visibleRetirements(local.rows("passkey_retirements"))).isNotEmpty()
+                })
             relay.send("pageChangeResult", buildJsonObject {
                 put("id", id)
                 put("status", if (unsaved) "failed" else status)

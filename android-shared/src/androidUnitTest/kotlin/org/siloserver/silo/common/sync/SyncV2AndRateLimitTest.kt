@@ -404,6 +404,44 @@ class SyncV2AndRateLimitTest {
     }
 
     @Test
+    fun forcedExitKeepsRetirementAuthorityThroughPairingAndRestore() {
+        val device = random(16).b64()
+        val credential = random().b64()
+        val doc = adminRecordDoc(device, "original-server", "original-account", SyncSigningKey.seed(), credential)
+        val removed = doc.with(
+            "openers" to noItems,
+            "removed" to doc.value("removed").replaceRow("openers", emptyBody.set("id", "passkey/$credential").set("at", stamp())),
+        )
+        val queued = emptyBody.set("vault_version", PHONE_VAULT_VERSION).set("id", device)
+            .set("record", random(16).b64()).set("unavailable", 1)
+            .with("doc" to removed, "local_passkeys" to listOf(credential).asStrings())
+            .queuePasskeyRetirements(doc)
+        val job = queued.rows("passkey_retirements").single()
+            .set("address", "https://media.example.com").set("auth", "Bearer synthetic").set("refresh", "synthetic-refresh")
+        val unavailable = queued.replaceRow("passkey_retirements", job)
+            .rememberApprovalServer(job.str("server_id"), job.str("account_id"), job.str("person_key_id"))
+        assertEquals(1, removed.pageView(device, passkeyRetirements = listOf(job)).rows("pending").size)
+        for (keepKeys in listOf(true, false)) for (sameList in listOf(true, false)) {
+            val detached = unavailable.detached(keepKeys = keepKeys)
+            val id = random(16).b64()
+            val other = initialList(id, "Other", stamp())
+            val incoming = if (sameList) other.set("wrap_secret", detached.book().str("wrap_secret")) else other
+            val adopted = detached.adopt(emptyBody.set("id", id).with("doc" to incoming), emptySet())
+            val restored = adopted.toString().encodeToByteArray().json()
+            assertEquals(listOf(job), restored.rows("passkey_retirements"))
+            assertEquals(detached["approval_servers"], restored["approval_servers"])
+            assertFailsWith<SyncExitPending> { restored.detached() }
+            assertFalse("synthetic" in restored.book().toString())
+            val view = restored.book().pageView(id, passkeyRetirements = restored.rows("passkey_retirements"))
+            assertFalse("synthetic" in view.toString())
+            if (!sameList || !keepKeys) assertFalse("original-server" in view.toString())
+            for (field in listOf("local_passkeys", "passkey_retirement_seen")) {
+                if (sameList) assertEquals(detached[field], restored[field]) else assertFalse(field in restored)
+            }
+        }
+    }
+
+    @Test
     fun verifyExistingPasskeyReverifiesWaitingDeviceWithoutEnrollingDuplicate() = runBlocking {
         val devId = random(16).b64()
         val record = random(16).b64()

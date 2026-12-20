@@ -406,15 +406,17 @@ internal suspend fun PhoneSync.retirePasskeyApprovals(initial: JsonObject): Json
         }
 
         val resolved = resolveRetirementRoute(state, original, liveAccount != null) ?: continue
-        val route = resolved.first
-        var headers = resolved.second
-        var task = resolved.third
+        val route = resolved.route
+        var headers = resolved.headers
+        var task = original
 
         suspend fun <T> withRefresh(call: suspend (Map<String, String>) -> T): T = try {
             call(headers)
         } catch (expired: SyncProblem) {
             val refresh = task.optional("refresh")
-            if (expired.status != 401 || refresh == null) throw expired
+            // A fresh login or another departure may have a different route.
+            // Never send the old job's refresh token over that session.
+            if (expired.status != 401 || !resolved.captured || refresh == null) throw expired
             val renewed = route.request("${route.base}/api/v2/auth/refresh", "POST", emptyBody.set("refresh_token", refresh)).body
             task = task.set("auth", "Bearer ${renewed.str("access_token")}").set("refresh", renewed.str("refresh_token"))
             state = state.replaceRow("passkey_retirements", task).also(vault::write)
@@ -450,19 +452,25 @@ internal suspend fun PhoneSync.retirePasskeyApprovals(initial: JsonObject): Json
     return pruneLocalPasskeys(state)
 }
 
+private data class RetirementRoute(
+    val route: SyncRoute,
+    val headers: Map<String, String>,
+    val captured: Boolean = false,
+)
+
 private suspend fun PhoneSync.resolveRetirementRoute(
     state: JsonObject,
     task: JsonObject,
     liveMembership: Boolean,
-): Triple<SyncRoute, Map<String, String>, JsonObject>? {
+): RetirementRoute? {
     val target = SyncAccount(task.str("server_id"), task.str("account_id"), "", "")
     if (liveMembership) {
         val live = attempt { authenticatedRoute(target, key = true) }
-        if (live != null) return Triple(live.first, live.second, task)
+        if (live != null) return RetirementRoute(live.first, live.second)
     }
     // Prefer a fresh verified saved session when available (carries current verified main-profile PIN headers).
     val saved = attempt { savedCleanupSession(target, key = true) }
-    if (saved != null) return Triple(saved.first, saved.second, task)
+    if (saved != null) return RetirementRoute(saved.first, saved.second)
     if ("auth" in task && "address" in task) {
         val route = attempt {
             http.selectRoute(task.value("server"), task.str("address"), key = true, consent = consent, credentials = true)
@@ -473,7 +481,7 @@ private suspend fun PhoneSync.resolveRetirementRoute(
                 task.optional("profile_id")?.let { put("X-Profile-Id", it) }
                 task.optional("profile_token")?.let { put("X-Profile-Token", it) }
             }
-            return Triple(route, headers, task)
+            return RetirementRoute(route, headers, captured = true)
         }
     }
     val departure = state.rows("departures").firstOrNull {
@@ -482,7 +490,7 @@ private suspend fun PhoneSync.resolveRetirementRoute(
     val route = attempt {
         http.selectRoute(departure.value("server"), departure.str("address"), key = true, consent = consent, credentials = true)
     } ?: return null
-    return Triple(route, mapOf("Authorization" to departure.str("auth")), task)
+    return RetirementRoute(route, mapOf("Authorization" to departure.str("auth")))
 }
 
 private fun PhoneSync.pruneLocalPasskeys(state: JsonObject): JsonObject {

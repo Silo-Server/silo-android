@@ -21,11 +21,18 @@ internal fun JsonObject.adopt(incoming: JsonObject, selected: Set<SyncAccount>?)
     val own = previous.publicDevice(str("id"))
     val id = incoming.str("id")
     require(remote.value("removed").member("devices", id) == null)
-    if (previous.str("wrap_secret") == remote.str("wrap_secret")) {
+    val sameList = previous.str("wrap_secret") == remote.str("wrap_secret")
+    // A forced exit can leave revocations in the local vault. Keep each
+    // original job, including its saved authority, outside the shared list.
+    // Approval capability is scoped to a server, account and person key.
+    // Credential provenance and seen tombstones belong to just one list.
+    val cleanup = passkeyCleanup(sameList)
+    val adopted = JsonObject(incoming + cleanup)
+    if (sameList) {
         var merged = mergeOffline(previous, remote).disconnectDepartedApps(previous, remote)
         require(merged.value("removed").member("devices", id) == null)
         if (merged.member("devices", id) == null) merged = merged.replaceRow("devices", newDevice(id, own.str("name"), stamp()))
-        return incoming.with("doc" to merged, "accounts" to value("accounts"),
+        return adopted.with("doc" to merged, "accounts" to value("accounts"),
             "departures" to (get("departures") ?: noItems), "invitations" to (get("invitations") ?: noItems))
             .departures(previous, str("id")).introductions()
     }
@@ -61,7 +68,7 @@ internal fun JsonObject.adopt(incoming: JsonObject, selected: Set<SyncAccount>?)
         .with("keys" to JsonArray(keys))
     if (past.isNotEmpty()) device = device.with("past_keys" to JsonArray(past))
     val aliases = JsonObject(value("accounts").filterKeys { it in accepted })
-    var result = incoming.with("doc" to doc.replaceRow("devices", device), "accounts" to aliases)
+    var result = adopted.with("doc" to doc.replaceRow("devices", device), "accounts" to aliases)
     for (member in previous.members()) {
         val key = "${member.serverId}/${member.accountId}"
         if (key !in accepted && doc.server(member.serverId)?.account(member.accountId) != null) result = result.unverified(key)
