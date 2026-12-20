@@ -5,6 +5,7 @@ import org.siloserver.silo.playback.canonicalSubtitleLanguage
 import org.siloserver.silo.playback.isBitmapSubtitleCodecFamily
 import org.siloserver.silo.playback.isClientMountableBitmapCodecFamily
 import org.siloserver.silo.playback.playbackSubtitleIdentity
+import org.siloserver.silo.playback.subtitleLabelIndicatesCommentary
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 
 /**
@@ -197,14 +198,17 @@ fun resolveAutoSubtitle(
  * Preference order between tracks that already match the wanted language.
  * Each tier only breaks ties in the one before it (server/web parity,
  * silo-server #1849):
- * 1. a track this device renders itself beats one the server must burn in;
- * 2. full dialogue beats forced, and plain beats SDH, so a file's own forced
+ * 1. any other track beats a commentary track, which transcribes a commentary
+ *    rather than the film; it still wins as the only track in the language;
+ * 2. a track this device renders itself beats one the server must burn in;
+ * 3. full dialogue beats forced, and plain beats SDH, so a file's own forced
  *    or SDH track never displaces the full track the viewer asked for;
- * 3. embedded beats external beats downloaded. External sidecars are the ones
+ * 4. embedded beats external beats downloaded. External sidecars are the ones
  *    that drift out of sync.
  * Use with [minWithOrNull], which keeps the caller's order for full ties.
  */
 val autoSubtitlePreferenceOrder: Comparator<AutoSubtitleCandidate> = compareBy(
+    { it.isCommentary() },
     { it.requiresBurnIn() },
     { it.forced },
     { it.isHearingImpaired() },
@@ -223,11 +227,14 @@ private fun bestAutoSubtitleCandidate(
     }
     // The remembered track's traits rank first within the language (web
     // parity), so a series that was watched with SDH keeps SDH when the exact
-    // track is not in this episode.
+    // track is not in this episode. Its role leads them: a series watched with
+    // the film's subtitles never moves to a commentary, nor the reverse.
     val order = if (signature == null) {
         autoSubtitlePreferenceOrder
     } else {
-        compareByDescending<AutoSubtitleCandidate> { it.signatureScore(signature) }
+        val commentary = subtitleLabelIndicatesCommentary(signature.label)
+        compareBy<AutoSubtitleCandidate> { it.isCommentary() != commentary }
+            .thenByDescending { it.signatureScore(signature) }
             .then(autoSubtitlePreferenceOrder)
     }
     return pool.minWithOrNull(order)
@@ -245,6 +252,10 @@ private fun bestForcedAutoSubtitleCandidate(
 /** The ONE SDH predicate: an explicit signal, or the track's own title. */
 fun AutoSubtitleCandidate.isHearingImpaired(): Boolean =
     hearingImpaired || subtitleLabelIndicatesHearingImpaired(title)
+
+/** A commentary track by its title or listed label. */
+fun AutoSubtitleCandidate.isCommentary(): Boolean =
+    subtitleLabelIndicatesCommentary(title) || subtitleLabelIndicatesCommentary(label)
 
 /**
  * Whether this track ranks as a burn-in: the caller's answer for this device,
