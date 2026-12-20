@@ -1,9 +1,17 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import androidx.compose.ui.unit.dp
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class PlayerProgressBarTest {
+    @Test
+    fun captionsClearTheLiftedPlayDiscWhenTwoLinesDoNotFitAboveTheTimeline() {
+        // In a 280 dp window the transport center is 160 dp above the bottom.
+        assertEquals(192.dp, captionReach(timeline = 156.dp, transportCenter = 160.dp))
+        assertEquals(156.dp, captionReach(timeline = 156.dp, transportCenter = 320.dp))
+    }
+
     @Test
     fun unknownDurationDoesNotRenderFalseRemainingTime() {
         assertEquals("−−:−−", remainingTimeLabel(position = 300.0, duration = 0.0))

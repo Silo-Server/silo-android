@@ -897,6 +897,12 @@ class PlayerViewModel(
     val segmentSkipCountdownRun: StateFlow<Int> = segmentSkipController.countdownRun
     val segmentSkipTimerRunning: StateFlow<Boolean> = segmentSkipController.timerRunning
 
+    private val touchLockActive = MutableStateFlow(false)
+
+    fun onTouchLockChanged(locked: Boolean) {
+        touchLockActive.value = locked
+    }
+
     /**
      * Whether the overlay shows its controls, as PlayerOverlay draws them (it
      * owns the docked-menu and tabletop conditions). A skip pill that timed out
@@ -1028,8 +1034,10 @@ class PlayerViewModel(
                 introAutoSkipController.state.map { it.isVisible },
                 segmentSkipController.state.map { it.isVisible },
                 _uiState.map { state -> state.showUpNext to state.isLoading },
-            ) { introVisible, segmentVisible, (upNext, loading) ->
-                introVisible || upNext || (segmentVisible && !loading)
+                touchLockActive,
+            ) { introVisible, segmentVisible, (upNext, loading), locked ->
+                // Both a prompt and Restore must wait until input is possible.
+                locked || introVisible || upNext || (segmentVisible && !loading)
             }
                 .distinctUntilChanged()
                 .collect { blocked ->
@@ -1339,7 +1347,7 @@ class PlayerViewModel(
 
     /** UI state for the subtitle search + AI translate sheets. */
     data class SubtitleToolsUiState(
-        /** null until probed (lazily, on first TracksSheet open); fetch failure → SubtitleAiStatus(false, false). */
+        /** Null until a status request succeeds. A failed lookup can retry on the next reveal. */
         val aiStatus: SubtitleAiStatus? = null,
         /**
          * Whether the server offers provider search ("Find more"); null until
@@ -1446,7 +1454,7 @@ class PlayerViewModel(
         loadedSubtitleCueRevisions.update { it + revisions }
     }
 
-    private var aiStatusFetched = false
+    private var aiStatusJob: Job? = null
     private var searchJob: Job? = null
     private var aiJobHandle: Job? = null
 
@@ -2552,7 +2560,11 @@ class PlayerViewModel(
                 mode = introMode,
                 introKey = playbackKey,
                 onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
-                playbackActive = playbackActive,
+                // Let automatic skips run while locked. Once the controller
+                // offers Undo, hold its timer until the viewer can act.
+                playbackActive = combine(playbackActive, touchLockActive, introSkipState) { active, locked, pill ->
+                    active && !(locked && pill is IntroAutoSkipState.Skipped)
+                }.distinctUntilChanged(),
                 controlsVisible = skipPillControlsVisible,
             )
         } else {
@@ -6150,11 +6162,6 @@ class PlayerViewModel(
 
     // ---- Subtitle suite: search / download / AI translate -----------------------
 
-    /**
-     * Lazy one-shot AI status probe, mirroring the web: fetched the first time
-     * the TracksSheet opens; on failure both flags stay false and the
-     * "Translate with AI…" row is hidden (no error surfaced).
-     */
     fun onTracksSheetOpened() {
         // Opening re-reads sync state so a job that finished meanwhile shows.
         subtitleSync.reload()
@@ -6164,14 +6171,10 @@ class PlayerViewModel(
     fun refreshSubtitleTools() {
         // Search needs a live session; downloaded playback never shows it.
         if (_uiState.value.sessionId != null && _uiState.value.mediaFileId != null) refreshSubtitleProviderStatus()
-        if (aiStatusFetched) return
-        aiStatusFetched = true
-        viewModelScope.launch {
-            val status = when (val r = subtitlesRepository.aiStatus()) {
-                is ApiResult.Success -> r.data
-                else -> SubtitleAiStatus(enabled = false, transcribeEnabled = false)
-            }
-            _subtitleTools.update { it.copy(aiStatus = status) }
+        if (_subtitleTools.value.aiStatus != null || aiStatusJob?.isActive == true) return
+        aiStatusJob = viewModelScope.launch {
+            val result = withTimeoutOrNull(SUBTITLE_PROVIDER_STATUS_TIMEOUT_MS) { subtitlesRepository.aiStatus() }
+            if (result is ApiResult.Success) _subtitleTools.update { it.copy(aiStatus = result.data) }
         }
     }
 

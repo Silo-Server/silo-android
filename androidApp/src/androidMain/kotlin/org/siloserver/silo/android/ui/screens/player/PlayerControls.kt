@@ -94,13 +94,20 @@ import java.util.Locale
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.EpisodeLabel
 
-internal val PlayButtonSize = 64.dp
+private val PlayButtonSize = 64.dp
+
+// Distances from the bottom of the player. Use the same center for the
+// transport and the caption calculation, including its lift in short windows.
+internal fun captionReach(timeline: Dp, transportCenter: Dp): Dp {
+    val gap = transportCenter - PlayButtonSize / 2 - timeline
+    return if (gap < 56.dp) maxOf(timeline, transportCenter + PlayButtonSize / 2) else timeline
+}
 
 /**
  * Transport controls over the video, after iOS `MobilePlayerControls`:
  *
  * The times sit over the ends of the seek bar. The three player menus
- * stay below it and center in portrait and on large displays.
+ * stay on the right below it in every orientation.
  *
  * While the seek bar is being scrubbed everything except the bar fades to 12%
  * so the bubble and the picture carry the moment.
@@ -171,8 +178,8 @@ fun PlayerControls(
     // composable stays test-friendly and decoupled from the Cast SDK. The
     // modifier dresses it as a player disc.
     castSlot: @Composable (Modifier) -> Unit = {},
-    // The skip pill and subtitle canvas both need the timeline's actual position.
-    onBottomReachChanged: (Dp) -> Unit = {},
+    // The skip pill clears the timeline. Captions also need to clear Play.
+    onBottomReachChanged: (timeline: Dp, captions: Dp) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
@@ -196,6 +203,9 @@ fun PlayerControls(
         // Header, clocks, seek bar, menus, and the extra utility row in tabletop.
         val rowsHeight = PlayerChrome.TouchSize * (if (tabletopMode) 5 else 4) + PlayButtonSize
         val edgePadding = ((maxHeight - rowsHeight) / 2).coerceIn(0.dp, 12.dp)
+        // Leave room for the action row, the bar and the visible time labels.
+        val bottomSpace = edgePadding + PlayerChrome.TouchSize * 2 + 20.dp + PlayButtonSize / 2
+        val transportCenter = maxOf(maxHeight / 2, bottomSpace)
         // Classify the window before padding and cutouts reduce its height.
         val compactLandscape = maxWidth >= maxHeight && maxHeight < 600.dp
         val contentModifier = if (tabletopMode) {
@@ -283,7 +293,8 @@ fun PlayerControls(
                         .padding(horizontal = 4.dp)
                         .onGloballyPositioned { coordinates ->
                             val reach = coordinates.findRootCoordinates().size.height - coordinates.positionInRoot().y
-                            onBottomReachChanged(with(density) { reach.coerceAtLeast(0f).toDp() })
+                            val timeline = with(density) { reach.coerceAtLeast(0f).toDp() }
+                            onBottomReachChanged(timeline, captionReach(timeline, transportCenter))
                         },
                 ) {
                     if (isScrubbing) {
@@ -315,7 +326,6 @@ fun PlayerControls(
                         playbackSpeed = playbackSpeed,
                     )
                     PlayerActionPillRow(
-                        centerActions = !compactLandscape,
                         audioLabel = audioLabel,
                         subtitleLabel = subtitleLabel,
                         subtitlesActive = subtitlesActive,
@@ -339,10 +349,7 @@ fun PlayerControls(
             }
         }
         if (!tabletopMode) {
-            // The labels sit at the bottom of the time row. Move the
-            // transport up only when it would cover them.
-            val bottomSpace = edgePadding + PlayerChrome.TouchSize * 2 + 20.dp + PlayButtonSize / 2
-            val y = minOf(0.dp, maxHeight / 2 - bottomSpace)
+            val y = maxHeight / 2 - transportCenter
             Box(modifier = Modifier.align(Alignment.Center).offset(y = y)) { transport() }
         }
     }
@@ -577,7 +584,6 @@ private fun PlayerTimes(
 
 @Composable
 private fun PlayerActionPillRow(
-    centerActions: Boolean,
     audioLabel: String?,
     subtitleLabel: String?,
     subtitlesActive: Boolean,
@@ -605,7 +611,7 @@ private fun PlayerActionPillRow(
             val showIcons = !showLabels || full <= available
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(gap, if (centerActions) Alignment.CenterHorizontally else Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (audioLabel != null) {

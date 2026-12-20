@@ -259,6 +259,19 @@ fun PlayerOverlay(
     ) {
         viewModel.onBufferingBack()
     }
+    // Keep the confirmation visible without exposing a seek action to touch
+    // or accessibility. The ordinary Undo button returns on unlock.
+    val lockedSkip = touchesLocked && introSkipState is IntroAutoSkipState.Skipped
+    var showSkipNotice by remember(lockedSkip) { mutableStateOf(lockedSkip) }
+    LaunchedEffect(lockedSkip) {
+        if (lockedSkip) {
+            kotlinx.coroutines.delay(5_000)
+            showSkipNotice = false
+        }
+    }
+    val skipNotice = if (showSkipNotice) {
+        PlayerNotice(stringResource(CommonR.string.introSkip_pill_undoCaption), NoticeTone.Info)
+    } else null
     val bufferingNotice = bufferingNoticeKind?.let { kind ->
         PlayerNotice(
             stringResource(
@@ -439,7 +452,7 @@ fun PlayerOverlay(
             // A session notice (reconnecting, suspended) outranks an AI failure,
             // and both outrank a buffering notice.
             PlayerNoticeOverlay(
-                notice = notice ?: aiFailureNotice ?: bufferingNotice,
+                notice = notice ?: aiFailureNotice ?: skipNotice ?: bufferingNotice,
                 bufferingPill = if (bufferingPillShown) bufferingPill else BufferingQualityPill.Hidden,
                 bufferingCountdownRun = bufferingCountdownRun,
                 bufferingTimerRunning = bufferingTimerRunning,
@@ -547,11 +560,11 @@ fun PlayerOverlay(
         // and menu from hit testing and accessibility until the viewer unlocks.
         if (touchesLocked) return@CompositionLocalProvider
 
-        // The time and action rows move in portrait. Lift the caption canvas
-        // only when these controls and video share the same pane.
+        // Lift captions only when the controls and video share the same pane.
         var bottomReach by remember { mutableStateOf(0.dp) }
+        var captionReach by remember { mutableStateOf(0.dp) }
         val reachPx = with(LocalDensity.current) {
-            if (controlsShown && !tabletopMode) bottomReach.roundToPx() else 0
+            if (controlsShown && !tabletopMode) captionReach.roundToPx() else 0
         }
         LaunchedEffect(reachPx) { onControlsReachChanged(reachPx) }
         DisposableEffect(Unit) { onDispose { onControlsReachChanged(0) } }
@@ -622,7 +635,10 @@ fun PlayerOverlay(
                 scrubThumbnail = trickplayThumbnail,
                 onScrubTarget = viewModel::showTrickplay,
                 castSlot = castSlot,
-                onBottomReachChanged = { bottomReach = it },
+                onBottomReachChanged = { timeline, captions ->
+                    bottomReach = timeline
+                    captionReach = captions
+                },
             )
         }
 

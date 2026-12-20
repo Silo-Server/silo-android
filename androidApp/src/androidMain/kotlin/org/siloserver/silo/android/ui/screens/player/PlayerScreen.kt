@@ -482,6 +482,12 @@ fun PlayerScreen(
         uiState.contentId, uiState.showUpNext, uiState.error, castState.isConnected, roomSnapshot?.upNext != null,
     ) { mutableStateOf(false) }
     val clearTouchLock by rememberUpdatedState { touchesLocked = false }
+    if (touchesLocked) {
+        DisposableEffect(viewModel) {
+            viewModel.onTouchLockChanged(true)
+            onDispose { viewModel.onTouchLockChanged(false) }
+        }
+    }
 
     // Leaves the player the way Back does. With nothing behind the player
     // (launcher, deep link, or notification open) popBackStack can't land
@@ -645,7 +651,7 @@ fun PlayerScreen(
     // Back in a party opens the party panel over the retained player; the
     // panel's own actions decide whether the player goes away.
     var partyPanelVisible by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = inRoom && !partyPanelVisible) { partyPanelVisible = true }
+    BackHandler(enabled = inRoom && !partyPanelVisible && !touchesLocked) { partyPanelVisible = true }
 
     // Denied, reconnecting, and undelivered inputs each show, repeats included.
     LaunchedEffect(watchParty) {
@@ -2382,14 +2388,15 @@ fun PlayerScreen(
                 listOfNotNull(uiState.displaySubtitle().takeIf { it.isNotBlank() }, uiState.title.takeIf { it.isNotBlank() }).joinToString(" · ")
             } else null,
             playing = uiState.isPlaying,
-            onGuestBack = { partyPanelVisible = true },
+            onGuestBack = { if (!touchesLocked) partyPanelVisible = true },
+            touchesLocked = touchesLocked,
         )
     }
 
     // The party panel (D2) over the retained player. Dismissing it never
     // touches playback; only Leave and End take the player away.
     val party = watchParty
-    if (party != null && partyPanelVisible) {
+    if (party != null && partyPanelVisible && !touchesLocked) {
         val availability by watchPartyAvailability.availability.collectAsState()
         val serverRegistry: ServerRegistry = koinInject()
         val activeServer by serverRegistry.activeEntry.collectAsState()
@@ -2474,14 +2481,8 @@ private fun padSubtitlesClearOfControls(
     if (subtitleView.paddingRight != overlap) {
         subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, overlap, subtitleView.paddingBottom)
     }
-    val height = subtitleView.rootView.height
-    val belowCanvas = height - location[1] - subtitleView.height
-    // Use the space above Play when two lines would overlap the transport.
-    val density = subtitleView.resources.displayMetrics.density
-    val radius = (PlayButtonSize.value * density / 2).roundToInt()
-    val gap = height / 2 - radius - controlsReach
-    val clearance = if (gap < 56 * density) height / 2 + radius else controlsReach
-    val lift = if (controlsReach == 0) 0 else (clearance - belowCanvas).coerceIn(0, subtitleView.height * 2 / 3)
+    val belowCanvas = subtitleView.rootView.height - location[1] - subtitleView.height
+    val lift = if (controlsReach == 0) 0 else (controlsReach - belowCanvas).coerceIn(0, subtitleView.height)
     manager.liftTextCues(subtitleView, lift)
 }
 
