@@ -1175,8 +1175,9 @@ class PhoneSync internal constructor(
         } else {
             null
         }
+        val confirmedPersonKey: String?
         val session = try {
-            client.authenticate(
+            val result = client.authenticate(
                 address = address,
                 serverId = serverId,
                 device = device,
@@ -1194,12 +1195,17 @@ class PhoneSync internal constructor(
                     local = load().rememberApprovalServer(sid, aid, pkid).also(vault::write)
                 },
             )
+            confirmedPersonKey = if (result.login != null && signerKid != null && result.personKeyId == signerKid) {
+                requireNotNull(person).b64()
+            } else null
+            result
         } catch (failure: SyncProblem) {
             if (signIn && expectedAccount != null && failure.problem == "signature_invalid") {
                 failedKey(local, serverId, expectedAccount, device = savedAlias != null)
             }
             throw failure
         } finally {
+            person?.fill(0)
             device.destroy()
             signer?.destroy()
         }
@@ -1258,12 +1264,12 @@ class PhoneSync internal constructor(
             if (enrollment != null) {
                 val pending = local.value("enrollment_keys").value(key)
                 if (pending.optional("login") == enrollment.target.login && pending.optional("join") == old?.joinAt() &&
-                    pending.optional("scalar") == person?.b64()) {
+                    pending.optional("scalar") == confirmedPersonKey) {
                     pending.optional("held")?.let { put("retired", it) }
                 }
             }
             session.createdAt?.let { put("account_created_at", it) }
-            if (signerKid != null && session.personKeyId == signerKid) put("person_key", requireNotNull(person).b64())
+            confirmedPersonKey?.let { put("person_key", it) }
         }
         var updated = local.queue(local.book().fenceJoin(edit))
         val current = requireNotNull(updated.book().server(serverId))

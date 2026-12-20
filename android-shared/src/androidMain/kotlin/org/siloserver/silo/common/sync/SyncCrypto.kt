@@ -112,7 +112,9 @@ internal class SyncSigningKey private constructor(
 
         fun fromSeed(seed: ByteArray): SyncSigningKey {
             require(seed.size == SIGNING_SEED_LENGTH)
-            val params = MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_44, seed)
+            // Bouncy Castle retains its input and clears it on destroy(). Enrollment
+            // still needs the caller's seed after checking a temporary signer's ID.
+            val params = MLDSAPrivateKeyParameters(MLDSAParameters.ml_dsa_44, seed.copyOf())
             val vk = params.publicKey
             require(vk.size == SIGNING_VERIFYING_KEY_LENGTH)
             return SyncSigningKey(params, vk, vk.hash())

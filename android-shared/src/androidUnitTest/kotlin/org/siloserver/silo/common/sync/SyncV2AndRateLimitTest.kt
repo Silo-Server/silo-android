@@ -69,6 +69,24 @@ class SyncV2AndRateLimitTest {
     }
 
     @Test
+    fun destroyingTemporarySignerPreservesEnrollmentSeed() {
+        val seed = SyncSigningKey.seed()
+        val original = seed.copyOf()
+        val temporary = SyncSigningKey.fromSeed(seed)
+        val kid = try { temporary.kid } finally { temporary.destroy() }
+
+        assertTrue(seed.contentEquals(original), "Temporary signer cleared the enrollment seed")
+        val enrolled = SyncSigningKey.fromSeed(seed)
+        try {
+            assertEquals(kid, enrolled.kid)
+        } finally {
+            enrolled.destroy()
+            seed.fill(0)
+            original.fill(0)
+        }
+    }
+
+    @Test
     fun keysAndStoreProofVectorsMatchPublishedV2Spec() {
         for (v in fixtures.objects("keys")) {
             when (v.str("type")) {
