@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player
 
-import androidx.annotation.Dimension
+import android.util.TypedValue
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.SubtitleView
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 
@@ -34,17 +35,23 @@ internal fun androidSubtitleTextSize(
 }
 
 /** Applies a policy result through the corresponding Media3 subtitle-size API. */
+@UnstableApi
 internal fun applyAndroidSubtitleTextSize(
     subtitleView: SubtitleView,
     textSize: AndroidSubtitleTextSize,
 ) {
     when (textSize) {
-        is AndroidSubtitleTextSize.Fractional -> subtitleView.setFractionalTextSize(
-            textSize.fraction,
-            /* fractionalRelativeToTextSize = */ false,
-        )
+        is AndroidSubtitleTextSize.Fractional -> {
+            // Media3 measures fractions inside a child that has already shrunk
+            // to fit the padding. Preserve the original size during the lift.
+            if (subtitleView.paddingBottom > 0 && subtitleView.height > 0) {
+                subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_PX, textSize.fraction * subtitleView.height)
+            } else {
+                subtitleView.setFractionalTextSize(textSize.fraction)
+            }
+        }
         is AndroidSubtitleTextSize.FixedSp -> subtitleView.setFixedTextSize(
-            Dimension.SP,
+            TypedValue.COMPLEX_UNIT_SP,
             textSize.sp,
         )
     }

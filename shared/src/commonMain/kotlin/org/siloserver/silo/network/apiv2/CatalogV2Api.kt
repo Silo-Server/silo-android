@@ -22,6 +22,7 @@ import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.EpisodesResponse
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.catalog.UnavailableSeason
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.*
@@ -267,12 +268,37 @@ class CatalogV2Api(
 
     /**
      * Whether the server lists a season's fileless episodes
-     * (`GET /api/v2/capabilities/unavailable-episodes` answers `available`).
+     * (`GET /api/v2/capabilities/unavailable-episodes` answers `available`),
+     * and a series' fileless seasons (`unavailable_seasons`).
      */
-    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> =
-        read<UnavailableEpisodesCapabilityV2, Boolean>({ scope ->
+    suspend fun unavailableEpisodesSupport(): ApiResult<UnavailableEpisodesSupport> =
+        read<UnavailableEpisodesCapabilityV2, UnavailableEpisodesSupport>({ scope ->
             client.get("/api/v2/capabilities/unavailable-episodes") { scope?.let { authScope(it) } }
-        }) { it.state == "available" && it.allowed != false }
+        }) {
+            val episodes = it.state == "available" && it.allowed != false
+            UnavailableEpisodesSupport(episodes = episodes, seasons = episodes && it.unavailableSeasons == true)
+        }
+
+    /**
+     * Series [id]'s seasons no library has a file for, missing or upcoming as
+     * of the viewer's local date [today] (`YYYY-MM-DD`), in season order
+     * (`listCatalogItemUnavailableSeasons`). Only a server whose capability
+     * reports `unavailable_seasons` has it.
+     */
+    suspend fun itemUnavailableSeasons(
+        id: String,
+        today: String,
+        libraryId: Int? = null,
+        widths: ArtworkWidths? = null,
+    ): ApiResult<List<UnavailableSeason>> =
+        read<DetailCollectionReadV2<UnavailableSeason>, List<UnavailableSeason>>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/unavailable-seasons") {
+                scope?.let { authScope(it) }
+                parameter("today", today)
+                libraryId?.let { parameter("library_id", it) }
+                artworkWidths(widths, scope)
+            }
+        }) { it.requireComplete(); it.items }
 
     /**
      * Every listed, dated episode of season [id] the library has no file for,
@@ -406,7 +432,15 @@ private data class TrailersCapabilityV2(
 )
 
 @kotlinx.serialization.Serializable
-internal data class UnavailableEpisodesCapabilityV2(val state: String = "", val allowed: Boolean? = null)
+internal data class UnavailableEpisodesCapabilityV2(
+    val state: String = "",
+    val allowed: Boolean? = null,
+    /** Absent on servers before the unavailable-seasons list. */
+    @kotlinx.serialization.SerialName("unavailable_seasons") val unavailableSeasons: Boolean? = null,
+)
+
+/** What the unavailable-episodes capability offers: season gaps, and a series' fileless seasons. */
+data class UnavailableEpisodesSupport(val episodes: Boolean, val seasons: Boolean)
 
 @kotlinx.serialization.Serializable
 internal data class CatalogItemRequestStateV2(

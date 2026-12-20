@@ -39,6 +39,66 @@ class AutoSubtitleResolverTest {
     }
 
     @Test
+    fun aCommentaryTrackLosesToTheSdhTrackInTheSameLanguage() {
+        // A Blu-ray rip, English/Always: English PGS "SDH" plus English and French
+        // director commentaries. Auto ranked SDH below the untagged-looking
+        // commentary and started the film on the commentary.
+        val tracks = listOf(
+            SubtitleTrack(index = 4, codec = "hdmv_pgs_subtitle", language = "eng", title = "SDH"),
+            SubtitleTrack(index = 20, codec = "hdmv_pgs_subtitle", language = "eng", title = "Commentary with the director"),
+            SubtitleTrack(index = 24, codec = "hdmv_pgs_subtitle", language = "fre", title = "Commentary with the director"),
+        )
+        val context = AutoSubtitleContext(preferredLanguage = "en", mode = "always")
+
+        val selected = resolveAutoSubtitle(catalogAutoSubtitleCandidates(tracks), context).selectedCandidate()
+        assertEquals("SDH", selected?.title)
+
+        // With nothing else in English the commentary still beats no subtitles.
+        val commentaryOnly = resolveAutoSubtitle(catalogAutoSubtitleCandidates(tracks.drop(1)), context).selectedCandidate()
+        assertEquals("Commentary with the director", commentaryOnly?.title)
+        assertEquals("eng", commentaryOnly?.language)
+    }
+
+    @Test
+    fun aSeriesWatchedWithTheFilmsSubtitlesNeverMovesToACommentary() {
+        // The viewer picked the plain English track earlier; this episode has
+        // only SDH and a commentary. The commentary shares more flags with the
+        // plain pick, but transcribes something else.
+        val tracks = listOf(
+            SubtitleTrack(index = 4, codec = "hdmv_pgs_subtitle", language = "eng", title = "SDH", hearingImpaired = true),
+            SubtitleTrack(index = 20, codec = "hdmv_pgs_subtitle", language = "eng", title = "Commentary with the director"),
+        )
+        fun pick(label: String) = resolveAutoSubtitle(
+            catalogAutoSubtitleCandidates(tracks),
+            AutoSubtitleContext(
+                preferredLanguage = "en",
+                mode = "always",
+                trackSignature = SubtitleTrackSignature(source = "embedded", language = "en", codec = "hdmv_pgs_subtitle", label = label),
+            ),
+        ).selectedCandidate()?.title
+
+        assertEquals("SDH", pick("English"))
+        assertEquals("Commentary with the director", pick("Director commentary"))
+    }
+
+    @Test
+    fun aSidecarNamedWithTheFrenchWordCommentIsNotACommentary() {
+        // A sidecar's title is often its file name, and the French "comment"
+        // ("how") starts many titles. Only the real commentary loses.
+        val tracks = listOf(
+            SubtitleTrack(index = 0, codec = "srt", language = "fre", title = "Comment tuer son boss.fr", external = true),
+            SubtitleTrack(index = 3, codec = "srt", language = "fre", title = "Forced", forced = true),
+            SubtitleTrack(index = 4, codec = "srt", language = "fre", title = "Commentaire du réalisateur"),
+        )
+        val selected = resolveAutoSubtitle(
+            catalogAutoSubtitleCandidates(tracks),
+            AutoSubtitleContext(preferredLanguage = "fr", mode = "always"),
+        ).selectedCandidate()
+
+        assertEquals("Comment tuer son boss.fr", selected?.title)
+    }
+
+    @Test
     fun alwaysWithForcedEnabledStillPrefersTheFullDialogueTrack() {
         // Shield (Supergirl): three English SubRip streams — Forced, plain
         // (untitled), SDH — profile English/Always with "show forced" ON.

@@ -34,6 +34,9 @@ import androidx.compose.material.icons.outlined.UnfoldLess
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -99,6 +102,9 @@ import org.siloserver.silo.viewmodel.GapRequestState
 /** amber-500. */
 val GapAmber = Color(0xFFF59E0B)
 
+/** [GapAmber] darkened to read on a white fill (a selected or focused pill). */
+val GapAmberOnLight = Color(0xFFB45309)
+
 /**
  * The upcoming pill and tag colour: the app theme's primary, which each
  * app's theme provides (white until it does).
@@ -150,8 +156,12 @@ fun daysUntilAirs(gap: EpisodeGap, today: LocalDate = LocalDate.now()): Long? =
 
 /** "Oct 18, 2026" in the viewer's locale; recomposes after an in-place language change. */
 @Composable
-fun gapAirDate(gap: EpisodeGap, locale: Locale = currentFormatLocale()): String {
-    val raw = gap.episode.airDate?.take(10).orEmpty()
+fun gapAirDate(gap: EpisodeGap, locale: Locale = currentFormatLocale()): String = gapDateText(gap.episode.airDate, locale)
+
+/** An episode gap's or unavailable season's date in the viewer's locale ("Jan 7, 2027"); the raw text when it isn't one. */
+@Composable
+fun gapDateText(date: String?, locale: Locale = currentFormatLocale()): String {
+    val raw = date?.take(10).orEmpty()
     return runCatching { LocalDate.parse(raw).format(LocaleFormat.dateFormatter("yMMMd", "MMM d, yyyy", locale)) }
         .getOrDefault(raw)
 }
@@ -219,25 +229,35 @@ fun EpisodeGapStill(
     /** A line under the pill, such as a run's air dates. */
     pillSubtext: String? = null,
     outlined: Boolean = true,
+    /**
+     * Art to try in turn when [art] fails to load, ending at the plain card;
+     * null keeps a failed [art]'s placeholder.
+     */
+    artFallbacks: List<GapImage>? = null,
     accessory: @Composable () -> Unit = {},
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val upcoming = gap.kind == EpisodeGapKind.Upcoming
+    var failedArt by remember(art, artFallbacks) { mutableIntStateOf(0) }
+    val shownArt = if (artFallbacks == null) art else (listOfNotNull(art) + artFallbacks).getOrNull(failedArt)
     Box(
         modifier = modifier
             .clip(shape)
             .background(GapSurface)
             .then(if (outlined) Modifier.gapOutline(gap.kind, cornerRadius, scale) else Modifier),
     ) {
-        if (art != null) {
-            ThumbhashImage(
-                url = art.url,
-                thumbhash = art.thumbhash,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                colorFilter = grayscale,
-                modifier = Modifier.fillMaxSize().alpha(if (upcoming) 0.25f else 0.4f),
-            )
+        if (shownArt != null) {
+            key(shownArt) {
+                ThumbhashImage(
+                    url = shownArt.url,
+                    thumbhash = shownArt.thumbhash,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = grayscale,
+                    onError = if (artFallbacks != null) ({ failedArt++ }) else null,
+                    modifier = Modifier.fillMaxSize().alpha(if (upcoming) 0.25f else 0.4f),
+                )
+            }
         } else {
             GapIcon(
                 Icons.Outlined.CalendarMonth,
