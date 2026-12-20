@@ -145,32 +145,119 @@ class SiloSyncStoreTest {
                 .set("version", 1).set("epoch", 1).set("key", key.b64()).with("doc" to doc, "wrap" to wrap)
             vault.write(state)
             val calls = mutableListOf<String>()
+            var accepted: JsonObject? = null
             val http = SyncTransport { request ->
                 calls += request.method
                 if (request.method == "GET") {
-                    val fresh = if (lostReply) doc.replaceRow("devices", target) else doc.set("concurrent", "kept")
-                    val opened = OpenedList(fresh.bump(), key, record, 1)
+                    val fresh = if (lostReply) requireNotNull(accepted) else doc.set("concurrent", "kept").bump()
+                    val opened = OpenedList(fresh, key, record, 1)
                     val body = emptyBody.set("record_id", record.b64()).set("version", 2).set("key_epoch", 1)
                         .set("device_wrapped", opened.device(device).str("wrapped")).set("sealed_list", opened.seal())
                         .with("openers" to noItems)
                     SyncResponse(body, 200, "\"2\"")
                 } else {
                     assertEquals("PUT", request.method)
+                    val body = okio.Buffer().apply { requireNotNull(request.body).writeTo(this) }.readByteArray().json()
+                    assertEquals(target.str("token_hash"), body.objects("add_devices").single().str("token_hash"))
+                    val submitted = SyncRecord.open(body.str("sealed_list"), key, record, 1)
+                    assertEquals(target, submitted.publicDevice(target.str("id")))
                     if (calls.size == 1) {
                         assertEquals("\"1\"", request.header("If-Match"))
-                        if (lostReply) throw IOException()
+                        if (lostReply) {
+                            accepted = submitted
+                            throw IOException()
+                        }
                         throw SyncProblem(412, null, null)
                     }
                     assertEquals("\"2\"", request.header("If-Match"))
-                    val body = okio.Buffer().apply { requireNotNull(request.body).writeTo(this) }.readByteArray().json()
-                    assertEquals(target.str("token_hash"), body.objects("add_devices").single().str("token_hash"))
-                    assertEquals("kept", SyncRecord.open(body.str("sealed_list"), key, record, 1).str("concurrent"))
+                    assertEquals("kept", submitted.str("concurrent"))
                     SyncResponse(emptyBody.set("version", 3), 200, "\"3\"")
                 }
             }
             val result = SyncTransfer(vault, http, SyncStore(vault, http, "Owner"), "Owner").register(state, target)
             assertEquals(if (lostReply) listOf("PUT", "GET") else listOf("PUT", "GET", "PUT"), calls)
             assertTrue(result == vault.read() && result.book().publicDevice(target.str("id")) == target)
+        }
+    }
+
+    @Test
+    fun pairingRegistrationReconcilesFinalLostReplyWithoutExtraWrite() = runBlocking {
+        for (outcome in listOf("landed", "absent", "mismatched")) {
+            val vault = MemoryVault()
+            val wrap = vault.newWrapKey()
+            val token = random()
+            val key = random()
+            val record = random(16)
+            val base = local()
+            val device = base.book().publicDevice(base.str("id")).set("token_hash", token.hash().b64())
+                .set("wrap_key", vault.wrapKey(wrap).publicKey.b64())
+            val target = newDevice(random(16).b64(), "Recipient", stamp()).set("token_hash", random().hash().b64())
+                .set("wrap_key", vault.wrapKey(vault.newWrapKey()).publicKey.b64())
+            val doc = base.book().replaceRow("devices", device)
+            val state = base.set("token", token.b64()).set("record", record.b64()).set("store", SyncDefaults.store)
+                .set("version", 1).set("epoch", 1).set("key", key.b64()).with("doc" to doc, "wrap" to wrap)
+            vault.write(state)
+            val calls = mutableListOf<String>()
+            var version = 1L
+            var currentDoc = doc
+            val http = SyncTransport { request ->
+                calls += request.method
+                if (request.method == "GET") {
+                    if (outcome == "absent" && calls.size == 6) {
+                        SyncResponse(emptyBody, 304, null)
+                    } else {
+                        val opened = OpenedList(currentDoc, key, record, 1)
+                        val body = emptyBody.set("record_id", record.b64()).set("version", version).set("key_epoch", 1)
+                            .set("device_wrapped", opened.device(device).str("wrapped")).set("sealed_list", opened.seal())
+                            .with("openers" to noItems)
+                        SyncResponse(body, 200, "\"$version\"")
+                    }
+                } else {
+                    assertEquals("PUT", request.method)
+                    val body = okio.Buffer().apply { requireNotNull(request.body).writeTo(this) }.readByteArray().json()
+                    assertEquals(target.str("token_hash"), body.objects("add_devices").single().str("token_hash"))
+                    val submitted = SyncRecord.open(body.str("sealed_list"), key, record, 1)
+                    assertEquals(target, submitted.publicDevice(target.str("id")))
+                    val putIndex = calls.count { it == "PUT" }
+                    assertEquals("\"$version\"", request.header("If-Match"))
+                    if (putIndex < 3) {
+                        version += 1
+                        currentDoc = currentDoc.set("peer_$putIndex", "kept").bump()
+                        throw SyncProblem(412, null, null)
+                    }
+                    when (outcome) {
+                        "landed" -> {
+                            version += 1
+                            currentDoc = submitted
+                        }
+                        "mismatched" -> {
+                            version += 1
+                            val other = target.set("wrap_key", vault.wrapKey(vault.newWrapKey()).publicKey.b64())
+                            currentDoc = currentDoc.replaceRow("devices", other).bump()
+                        }
+                    }
+                    throw IOException()
+                }
+            }
+            val transfer = SyncTransfer(vault, http, SyncStore(vault, http, "Owner"), "Owner")
+            when (outcome) {
+                "landed" -> {
+                    val result = transfer.register(state, target)
+                    assertEquals(listOf("PUT", "GET", "PUT", "GET", "PUT", "GET"), calls)
+                    assertEquals(4L, result.number("version"))
+                    assertTrue(result == vault.read() && result.book().publicDevice(target.str("id")) == target)
+                    assertEquals("kept", result.book().str("peer_1"))
+                    assertEquals("kept", result.book().str("peer_2"))
+                }
+                "absent" -> {
+                    assertIs<IOException>(assertFails { transfer.register(state, target) })
+                    assertEquals(listOf("PUT", "GET", "PUT", "GET", "PUT", "GET"), calls)
+                }
+                else -> {
+                    assertIs<IllegalArgumentException>(assertFails { transfer.register(state, target) })
+                    assertEquals(listOf("PUT", "GET", "PUT", "GET", "PUT", "GET"), calls)
+                }
+            }
         }
     }
 
@@ -192,10 +279,20 @@ class SiloSyncStoreTest {
                 val initial = initialList("owner", "Owner", stamp())
                     .set("wrap_secret", local.book().str("wrap_secret")).replaceRow("devices", recipient)
                 val sent = mutableListOf<String>()
+                var accepted: JsonObject? = null
                 val channel = object : SyncChannel {
                     var first = true
                     override suspend fun send(type: String, fields: JsonObject) {
-                        if (type == "done") assertTrue("record" in vault.read())
+                        if (type == "done") {
+                            val saved = vault.read()
+                            assertTrue("record" in saved)
+                            assertTrue(saved.book().member("devices", local.str("id")) != null)
+                            if (scenario == "lost") {
+                                assertEquals(requireNotNull(accepted), saved.book())
+                            } else {
+                                assertEquals("kept", saved.book().str("concurrent"))
+                            }
+                        }
                         sent += type
                     }
                     override suspend fun receive(): JsonObject {
@@ -208,7 +305,6 @@ class SiloSyncStoreTest {
                     override suspend fun finish() = error("Receiver must not close the relay")
                 }
                 val calls = mutableListOf<String>()
-                var accepted: JsonObject? = null
                 val http = SyncTransport { request ->
                     calls += request.method
                     assertEquals(token.b64(), request.header("Sync-Device-Token"))
@@ -254,6 +350,7 @@ class SiloSyncStoreTest {
                     val result = accept()
                     assertEquals(listOf("hello", "deviceInfo", "done"), sent)
                     assertTrue(result == vault.read() && result.str("token") == token.b64() && result.value("wrap") == wrap)
+                    assertTrue(result.book().member("devices", local.str("id")) != null)
                     assertEquals(if (scenario == "lost") listOf("GET", "PUT", "GET") else listOf("GET", "PUT", "GET", "PUT"), calls)
                 }
             } finally {

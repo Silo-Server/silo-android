@@ -77,6 +77,43 @@ class SyncInvitationRouteTest {
     }
 
     @Test
+    fun throttledStoreLeavesSendsQueuedButStillWithdrawsServerApprovals() = runBlocking {
+        for (throttle in listOf("status", "entries")) {
+            val storeCalls = mutableListOf<String>()
+            var withdrawals = 0
+            val phone = phone("https://media.test", random().b64(), SyncTransport { request ->
+                when (val path = request.url.pathSegments.last()) {
+                    "status", "entries" -> {
+                        storeCalls += path
+                        if (path == throttle) throw SyncProblem(429, "rate_limited", 120)
+                        SyncResponse(emptyBody.set("last_entry", 0), 200, null)
+                    }
+                    "identity" -> SyncResponse(emptyBody.set("server_id", target.serverId), 200, null)
+                    "preapprovals" -> {
+                        withdrawals++
+                        SyncResponse(emptyBody.with("items" to noItems), 200, null)
+                    }
+                    else -> error("Unexpected request")
+                }
+            })
+            val state = phone.vault.read()
+            val join = requireNotNull(state.book().server(target.serverId)?.account(target.accountId)).joinAt()
+            val inbox = state.book().publicDevice(tv).value("inbox").str("id")
+            val job = emptyBody.set("server_id", target.serverId).set("account_id", target.accountId)
+                .set("tv", tv).set("inbox", inbox).set("join_id", join).set("binding", fingerprint)
+            val queued = state.replaceRow("invitations", job.set("id", "first"))
+                .replaceRow("invitations", job.set("id", "second").set("binding", random().b64()))
+                .replaceRow("invitations", job.set("id", "cancel").set("binding", random().b64()).set("withdraw", stamp()))
+            phone.vault.write(queued)
+            val saved = phone.reconcileInvitations(queued)
+            assertEquals(if (throttle == "status") listOf("status") else listOf("status", "entries"), storeCalls)
+            assertEquals(1, withdrawals)
+            assertEquals(setOf("first", "second"), saved.rows("invitations").map { it.str("id") }.toSet())
+            assertEquals(saved, phone.vault.read())
+        }
+    }
+
+    @Test
     fun upgradedRouteRequiresOrdinaryTrustAndIdentityBeforeReservation() = runBlocking {
         val certificate = TestCertificate("home")
         MockWebServer().use { listener ->

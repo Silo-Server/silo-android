@@ -638,6 +638,13 @@ internal class SyncStore(
         return state
     }
 
+    // The last confirmation may read once. A stale copy that would need
+    // another write cannot confirm the pairing.
+    suspend fun confirmTransfer(state: JsonObject): JsonObject? {
+        val current = read(state, allowRepair = true)
+        return current.state.takeIf { current.repairAgainst == null }
+    }
+
     suspend fun registerTransfer(state: JsonObject, device: JsonObject): JsonObject {
         require(state.rows("edits").isEmpty())
         val doc = state.book().replaceRow("devices", device).bump()

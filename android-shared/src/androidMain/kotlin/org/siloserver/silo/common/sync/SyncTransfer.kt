@@ -49,15 +49,19 @@ internal class SyncTransfer(
     }
 
     // A conflict or a lost response permits a read, never a blind replay.
-    private suspend fun checkRetry(error: IOException, attempt: Int) {
+    private suspend fun checkReconciliation(error: IOException, attempt: Int) {
         currentCoroutineContext().ensureActive()
-        if (attempt == 2 || error is SyncProblem && error.status !in setOf(408, 412) && error.status !in 500..599) throw error
+        if (error is SyncProblem) {
+            if (error.status == 412 && attempt < 2) return
+            if (error.status != 408 && error.status !in 500..599) throw error
+        }
     }
 
     internal suspend fun register(local: JsonObject, device: JsonObject): JsonObject {
         var state = local.checkPhoneVaultState()
         val id = device.str("id")
-        repeat(3) { attempt ->
+        var lastFailure: IOException? = null
+        for (attempt in 0..3) {
             val doc = state.book()
             require(doc.value("removed").member("devices", id) == null)
             val matches = doc.objects("devices").filter {
@@ -65,16 +69,18 @@ internal class SyncTransfer(
                     it.optional("token_hash") == device.str("token_hash")
             }
             if (matches.isNotEmpty()) {
-                // A previous write may have landed before its reply disappeared.
                 require(attempt > 0 && matches.single() == device)
                 return state
             }
+            // The fourth pass can confirm the previous PUT but cannot write.
+            if (attempt == 3) throw checkNotNull(lastFailure)
             try {
                 return store.registerTransfer(state, device)
             } catch (error: IOException) {
-                checkRetry(error, attempt)
-                val latest = store.refresh(state)
-                require(latest.number("version") > state.number("version"))
+                checkReconciliation(error, attempt)
+                lastFailure = error
+                val latest = if (attempt == 2) store.confirmTransfer(state) ?: throw error else store.refresh(state)
+                if (latest.number("version") <= state.number("version")) throw error
                 if (latest.number("epoch") == state.number("epoch")) require(latest.str("key") == state.str("key"))
                 state = latest
             }
@@ -206,21 +212,24 @@ internal class SyncTransfer(
         }
         require(relay.receive().str("type") == "done")
         var combined = state.book()
-        repeat(3) { attempt ->
+        var lastFailure: IOException? = null
+        for (attempt in 0..3) {
             // Recheck the original selection and membership pins on every new
             // store copy. Only the store's actual list can authorize a PUT.
             val merged = store.retainingAuthority(local.adopt(state.with("doc" to combined), selected))
             if ("record" in state) require(receiver(merged.book()) == state.str("id"))
+            if (attempt == 3 && state.book() != merged.book()) throw checkNotNull(lastFailure)
             val saved = if (state.book() == merged.book()) merged.also(vault::write) else try {
                 store.commitList(merged.with("doc" to state.book()), merged.book())
             } catch (error: IOException) {
                 // A successful rekey may already be durable even if a later
                 // cleanup failed. Never overwrite that state with an older copy.
                 if ("record" !in state || "record" in vault.read()) throw error
-                checkRetry(error, attempt)
+                checkReconciliation(error, attempt)
+                lastFailure = error
                 state = hosted(state)
                 combined = mergeOffline(combined, state.book())
-                return@repeat
+                continue
             }
             relay.send("done")
             return saved

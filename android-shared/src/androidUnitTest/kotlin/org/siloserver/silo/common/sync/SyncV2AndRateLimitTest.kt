@@ -627,6 +627,9 @@ class SyncV2AndRateLimitTest {
         assertEquals(45L, parseRetryAfterSeconds("45", now))
         assertEquals(0L, parseRetryAfterSeconds("0", now))
         assertEquals(120L, parseRetryAfterSeconds(" 120 ", now))
+        assertEquals(60L, parseRetryAfterSeconds("00000060", now))
+        assertEquals(10_000_000L, parseRetryAfterSeconds("10000000", now))
+        assertEquals(Long.MAX_VALUE, parseRetryAfterSeconds("9".repeat(30), now))
         assertNull(parseRetryAfterSeconds("-5", now))
         assertNull(parseRetryAfterSeconds("not-a-date", now))
         assertEquals(60L, parseRetryAfterSeconds("Tue, 14 Nov 2023 22:14:20 GMT", now))
@@ -647,7 +650,9 @@ class SyncV2AndRateLimitTest {
             override fun newWrapKey() = emptyBody.set("seed", SyncKemKey.seed().b64())
             override fun wrapKey(info: JsonObject) = SyncKemKey.fromSeed(info.str("seed").raw(KEM_SEED_LENGTH))
         }
+        val requests = mutableListOf<String>()
         val store = SyncStore(vault, SyncTransport { req ->
+            requests += "${req.method} ${req.url.encodedPath}"
             if (req.url.encodedPath == "/v1/records/options") {
                 SyncResponse(emptyBody.set("record_id", random(16).b64()).set("challenge", random().b64()), 200, null)
             } else {
@@ -660,6 +665,7 @@ class SyncV2AndRateLimitTest {
         val err = assertFailsWith<SyncProblem> { store.create(local) }
         assertTrue(err.isRateLimited && !err.isLimitReached)
         assertEquals(120L, err.retrySeconds)
+        assertEquals(listOf("POST /v1/records/options", "POST /v1/records"), requests)
         assertEquals(local, vault.read())
     }
 

@@ -56,12 +56,12 @@ class SyncJoin private constructor(val address: String, internal val code: Strin
     }
 }
 
-private val retryDelayPattern = Regex("[0-9]{1,7}")
-
 /** Parse RFC 9110 Retry-After delay-seconds or HTTP-date into non-negative seconds. */
 internal fun parseRetryAfterSeconds(header: String?, nowMillis: Long = System.currentTimeMillis()): Long? {
     val value = header?.trim()?.takeIf(String::isNotEmpty) ?: return null
-    if (retryDelayPattern.matches(value)) return value.toLongOrNull()
+    // Callers cap the wait before converting to milliseconds. An overflowing
+    // delay must never turn into a short default retry.
+    if (value.all { it in '0'..'9' }) return value.toLongOrNull() ?: Long.MAX_VALUE
     return runCatching {
         val targetMillis = ZonedDateTime.parse(value, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
         ((targetMillis - nowMillis + 999L) / 1000L).coerceAtLeast(0L)
