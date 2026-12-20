@@ -12,6 +12,7 @@ import org.siloserver.silo.common.network.ServerSetupValidationException
 import org.siloserver.silo.common.network.buildServerSetupCandidateUrls
 import org.siloserver.silo.common.network.serverSetupUsesCleartext
 import org.siloserver.silo.common.network.cleartextOrigin
+import org.siloserver.silo.common.onboarding.setupInputOrNull
 import org.siloserver.silo.model.auth.SetupStatusResponse
 import org.siloserver.silo.model.auth.SignupStatusResponse
 import org.siloserver.silo.model.server.ServerContract
@@ -39,6 +40,8 @@ data class ServerSetupUiState(
     val connectingServerUrl: String? = null,
     /** A failure connecting to a found server; shown beside the found list, not on the address field. */
     val discoveryError: UiText? = null,
+    /** Why a scan or paste gave no server; shown under the Scan setup code and Paste buttons. */
+    val handoffError: UiText? = null,
 ) {
     /** True when the entered address will connect over unencrypted HTTP.
      *  Informational only — does not block connecting to LAN/IP servers. */
@@ -102,7 +105,56 @@ class ServerSetupViewModel(
     }
 
     fun onServerUrlChanged(url: String) {
-        _uiState.update { it.copy(serverUrl = url, error = null, discoveryError = null) }
+        _uiState.update { it.copy(serverUrl = url, error = null, discoveryError = null, handoffError = null) }
+    }
+
+    /**
+     * Connects to the server a scanned code names: a server's scan code, a
+     * setup link or an address. Anything else says the code isn't Silo's.
+     * The connection is the one Continue makes, plain-HTTP consent included.
+     * A scan code's app code isn't used yet: sign-in opens with the server
+     * filled in.
+     */
+    fun onScanned(text: String?) {
+        if (_uiState.value.isLoading) return
+        val input = setupInputOrNull(text)
+        if (input == null) {
+            _uiState.update { it.copy(handoffError = uiText(CommonR.string.setup_scan_notSilo)) }
+            return
+        }
+        connectToAddress(input.serverAddress)
+    }
+
+    /** The scanner couldn't start (no Google Play services, or its module failed to install). */
+    fun onScanUnavailable() {
+        _uiState.update { it.copy(handoffError = uiText(CommonR.string.setup_scan_unavailable)) }
+    }
+
+    /**
+     * Connects to what's on the clipboard: anything [onScanned] reads, or a
+     * single word such as `media.example.com`, which is tried as if typed.
+     * Several lines or words, or nothing, ask for the address instead.
+     */
+    fun onPasted(text: String?) {
+        if (_uiState.value.isLoading) return
+        val input = setupInputOrNull(text)
+        if (input != null) {
+            connectToAddress(input.serverAddress)
+            return
+        }
+        val word = text?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_PASTED_ADDRESS && it.none(Char::isWhitespace) }
+        if (word == null) {
+            _uiState.update { it.copy(handoffError = uiText(CommonR.string.setup_paste_empty)) }
+            return
+        }
+        _uiState.update { it.copy(serverUrl = word, error = null, discoveryError = null, handoffError = null) }
+        onConnectClick()
+    }
+
+    private fun connectToAddress(address: String) {
+        _uiState.update { it.copy(handoffError = null) }
+        useRecent(address)
+        onConnectClick()
     }
 
     fun onSchemeSelected(scheme: ServerSetupScheme) {
@@ -159,6 +211,7 @@ class ServerSetupViewModel(
                     isLoading = true,
                     error = null,
                     discoveryError = null,
+                    handoffError = null,
                     pendingCleartextUrl = null,
                     connectingServerUrl = found?.url,
                 )
@@ -326,6 +379,9 @@ class ServerSetupViewModel(
         }
     }
 }
+
+/** Longer clipboard text is not an address someone copied. */
+private const val MAX_PASTED_ADDRESS = 2048
 
 private data class PendingCleartextConnection(
     val serverUrl: String,

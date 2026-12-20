@@ -1,0 +1,2 @@
+source=Silo-Server/silo-server web/src/lib/scanCode.vectors.json
+commit=2e38a5a8369c

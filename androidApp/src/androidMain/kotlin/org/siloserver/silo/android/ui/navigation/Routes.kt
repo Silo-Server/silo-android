@@ -29,6 +29,7 @@ sealed class Route(val route: String) {
     data class ServerSetupPrefilled(val url: String) : Route("server_setup_prefilled?url=${Uri.encode(url)}") {
         companion object {
             const val ROUTE = "server_setup_prefilled?url={url}"
+            const val ROUTE_PREFIX = "server_setup_prefilled"
         }
     }
     /** Settings › Accounts: every saved server and its accounts (the route kept its old name). */

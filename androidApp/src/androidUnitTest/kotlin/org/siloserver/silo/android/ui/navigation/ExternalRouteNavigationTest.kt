@@ -57,6 +57,46 @@ class ExternalRouteNavigationTest {
     }
 
     @Test
+    fun setupLinkOpensOverTheSignedOutGraph() = runTest {
+        val route = "${Route.ServerSetupPrefilled.ROUTE_PREFIX}?url=https%3A%2F%2Fmedia.example.com"
+        val navigated = mutableListOf<String>()
+        val consumed = mutableListOf<ExternalRouteRequest>()
+
+        consumeExternalRouteOnce(
+            pendingExternalRoute = ExternalRouteRequest(generation = 1, route = route),
+            currentDestinationRoutes = flowOf(Route.ServerSetup.route),
+            navigate = navigated::add,
+            onConsumed = consumed::add,
+        )
+
+        assertEquals(listOf(route), navigated)
+        assertEquals(1, consumed.size)
+    }
+
+    @Test
+    fun setupLinkIsDroppedWhileSignedIn() = runTest {
+        // Any app can send silo://connect; a signed-in user isn't pulled off
+        // their screen, and the link doesn't wait to fire after a sign-out.
+        for (signedIn in listOf("home", Route.ProfileSelection.route, Route.PasswordChange.route)) {
+            val navigated = mutableListOf<String>()
+            val consumed = mutableListOf<ExternalRouteRequest>()
+
+            consumeExternalRouteOnce(
+                pendingExternalRoute = ExternalRouteRequest(
+                    generation = 1,
+                    route = "${Route.ServerSetupPrefilled.ROUTE_PREFIX}?url=https%3A%2F%2Fmedia.example.com",
+                ),
+                currentDestinationRoutes = flowOf(signedIn),
+                navigate = navigated::add,
+                onConsumed = consumed::add,
+            )
+
+            assertEquals(emptyList<String>(), navigated, signedIn)
+            assertEquals(1, consumed.size, signedIn)
+        }
+    }
+
+    @Test
     fun blankRouteDoesNotSubscribeOrNavigate() = runTest {
         var navigations = 0
 
