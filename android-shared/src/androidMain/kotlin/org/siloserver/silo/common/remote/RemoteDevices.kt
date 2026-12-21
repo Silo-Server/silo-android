@@ -12,6 +12,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -65,6 +66,26 @@ data class RemoteOutput(
             subtitleTrackId = subtitle?.takeIf { it >= 0 }?.let { "file:$file:subtitle:$it" },
             subtitlesOff = subtitle == -1,
         )
+    }
+}
+
+/** A lease can be cancelled while the new player waits for its first frame. */
+internal suspend fun RemoteStart.presentOrExit(
+    output: StateFlow<RemoteOutput?>,
+    exit: () -> Unit,
+    present: suspend () -> RemoteOutput?,
+): RemoteOutput? {
+    var accepted = false
+    try {
+        val frame = present() ?: return null
+        if (frame.attempt != attempt || !frame.playing || frame.content != contentId ||
+            frame.file != fileId || frame.paused != paused
+        ) return null
+        accepted = true
+        return frame
+    } finally {
+        // The outgoing screen may have been replaced during cancellation.
+        if (!accepted && output.value?.attempt == attempt) exit()
     }
 }
 
@@ -408,25 +429,27 @@ class RemoteDevices(
                 }
                 if (!current() || !live() || player != null || !canOpen()) return failed
                 launch = start
-                open(start)
-                var attached = false
-                val mounted = withTimeoutOrNull((cmd.remainingMs(nowMs()) - 1_000).coerceAtMost(89_000)) {
-                    combine(output, mutable) { frame, state ->
-                        if (frame?.attempt == start.attempt) attached = true
-                        val currentOffer = state.roster?.commands?.any { it.id == cmd.id } == true
-                        val finished = !currentOffer || (attached &&
-                            (frame?.attempt != start.attempt || frame.failed || frame.playing))
-                        finished to frame
-                    }.first { it.first }.second
-                }
-                launch = null
-                if (!live() || mounted == null || mounted.attempt != start.attempt ||
-                    !mounted.playing || mounted.content != start.contentId ||
-                    mounted.file != start.fileId || mounted.paused != start.paused
-                ) {
-                    if (output.value?.attempt == start.attempt) player?.exit?.invoke()
-                    return failed
-                }
+                val mounted = try {
+                    start.presentOrExit(output, exit = { player?.exit?.invoke() }) {
+                        open(start)
+                        var attached = false
+                        val budget = (cmd.remainingMs(nowMs()) - 1_000).coerceAtMost(89_000)
+                        withTimeoutOrNull(budget) {
+                            combine(output, mutable) { frame, state ->
+                                if (frame?.attempt == start.attempt) attached = true
+                                val offered = state.roster?.commands?.any { it.id == cmd.id } == true
+                                val finished = !offered || (attached &&
+                                    (frame?.attempt != start.attempt || frame.failed || frame.playing))
+                                finished to frame
+                            }.first { it.first }.second
+                        }?.takeIf { live() }
+                    }
+                } finally {
+                    if (launch === start) launch = null
+                    if (retained?.second?.attempt == start.attempt &&
+                        (output.value?.attempt != start.attempt || output.value?.playing != true)
+                    ) retained = null
+                } ?: return failed
                 val target = cmd.projectedPosition(snap.serverMs, nowMs()) ?: return failed
                 if (cmd.operationAction == "add" && abs(mounted.position - target) > 0.35) {
                     player?.seek?.invoke(target)

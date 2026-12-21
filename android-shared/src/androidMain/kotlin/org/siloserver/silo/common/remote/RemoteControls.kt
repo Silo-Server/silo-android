@@ -153,12 +153,24 @@ fun RemoteControls(
     Choice(stringResource(R.string.remote_devices_title), modifier, click = onOpen)
 }
 
+/** The source TV yields before the destination starts. Only the trigger goes away during that gap. */
+@Composable
+fun RemoteTvControls(devices: RemoteDevices, session: String?) {
+    val open = rememberRemotePicker(devices, session, closeOnSessionChange = false)
+    if (session != null) RemoteControls(devices, session, onOpen = open)
+}
+
 /** A player's dialog belongs to its session, outside the controls that fade after inactivity. */
 @Composable
-fun rememberRemotePicker(devices: RemoteDevices, session: String?): () -> Unit {
+fun rememberRemotePicker(
+    devices: RemoteDevices,
+    session: String?,
+    closeOnSessionChange: Boolean = true,
+): () -> Unit {
     val state by devices.state.collectAsState()
     val roster = state.roster
-    var opened by remember(devices, session, roster?.selfId) { mutableStateOf(false) }
+    val owner = session.takeIf { closeOnSessionChange }
+    var opened by remember(devices, owner, roster?.selfId) { mutableStateOf(false) }
     val open = { opened = true }
     if (!opened || roster == null) return open
     Panel({ opened = false }) {
