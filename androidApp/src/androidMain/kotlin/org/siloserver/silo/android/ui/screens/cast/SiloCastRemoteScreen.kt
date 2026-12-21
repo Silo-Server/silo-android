@@ -569,11 +569,12 @@ private fun RemoteNowPlaying(
                 if (!split || !compact) {
                     RemoteHeading(title, subtitle, status, transitioning, launch?.isSwitching == true, split)
                 }
+                val active = playback?.takeUnless { transitioning }
+                // Give an outgoing prompt its fade even when Next changes the transport key.
+                RemoteActions(active, controller)
                 // Remove the old sliders and menus immediately on a launch.
                 // This also cancels a queued scrub for a previous episode.
                 key(state.connectedTarget?.deviceId, playback?.contentId, playback?.sessionId, transitioning) {
-                    val active = playback?.takeUnless { transitioning }
-                    RemoteActions(active, controller)
                     RemoteScrubber(active, state.connectedTarget?.deviceId, controller)
                     RemoteTransport(active, state.isPlaying, controller)
                     if (state.volumeMuteOnly) {

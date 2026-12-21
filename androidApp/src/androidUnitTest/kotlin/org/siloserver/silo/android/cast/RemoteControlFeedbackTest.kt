@@ -28,4 +28,14 @@ class RemoteControlFeedbackTest {
         updates.requestDelay(50, 300L)
         assertEquals(-100, updates.delay(-100, 2_400L))
     }
+
+    @Test fun aReportBeforeBothWritesCannotAcknowledgeTheReset() {
+        val updates = RemoteControlFeedback()
+        updates.requestDelay(50, 1L)
+        updates.requestDelay(0, 10L)
+        assertEquals(0, updates.delay(0, 20L))
+        assertEquals(0, updates.delay(50, 30L))
+        assertEquals(0, updates.delay(0, 40L))
+        assertEquals(-50, updates.delay(-50, 50L))
+    }
 }

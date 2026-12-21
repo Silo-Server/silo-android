@@ -699,7 +699,7 @@ class SiloCastController(
      * foreground probe doesn't silently reattach to a TV the user let go of.
      */
     fun disconnect() {
-        val generation = intentGeneration.incrementAndGet()
+        intentGeneration.incrementAndGet()
         // A Play still connecting goes with the session: left running, it
         // would dial the TV the user just let go of and report its failure.
         // No longer current, its error handling leaves the state alone.
@@ -717,7 +717,9 @@ class SiloCastController(
         if (closing == null) return
         scope.launch {
             connectionMutex.withLock {
-                if (session !== closing || generation != intentGeneration.get()) return@withLock
+                // If a newer Play failed before taking this lock, this exact
+                // transport is still ours to close.
+                if (session !== closing) return@withLock
                 runCatching { send(SiloCastMessage.Close()) }
                 if (session === closing) {
                     // The visible state was cleared synchronously. A Play that
@@ -861,6 +863,7 @@ class SiloCastController(
             if (playback.isMuted) {
                 val now = nowMs()
                 volumeReconciler.clearVolume()
+                pendingReceipts.remove(SiloCastControlCommand.SetVolume)
                 volumeReconciler.requestedMuted(isMuted = false, atMs = now)
                 _state.update { state ->
                     state.copy(playbackState = state.playbackState?.copy(isMuted = false))
@@ -910,10 +913,12 @@ class SiloCastController(
 
     fun setSubtitleSyncMs(milliseconds: Int) {
         synchronized(volumeStateLock) {
+            val current = _state.value
+            if (!current.isConnected || current.launch != null || current.playbackState?.supportsSubtitleDelay != true) return
             feedback.requestDelay(milliseconds, nowMs())
             _state.update { it.copy(playbackState = it.playbackState?.copy(subtitleSyncMs = milliseconds)) }
+            sendControl(SiloCastControlCommand.setSubtitleSyncMs(milliseconds))
         }
-        sendControl(SiloCastControlCommand.setSubtitleSyncMs(milliseconds))
     }
 
     fun setSubtitlePosition(value: String) {
@@ -1096,7 +1101,7 @@ class SiloCastController(
                 error = null,
             )
         }
-        openSessionLocked(target, passive)
+        openSessionLocked(target, passive, disconnectsAtStart)
         if (targetsActiveServer) {
             // Saved under the active server's key: a TV matched by deployment
             // identity advertises another address's key, which auto-resume
@@ -1118,7 +1123,11 @@ class SiloCastController(
      *  hold [connectionMutex] and have torn the previous transport down.
      *  State only flips to connected after the hello is on the wire, so a
      *  half-open failure never leaves a zombie session behind. */
-    private suspend fun openSessionLocked(target: SiloCastTarget, passive: Boolean) {
+    private suspend fun openSessionLocked(
+        target: SiloCastTarget,
+        passive: Boolean,
+        disconnectsAtStart: Int = disconnectCount(),
+    ) {
         // Captured from inside the withContext block: if this coroutine is
         // cancelled while the blocking connect is in flight, withContext
         // discards the block's result and throws — the catch below is then
@@ -1140,19 +1149,23 @@ class SiloCastController(
             if (passive) sessionIsAutoResumed = true
             send(SiloCastMessage.Hello(makeHello(passive)))
             currentCoroutineContext().ensureActive()
-            if (suppressReconnect) throw CancellationException("Disconnected during connect")
-            // Publish the queue token only after Hello is fully written, so a
-            // control can never overtake the session handshake.
-            controlTransport = ControlTransport(newSession)
-            _state.update {
-                it.copy(
-                    connectedTarget = target,
-                    isAutoResuming = passive,
-                    connectingDeviceId = null,
-                    isConnecting = false,
-                    isReconnecting = false,
-                    error = null,
-                )
+            // A disconnect clears the visible target synchronously. Serialize
+            // that decision with publication so an in-flight dial cannot undo it.
+            synchronized(lastTargetLock) {
+                if (suppressReconnect || disconnectsAtStart != disconnects) {
+                    throw CancellationException("Disconnected during connect")
+                }
+                controlTransport = ControlTransport(newSession)
+                _state.update {
+                    it.copy(
+                        connectedTarget = target,
+                        isAutoResuming = passive,
+                        connectingDeviceId = null,
+                        isConnecting = false,
+                        isReconnecting = false,
+                        error = null,
+                    )
+                }
             }
             readJob = scope.launch { readLoop(newSession) }
             heartbeatJob = scope.launch { heartbeatLoop(newSession) }
@@ -1168,7 +1181,7 @@ class SiloCastController(
             runCatching { created?.close() }
             if (session == null || session === created) {
                 session = null
-                if (passive && !_state.value.isReconnecting) {
+                if ((passive || disconnectsAtStart != disconnectCount()) && !_state.value.isReconnecting) {
                     // Cancellation can arrive after Play has stored a new launch.
                     // Retire only the probe's progress, never the user's request.
                     sessionIsAutoResumed = false
@@ -1370,7 +1383,9 @@ class SiloCastController(
             // must not clobber the fresh session's state.
             if (session === activeSession) {
                 if (suppressReconnect) {
-                    connectionMutex.withLock { if (session === activeSession) closeConnectionLocked() }
+                    connectionMutex.withLock {
+                        if (session === activeSession) closeKeepingPendingLaunch()
+                    }
                 } else {
                     val target = _state.value.connectedTarget
                     val reason = if (target?.isRoku == true) {
@@ -1412,7 +1427,7 @@ class SiloCastController(
     private fun beginReconnect(deadSession: SiloCastConnection, reason: SiloCastText) {
         val target = _state.value.connectedTarget
         if (target == null || suppressReconnect || _state.value.isAutoResuming) {
-            scope.launch { connectionMutex.withLock { if (session === deadSession) closeConnectionLocked() } }
+            scope.launch { connectionMutex.withLock { if (session === deadSession) closeKeepingPendingLaunch() } }
             return
         }
         scope.launch {
@@ -1495,9 +1510,17 @@ class SiloCastController(
                 ) return@withLock
                 suppressReconnect = true
                 runCatching { send(SiloCastMessage.Close()) }
-                closeConnectionLocked(_state.value.launch?.id)
+                closeKeepingPendingLaunch()
             }
         }
+    }
+
+    // A new Play publishes its launch before it acquires the connection
+    // mutex, even while a previous transport is still writing its goodbye.
+    private fun closeKeepingPendingLaunch() {
+        teardownTransportLocked()
+        sessionIsAutoResumed = false
+        clearSessionState(keepPendingLaunch = true)
     }
 
     private suspend fun handleMessage(message: SiloCastMessage) {
@@ -1515,7 +1538,14 @@ class SiloCastController(
                 val expected = _state.value.connectedTarget ?: return
                 if (message.hello.role != SiloCastPeerRole.Tv || message.hello.deviceId != expected.deviceId) {
                     suppressReconnect = true
-                    throw SiloCastFailure(CommonR.string.cast_remote_error_connectionFailed)
+                    val failure = SiloCastFailure(CommonR.string.cast_remote_error_connectionFailed)
+                    negotiatedVersion.completeExceptionally(failure)
+                    val visible = _state.value
+                    if (!visible.isAutoResuming || remoteScreenVisible) {
+                        visible.launch?.let { failLaunch(failure.text, it.id) }
+                        _state.update { if (it.connectedTarget == expected) it.copy(error = failure.text) else it }
+                    }
+                    throw failure
                 }
                 val version = SiloCastProtocol.negotiatedVersion(message.hello.supportedVersions)
                     ?: error("Remote Control protocol is not compatible.")
@@ -1792,7 +1822,7 @@ class SiloCastController(
     }
 
     /** Resets what the UI shows of a session; the transport is torn down separately. */
-    private fun clearSessionState(launchId: String? = null) {
+    private fun clearSessionState(launchId: String? = null, keepPendingLaunch: Boolean = false) {
         synchronized(volumeStateLock) {
             volumeReconciler.clear()
             _state.update {
@@ -1804,7 +1834,7 @@ class SiloCastController(
                     connectingDeviceId = null,
                     isReconnecting = false,
                     isAutoResuming = false,
-                    launch = it.launch?.takeIf { pending -> pending.id == launchId },
+                    launch = it.launch?.takeIf { pending -> keepPendingLaunch || pending.id == launchId },
                     pendingReplace = null,
                     volumeMuteOnly = false,
                     noPlaybackSpeed = false,
