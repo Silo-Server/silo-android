@@ -61,6 +61,7 @@ class IntroAutoSkipControllerTest {
     private fun TestScope.newController(
         startMode: IntroSkipMode,
         countdown: Int = 5,
+        allowAutoSkip: () -> Boolean = { true },
     ): IntroAutoSkipController {
         setup(startMode)
         val scope = CoroutineScope(UnconfinedTestDispatcher(testScheduler))
@@ -70,6 +71,7 @@ class IntroAutoSkipControllerTest {
                 introRange = range,
                 mode = mode,
                 introKey = introKey,
+                allowAutoSkip = allowAutoSkip,
                 // The real players move the position as a result of the seek,
                 // which is exactly what the `Skipped` pill has to survive.
                 onSeek = { to -> seeks += to; position.value = to },
@@ -113,6 +115,28 @@ class IntroAutoSkipControllerTest {
                 controlsVisible = controls,
             )
         }
+    }
+
+    @Test
+    fun `joining a group keeps automatic intros and recaps available for manual skip`() = runTest {
+        var grouped = false
+        val intro = newController(IntroSkipMode.ALWAYS) { !grouped }
+        val recap = IntroAutoSkipController(backgroundScope)
+        recap.observeSegmentPill(
+            position, MutableStateFlow(MarkerTimeline.resolve(null, null, null, recapRange, null)), introKey,
+            autoSkipRecap = MutableStateFlow(true),
+            allowAutoSkip = { !grouped },
+            onSeek = { seeks += it },
+        )
+        runCurrent()
+        grouped = true
+        position.value = 15.0
+        runCurrent()
+        assertEquals(recapRange.end, recap.select())
+        position.value = 45.0
+        runCurrent()
+        assertEquals(introRange.end, intro.select())
+        assertTrue(seeks.isEmpty())
     }
 
     // ---- never ---------------------------------------------------------

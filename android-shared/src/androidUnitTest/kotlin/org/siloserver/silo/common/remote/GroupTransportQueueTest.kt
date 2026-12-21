@@ -20,6 +20,18 @@ class GroupTransportQueueTest {
         assertEquals(100.0, playing.copy(paused = true).correctionTarget(localPosition = 102.5, elapsedMs = 2_500))
     }
 
+    @Test fun aStaleLeaderReportCannotResumeTheFollowerWhilePauseIsPending() {
+        val queue = GroupTransportQueue()
+        queue.offer(self, leader, "pause", null)
+        assertEquals("pause", queue.requestedPlayback(self, leader))
+        queue.submitted(self, checkNotNull(queue.next(roster, settled = true)))
+        queue.next(roster, settled = false)
+        assertEquals("pause", queue.requestedPlayback(self, leader))
+        assertNull(queue.requestedPlayback(self.copy(sessionId = "new"), leader))
+        queue.next(roster, settled = true)
+        assertNull(queue.requestedPlayback(self, leader))
+    }
+
     @Test fun rapidSkipsUseTheNewestTargetForTheCurrentGroup() {
         val queue = GroupTransportQueue()
         val pending = RemoteOperation("first", "seek", leader.id, leader.sessionId, position = 130.0)

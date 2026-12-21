@@ -56,6 +56,7 @@ import org.siloserver.silo.common.player.VideoSessionStartV3
 import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SessionState
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.player.StartParams
@@ -1028,6 +1029,7 @@ class TvPlayerViewModel(
     trickplayManifests: org.siloserver.silo.playback.trickplay.TrickplayManifestSource? = null,
     /** Stamps the series return with the identity generation it was recorded under. */
     private val identityTransitions: org.siloserver.silo.network.IdentityTransitionBarrier? = null,
+    private val remoteDevices: RemoteDevices? = null,
 ) : ViewModel() {
 
     companion object {
@@ -2388,13 +2390,11 @@ class TvPlayerViewModel(
             }
         }
 
-        // When the sleep timer fires, flip user intent to paused. The screen
-        // mirrors `isPaused` to `mediaController.playWhenReady`. In a Watch
-        // Party it is a local hold: the room keeps playing.
+        // Watch Party holds only this player. A Remote group pauses on the scheduled command.
         sleepTimer.configure {
             if (roomId != null) {
                 holdRoomPlayback(TvRoomHold.SleepTimer)
-            } else {
+            } else if (remoteDevices?.transport(_uiState.value.sessionId, "pause") != true) {
                 playIntentRevision++
                 _uiState.update { it.copy(isPaused = true) }
             }
@@ -3551,6 +3551,8 @@ class TvPlayerViewModel(
         } else {
             playerSettingsStore.introSkipModeFlow
         }
+        // Group membership can change while these observers are running.
+        val allowAutoSkip = { remoteDevices?.allowsAutomaticSkip(_uiState.value.sessionId) != false }
         // An episode may have several intros: the prompt follows the one that
         // last started, so an `always` undo survives the seek past its end.
         val introOccurrence = _uiState
@@ -3588,6 +3590,7 @@ class TvPlayerViewModel(
             mode = effectiveMode,
             introKey = playbackKey,
             // Only reachable outside a room, where the mode is pinned to `ask`.
+            allowAutoSkip = allowAutoSkip,
             onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
             playbackActive = playbackActive,
             controlsVisible = controlsVisible,
@@ -3610,6 +3613,7 @@ class TvPlayerViewModel(
             ) { active, intro, nextUp, covered -> active && !intro.isVisible && !nextUp && !covered },
             controlsVisible = controlsVisible,
             autoSkipRecap = effectiveAutoSkipRecap,
+            allowAutoSkip = allowAutoSkip,
             onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
         )
     }

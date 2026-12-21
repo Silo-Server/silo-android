@@ -129,10 +129,14 @@ internal class GroupTransportQueue {
         } else null
     }
 
-    fun toggleAction(self: RemoteDevice, source: RemoteDevice, paused: Boolean): String {
+    fun requestedPlayback(self: RemoteDevice, source: RemoteDevice): String? {
         val queued = items.lastOrNull { it.command.action != "seek" && it.matches(self, source) }
         val latest = queued ?: pendingPlayback?.takeIf { it.matches(self, source) }
-        return when (latest?.command?.action) {
+        return latest?.command?.action
+    }
+
+    fun toggleAction(self: RemoteDevice, source: RemoteDevice, paused: Boolean): String {
+        return when (requestedPlayback(self, source)) {
             "play" -> "pause"
             "pause" -> "play"
             else -> if (paused) "play" else "pause"
@@ -308,6 +312,16 @@ class RemoteDevices(
         if (leader.groupId == null || leader.groupId != source.groupId) return
         val elapsedMs = SystemClock.elapsedRealtime() - current.observedAtMs
         request("seek", leader, position = leader.jumpPosition(deltaSeconds, elapsedMs))
+    }
+
+    fun allowsAutomaticSkip(session: String?): Boolean {
+        val current = mutable.value
+        if (current.isGrouped(session)) return false
+        // An incoming Add can start inside a marker before its first frame confirms membership.
+        val attempt = output.value?.takeIf { it.session == session }?.attempt ?: return true
+        return current.roster?.commands?.none {
+            it.operationAction == "add" && it.action == "start" && it.playbackAttemptId == attempt
+        } != false
     }
 
     fun relativeSeekOrigin(session: String?, live: Double): Double {
@@ -591,6 +605,8 @@ class RemoteDevices(
             val leader = snapshot.devices.find { it.groupId == here.groupId && it.leader } ?: return
             val local = output.value?.takeIf { it.playing && it.session == here.sessionId } ?: return
             if (leader.fileId != local.file.toString() || leader.contentId != local.content) return
+            // The follower can acknowledge its scheduled pause before the leader reports it.
+            if (transportQueue.requestedPlayback(here, leader) != null) return
             val now = SystemClock.elapsedRealtime()
             if (now - lastCorrection < 4_000) return
             if (local.paused != leader.paused) player?.play?.invoke(!leader.paused)

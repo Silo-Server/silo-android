@@ -56,6 +56,7 @@ import org.siloserver.silo.common.player.cast.CastPrepareRequest
 import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SessionState
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.player.StartParams
@@ -456,6 +457,7 @@ class PlayerViewModel(
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     /** The server's seek-bar previews. Optional for the same reason as the others. */
     trickplayManifests: org.siloserver.silo.playback.trickplay.TrickplayManifestSource? = null,
+    private val remoteDevices: RemoteDevices? = null,
 ) : ViewModel() {
 
     // Last load request, replayed by the "Can't reach server" Retry / Try Anyway.
@@ -1737,11 +1739,9 @@ class PlayerViewModel(
             }
         }
 
-        // When the sleep timer fires, flip user intent to paused. PlayerScreen
-        // mirrors `isPaused` to `mediaController.playWhenReady`, so this is
-        // sufficient to halt playback without going through onPlayPause()
-        // (which is a *toggle* and would inadvertently resume a paused player).
+        // A group pauses on the scheduled command. A local pause would drift from the leader.
         sleepTimer.configure {
+            if (!inRoom && remoteDevices?.transport(_uiState.value.sessionId, "pause") == true) return@configure
             playIntentRevision++
             _uiState.update { it.copy(isPaused = true) }
             // In a Watch Party the timer pauses only this device; the room
@@ -2533,6 +2533,8 @@ class PlayerViewModel(
         // to Ask, so the controller only offers the pill and the screen sends
         // its Skip as a room seek (or hides it from members who cannot seek).
         val introMode = if (inRoom) flowOf(IntroSkipMode.ASK) else playerSettingsStore.introSkipModeFlow
+        // Group membership can change while these observers are running.
+        val allowAutoSkip = { remoteDevices?.allowsAutomaticSkip(_uiState.value.sessionId) != false }
         // An episode may have several intros: the prompt follows the one that
         // last started, so an `always` undo survives the seek past its end.
         val introOccurrence = _uiState
@@ -2564,6 +2566,7 @@ class PlayerViewModel(
                 introRange = introOccurrence,
                 mode = introMode,
                 introKey = playbackKey,
+                allowAutoSkip = allowAutoSkip,
                 onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
                 // Let automatic skips run while locked. Once the controller
                 // offers Undo, hold its timer until the viewer can act.
@@ -2591,6 +2594,7 @@ class PlayerViewModel(
             ) { active, intro, upNext -> active && !intro.isVisible && !upNext },
             controlsVisible = skipPillControlsVisible,
             autoSkipRecap = autoSkipRecap,
+            allowAutoSkip = allowAutoSkip,
             onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
         )
     }
