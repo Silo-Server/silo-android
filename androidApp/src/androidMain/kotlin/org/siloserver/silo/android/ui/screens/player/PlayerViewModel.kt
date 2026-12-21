@@ -815,7 +815,7 @@ class PlayerViewModel(
                 // must not end the playback that replaced it.
                 if (_uiState.value.sessionId == sessionId) leaveServerEndedSession(PlaybackServerEnd.PAUSED_TIMEOUT)
             },
-            onDirectUnavailable = { _uiState.value.sessionId?.let(::stopDirectUnavailable) },
+            onDirectUnavailable = { sessionId -> stopDirectUnavailable(sessionId) },
         ),
         persistencePort = object : MobileSubtitlePersistencePort {
             override suspend fun persist(
@@ -3591,7 +3591,8 @@ class PlayerViewModel(
                             )
                             if (recoveryGeneration != playbackRecoveryGeneration) return@launch
                             replayLoad(
-                                replacementArgs.copy(resumePositionOverride = state.position),
+                                // The old stream played on while the replan was out.
+                                replacementArgs.resumingAt(_uiState.value.position),
                                 force = false,
                                 preservePaused = _uiState.value.isPaused,
                             )

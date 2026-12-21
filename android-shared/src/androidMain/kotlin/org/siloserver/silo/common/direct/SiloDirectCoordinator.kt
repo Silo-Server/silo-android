@@ -145,7 +145,13 @@ class SiloDirectCoordinator(
     /** The client identity whose creation failed, and why; not tried again until the identity changes. */
     private var failedKey: DirectClientKey? = null
     private var failedReason = ""
-    /** Saved addresses without the capability or identity operation. */
+
+    // Remembered until the next foreground
+    /**
+     * Saved addresses that answered without the capability or identity
+     * operation since the last foreground. A proxy answers the same 404 while
+     * its server restarts, and a server can be updated under a running app.
+     */
     private val unsupported = mutableSetOf<String>()
     /** Saved addresses asked for their `server_id` since the last foreground. */
     private val identityAsked = mutableSetOf<String>()
@@ -221,6 +227,7 @@ class SiloDirectCoordinator(
     fun foreground() {
         scope.launch {
             identityAsked.clear()
+            unsupported.clear()
             inForeground = true
             followPresence()
             reconcile(refetch = true)
@@ -1055,7 +1062,7 @@ class SiloDirectCoordinator(
         return stopped
     }
 
-    /** Asks [account]'s server for its `server_id` once per foreground; one without the operation is remembered. */
+    /** Asks [account]'s server for its `server_id` once per foreground; one without the operation is remembered until the next. */
     private fun askIdentity(account: DirectAccount) {
         if (!identityAsked.add(account.baseUrl)) return
         scope.launch {

@@ -17,12 +17,16 @@ import org.siloserver.silo.common.direct.WithdrawAnswer
  * withdrawal and the close into [events]. Proxies, so this app's tests need
  * none of the bundle's own types.
  */
-internal fun TestScope.directWithClient(account: DirectAccount, events: MutableList<String>): SiloDirectCoordinator {
+internal fun TestScope.directWithClient(
+    account: DirectAccount,
+    events: MutableList<String>,
+    onWithdraw: () -> Unit = {},
+): SiloDirectCoordinator {
     val server = fake<DirectServer> { name ->
         when (name) {
             "capability" -> CapabilityAnswer.Document("""{"state":"available","allowed":true}""")
             "enroll" -> EnrollAnswer.NoResponse
-            "withdraw" -> { events += "withdraw"; WithdrawAnswer.DONE }
+            "withdraw" -> { events += "withdraw"; onWithdraw(); WithdrawAnswer.DONE }
             "identify" -> IdentityAnswer.UNKNOWN
             "isOwnLogin" -> true
             "hasReplacementLogin" -> false

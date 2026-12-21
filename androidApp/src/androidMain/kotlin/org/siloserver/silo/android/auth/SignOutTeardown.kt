@@ -110,7 +110,11 @@ class SignOutTeardown(
         } else {
             authRepository.logout(target)
         }
-        if (!loggedOut) return false
+        if (!loggedOut) {
+            // Another login took over while Direct was withdrawn; the account that stays keeps its pushes.
+            removal?.let { tolerateFailure { restorePush(it) } }
+            return false
+        }
         nativeSignIn.discardPending()
         if (signedOutOf != null) nativeSignIn.requestAccountChoice(signedOutOf, autoStart = startSignIn)
         libraryPlaybackPrefsStore.clear()

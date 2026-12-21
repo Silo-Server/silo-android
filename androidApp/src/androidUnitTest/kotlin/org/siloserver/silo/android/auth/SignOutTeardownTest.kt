@@ -131,6 +131,30 @@ class SignOutTeardownTest {
     }
 
     @Test
+    fun aLoginThatTakesOverDuringTheDirectWithdrawalKeepsItsPushes() = runTest {
+        var login = "first"
+        val tokens = object : TokenManager by TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = AuthScopeSnapshot("home", "profile", "https://home.example", null)
+            override suspend fun loginSessionId(serverId: String) = login
+        }
+        val account = DirectAccount("home", null, "https://home.example", "device", "server", "user", "profile", signedIn = true)
+        SiloDirect.install(directWithClient(account, events, onWithdraw = { login = "second" }))
+        runCurrent()
+        val restored = mutableListOf<String>()
+
+        assertFalse(
+            teardown(
+                tokens, nativeSignIn(),
+                unregisterPush = { PushRemoval(it, Any(), ApiResult.Success(Unit)) },
+                restorePush = { restored += it.serverId },
+            ).signOut(),
+        )
+
+        assertFalse("logout" in events, "the new login keeps its session")
+        assertEquals<List<String>>(listOf("home"), restored)
+    }
+
+    @Test
     fun aPushRemovalThatFailsStillSignsOutButCancellationSignsNobodyOut() = runTest {
         val tokens = TokenManagerImpl().apply { saveTokens("access", "refresh", 3600) }
 

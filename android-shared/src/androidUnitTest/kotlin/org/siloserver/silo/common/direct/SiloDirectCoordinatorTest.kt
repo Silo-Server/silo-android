@@ -280,32 +280,40 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
-    fun `a server without the capability operation is not asked again in this process`() = runTest {
+    fun `a server without the capability operation is asked again on the next foreground only`() = runTest {
         server.capabilityAnswers += CapabilityAnswer.Unsupported
         val direct = started()
         assertEquals("server_unsupported", direct.state.value.reason)
 
-        direct.foreground()
         direct.invalidateCapability()
         direct.networkAvailable()
         direct.update(account.copy(profileId = "profile-2"))
         runCurrent()
         assertEquals(1, server.capabilityCalls)
         assertEquals(0, creates)
+
+        // The 404 was a restarting server's proxy, or the server was updated since.
+        direct.foreground()
+        runCurrent()
+        assertEquals(2, server.capabilityCalls)
+        assertEquals(1, creates)
     }
 
     @Test
-    fun `a server without the identity operation is not asked again in this process`() = runTest {
+    fun `a server without the identity operation is asked again on the next foreground only`() = runTest {
         server.identifyAnswer = IdentityAnswer.UNSUPPORTED
         val direct = started(account.copy(serverId = null))
         assertEquals(1, server.identifyCalls)
         assertEquals("server_unsupported", direct.state.value.reason)
 
-        direct.foreground()
-        runCurrent()
         direct.update(account.copy(serverId = null, profileId = "profile-2"))
         runCurrent()
         assertEquals(1, server.identifyCalls)
+
+        direct.foreground()
+        runCurrent()
+        assertEquals(2, server.identifyCalls)
+        assertEquals("server_unsupported", direct.state.value.reason)
         assertEquals(0, server.capabilityCalls)
     }
 
