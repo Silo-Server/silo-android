@@ -29,6 +29,9 @@ internal object AppPackedFallback {
     @Synchronized
     fun isDecodedInstead(kind: AppPackedStreams.Kind): Boolean = kind in decodedInstead
 
+    @Synchronized
+    fun hasRefusals(): Boolean = decodedInstead.isNotEmpty()
+
     /** An open started on an old route must never disable its replacement. */
     @Synchronized
     fun decodeInstead(kind: AppPackedStreams.Kind, openedOn: Long = generation): Boolean =

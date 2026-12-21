@@ -29,6 +29,10 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
         private set
 
     private val listeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    private val retryListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    /** HDMI dropped since the last verdict, so refused kinds get another try. Guarded by `this`. */
+    private var retryRefused = false
 
     /** Advances on a toggle or a change in HDMI evidence, guarded by `this`. */
     private var generation = 0L
@@ -43,6 +47,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
             // pack nothing until the capability manager maps the route again.
             routeIsHdmi = false
             routeDts = DtsSupport.NONE
+            retryRefused = false
             AppPackedFallback.clear()
         }
         listeners.forEach { it(value) }
@@ -55,6 +60,15 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
 
     fun removeListener(listener: (Boolean) -> Unit) {
         listeners -= listener
+    }
+
+    /** Called when a kind that was refused may be packed again on the settled route. */
+    internal fun addRetryListener(listener: () -> Unit) {
+        retryListeners += listener
+    }
+
+    internal fun removeRetryListener(listener: () -> Unit) {
+        retryListeners -= listener
     }
 
     /**
@@ -72,23 +86,35 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
      */
     internal fun generationIfEnabled(): Long? = synchronized(this) { if (enabled) generation else null }
 
-    /** Only a disconnect gives a refused track another try. */
+    /**
+     * New HDMI evidence arrived: any mapping already under way is out of date.
+     *
+     * The last verdict stays until the settled mapping replaces it. A frame
+     * rate switch drops HDMI for a moment at every start, and Media3 selects
+     * tracks again inside that gap. Withdrawing the verdict there hands the
+     * stream to the platform, which converts it, or fails playback.
+     */
     @Synchronized
     internal fun invalidateHdmi(disconnected: Boolean) {
         if (!enabled) return
         generation++
-        routeIsHdmi = false
-        routeDts = DtsSupport.NONE
-        if (disconnected) AppPackedFallback.clear()
+        if (disconnected) retryRefused = true
     }
 
     /** False means the caller must discard the matching capability overlay too. */
-    @Synchronized
     internal fun publishRoute(generation: Long, hdmi: Boolean, dts: DtsSupport): Boolean {
-        if (generation != this.generation) return false
-        if (routeIsHdmi && !hdmi) AppPackedFallback.clear()
-        routeIsHdmi = hdmi
-        routeDts = dts
+        val retry = synchronized(this) {
+            if (generation != this.generation) return false
+            // A track refused while HDMI was down says nothing about the receiver.
+            val refused = retryRefused && AppPackedFallback.hasRefusals()
+            if (refused || (routeIsHdmi && !hdmi)) AppPackedFallback.clear()
+            retryRefused = false
+            routeIsHdmi = hdmi
+            routeDts = dts
+            refused && hdmi
+        }
+        // Outside the lock: the player reads this verdict while it selects.
+        if (retry) retryListeners.forEach { it() }
         return true
     }
 

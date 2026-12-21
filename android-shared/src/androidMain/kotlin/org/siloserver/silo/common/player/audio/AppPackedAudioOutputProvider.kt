@@ -3,6 +3,8 @@ package org.siloserver.silo.common.player.audio
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -141,11 +143,21 @@ internal class AppPackedAudioOutputProvider(
      */
     private val allows: (AppPackedStreams.Kind) -> Boolean,
     private val generateSessionId: () -> Int,
+    /** Source of [onRefusalsCleared] calls; null when nothing can clear a refusal. */
+    private val passthroughSwitch: AppPackedPassthroughSwitch? = null,
 ) : ForwardingAudioOutputProvider(delegate) {
     @Volatile private var clock: Clock = Clock.DEFAULT
 
     /** The sinks listening for format support changes, told when a kind falls back. */
     private val listeners = CopyOnWriteArrayList<AudioOutputProvider.Listener>()
+
+    /** The playback thread's looper. Sinks add their listener there and expect calls on it. */
+    @Volatile private var playbackLooper: Looper? = null
+    private val onRefusalsCleared: () -> Unit = {
+        val notify = Runnable { listeners.forEach { it.onFormatSupportChanged() } }
+        val looper = playbackLooper
+        if (looper == null || looper == Looper.myLooper()) notify.run() else Handler(looper).post(notify)
+    }
 
     // Media3 copies OutputConfig when retrying with a smaller buffer or
     // assigning a session. The copies keep the same AudioAttributes instance.
@@ -189,13 +201,23 @@ internal class AppPackedAudioOutputProvider(
         buildUpon().setFormatSupportLevel(level).build()
 
     override fun addListener(listener: AudioOutputProvider.Listener) {
+        playbackLooper = Looper.myLooper()
+        if (listeners.isEmpty()) passthroughSwitch?.addRetryListener(onRefusalsCleared)
         listeners += listener
         super.addListener(listener)
     }
 
     override fun removeListener(listener: AudioOutputProvider.Listener) {
         listeners -= listener
+        if (listeners.isEmpty()) passthroughSwitch?.removeRetryListener(onRefusalsCleared)
         super.removeListener(listener)
+    }
+
+    override fun release() {
+        // The switch outlives every player.
+        listeners.clear()
+        passthroughSwitch?.removeRetryListener(onRefusalsCleared)
+        super.release()
     }
 
     /**
