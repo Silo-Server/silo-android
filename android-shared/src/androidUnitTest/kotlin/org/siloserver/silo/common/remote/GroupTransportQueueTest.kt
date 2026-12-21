@@ -36,6 +36,23 @@ class GroupTransportQueueTest {
         assertEquals(150.0, queue.next(roster, settled = true)?.position)
     }
 
+    @Test fun rapidTogglesFollowTheLatestPlaybackIntentAcrossASeek() {
+        val queue = GroupTransportQueue()
+        queue.submitted(self, RemoteOperation("first", "pause", leader.id, leader.sessionId))
+        fun toggle(): String {
+            val action = queue.toggleAction(self, leader, paused = false)
+            assertTrue(queue.offer(self, leader, action, null))
+            return action
+        }
+        assertEquals("play", toggle())
+        queue.offer(self, leader, "seek", 42.0)
+        assertEquals("pause", toggle())
+        assertEquals("play", toggle())
+        assertEquals("seek", queue.next(roster, settled = true)?.action)
+        assertEquals("play", queue.next(roster, settled = true)?.action)
+        assertEquals("pause", queue.toggleAction(self, leader, paused = false))
+    }
+
     @Test fun pendingAddKeepsTheLatestTransportAndSeekInTapOrder() {
         val queue = GroupTransportQueue()
         assertTrue(queue.offer(self, leader, "play", null))
@@ -61,9 +78,11 @@ class GroupTransportQueueTest {
             roster.copy(devices = listOf(self.copy(leader = true), leader.copy(leader = false))),
         )) {
             val queue = GroupTransportQueue()
+            queue.submitted(self, RemoteOperation("first", "pause", leader.id, leader.sessionId))
             queue.offer(self, leader, "pause", null)
             queue.offer(self, leader, "seek", 44.0)
             assertNull(queue.next(changed, settled = false))
+            assertEquals("pause", queue.toggleAction(self, leader, paused = false))
             assertNull(queue.next(roster, settled = true))
         }
     }

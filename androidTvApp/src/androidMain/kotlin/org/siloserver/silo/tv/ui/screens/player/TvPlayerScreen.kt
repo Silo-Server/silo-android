@@ -294,6 +294,15 @@ internal fun advanceCleanPlaybackSeekPreview(
     }
 }
 
+/** The remote key, HUD and Cast must all toggle the same playback intent. */
+private fun TvPlayerViewModel.togglePlayback(devices: RemoteDevices, watchParty: TvWatchPartyScreenController?): Boolean {
+    if (watchParty != null) return watchParty.togglePlayPause()
+    val live = uiState.value
+    devices.routeGroupToggle(live.sessionId, live.isPaused)?.let { return it }
+    onPlayPause()
+    return true
+}
+
 /**
  * Full-screen TV player. The ExoPlayer itself lives in [SiloPlaybackService];
  * we drive it via a [MediaController]. The Compose overlay ([TvPlayerControls])
@@ -1716,13 +1725,7 @@ fun TvPlayerScreen(
 
             when (action) {
                 TvPlayerRemoteKeyAction.PlayPause -> {
-                    // In a room every press goes to the room, which applies,
-                    // refuses with a notice, or resumes a local hold.
-                    if (watchParty != null) {
-                        watchParty.togglePlayPause()
-                    } else if (!devices.transport(viewModel.uiState.value.sessionId, if (viewModel.uiState.value.isPaused) "play" else "pause")) {
-                        viewModel.onPlayPause()
-                    }
+                    viewModel.togglePlayback(devices, watchParty)
                     viewModel.setControlsVisible(true)
                     requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Transport)
                     true
@@ -2844,14 +2847,7 @@ fun TvPlayerScreen(
                         onCancelScrub = { viewModel.cancelScrub() },
                         focusRequest = idleOverlayFocusRequest,
                         onPlayPause = {
-                            // In a room every press goes to the room, which
-                            // applies it or refuses with a notice, like the
-                            // remote's play/pause key.
-                            if (watchParty != null) {
-                                watchParty.togglePlayPause()
-                            } else if (!devices.transport(viewModel.uiState.value.sessionId, if (viewModel.uiState.value.isPaused) "play" else "pause")) {
-                                viewModel.onPlayPause()
-                            }
+                            viewModel.togglePlayback(devices, watchParty)
                             viewModel.setControlsVisible(true)
                         },
                         // Only offered when there is something to advance to;
@@ -3414,13 +3410,7 @@ private fun TvSiloCastPlayerRegistration(
                     true
                 }
             },
-            playPause = {
-                if (watchParty != null) watchParty.togglePlayPause()
-                else devices.routeGroupCommand(viewModel.uiState.value.sessionId, if (viewModel.uiState.value.isPaused) "play" else "pause") ?: run {
-                    viewModel.onPlayPause()
-                    true
-                }
-            },
+            playPause = { viewModel.togglePlayback(devices, watchParty) },
             seek = { seconds ->
                 if (watchParty != null) watchParty.seek(seconds)
                 else devices.routeGroupCommand(viewModel.uiState.value.sessionId, "seek", seconds) ?: run {

@@ -120,6 +120,24 @@ internal class GroupTransportQueue {
                 source?.sessionId == command.sessionId
     }
     private val items = ArrayDeque<Item>()
+    private var pendingPlayback: Item? = null
+
+    // A wire operation names the leader but not the local session or group that sent it.
+    fun submitted(self: RemoteDevice?, command: RemoteOperation) {
+        pendingPlayback = if (self?.groupId != null && (command.action == "play" || command.action == "pause")) {
+            Item(self, command)
+        } else null
+    }
+
+    fun toggleAction(self: RemoteDevice, source: RemoteDevice, paused: Boolean): String {
+        val queued = items.lastOrNull { it.command.action != "seek" && it.matches(self, source) }
+        val latest = queued ?: pendingPlayback?.takeIf { it.matches(self, source) }
+        return when (latest?.command?.action) {
+            "play" -> "pause"
+            "pause" -> "play"
+            else -> if (paused) "play" else "pause"
+        }
+    }
 
     fun offer(self: RemoteDevice, source: RemoteDevice, action: String, position: Double?): Boolean {
         if (action != "play" && action != "pause" && action != "seek") return false
@@ -130,7 +148,10 @@ internal class GroupTransportQueue {
         return true
     }
 
-    fun clear() = items.clear()
+    fun clear() {
+        items.clear()
+        pendingPlayback = null
+    }
 
     /** Read on every press, before the previous seek has necessarily reached the player. */
     fun seekOrigin(self: RemoteDevice, source: RemoteDevice, pending: RemoteOperation?, live: Double): Double {
@@ -142,9 +163,10 @@ internal class GroupTransportQueue {
     }
 
     fun next(roster: RemoteSnapshot, settled: Boolean): RemoteOperation? {
-        if (items.isEmpty()) return null
+        if (items.isEmpty() && pendingPlayback == null) return null
         val self = roster.self
         val source = self?.sessionId?.let { roster.controlSources(it).singleOrNull() }
+        if (settled || pendingPlayback?.matches(self, source) == false) pendingPlayback = null
         items.removeAll { !it.matches(self, source) }
         return if (settled) items.removeFirstOrNull()?.command else null
     }
@@ -302,14 +324,26 @@ class RemoteDevices(
         return routeGroupCommand(session, action, position) != null
     }
 
+    /** A second press can arrive before the player applies the first group command. */
+    fun routeGroupToggle(session: String?, paused: Boolean): Boolean? =
+        routeGroupCommand(session, null) { self, source -> toggleAction(self, source, paused) }
+
     /** Null means local control, true means submitted or queued for this same group. */
-    fun routeGroupCommand(session: String?, action: String, position: Double? = null): Boolean? {
+    fun routeGroupCommand(session: String?, action: String, position: Double? = null): Boolean? =
+        routeGroupCommand(session, position) { _, _ -> action }
+
+    private inline fun routeGroupCommand(
+        session: String?,
+        position: Double?,
+        resolve: GroupTransportQueue.(RemoteDevice, RemoteDevice) -> String,
+    ): Boolean? {
         if (session == null) return null
         val roster = mutable.value.roster ?: return null
         val self = roster.self?.takeIf { it.groupId != null && it.sessionId == session } ?: return null
         val active = connection ?: return false
         if (!mutable.value.group) return false
         val source = roster.controlSources(session).singleOrNull() ?: return false
+        val action = active.transportQueue.resolve(self, source)
         if (mutable.value.pending != null) return active.transportQueue.offer(self, source, action, position)
         request(action, source, position = position)
         return true
@@ -395,6 +429,7 @@ class RemoteDevices(
         }
 
         fun submit(request: RemoteOperation) {
+            transportQueue.submitted(mutable.value.roster?.self, request)
             work.launch {
                 if (!current()) return@launch
                 var response = api.remoteOperation(scope, request)

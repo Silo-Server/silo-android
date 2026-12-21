@@ -2309,12 +2309,10 @@ fun PlayerScreen(
                             // In a party every play/pause asks the room; the player
                             // changes when the room's command arrives.
                             val party = watchParty
+                            val live = viewModel.uiState.value
                             if (party != null) {
-                                requestRoomPlayPause(party, pause = !viewModel.uiState.value.isPaused)
-                            } else if (!devices.transport(
-                                    viewModel.uiState.value.sessionId, if (viewModel.uiState.value.isPaused) "play" else "pause",
-                                )
-                            ) {
+                                requestRoomPlayPause(party, pause = !live.isPaused)
+                            } else if (devices.routeGroupToggle(live.sessionId, live.isPaused) == null) {
                                 viewModel.onPlayPause()
                             }
                         },
