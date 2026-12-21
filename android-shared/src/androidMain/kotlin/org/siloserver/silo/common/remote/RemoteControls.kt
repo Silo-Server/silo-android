@@ -1,5 +1,8 @@
 package org.siloserver.silo.common.remote
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,11 +19,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Forward30
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -29,6 +38,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -42,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.flow.StateFlow
+import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
 import org.siloserver.silo.network.apiv2.RemoteDevice
@@ -77,7 +91,12 @@ private fun Label(label: String, modifier: Modifier = Modifier, title: Boolean =
 }
 
 @Composable
-private fun Choice(text: String, modifier: Modifier = Modifier, click: () -> Unit) {
+private fun Choice(
+    text: String,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    click: () -> Unit,
+) {
     var focus by remember { mutableStateOf(false) }
     Box(
         modifier.clip(RoundedCornerShape(18.dp)).background(if (focus) Accent else Color.White.copy(.09f))
@@ -85,7 +104,12 @@ private fun Choice(text: String, modifier: Modifier = Modifier, click: () -> Uni
             .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center,
     ) {
-        BasicText(text, style = TextStyle(color = if (focus) Sheet else Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium))
+        val tint = if (focus) Sheet else Ink
+        if (icon == null) {
+            BasicText(text, style = TextStyle(color = tint, fontSize = 15.sp, fontWeight = FontWeight.Medium))
+        } else {
+            Image(icon, text, Modifier.size(26.dp), colorFilter = ColorFilter.tint(tint))
+        }
     }
 }
 
@@ -109,7 +133,7 @@ fun IncomingRemotePlayback(devices: RemoteDevices) {
         Label(stringResource(R.string.remote_devices_invite), title = true)
         invite.sourceName?.let { Label(it) }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice(stringResource(R.string.remote_devices_decline), Modifier.weight(1f), decline)
+            Choice(stringResource(R.string.remote_devices_decline), Modifier.weight(1f), click = decline)
             Choice(stringResource(R.string.remote_devices_accept), Modifier.weight(1f)) { devices.confirm(invite.id, true) }
         }
     }
@@ -120,39 +144,59 @@ fun RemoteControls(
     devices: RemoteDevices,
     session: String?,
     modifier: Modifier = Modifier,
+    onOpen: () -> Unit = rememberRemotePicker(devices, session),
 ) {
     val state by devices.state.collectAsState()
     val roster = state.roster ?: return
     if (!state.move && !state.group) return
-    val sources = roster.devices.filter { it.sessionId != null && (session == null || it.sessionId == session) }
-    var opened by remember(roster.selfId) { mutableStateOf(false) }
-    if (!opened && (sources.isEmpty() || roster.devices.size < 2)) return
-    val label = stringResource(R.string.remote_devices_title)
-    Choice(label, modifier) { opened = true }
-    if (!opened) return
+    if (roster.devices.size < 2 || roster.controlSources(session).isEmpty()) return
+    Choice(stringResource(R.string.remote_devices_title), modifier, click = onOpen)
+}
+
+/** A player's dialog belongs to its session, outside the controls that fade after inactivity. */
+@Composable
+fun rememberRemotePicker(devices: RemoteDevices, session: String?): () -> Unit {
+    val state by devices.state.collectAsState()
+    val roster = state.roster
+    var opened by remember(devices, session, roster?.selfId) { mutableStateOf(false) }
+    val open = { opened = true }
+    if (!opened || roster == null) return open
     Panel({ opened = false }) {
-        Label(label, title = true)
+        Label(stringResource(R.string.remote_devices_title), title = true)
         val pending = state.pending
-        if (pending != null) {
-            Row(
-                Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                RemoteLaunchIndicator(Modifier.size(32.dp), Accent)
-                Label(stringResource(when (pending.action) {
-                    "add" -> R.string.remote_devices_joining
-                    "move" -> R.string.remote_devices_moving
-                    else -> R.string.common_loading
-                }))
-            }
-        } else {
-            state.error?.let { code ->
-                Label(stringResource(if ("limit" in code) R.string.remote_devices_limit else R.string.remote_devices_failed),
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            }
-            sources.distinctBy { it.groupId ?: it.id }.forEach { source ->
-                DeviceChoices(devices, state, source)
+        var height by remember { mutableIntStateOf(0) }
+        val motion = if (rememberReduceMotion()) Modifier else Modifier.animateContentSize(tween(180))
+        Box(Modifier.fillMaxWidth().then(motion), contentAlignment = Alignment.Center) {
+            if (pending != null) {
+                // Hold the picker open at the last measured height while the server replies.
+                Row(
+                    Modifier.heightIn(min = with(LocalDensity.current) { height.toDp() })
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    RemoteLaunchIndicator(Modifier.size(36.dp), Accent)
+                    Label(stringResource(when (pending.action) {
+                        "add" -> R.string.remote_devices_joining
+                        "move" -> R.string.remote_devices_moving
+                        else -> R.string.common_loading
+                    }))
+                }
+            } else {
+                Column(
+                    Modifier.fillMaxWidth().onSizeChanged { height = it.height },
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    state.error?.let { code ->
+                        Label(
+                            stringResource(if ("limit" in code) R.string.remote_devices_limit else R.string.remote_devices_failed),
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        )
+                    }
+                    roster.controlSources(session).forEach { source ->
+                        DeviceChoices(devices, state, source)
+                    }
+                }
             }
         }
         Choice(stringResource(R.string.common_done), Modifier.fillMaxWidth()) {
@@ -160,6 +204,7 @@ fun RemoteControls(
             opened = false
         }
     }
+    return open
 }
 
 @Composable
@@ -170,17 +215,29 @@ private fun DeviceChoices(devices: RemoteDevices, state: RemoteState, source: Re
     val allTvs = roster.availableTvs()
     val nameHere = stringResource(R.string.remote_devices_thisDevice)
     fun name(it: RemoteDevice) = if (it.id == roster.selfId) nameHere else it.name
-    Label(members.joinToString(" · ", transform = ::name))
+    BasicText(
+        members.joinToString(" · ", transform = ::name),
+        style = TextStyle(color = Accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+    )
     if (state.group && source.groupId != null) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Choice(androidx.compose.ui.res.pluralStringResource(R.plurals.player_skip_back, 10, 10), Modifier.weight(1f)) {
-                devices.request("seek", source, position = (source.position - 10).coerceAtLeast(0.0))
+            Choice(
+                androidx.compose.ui.res.pluralStringResource(R.plurals.player_skip_back, 10, 10),
+                Modifier.weight(1f), icon = Icons.Filled.Replay10,
+            ) {
+                devices.jump(source, -10)
             }
-            Choice(stringResource(if (source.paused) R.string.common_play else R.string.player_controls_pause), Modifier.weight(1f)) {
+            Choice(
+                stringResource(if (source.paused) R.string.common_play else R.string.player_controls_pause),
+                Modifier.weight(1f), icon = if (source.paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+            ) {
                 devices.request(if (source.paused) "play" else "pause", source)
             }
-            Choice(androidx.compose.ui.res.pluralStringResource(R.plurals.player_skip_forward, 30, 30), Modifier.weight(1f)) {
-                devices.request("seek", source, position = source.position + 30)
+            Choice(
+                androidx.compose.ui.res.pluralStringResource(R.plurals.player_skip_forward, 30, 30),
+                Modifier.weight(1f), icon = Icons.Filled.Forward30,
+            ) {
+                devices.jump(source, 30)
             }
         }
         for (device in members) {

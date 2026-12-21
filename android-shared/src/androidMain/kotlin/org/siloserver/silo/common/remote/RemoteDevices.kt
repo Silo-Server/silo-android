@@ -6,6 +6,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -75,6 +76,7 @@ class RemotePlayer(
 
 data class RemoteState(
     val roster: RemoteSnapshot? = null,
+    val observedAtMs: Long = 0,
     val move: Boolean = false,
     val group: Boolean = false,
     val invite: RemoteCommand? = null,
@@ -208,6 +210,15 @@ class RemoteDevices(
         active.submit(request)
     }
 
+    fun jump(source: RemoteDevice, deltaSeconds: Int) {
+        val current = mutable.value
+        val session = source.sessionId ?: return
+        val leader = current.roster?.controlSources(session)?.singleOrNull() ?: return
+        if (leader.groupId == null || leader.groupId != source.groupId) return
+        val elapsedMs = SystemClock.elapsedRealtime() - current.observedAtMs
+        request("seek", leader, position = leader.jumpPosition(deltaSeconds, elapsedMs))
+    }
+
     /** True when group ownership forbids executing this command on the local player alone. */
     fun transport(session: String?, action: String, position: Double? = null): Boolean {
         if (session == null) return false
@@ -217,20 +228,23 @@ class RemoteDevices(
     /** Null means the normal local control applies. A busy group refuses concurrent transport. */
     fun routeGroupCommand(session: String?, action: String, position: Double? = null): Boolean? {
         if (session == null) return null
-        val self = mutable.value.roster?.self?.takeIf { it.groupId != null && it.sessionId == session } ?: return null
+        val roster = mutable.value.roster ?: return null
+        val self = roster.self?.takeIf { it.groupId != null && it.sessionId == session } ?: return null
         if (!mutable.value.group || mutable.value.pending != null) return false
-        request(action, self, position = position)
+        request(action, roster.controlSources(session).singleOrNull() ?: self, position = position)
         return true
     }
 
     private inner class Connection(
-        val jobs: CoroutineScope,
+        jobs: CoroutineScope,
         val scope: AuthScopeSnapshot,
         val base: RemotePresence,
         val canOpen: () -> Boolean,
         val open: (RemoteStart) -> Unit,
     ) {
-        private val clock = RoomClockEstimator()
+        // Retire work for a former lease without cancelling the foreground sync loop.
+        private val work = CoroutineScope(jobs.coroutineContext + Job(jobs.coroutineContext[Job]))
+        private var clock = RoomClockEstimator()
         private val replies = linkedMapOf<String, RemoteResponse>()
         private val consent = linkedSetOf<String>()
         private var running: Job? = null
@@ -240,6 +254,21 @@ class RemoteDevices(
         private suspend fun current(): Boolean {
             currentCoroutineContext().ensureActive()
             return connection === this && scope.isSameIdentityAs(tokens.snapshotCurrentScope())
+        }
+
+        private fun renewLease() {
+            work.coroutineContext.cancelChildren()
+            running = null
+            runningId = null
+            answer?.cancel()
+            answer = null
+            launch = null
+            replies.clear()
+            consent.clear()
+            lastCorrection = 0L
+            clock = RoomClockEstimator()
+            val before = mutable.value
+            mutable.value = RemoteState(move = before.move, group = before.group)
         }
 
         suspend fun poll() {
@@ -255,10 +284,21 @@ class RemoteDevices(
                     if (!current()) return@collectLatest
                     if (result is ApiResult.Success) {
                         val next = result.data
+                        // Only the current sync request can renew a lease. An old operation
+                        // response must never switch this connection back to a retired id.
+                        val former = mutable.value.roster?.selfId
+                        val renewed = former != null && next.selfId.isNotBlank() && former != next.selfId
+                        if (renewed) renewLease()
                         if (immediate) {
                             clock.record(sent, next.serverMs, next.serverMs, System.currentTimeMillis(), SystemClock.elapsedRealtime())
                         }
-                        receive(next)
+                        if (!receive(next) || renewed) {
+                            // Repeated rejected revisions or lease changes can return immediately.
+                            delay(backoff)
+                            backoff = (backoff * 2).coerceAtMost(15_000)
+                            immediate = true
+                            continue
+                        }
                         if (next.commands.isNotEmpty()) delay(750)
                         else if (!immediate && next.revision == revision && System.currentTimeMillis() - sent < 500) delay(500)
                         immediate = false
@@ -273,7 +313,7 @@ class RemoteDevices(
         }
 
         fun submit(request: RemoteOperation) {
-            jobs.launch {
+            work.launch {
                 if (!current()) return@launch
                 var response = api.remoteOperation(scope, request)
                 if (response is ApiResult.NetworkError && current()) response = api.remoteOperation(scope, request)
@@ -287,16 +327,18 @@ class RemoteDevices(
             }
         }
 
-        private fun receive(snapshot: RemoteSnapshot) {
+        private fun receive(snapshot: RemoteSnapshot): Boolean {
+            if (snapshot.selfId.isBlank()) return false
             val before = mutable.value
             val last = before.roster
             if (last != null && (last.selfId != snapshot.selfId || last.revision > snapshot.revision ||
                     (last.revision == snapshot.revision && last.serverMs > snapshot.serverMs))
-            ) return
+            ) return false
             val receipt = snapshot.operations.find { it.id == before.pending?.id }
             val settled = receipt?.status == "completed" || receipt?.status == "failed"
             mutable.value = before.copy(
                 roster = snapshot,
+                observedAtMs = SystemClock.elapsedRealtime(),
                 pending = before.pending.takeUnless { settled },
                 error = if (receipt?.status == "failed") receipt.reason ?: "failed" else before.error,
             )
@@ -304,14 +346,14 @@ class RemoteDevices(
             if (command == null) {
                 if (mutable.value.invite != null) answer?.complete(false)
                 realign(snapshot)
-                return
+                return true
             }
-            if (running?.isActive == true && runningId == command.id) return
+            if (running?.isActive == true && runningId == command.id) return true
             // A response can deliver the next stage before the next long poll.
             val previous = running
             runningId = command.id
             val observedAt = SystemClock.elapsedRealtime()
-            running = jobs.launch {
+            running = work.launch {
                 previous?.join()
                 if (!current() || mutable.value.roster?.commands?.none { it.id == command.id } != false) return@launch
                 val response = replies[command.id] ?: execute(command, snapshot, observedAt).also {
@@ -332,6 +374,7 @@ class RemoteDevices(
                 // the command. Preserve the poll backoff during an outage.
                 if (reply is ApiResult.Success) wake.value++
             }
+            return true
         }
 
         private suspend fun execute(cmd: RemoteCommand, snap: RemoteSnapshot, observedAt: Long): RemoteResponse {

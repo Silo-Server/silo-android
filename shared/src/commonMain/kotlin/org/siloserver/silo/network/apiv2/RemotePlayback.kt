@@ -35,6 +35,12 @@ data class RemoteDevice(
     @SerialName("group_id") val groupId: String? = null,
     val leader: Boolean = false,
 ) {
+    /** A sync reports source time at the snapshot, up to one long poll before the tap. */
+    fun jumpPosition(deltaSeconds: Int, elapsedMs: Long): Double {
+        val elapsed = if (paused) 0.0 else elapsedMs.coerceAtLeast(0L) / 1_000.0
+        return (position + elapsed + deltaSeconds).coerceAtLeast(0.0)
+    }
+
     val idle get() = sessionId == null && contentId == null && groupId == null
     val isTv get() = platform == "tvos" || platform == "android_tv" || platform == "roku"
 }
@@ -79,6 +85,15 @@ data class RemoteSnapshot(
     val commands: List<RemoteCommand> = emptyList(),
     val operations: List<RemoteReceipt> = emptyList(),
 ) {
+    /** Preserve display order, but control the leader even when the picker opened on a follower. */
+    fun controlSources(session: String?): List<RemoteDevice> {
+        val active = devices.filter { it.sessionId != null }
+        val leaders = active.filter { it.groupId != null && it.leader }.associateBy { it.groupId }
+        return active.filter { session == null || it.sessionId == session }
+            .distinctBy { it.groupId ?: it.id }
+            .map { leaders[it.groupId] ?: it }
+    }
+
     fun availableTvs() = devices.filter { it.id != selfId && it.idle && it.isTv }.distinctBy { it.id }
     val self get() = devices.firstOrNull { it.id == selfId }
 }

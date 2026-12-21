@@ -43,6 +43,19 @@ class RemotePlaybackTest {
     }
 
     @Test
+    fun aJumpFromAnyMemberUsesTheLeaderAtTapTime() {
+        val follower = RemoteDevice("a", "A", "roku", "first", groupId = "rooms", position = 11.0)
+        val leader = follower.copy(id = "z", sessionId = "current", position = 24.0, leader = true)
+        val solo = follower.copy(id = "solo", sessionId = "separate", groupId = null)
+        val roster = RemoteSnapshot("a", 2, 4_000, listOf(follower, solo, leader))
+        assertEquals(listOf(leader, solo), roster.controlSources(null))
+        assertEquals(leader, roster.controlSources("first").single())
+        assertEquals(22.5, leader.jumpPosition(-10, elapsedMs = 8_500))
+        assertEquals(54.0, leader.copy(paused = true).jumpPosition(30, elapsedMs = 8_500))
+        assertEquals(0.0, leader.copy(position = 0.0).jumpPosition(-10, elapsedMs = 150))
+    }
+
+    @Test
     fun allTvsOnlyIncludesIdleReceiversAndNeverAddsAPhone() {
         fun screen(id: String, platform: String = "android_tv", session: String? = null) =
             RemoteDevice(id, id, platform, sessionId = session)

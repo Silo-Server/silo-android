@@ -7,6 +7,7 @@ import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.RemotePlayerBinding
 import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
+import org.siloserver.silo.common.remote.rememberRemotePicker
 
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -693,6 +694,7 @@ fun TvPlayerScreen(
     }
     val stopPlaybackAndExit = { exitPlayer(true, null) }
     val devices: RemoteDevices = koinInject()
+    val openRemotePicker = rememberRemotePicker(devices, state.sessionId)
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
             play = { viewModel.setPausedByViewer(!it) },
@@ -2784,7 +2786,10 @@ fun TvPlayerScreen(
                             (mediaController?.currentPosition ?: 0L)
                     ).coerceAtLeast(0L) / 1000.0
                     if (watchParty == null && !state.hudOpen && state.sessionId != null) {
-                        RemoteControls(devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp))
+                        RemoteControls(
+                            devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp),
+                            onOpen = openRemotePicker,
+                        )
                     }
                     TvPlayerClockScope(viewModel, roomPendingSeekSeconds) { clock ->
                     TvPlayerIdleOverlay(

@@ -5,6 +5,7 @@ import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.RemotePlayerBinding
 import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
+import org.siloserver.silo.common.remote.rememberRemotePicker
 
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.uiText
@@ -507,6 +508,7 @@ fun PlayerScreen(
     }
 
     val devices: RemoteDevices = koinInject()
+    val openRemotePicker = rememberRemotePicker(devices, uiState.sessionId)
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
             play = { if (it) viewModel.remoteUnpause() else viewModel.remotePause() },
@@ -2277,7 +2279,7 @@ fun PlayerScreen(
                             // No Cast in a party (D7).
                             if (!inRoom) {
                                 if (uiState.sessionId != null && !castState.isConnected) {
-                                    RemoteControls(devices, uiState.sessionId)
+                                    RemoteControls(devices, uiState.sessionId, onOpen = openRemotePicker)
                                 }
                                 SiloCastButton(
                                     modifier = discModifier,
