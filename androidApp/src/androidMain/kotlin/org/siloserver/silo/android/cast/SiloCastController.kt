@@ -964,9 +964,6 @@ class SiloCastController(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    connectionMutex.withLock {
-                        if (session == null && _state.value.connectingDeviceId == match.deviceId) clearSessionState()
-                    }
                     return@launch
                 }
                 val probed = session ?: return@launch
@@ -1064,7 +1061,8 @@ class SiloCastController(
         if (!targetsActiveServer && !(allowCrossServer && target.version >= SiloCastProtocol.version)) {
             throw SiloCastFailure(CommonR.string.cast_remote_error_differentServer)
         }
-        if (passive && (session != null || reconnectJob != null || !appInForeground)) return@withLock
+        if (passive && (session != null || reconnectJob != null || !appInForeground || _state.value.launch != null)) return@withLock
+        if (disconnectsAtStart != disconnectCount()) throw CancellationException("Disconnected before connect")
         if (_state.value.connectedTarget?.deviceId == target.deviceId && session?.isConnected == true) {
             if (!passive) {
                 markEngaged()
@@ -1146,9 +1144,14 @@ class SiloCastController(
             heartbeatJob = scope.launch { heartbeatLoop(newSession) }
         } catch (t: Throwable) {
             runCatching { created?.close() }
-            if (session === created) {
+            if (session == null || session === created) {
                 session = null
-                if (passive) clearSessionState()
+                if (passive && !_state.value.isReconnecting) {
+                    // Cancellation can arrive after Play has stored a new launch.
+                    // Retire only the probe's progress, never the user's request.
+                    sessionIsAutoResumed = false
+                    _state.update { it.copy(isConnecting = false, connectingDeviceId = null, isAutoResuming = false) }
+                }
             }
             throw t
         }
@@ -1345,7 +1348,7 @@ class SiloCastController(
             // must not clobber the fresh session's state.
             if (session === activeSession) {
                 if (suppressReconnect) {
-                    closeConnection()
+                    connectionMutex.withLock { if (session === activeSession) closeConnectionLocked() }
                 } else {
                     val target = _state.value.connectedTarget
                     val reason = if (target?.isRoku == true) {
@@ -1458,7 +1461,7 @@ class SiloCastController(
         val closing = session
         scope.launch {
             connectionMutex.withLock {
-                if (session !== closing || !sessionIsAutoResumed) return@withLock
+                if (session !== closing || !sessionIsAutoResumed || _state.value.launch != null) return@withLock
                 suppressReconnect = true
                 runCatching { send(SiloCastMessage.Close()) }
                 closeConnectionLocked()
