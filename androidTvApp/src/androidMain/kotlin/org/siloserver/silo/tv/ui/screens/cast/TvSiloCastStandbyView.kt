@@ -57,8 +57,11 @@ fun TvSiloCastStandbyView(
 
 /** Never steal focus from the player or cover a recovery prompt. */
 @Composable
-internal fun TvRemotePlaybackTransition(preparing: TvSiloCastReceiver.StandbyState.Preparing) {
-    RemoteStatus(TvSiloCastReceiver.StandbyState(preparing.controllerName, null, preparing))
+internal fun TvRemotePlaybackTransition(
+    preparing: TvSiloCastReceiver.StandbyState.Preparing,
+    joining: Boolean = false,
+) {
+    RemoteStatus(TvSiloCastReceiver.StandbyState(preparing.controllerName, null, preparing), joining = joining)
 }
 
 private val RemoteBlue = Color(0xFFA6CBFF)
@@ -68,6 +71,7 @@ private fun RemoteStatus(
     state: TvSiloCastReceiver.StandbyState,
     onDisconnect: (() -> Unit)? = null,
     disconnectFocus: FocusRequester? = null,
+    joining: Boolean = false,
 ) {
     val preparing = state.preparing
     val loading = preparing != null
@@ -113,7 +117,7 @@ private fun RemoteStatus(
                         Icon(Icons.Default.SwapHoriz, null, tint = RemoteBlue, modifier = Modifier.size(20.dp))
                     }
                     Text(
-                        stringResource(CommonR.string.cast_startingPlayback),
+                        stringResource(if (joining) CommonR.string.remote_devices_joining else CommonR.string.cast_startingPlayback),
                         color = RemoteBlue,
                         style = MaterialTheme.typography.labelLarge,
                     )

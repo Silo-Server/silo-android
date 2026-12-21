@@ -3,11 +3,15 @@ package org.siloserver.silo.tv.ui.navigation
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.whileRemoteAppVisible
 import org.siloserver.silo.common.remote.IncomingRemotePlayback
+import org.siloserver.silo.common.remote.RemotePlaybackStatus
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.tv.ui.screens.boxset.TvBoxSetScreen
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import android.net.Uri
 import android.util.Log
 import android.widget.Toast
@@ -961,11 +965,14 @@ fun TvAppNavigation(
     }
 
     val remoteDevices: RemoteDevices = koinInject()
+    val remoteContext = androidx.compose.ui.platform.LocalContext.current
     val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(remoteDevices, remoteLifecycle) {
         remoteLifecycle.whileRemoteAppVisible { canReceive ->
             remoteDevices.foreground(
                 tv = true,
+                // Phones find this TV by the same name, and people know it by that one.
+                name = org.siloserver.silo.common.pairing.TvDeviceName.current(remoteContext),
                 canOpen = {
                     canReceive() && navController.currentDestination?.route?.let {
                         it !in preMainAuthRoutes && it !in TvProfilePromptPickerRoutes &&
@@ -2328,6 +2335,14 @@ fun TvAppNavigation(
             ),
         )
     }
+
+    // Below the top navigation and the player's top row, above its transport.
+    RemotePlaybackStatus(
+        remoteDevices,
+        tv = true,
+        Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = 88.dp),
+        onBack = { dismiss -> BackHandler(onBack = dismiss) },
+    )
 
     org.siloserver.silo.tv.ui.screens.profiles.TvHouseholdReverifyHost(profileRepository)
     siloCastStandby?.let { state ->

@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.navigation
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.whileRemoteAppVisible
 import org.siloserver.silo.common.remote.IncomingRemotePlayback
+import org.siloserver.silo.common.remote.RemotePlaybackStatus
 
 import android.widget.Toast
 import org.siloserver.silo.android.ui.metadata.*
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
@@ -2608,6 +2610,13 @@ fun AppNavigation(
                     .padding(bottom = if (currentRoute in tabRoutes) 80.dp else 0.dp),
             )
         }
+
+        // Below the player's top bar, and above its centered controls.
+        RemotePlaybackStatus(
+            remoteDevices,
+            tv = false,
+            Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 72.dp, start = 16.dp, end = 16.dp),
+        )
 
         WatchPartySoloGuardDialog(externalSoloGuard)
 

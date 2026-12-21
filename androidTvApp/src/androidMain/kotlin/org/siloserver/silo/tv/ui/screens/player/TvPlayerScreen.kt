@@ -3103,6 +3103,7 @@ fun TvPlayerScreen(
                         ?: state.title.takeIf { !state.isLoading && it.isNotBlank() },
                     isSwitching = !initial || remoteStart.isSwitching,
                 ),
+                joining = initial && remotePlayback?.joining == true,
             )
         }
         LaunchedEffect(castLaunchId, state.contentId, state.awaitingFirstFrame, state.error) {
