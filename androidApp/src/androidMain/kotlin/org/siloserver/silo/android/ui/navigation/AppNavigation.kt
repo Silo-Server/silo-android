@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.navigation
 
 import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.whileRemoteAppVisible
 import org.siloserver.silo.common.remote.IncomingRemotePlayback
 
 import android.widget.Toast
@@ -825,11 +826,11 @@ fun AppNavigation(
     val remoteDevices: RemoteDevices = koinInject()
     val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(remoteDevices, remoteLifecycle) {
-        remoteLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+        remoteLifecycle.whileRemoteAppVisible { canReceive ->
             remoteDevices.foreground(
                 tv = false,
                 canOpen = {
-                    navController.currentDestination?.route?.let {
+                    canReceive() && navController.currentDestination?.route?.let {
                         it !in ProfileFreeRoutes &&
                             it != Route.Player.ROUTE && it != Route.AudiobookPlayer.ROUTE &&
                             it != Route.WatchPartyLobby.ROUTE && it != Route.WatchPartyHub.ROUTE

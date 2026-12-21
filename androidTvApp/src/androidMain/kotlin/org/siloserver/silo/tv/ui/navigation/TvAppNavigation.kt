@@ -1,7 +1,7 @@
 package org.siloserver.silo.tv.ui.navigation
 
-import androidx.lifecycle.repeatOnLifecycle
 import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.whileRemoteAppVisible
 import org.siloserver.silo.common.remote.IncomingRemotePlayback
 
 import androidx.compose.ui.res.stringResource
@@ -963,11 +963,11 @@ fun TvAppNavigation(
     val remoteDevices: RemoteDevices = koinInject()
     val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(remoteDevices, remoteLifecycle) {
-        remoteLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+        remoteLifecycle.whileRemoteAppVisible { canReceive ->
             remoteDevices.foreground(
                 tv = true,
                 canOpen = {
-                    navController.currentDestination?.route?.let {
+                    canReceive() && navController.currentDestination?.route?.let {
                         it !in preMainAuthRoutes && it !in TvProfilePromptPickerRoutes &&
                             it != TvRoute.Player.ROUTE && it != TvRoute.AudiobookPlayer.ROUTE &&
                             it != TvRoute.WatchPartyLobby.ROUTE && it != TvRoute.WatchPartyHub.ROUTE

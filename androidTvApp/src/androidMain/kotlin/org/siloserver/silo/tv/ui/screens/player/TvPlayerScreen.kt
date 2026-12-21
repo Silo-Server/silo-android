@@ -581,7 +581,9 @@ fun TvPlayerScreen(
     // downstream effects gate on a non-null controller.
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
     var mountedTransportNonce by remember { mutableStateOf<Long?>(null) }
-    val issuedSeeks = remember(mediaController) {
+    // The backend may start collecting seeks before its controller connects.
+    // Both must see the same issued targets throughout this player's lifetime.
+    val issuedSeeks = remember {
         org.siloserver.silo.common.player.watchparty.IssuedSeekTracker()
     }
     val playWhenReadyReconciliationGate = remember(mediaController, roomId) {
