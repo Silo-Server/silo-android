@@ -105,6 +105,35 @@ data class RemoteState(
     val error: String? = null,
 )
 
+/** At most one play/pause and one seek. A newer intent takes its place at the tail. */
+internal class GroupTransportQueue {
+    private data class Item(val self: RemoteDevice, val command: RemoteOperation)
+    private val items = ArrayDeque<Item>()
+
+    fun offer(self: RemoteDevice, source: RemoteDevice, action: String, position: Double?): Boolean {
+        if (action != "play" && action != "pause" && action != "seek") return false
+        if (action == "seek" && (position == null || !position.isFinite() || position < 0)) return false
+        val command = RemoteOperation(UUID.randomUUID().toString(), action, source.id, source.sessionId, position = position)
+        items.removeAll { (it.command.action == "seek") == (action == "seek") }
+        items.addLast(Item(self, command))
+        return true
+    }
+
+    fun clear() = items.clear()
+
+    fun next(roster: RemoteSnapshot, settled: Boolean): RemoteOperation? {
+        if (items.isEmpty()) return null
+        val self = roster.self
+        val source = self?.sessionId?.let { roster.controlSources(it).singleOrNull() }
+        items.removeAll { (previous, command) ->
+            self == null || self.id != previous.id || self.sessionId != previous.sessionId ||
+                self.groupId != previous.groupId || source?.id != command.sourceId ||
+                source?.sessionId != command.sessionId
+        }
+        return if (settled) items.removeFirstOrNull()?.command else null
+    }
+}
+
 /** One foreground controller per Android process. All mutations run on Main. */
 class RemoteDevices(
     private val api: PlaybackV2Api,
@@ -126,6 +155,7 @@ class RemoteDevices(
     private var retained: Pair<Long, RemoteStart>? = null
 
     fun attach(owner: RemotePlayer) {
+        connection?.transportQueue?.clear()
         player = owner
         playerGeneration = identity.generation.value
         output.value = null
@@ -133,6 +163,7 @@ class RemoteDevices(
 
     fun detach(owner: RemotePlayer) {
         if (player !== owner) return
+        connection?.transportQueue?.clear()
         player = null
         output.value = null
         wake.value++
@@ -141,6 +172,7 @@ class RemoteDevices(
     fun report(owner: RemotePlayer, sample: RemoteOutput) {
         if (player !== owner || playerGeneration != identity.generation.value) return
         val previous = output.value
+        if (previous?.session != sample.session || sample.failed) connection?.transportQueue?.clear()
         output.value = sample
         val now = SystemClock.elapsedRealtime()
         val expected = if (previous?.paused == false) (now - lastNotice) / 1000.0 else 0.0
@@ -246,13 +278,16 @@ class RemoteDevices(
         return routeGroupCommand(session, action, position) != null
     }
 
-    /** Null means the normal local control applies. A busy group refuses concurrent transport. */
+    /** Null means local control, true means submitted or queued for this same group. */
     fun routeGroupCommand(session: String?, action: String, position: Double? = null): Boolean? {
         if (session == null) return null
         val roster = mutable.value.roster ?: return null
         val self = roster.self?.takeIf { it.groupId != null && it.sessionId == session } ?: return null
-        if (!mutable.value.group || mutable.value.pending != null) return false
-        request(action, roster.controlSources(session).singleOrNull() ?: self, position = position)
+        val active = connection ?: return false
+        if (!mutable.value.group) return false
+        val source = roster.controlSources(session).singleOrNull() ?: return false
+        if (mutable.value.pending != null) return active.transportQueue.offer(self, source, action, position)
+        request(action, source, position = position)
         return true
     }
 
@@ -268,6 +303,7 @@ class RemoteDevices(
         private var clock = RoomClockEstimator()
         private val replies = linkedMapOf<String, RemoteResponse>()
         private val consent = linkedSetOf<String>()
+        val transportQueue = GroupTransportQueue()
         private var running: Job? = null
         private var runningId: String? = null
         private var lastCorrection = 0L
@@ -286,6 +322,7 @@ class RemoteDevices(
             launch = null
             replies.clear()
             consent.clear()
+            transportQueue.clear()
             lastCorrection = 0L
             clock = RoomClockEstimator()
             val before = mutable.value
@@ -342,6 +379,8 @@ class RemoteDevices(
                 if (response is ApiResult.Success) receive(response.data)
                 else if (mutable.value.pending?.id == request.id) {
                     val reason = (response as? ApiResult.Error)?.error ?: "failed"
+                    // No authoritative receipt: do not replay an intent behind a later operation.
+                    transportQueue.clear()
                     mutable.value = mutable.value.copy(pending = null, error = reason)
                 }
                 wake.value++
@@ -357,12 +396,14 @@ class RemoteDevices(
             ) return false
             val receipt = snapshot.operations.find { it.id == before.pending?.id }
             val settled = receipt?.status == "completed" || receipt?.status == "failed"
+            val next = transportQueue.next(snapshot, settled)
             mutable.value = before.copy(
                 roster = snapshot,
                 observedAtMs = SystemClock.elapsedRealtime(),
-                pending = before.pending.takeUnless { settled },
+                pending = if (settled) next else before.pending,
                 error = if (receipt?.status == "failed") receipt.reason ?: "failed" else before.error,
             )
+            if (next != null) submit(next)
             val command = snapshot.commands.firstOrNull()
             if (command == null) {
                 if (mutable.value.invite != null) answer?.complete(false)
