@@ -115,6 +115,33 @@ class RemoteDevicesTest {
         assertEquals(1, player.seeks.size, "it catches up with the group again")
     }
 
+    @Test fun onlyAPersonsPlayPauseOrSeekCountsAsSomeoneWatching() = remote {
+        fun activity() = player.byViewer.toList().also { player.byViewer.clear() }
+        server.publish(devices = listOf(self, leader.copy(position = 200.0, paused = true)))
+        settle()
+        assertEquals(listOf("pause" to false, "seek" to false), activity(), "catching up with the leader")
+        server.publish(commands = listOf(command("play", session = "mine")))
+        settle()
+        server.publish(commands = listOf(command("seek", session = "mine")))
+        settle()
+        assertEquals(listOf("play" to true, "seek" to true), activity(), "pressed on any screen of the group")
+
+        server.publish(devices = listOf(self.idleCopy(), leader))
+        player.close()
+        settle()
+        activity()
+        // The server matches a late screen to the group as it takes the answer to its start.
+        server.afterReply = listOf(command("pause", session = "new", paused = true))
+        server.publish(commands = listOf(command("start", operationAction = "add")))
+        settle()
+        player.show { it.copy(presented = true) }
+        settle()
+        assertEquals(listOf("pause" to false), activity())
+        server.publish(commands = listOf(command("play", session = "new")))
+        settle()
+        assertEquals(listOf("play" to true), activity())
+    }
+
     @Test fun loadingTheNextEpisodeInPlaceNeverLooksLikeLeavingTheGroup() = remote {
         server.synced.clear()
         val yield = command("yield", session = "mine", operationAction = "next")
@@ -135,6 +162,7 @@ class RemoteDevicesTest {
     @Test fun nextPressedTwiceOpensTheNewestEpisodeOnThePermissionTheYieldGave() = remote(tv = false) {
         val operation = UUID.randomUUID().toString()
         lifecycle.adoptActiveSession(params, session("mine"))
+        player.autoAdvances = 2
         fun restore(content: String, file: String) =
             command("restore", content = content, file = file, operationAction = "next", operation = operation)
         server.afterReply = listOf(restore("e2", "8"))
@@ -146,6 +174,7 @@ class RemoteDevicesTest {
         server.publish(commands = listOf(restore("e3", "9")))
         settle()
         assertEquals(listOf("e2", "e3"), opened.map { it.contentId })
+        assertEquals(listOf(3, 3), opened.map { it.autoAdvances }, "nobody touched this screen in between")
         assertEquals(2, player.exits, "the old episode and the unfinished one both closed")
         assertEquals(1, server.replies.size, "nothing is said about a command that was replaced")
     }
@@ -326,9 +355,14 @@ class RemoteDevicesTest {
     private class Player(private val devices: RemoteDevices) {
         val frame = MutableStateFlow(Frame("", 0, null, null))
         val seeks = mutableListOf<Double>()
+        val byViewer = mutableListOf<Pair<String, Boolean>>()
+        var autoAdvances = 0
         var exits = 0
         private val owner = RemotePlayer(
-            play = ::play, seek = { at -> seeks += at; show { it.copy(position = at) } }, exit = { exits++; close() },
+            play = { playing, viewer -> byViewer += (if (playing) "play" else "pause") to viewer; play(playing) },
+            seek = { at, viewer -> byViewer += "seek" to viewer; seeks += at; show { it.copy(position = at) } },
+            exit = { exits++; close() },
+            autoAdvances = { autoAdvances },
         )
 
         fun open(first: Frame) { devices.attach(owner); show { first } }

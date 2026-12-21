@@ -2396,18 +2396,14 @@ class TvPlayerViewModel(
 
         // Watch Party holds only this player.
         sleepTimer.configure {
-            fun pauseHere() {
-                playIntentRevision++
-                _uiState.update { it.copy(isPaused = true) }
-            }
             val group = remoteDevices?.takeIf { it.state.value.isGrouped(_uiState.value.sessionId) }
             if (roomId != null) {
                 holdRoomPlayback(TvRoomHold.SleepTimer)
             } else if (group != null) {
                 // A group pauses on the scheduled command, or this player pauses alone.
-                viewModelScope.launch { if (!group.pauseForSleep()) pauseHere() }
+                viewModelScope.launch { if (!group.pauseForSleep()) setPausedWithoutViewerAction(true) }
             } else {
-                pauseHere()
+                setPausedWithoutViewerAction(true)
             }
         }
 
@@ -4706,7 +4702,7 @@ class TvPlayerViewModel(
 
     /**
      * An automatic seek (intro auto-skip, Watch Party room seeks via
-     * [applyRoomSeek]); not viewer activity. Updates `uiState.position` AND
+     * [applyRoomSeek], Remote group corrections); not viewer activity. Updates `uiState.position` AND
      * emits on [seekRequests] (or re-anchors), which the screen applies to
      * the MediaController unconditionally, so sub-second corrections are
      * never swallowed.
@@ -4719,9 +4715,23 @@ class TvPlayerViewModel(
     /** Explicit play or pause from a viewer: a cast phone or a remote control command. */
     fun setPausedByViewer(paused: Boolean) {
         resetPassOutStreak()
+        setPausedWithoutViewerAction(paused)
+    }
+
+    private fun setPausedWithoutViewerAction(paused: Boolean) {
         playIntentRevision++
         setPaused(paused)
     }
+
+    /** Play or Pause in a Remote group. Not [byViewer] when this player only catches up with the others. */
+    fun applyGroupPlaying(playing: Boolean, byViewer: Boolean) =
+        if (byViewer) setPausedByViewer(!playing) else setPausedWithoutViewerAction(!playing)
+
+    /** A seek in a Remote group: a person's, or an automatic correction toward the leader. */
+    fun applyGroupSeek(positionSec: Double, byViewer: Boolean) =
+        if (byViewer) seekImmediate(positionSec) else seekWithoutViewerAction(positionSec)
+
+    internal val autoAdvances: Int get() = autoAdvanceCount
 
     /**
      * Position the in-flight quick-skip burst started from, or null when no

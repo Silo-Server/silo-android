@@ -513,11 +513,12 @@ fun PlayerScreen(
     val openRemotePicker = rememberRemotePicker(devices, uiState.sessionId)
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
-            play = { if (it) viewModel.remoteUnpause() else viewModel.remotePause() },
-            seek = viewModel::seekImmediate,
+            play = viewModel::applyGroupPlaying,
+            seek = viewModel::applyGroupSeek,
             exit = { viewModel.remoteStop() },
             unsettledSeek = { viewModel.unsettledSeekTarget },
             seeking = { viewModel.isSeekPending },
+            autoAdvances = { viewModel.autoAdvances },
         )
     }
     RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
@@ -1034,6 +1035,7 @@ fun PlayerScreen(
         if (inRoom) return@LaunchedEffect
         if (!viewModel.claimInitialRouteLoad()) return@LaunchedEffect
         viewModel.attachShuffle(shuffleId)
+        remotePlayback?.let { viewModel.continueUnattended(it.autoAdvances) }
         viewModel.loadContent(
             libraryId = libraryId,
             contentId = contentId,

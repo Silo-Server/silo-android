@@ -377,7 +377,7 @@ fun TvPlayerScreen(
                     initialAudioPickedThisSession = initialAudioPickedThisSession,
                     initialSubtitleTrackIndex = initialSubtitleTrackIndex,
                     initialSubtitleAutoResolved = initialSubtitleAutoResolved,
-                    autoAdvanceCount = autoAdvanceCount,
+                    autoAdvanceCount = remotePlayback?.autoAdvances ?: autoAdvanceCount,
                     episodeSelectionHandoff = episodeSelectionHandoff,
                     shuffleId = shuffleId,
                 ),
@@ -711,11 +711,12 @@ fun TvPlayerScreen(
     val openRemotePicker = rememberRemotePicker(devices, state.sessionId)
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
-            play = { viewModel.setPausedByViewer(!it) },
-            seek = viewModel::seekImmediate,
+            play = viewModel::applyGroupPlaying,
+            seek = viewModel::applyGroupSeek,
             exit = { viewModel.remoteStop() },
             unsettledSeek = { viewModel.unsettledSeekTarget },
             seeking = { viewModel.isSeekPending },
+            autoAdvances = { viewModel.autoAdvances },
         )
     }
     RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->

@@ -5189,6 +5189,24 @@ class PlayerViewModel(
         playIntentRevision++
         _uiState.update { it.copy(isPaused = false) }
     }
+
+    /** Play or Pause in a Remote group. Not [byViewer] when this player only catches up with the others. */
+    fun applyGroupPlaying(playing: Boolean, byViewer: Boolean) {
+        if (byViewer) autoPlayGuard.recordUserAction()
+        if (playing) remoteUnpause() else remotePause()
+    }
+
+    /** A seek in a Remote group: a person's, or an automatic correction toward the leader. */
+    fun applyGroupSeek(position: Double, byViewer: Boolean) {
+        if (byViewer) autoPlayGuard.recordUserAction()
+        seekImmediate(position)
+    }
+
+    internal val autoAdvances: Int get() = autoPlayGuard.consecutiveAutoAdvances
+
+    /** This player continues what the group played here. Called once, before the route's first load. */
+    fun continueUnattended(autoAdvances: Int) = autoPlayGuard.carryOver(autoAdvances)
+
     fun remoteTogglePlayPause() { onPlayPause() }
     fun remoteSeek(positionSeconds: Double) { seekImmediate(positionSeconds) }
     fun remoteStop(notice: String? = null) { _remoteStopRequests.tryEmit(notice?.let(UiText::Raw)) }

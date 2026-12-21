@@ -96,13 +96,19 @@ internal suspend fun RemoteStart.presentOrExit(
     }
 }
 
+/**
+ * `byViewer` is true when a person pressed something on any screen of the group. Catching up with
+ * the others is not a sign that someone still watches here.
+ */
 class RemotePlayer(
-    val play: (Boolean) -> Unit,
-    val seek: (Double) -> Unit,
+    val play: (playing: Boolean, byViewer: Boolean) -> Unit,
+    val seek: (seconds: Double, byViewer: Boolean) -> Unit,
     val exit: () -> Unit,
     val unsettledSeek: () -> Double? = { null },
     /** True until the last seek lands, however long the server needs to prepare it. */
     val seeking: () -> Boolean = { false },
+    /** Episodes played in a row with nobody touching this screen. */
+    val autoAdvances: () -> Int = { 0 },
 )
 
 /** What a viewer asked for and did not get. */
@@ -500,8 +506,15 @@ class RemoteDevices(
         private var clock = RoomClockEstimator()
         private val replies = linkedMapOf<String, RemoteResponse>()
         private val consent = linkedSetOf<String>()
-        /** Episode changes this screen yielded to. Each may name another episode before one starts. */
-        private val following = mutableSetOf<String>()
+        /**
+         * Episode changes this screen yielded to. Each may name another episode before one starts.
+         * The value is the unattended streak that the next player continues.
+         */
+        private val following = mutableMapOf<String, Int>()
+        /** The start this screen just answered, until the server has taken the answer. */
+        private var joined: String? = null
+        /** The Play or Pause that only matches this screen to the group it joined. */
+        private var matching: String? = null
         val transportQueue = GroupTransportQueue()
         /** Completes when the server turns Remote off. */
         val disabled = Job(jobs.coroutineContext[Job])
@@ -523,6 +536,8 @@ class RemoteDevices(
             replies.clear()
             consent.clear()
             following.clear()
+            joined = null
+            matching = null
             transportQueue.clear()
             clock = RoomClockEstimator()
             val before = mutable.value
@@ -683,8 +698,14 @@ class RemoteDevices(
                 held = holdsTransport(),
             )
             publishTransport(snapshot.self, inFlight, next)
-            following.retainAll { id -> snapshot.commands.any { it.operationId == id } }
+            following.keys.retainAll { id -> snapshot.commands.any { it.operationId == id } }
             val command = snapshot.commands.firstOrNull()
+            // The server takes a start and matches the new screen to the group in one step, so both
+            // show in the same snapshot. Nothing else marks that command: nobody pressed anything.
+            if (joined != null && snapshot.commands.none { it.id == joined }) {
+                matching = command?.takeIf { it.action in transportActions }?.id
+                joined = null
+            }
             if (command == null) {
                 if (mutable.value.invite != null) answer?.complete(false)
                 realign(snapshot, observedAt)
@@ -705,6 +726,7 @@ class RemoteDevices(
                 // Stop everywhere can withdraw a start in the moment its picture appears.
                 if (!offered(command)) return@launch abandon()
                 replies[command.id] = response
+                if (response.result == "started" && command.joinsGroup) joined = command.id
                 if (replies.size > 64) replies.remove(replies.keys.first())
                 val reply = api.remoteRespond(scope, response)
                 if (!current() || refused(reply)) return@launch
@@ -759,7 +781,7 @@ class RemoteDevices(
                 return RemoteResponse(cmd.id, "ready")
             }
             if (cmd.action == "start" || cmd.action == "restore") {
-                val start = cmd.playbackStart() ?: return failed
+                val start = cmd.playbackStart()?.copy(autoAdvances = following[cmd.operationId] ?: 0) ?: return failed
                 val allowed = base.platform != "android" ||
                     if (cmd.followsEpisode) cmd.operationId in following else consent.remove(cmd.operationId)
                 if (!allowed) return failed
@@ -796,7 +818,8 @@ class RemoteDevices(
                 }
                 val target = cmd.projectedPosition(snap.serverMs, nowMs()) ?: return failed
                 if (cmd.joinsGroup && abs(mounted.position - target) > 0.35) {
-                    player?.seek?.invoke(drift.aim(mounted.session, SystemClock.elapsedRealtime(), target, start.paused))
+                    val aim = drift.aim(mounted.session, SystemClock.elapsedRealtime(), target, start.paused)
+                    player?.seek?.invoke(aim, false)
                 }
                 return RemoteResponse(cmd.id, "started", mounted.position, mounted.session)
             }
@@ -812,12 +835,13 @@ class RemoteDevices(
                 source.content != cmd.contentId || source.file.toString() != cmd.fileId
             ) return failed
             when (cmd.action) {
-                "play", "pause" -> owner.play(cmd.action == "play")
-                "seek" -> owner.seek(cmd.position?.takeIf { it.isFinite() && it >= 0 } ?: return failed)
+                "play", "pause" -> owner.play(cmd.action == "play", cmd.id != matching)
+                "seek" -> owner.seek(cmd.position?.takeIf { it.isFinite() && it >= 0 } ?: return failed, true)
                 "yield", "stop" -> {
                     val session = source.session ?: return failed
                     lifecycle.reportPosition(source.position, source.duration, source.paused, session)
-                    owner.play(false)
+                    val autoAdvances = owner.autoAdvances()
+                    owner.play(false, false)
                     val stopped = lifecycle.stopForRemote(session)
                     if (owner === player && output.value?.session == session) owner.exit()
                     if (!stopped) {
@@ -825,7 +849,8 @@ class RemoteDevices(
                         return failed
                     }
                     if (cmd.followsEpisode) {
-                        following.add(cmd.operationId)
+                        // Autoplay would have counted this episode, had this screen got there first.
+                        following[cmd.operationId] = autoAdvances + 1
                     } else if (cmd.action == "yield") {
                         consent.add(cmd.operationId)
                         if (consent.size > 16) consent.remove(consent.first())
@@ -848,7 +873,7 @@ class RemoteDevices(
             if (transportQueue.requestedPlayback(here, leader) != null) return
             val now = SystemClock.elapsedRealtime()
             if (drift.commandSettling(now)) return
-            if (local.paused != leader.paused) player?.play?.invoke(!leader.paused)
+            if (local.paused != leader.paused) player?.play?.invoke(!leader.paused, false)
             // Another seek would discard the stream the server is preparing for the last one.
             if (local.buffering || player?.seeking?.invoke() == true) return
             if (transportQueue.requestedSeek(here, leader, mutable.value.transport, player?.unsettledSeek?.invoke()) != null) return
@@ -859,7 +884,7 @@ class RemoteDevices(
             val elapsed = clock.estimate.offsetMs?.let { wallNow + it - snapshot.serverMs } ?: (now - observedAt)
             drift.target(
                 local.session, now, local.position, leader.jumpPosition(0, elapsed), leader.paused, local.duration,
-            )?.let { player?.seek?.invoke(it) }
+            )?.let { player?.seek?.invoke(it, false) }
         }
     }
 

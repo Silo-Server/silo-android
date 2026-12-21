@@ -117,6 +117,8 @@ data class RemoteStart(
     val sourceName: String? = null,
     /** The rest of the group already plays this episode. */
     val joining: Boolean = false,
+    /** Episodes this screen has played in a row with nobody touching it, this one included. */
+    val autoAdvances: Int = 0,
 )
 
 /** Report a failed start this long before the server gives up, so it can still restore the source. */
