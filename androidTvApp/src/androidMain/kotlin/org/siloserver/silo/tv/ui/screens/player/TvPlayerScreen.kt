@@ -134,6 +134,7 @@ import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.model.settings.SeekIntervalPair
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
+import org.siloserver.silo.cast.SiloCastControlCommand
 import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.cast.SiloCastQualityOption
 import org.siloserver.silo.cast.SiloCastTrack
@@ -636,7 +637,9 @@ fun TvPlayerScreen(
     val remoteStart = remember(siloCastReceiver, castLaunchId) {
         siloCastReceiver.preparingForLaunch(castLaunchId)
     }
+    val remoteActions = remember(viewModel, contentId) { TvRemoteActions() }
     TvSiloCastPlayerRegistration(
+        actions = remoteActions,
         siloCastReceiver = siloCastReceiver,
         viewModel = viewModel,
         contentId = contentId,
@@ -968,6 +971,12 @@ fun TvPlayerScreen(
         if (current.showControls) requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
         return true
     }
+
+    TvRemoteActionOffers(
+        remoteActions, state, visibleIntroSkipState, visibleSegmentSkipState, latestSegmentKind,
+        watchParty == null, ::handleIntroPromptSelect, ::handleSegmentPromptSelect,
+        viewModel::playNextEpisodeNow, viewModel::dismissNextUp,
+    )
 
     fun armQuickSkipCapture() {
         quickSkipCaptureJob?.cancel()
@@ -3295,6 +3304,7 @@ private fun TvPlayerCommandEffects(
  */
 @Composable
 private fun TvSiloCastPlayerRegistration(
+    actions: TvRemoteActions,
     siloCastReceiver: TvSiloCastReceiver,
     viewModel: TvPlayerViewModel,
     contentId: String,
@@ -3385,6 +3395,19 @@ private fun TvSiloCastPlayerRegistration(
                 }
             },
             playNext = viewModel::playNextEpisodeNow,
+            invokeAction = { id ->
+                val current = viewModel.uiState.value
+                actions.consume(id, current.contentId, current.sessionId)
+            },
+            allowed = { name ->
+                when (name) {
+                    SiloCastControlCommand.Play, SiloCastControlCommand.Pause, SiloCastControlCommand.PlayPause ->
+                        watchParty?.canPlayPause() != false
+                    SiloCastControlCommand.Seek -> watchParty?.canSeek() != false
+                    SiloCastControlCommand.SetPlaybackSpeed, SiloCastControlCommand.PlayNext -> watchParty == null
+                    else -> true
+                }
+            },
             // A phone's launch never silently replaces the party player.
             launchRefusal = { watchParty?.refuseLaunch() },
         )
@@ -3403,7 +3426,7 @@ private fun TvSiloCastPlayerRegistration(
                 subtitleDelayMs = latestSiloCastSubtitleDelayMs,
                 subtitleAppearance = latestSiloCastSubtitleAppearance,
                 volumeState = volumeState,
-            )
+            ).copy(contextActions = actions.visible())
         }
         onDispose { registration.close() }
     }
@@ -4537,8 +4560,8 @@ private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
         supportsHDRToggle = false,
         subtitleSyncMs = subtitleDelayMs,
         subtitlePosition = subtitleAppearance.position.toSiloCastPositionValue(),
-        supportsSubtitleDelay = true,
-        supportsSubtitlePosition = true,
+        supportsSubtitleDelay = committedSubtitleIdentity !is SubtitleIdentity.ServerBurnIn,
+        supportsSubtitlePosition = tvSubtitleAppearanceApplicability(committedSubtitleIdentity).geometryApplies,
         volume = volumeState.volume,
         isMuted = volumeState.isMuted,
         // A shuffle replaces the series order: the remote offers no sequential next.

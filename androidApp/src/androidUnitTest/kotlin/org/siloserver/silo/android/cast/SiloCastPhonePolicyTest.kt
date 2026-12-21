@@ -121,6 +121,18 @@ class SiloCastPhonePolicyTest {
     )
 
     @Test
+    fun aPassiveProbeCannotBecomeThePlayDestinationBeforePlaybackIsConfirmed() {
+        val pending = SiloCastControllerState(connectedTarget = target, isAutoResuming = true)
+        assertFalse(pending.hasActiveSession)
+        assertFalse(pending.isConnected)
+        assertFalse(pending.copy(isReconnecting = true).hasActiveSession)
+        val active = pending.copy(playbackState = ready, isAutoResuming = false)
+        assertTrue(active.hasActiveSession)
+        assertTrue(active.isConnected)
+        assertTrue(active.copy(isReconnecting = true).hasActiveSession)
+    }
+
+    @Test
     fun restartRejectsStaleFramesAndCanSettlePaused() {
         val restart = SiloCastPendingLaunch("previous", isSent = true, replacingContentId = "previous", replacingSessionId = "one")
         assertEquals(restart, restart.reconcile(ready))

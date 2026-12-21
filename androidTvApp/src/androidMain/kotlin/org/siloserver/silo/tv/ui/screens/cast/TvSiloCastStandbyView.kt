@@ -5,11 +5,10 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.outlined.TvOff
-import androidx.compose.material3.LinearProgressIndicator
+import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -82,17 +83,13 @@ private fun RemoteStatus(
             modifier = Modifier.padding(horizontal = 96.dp, vertical = 24.dp),
         ) {
             Box(
-                modifier = Modifier.size(104.dp)
+                modifier = if (loading) Modifier.size(128.dp) else Modifier.size(104.dp)
                     .background(RemoteBlue.copy(alpha = 0.09f), CircleShape)
                     .border(1.dp, RemoteBlue.copy(alpha = 0.18f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 if (loading) {
-                    CircularProgressIndicator(
-                        color = RemoteBlue,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.fillMaxSize(),
-                    )
+                    RemoteLaunchIndicator(Modifier.fillMaxSize(), RemoteBlue)
                 }
                 Icon(
                     imageVector = Icons.Outlined.SettingsRemote,
@@ -123,6 +120,7 @@ private fun RemoteStatus(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     text = if (preparing == null) readyFor(state)
                         else preparing.title?.takeIf { it.isNotBlank() } ?: stringResource(CommonR.string.common_loading),
                     color = Color.White,
@@ -146,13 +144,6 @@ private fun RemoteStatus(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                )
-            }
-            if (loading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.width(260.dp),
-                    color = RemoteBlue,
-                    trackColor = RemoteBlue.copy(alpha = 0.16f),
                 )
             }
             if (onDisconnect != null && disconnectFocus != null) {

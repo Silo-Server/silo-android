@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.siloserver.silo.cast.SiloCastCloseReason
+import org.siloserver.silo.cast.SiloCastCommandReceipt
 import org.siloserver.silo.cast.SiloCastControlCommand
 import org.siloserver.silo.cast.SiloCastError
 import org.siloserver.silo.cast.SiloCastFeature
@@ -616,8 +617,13 @@ class TvSiloCastReceiver(
                 // under another profile, or queued before this controller lost
                 // access, is dropped instead of sent.
                 val stateWriter = launch {
+                    var revision = 0L
                     for (published in session.stateUpdates) {
-                        session.sendIf(SiloCastMessage.State(published.state)) {
+                        val state = published.state.copy(
+                            contextActions = published.state.contextActions.takeIf { session.supports(SiloCastFeature.ContextActions) },
+                            revision = if (session.supports(SiloCastFeature.CommandReceipt)) ++revision else null,
+                        )
+                        session.sendIf(SiloCastMessage.State(state)) {
                             synchronized(this@TvSiloCastReceiver) {
                                 session.isAuthorized && identityManager.activeIdentity?.generationId == published.generation
                             }
@@ -751,34 +757,7 @@ class TvSiloCastReceiver(
             }
             is SiloCastMessage.Control -> {
                 if (!requireAuthorized(session)) return true
-                if (!session.commandBudget.allow(nowMs())) {
-                    noteRateLimited(session)
-                    return true
-                }
-                if (message.control.name !in SiloCastControlCommand.knownNames) {
-                    // A command from a newer (or retired, like set_hdr_enabled)
-                    // remote. Ignored without an error, as tvOS does: the phone
-                    // shows errors as banners, and nothing happened anyway.
-                    Log.i(TAG, "SiloCast ignoring unsupported command ${message.control.name}")
-                    return true
-                }
-                val player = activePlayer
-                if (player == null) {
-                    session.send(
-                        SiloCastMessage.Error(
-                            SiloCastError(code = "player_not_ready", message = "The TV player is not ready yet."),
-                        ),
-                    )
-                    return true
-                }
-                // Media3 controllers and the Compose-backed state provider are
-                // application-thread confined. The receiver reads the socket
-                // on IO, so cross that boundary before touching the player.
-                withContext(Dispatchers.Main.immediate) {
-                    player.adapter.handle(message.control)
-                }
-                // Everyone sees the change, not only the controller that made it.
-                broadcastState()
+                handleControl(session, message.control)
             }
             is SiloCastMessage.Presence -> {
                 if (session.didReceiveHello) {
@@ -792,6 +771,7 @@ class TvSiloCastReceiver(
                 session.peerClosed = true
                 return false
             }
+            is SiloCastMessage.CommandReceipt,
             is SiloCastMessage.State,
             is SiloCastMessage.Error,
             is SiloCastMessage.HandoffChallenge,
@@ -799,6 +779,44 @@ class TvSiloCastReceiver(
             -> Unit
         }
         return true
+    }
+
+    private suspend fun handleControl(session: ControllerSession, command: SiloCastControlCommand) {
+        val id = command.commandId?.takeIf {
+            it.length in 1..128 && session.supports(SiloCastFeature.CommandReceipt)
+        }
+        if (id != null) {
+            session.receipts[id]?.let {
+                session.send(SiloCastMessage.CommandReceipt(it))
+                return
+            }
+        }
+        val code = when {
+            !session.commandBudget.allow(nowMs()) -> "rate_limited"
+            command.name !in SiloCastControlCommand.knownNames -> if (id == null) return else "command_failed"
+            command.name == SiloCastControlCommand.ContextAction && !session.supports(SiloCastFeature.ContextActions) ->
+                "command_failed"
+            else -> withContext(Dispatchers.Main.immediate) {
+                val player = activePlayer
+                when {
+                    !session.isAuthorized || player == null -> "player_not_ready"
+                    command.sessionId != null && player.stateProvider().sessionId != command.sessionId -> "command_failed"
+                    !player.adapter.handle(command) -> "command_failed"
+                    else -> null
+                }
+            }
+        }
+        if (id != null) {
+            val receipt = SiloCastCommandReceipt(id, code == null, code)
+            if (session.receipts.size >= 128) session.receipts.remove(session.receipts.keys.first())
+            session.receipts[id] = receipt
+            session.send(SiloCastMessage.CommandReceipt(receipt))
+        } else if (code == "rate_limited") {
+            noteRateLimited(session)
+        } else if (code != null) {
+            session.send(SiloCastMessage.Error(SiloCastError(code, "The TV player is not ready yet.")))
+        }
+        if (code == null) broadcastState()
     }
 
     private suspend fun handleHello(session: ControllerSession, hello: SiloCastHello): Boolean {
@@ -1908,6 +1926,8 @@ class TvSiloCastReceiver(
         @Volatile
         var rateLimitNoticeAtMs: Long? = null
         val commandBudget = TvSiloCastReceiverPolicy.CommandBudget()
+        // Accessed by this connection's single reader only.
+        val receipts = linkedMapOf<String, SiloCastCommandReceipt>()
 
         /** The latest state for this controller's writer; older frames are dropped. */
         val stateUpdates = Channel<PublishedState>(Channel.CONFLATED)

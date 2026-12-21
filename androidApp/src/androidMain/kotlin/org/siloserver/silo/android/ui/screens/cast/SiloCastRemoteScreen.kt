@@ -1,9 +1,6 @@
 package org.siloserver.silo.android.ui.screens.cast
 
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,7 +51,11 @@ import androidx.compose.material.icons.outlined.TvOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
+import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
+import org.siloserver.silo.android.ui.components.SiloMenuHeader
+import org.siloserver.silo.android.ui.screens.player.formatDelayMs
+import org.siloserver.silo.cast.SiloCastContextAction
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -77,7 +78,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -569,12 +569,13 @@ private fun RemoteNowPlaying(
                 // This also cancels a queued scrub for a previous episode.
                 key(state.connectedTarget?.deviceId, playback?.contentId, playback?.sessionId, transitioning) {
                     val active = playback?.takeUnless { transitioning }
+                    if (active != null) RemoteActions(active, controller)
                     RemoteScrubber(active, state.connectedTarget?.deviceId, controller)
                     RemoteTransport(active, state.isPlaying, controller)
                     if (state.volumeMuteOnly) {
                         RemoteMuteToggle(active, controller)
                     } else {
-                        RemoteVolumeRow(active, split, controller)
+                        RemoteVolumeRow(active, split, state.connectedTarget?.deviceId, controller)
                     }
                     if (active == null) {
                         Spacer(Modifier.height(60.dp))
@@ -683,7 +684,12 @@ private fun RemotePoster(artwork: SiloCastArtwork, transitioning: Boolean, maxHe
     val shape = RoundedCornerShape(18.dp)
     val wide = artwork.wideForeground
     val url = if (wide) artwork.backdropUrl else artwork.posterUrl
-    val scale by animateFloatAsState(if (transitioning) 0.96f else 1f, label = "remotePoster")
+    val reduce = rememberReduceMotion()
+    val scale by animateFloatAsState(
+        if (transitioning && !reduce) .97f else 1f,
+        animationSpec = tween(if (reduce) 0 else 200),
+        label = "remotePoster",
+    )
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -694,7 +700,8 @@ private fun RemotePoster(artwork: SiloCastArtwork, transitioning: Boolean, maxHe
                 scaleY = scale
             }
             .shadow(elevation = 18.dp, shape = shape)
-            .background(RemoteSurfaceElevated)
+            .clip(shape)
+            .background(Brush.radialGradient(listOf(Color(0xFF1C385D), RemoteSurfaceElevated)))
             .border(1.dp, SiloNavPillBorder, shape),
     ) {
         if (url != null) {
@@ -705,12 +712,17 @@ private fun RemotePoster(artwork: SiloCastArtwork, transitioning: Boolean, maxHe
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
-        } else {
+        }
+        if (transitioning) {
+            if (url != null) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .32f)))
+            RemoteLaunchIndicator(Modifier.size(98.dp), SiloAccent.Blue, reduce)
+        }
+        if (url == null || transitioning) {
             Icon(
                 if (transitioning) Icons.Outlined.SettingsRemote else Icons.Outlined.Tv,
                 contentDescription = null,
-                tint = if (transitioning) SiloAccent.Blue else RemoteSecondary,
-                modifier = Modifier.size(40.dp),
+                tint = if (transitioning) RemoteOnSurface else RemoteSecondary,
+                modifier = Modifier.size(38.dp),
             )
         }
     }
@@ -763,11 +775,7 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
         Column(Modifier.fillMaxWidth()) {
             if (playback == null) {
                 Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
-                    LinearProgressIndicator(
-                        color = SiloAccent.Blue,
-                        trackColor = RemoteChipFill,
-                        modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                    )
+                    Box(Modifier.fillMaxWidth().height(4.dp).background(RemoteChipFill, CircleShape))
                 }
             } else {
                 Slider(
@@ -800,21 +808,27 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Modifier.launchHalo(starting: Boolean): Modifier {
-    if (!starting || rememberReduceMotion()) return this
-    val pulse = rememberInfiniteTransition(label = "remoteLaunch")
-    val progress by pulse.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1200)),
-        label = "launchHalo",
-    )
-    return drawBehind {
-        drawCircle(
-            color = RemoteOnSurface.copy(alpha = 0.24f * (1f - progress)),
-            radius = size.minDimension / 2 + 12.dp.toPx() * progress,
-        )
+private fun RemoteActions(playback: SiloCastPlaybackState, controller: SiloCastController) {
+    val actions = playback.contextActions?.takeIf { it.isNotEmpty() } ?: return
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (action in actions) {
+            val label = when (action.name) {
+                SiloCastContextAction.SkipIntro -> CommonR.string.introSkip_pill_skip
+                SiloCastContextAction.SkipRecap -> CommonR.string.marker_skipRecap
+                SiloCastContextAction.SkipCredits -> CommonR.string.marker_skipCredits
+                SiloCastContextAction.KeepWatching -> CommonR.string.upNext_keepWatching
+                SiloCastContextAction.PlayNext -> CommonR.string.upNext_playNow
+                else -> continue
+            }
+            OutlinedButton(onClick = { controller.performAction(action) }) {
+                Text(stringResource(label), color = RemoteOnSurface)
+                action.remainingSeconds?.takeIf { it >= 0 }?.let {
+                    Text(formatClockTime(it.toDouble()), color = SiloAccent.Blue, modifier = Modifier.padding(start = 8.dp))
+                }
+            }
+        }
     }
 }
 
@@ -831,7 +845,8 @@ private fun RemoteTransport(
     val loadingLabel = stringResource(CommonR.string.common_loading)
     LeftToRight {
         BoxWithConstraints(Modifier.widthIn(max = 370.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val hasNext = playback?.hasNextEpisode == true
+            val hasNext = playback?.hasNextEpisode == true &&
+                playback.contextActions?.none { it.name == SiloCastContextAction.PlayNext } != false
             val balanceNext = hasNext && maxWidth >= 260.dp
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -858,16 +873,18 @@ private fun RemoteTransport(
                     onClick = { controller.setPlaying(!isPlaying) },
                     enabled = playback != null,
                     shape = CircleShape,
-                    color = RemoteOnSurface,
-                    modifier = Modifier.size(68.dp).launchHalo(playback == null).semantics {
+                    color = if (playback == null) RemoteChipFill else RemoteOnSurface,
+                    modifier = Modifier.size(68.dp).semantics {
                         contentDescription = if (playback == null) loadingLabel else action
                         if (loading && playback != null) stateDescription = loadingLabel
                         role = Role.Button
                     },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        if (loading) {
-                            CircularProgressIndicator(color = Color.Black, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                        if (loading && playback != null) {
+                            RemoteLaunchIndicator(Modifier.size(38.dp), Color.Black)
+                        } else if (playback == null) {
+                            Icon(Icons.Filled.PlayArrow, null, tint = seekTint, modifier = Modifier.size(36.dp))
                         } else {
                             Icon(
                                 if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
@@ -918,12 +935,33 @@ private fun RemoteTransport(
 private fun RemoteVolumeRow(
     playback: SiloCastPlaybackState?,
     split: Boolean,
+    deviceId: String?,
     controller: SiloCastController,
 ) {
     val muted = playback?.isMuted == true
     var preview by remember(playback?.sessionId, playback?.contentId) { mutableStateOf<Float?>(null) }
     val shown = preview ?: if (muted || playback == null) 0f else playback.volume.toFloat().coerceIn(0f, 1f)
     val volumeLabel = stringResource(CommonR.string.player_controls_volume)
+    var lastSent by remember { mutableStateOf<Float?>(null) }
+    fun flush() {
+        val value = preview ?: return
+        if (value == lastSent) return
+        val current = controller.state.value
+        if (playback != null && current.isConnected && current.launch == null &&
+            current.connectedTarget?.deviceId == deviceId &&
+            current.playbackState?.sessionId == playback.sessionId &&
+            current.playbackState?.contentId == playback.contentId
+        ) {
+            controller.setVolume(value.toDouble())
+            lastSent = value
+        }
+    }
+    LaunchedEffect(preview != null) {
+        while (preview != null) {
+            flush()
+            delay(90)
+        }
+    }
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -944,18 +982,11 @@ private fun RemoteVolumeRow(
         Slider(
             value = shown,
             enabled = playback != null,
-            // Keep the thumb responsive without exhausting the receiver's
-            // command budget or losing the final value of a long drag.
             onValueChange = { preview = it },
             onValueChangeFinished = {
-                val current = controller.state.value
-                if (playback != null && current.isConnected && current.launch == null &&
-                    current.playbackState?.sessionId == playback.sessionId &&
-                    current.playbackState?.contentId == playback.contentId
-                ) {
-                    preview?.let { controller.setVolume(it.toDouble()) }
-                }
+                flush()
                 preview = null
+                lastSent = null
             },
             colors = remoteSliderColors(),
             modifier = Modifier.weight(1f).semantics { contentDescription = volumeLabel },
@@ -1055,15 +1086,17 @@ private fun RemoteSecondaryControls(
             )
         }
 
-        // Subtitle delay and position stay on the TV's own player menu;
-        // from the couch the remote only switches the language.
         if (playback.subtitleTracks.isNotEmpty()) {
             RemoteChipMenu(
                 icon = Icons.Outlined.ClosedCaption,
                 caption = stringResource(CommonR.string.cast_subtitles_title),
                 entries = subtitles,
                 modifier = Modifier.weight(1f),
-            )
+            ) {
+                if (playback.selectedSubtitleTrackId != null) {
+                    SubtitleAdjustments(playback, controller)
+                }
+            }
         }
 
         // A TV that lists `no_playback_speed` (Roku) has no speed to change.
@@ -1114,6 +1147,7 @@ private fun RemoteChipMenu(
     entries: List<MenuEntry>,
     enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    extra: @Composable () -> Unit = {},
 ) {
     var expanded by remember(enabled) { mutableStateOf(false) }
     Box(modifier = modifier) {
@@ -1145,6 +1179,7 @@ private fun RemoteChipMenu(
             )
         }
         SiloDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            extra()
             entries.forEach { entry ->
                 SiloMenuItem(
                     label = entry.label,
@@ -1156,5 +1191,54 @@ private fun RemoteChipMenu(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SubtitleAdjustments(playback: SiloCastPlaybackState, controller: SiloCastController) {
+    if (playback.supportsSubtitleDelay == true) {
+        val delay = playback.subtitleSyncMs ?: 0
+        var requested by remember(delay) { mutableStateOf(delay) }
+        val label = stringResource(CommonR.string.player_settings_subtitleDelay)
+        SiloMenuHeader(label)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val decrease = stringResource(CommonR.string.player_menu_decrease, label)
+            val increase = stringResource(CommonR.string.player_menu_increase, label)
+            TextButton(
+                onClick = {
+                    requested = (requested - 50).coerceAtLeast(-10000)
+                    controller.setSubtitleSyncMs(requested)
+                },
+                modifier = Modifier.semantics { contentDescription = decrease },
+            ) { Text("−") }
+            TextButton(onClick = {
+                requested = 0
+                controller.setSubtitleSyncMs(0)
+            }) { Text(formatDelayMs(requested)) }
+            TextButton(
+                onClick = {
+                    requested = (requested + 50).coerceAtMost(10000)
+                    controller.setSubtitleSyncMs(requested)
+                },
+                modifier = Modifier.semantics { contentDescription = increase },
+            ) { Text("+") }
+        }
+    }
+    if (playback.supportsSubtitlePosition == true) {
+        SiloMenuHeader(stringResource(CommonR.string.player_subtitles_style_position))
+        for ((value, label) in listOf(
+            "bottom" to CommonR.string.player_subtitles_position_bottom,
+            "lower-third" to CommonR.string.player_subtitles_position_lowerThird,
+            "top" to CommonR.string.player_subtitles_position_top,
+        )) {
+            SiloMenuItem(
+                label = stringResource(label),
+                checked = playback.subtitlePosition == value,
+                onClick = { controller.setSubtitlePosition(value) },
+            )
+        }
+    }
+    if (playback.supportsSubtitleDelay == true || playback.supportsSubtitlePosition == true) {
+        SiloMenuHeader(stringResource(CommonR.string.cast_subtitles_title))
     }
 }

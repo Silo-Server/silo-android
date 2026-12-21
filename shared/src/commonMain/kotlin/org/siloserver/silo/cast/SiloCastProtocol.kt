@@ -56,8 +56,11 @@ object SiloCastFeature {
     /** The phone can wake the TV's device login poll after approving a challenge. */
     const val HandoffApproved = "handoff_approved"
 
-    val receiverFeatures: List<String> = listOf(MultiController, CloseReason, ResumeToken, ReplaceConfirmation, Presence, HandoffApproved)
-    val phoneFeatures: List<String> = listOf(CloseReason, ResumeToken, ReplaceConfirmation, HandoffApproved)
+    const val ContextActions = "context_actions_v1"
+    const val CommandReceipt = "command_receipt_v1"
+
+    val receiverFeatures: List<String> = listOf(MultiController, CloseReason, ResumeToken, ReplaceConfirmation, Presence, HandoffApproved, ContextActions, CommandReceipt)
+    val phoneFeatures: List<String> = listOf(CloseReason, ResumeToken, ReplaceConfirmation, HandoffApproved, ContextActions, CommandReceipt)
 }
 
 /** Why a peer closed the session. Sent only to peers that list [SiloCastFeature.CloseReason]. */

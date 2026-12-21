@@ -18,6 +18,8 @@ class TvSiloCastPlayerAdapter(
     private val setVolume: (Double) -> Unit,
     private val setMuted: (Boolean) -> Unit,
     private val playNext: () -> Unit,
+    private val invokeAction: (String) -> Boolean = { false },
+    private val allowed: (String) -> Boolean = { true },
     /**
      * Non-null when a phone's launch must not replace this player (a Watch
      * Party is playing): the reason, sent back to the phone as an error.
@@ -25,27 +27,30 @@ class TvSiloCastPlayerAdapter(
      */
     val launchRefusal: () -> String? = { null },
 ) {
-    fun handle(command: SiloCastControlCommand) {
+    fun handle(command: SiloCastControlCommand): Boolean {
+        if (!allowed(command.name)) return false
         // Field mapping follows Apple's SiloControlCommand exactly: seek uses
         // `seconds`, quality/gravity/subtitle-position share `value`, subtitle
         // delay is `milliseconds`, mute rides `enabled`.
         when (command.name) {
+            SiloCastControlCommand.ContextAction -> return command.value?.let(invokeAction) == true
             SiloCastControlCommand.Play -> play()
             SiloCastControlCommand.Pause -> pause()
             SiloCastControlCommand.PlayPause -> playPause()
             SiloCastControlCommand.Stop -> stop()
-            SiloCastControlCommand.Seek -> command.seconds?.let(seek)
-            SiloCastControlCommand.SelectAudioTrack -> command.trackId?.let(selectAudio)
+            SiloCastControlCommand.Seek -> command.seconds?.let(seek) ?: return false
+            SiloCastControlCommand.SelectAudioTrack -> command.trackId?.let(selectAudio) ?: return false
             SiloCastControlCommand.SelectSubtitleTrack -> selectSubtitle(command.trackId)
-            SiloCastControlCommand.SetQuality -> command.value?.let(setQuality)
-            SiloCastControlCommand.SetPlaybackSpeed -> command.speed?.let(setPlaybackSpeed)
-            SiloCastControlCommand.SetVideoGravity -> command.value?.let(setVideoGravity)
-            SiloCastControlCommand.SetSubtitleSyncMs -> command.milliseconds?.let(setSubtitleSyncMs)
-            SiloCastControlCommand.SetSubtitlePosition -> command.value?.let(setSubtitlePosition)
-            SiloCastControlCommand.SetVolume -> command.volume?.let(setVolume)
-            SiloCastControlCommand.SetMuted -> command.enabled?.let(setMuted)
+            SiloCastControlCommand.SetQuality -> command.value?.let(setQuality) ?: return false
+            SiloCastControlCommand.SetPlaybackSpeed -> command.speed?.let(setPlaybackSpeed) ?: return false
+            SiloCastControlCommand.SetVideoGravity -> command.value?.let(setVideoGravity) ?: return false
+            SiloCastControlCommand.SetSubtitleSyncMs -> command.milliseconds?.let(setSubtitleSyncMs) ?: return false
+            SiloCastControlCommand.SetSubtitlePosition -> command.value?.let(setSubtitlePosition) ?: return false
+            SiloCastControlCommand.SetVolume -> command.volume?.let(setVolume) ?: return false
+            SiloCastControlCommand.SetMuted -> command.enabled?.let(setMuted) ?: return false
             SiloCastControlCommand.PlayNext -> playNext()
-            else -> Unit
+            else -> return false
         }
+        return true
     }
 }

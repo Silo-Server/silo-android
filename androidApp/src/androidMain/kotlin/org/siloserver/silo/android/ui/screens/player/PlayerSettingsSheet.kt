@@ -390,7 +390,7 @@ private fun PlayerStatsSnapshot.summaryLabel(): String {
 
 private fun isSameSpeed(a: Double, b: Double): Boolean = kotlin.math.abs(a - b) < 0.001
 
-private fun formatDelayMs(ms: Int): String = when {
+internal fun formatDelayMs(ms: Int): String = when {
     ms == 0 -> "0 ms"
     ms > 0 -> "+$ms ms"
     else -> "−${-ms} ms"

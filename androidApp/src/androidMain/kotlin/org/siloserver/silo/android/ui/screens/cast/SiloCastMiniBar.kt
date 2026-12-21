@@ -270,7 +270,7 @@ private fun MiniBarThumb(artwork: SiloCastArtwork, placement: MiniBarPlacement) 
 
 /** An explicit Play can precede the connection. Keep silent resume probes hidden. */
 val SiloCastControllerState.showsMiniBar: Boolean
-    get() = launch != null || isReconnecting || (hasActiveSession && !isAutoResuming)
+    get() = launch != null || hasActiveSession
 
 /** The name a TV goes by before it reports its own; a product name, not translated. */
 internal const val SILO_TV_NAME = "Silo TV"
