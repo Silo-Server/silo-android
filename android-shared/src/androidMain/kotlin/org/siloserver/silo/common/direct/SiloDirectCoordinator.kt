@@ -176,6 +176,8 @@ class SiloDirectCoordinator(
     private var localRouteActive = false
     private var observer: Job? = null
     private var capabilityJob: Job? = null
+    /** Waits to fetch the document again for a host that was not ready ([awaitHost]). */
+    private var hostJob: Job? = null
     /** The running enrollments, by action ID. */
     private val actionJobs = mutableMapOf<String, Job>()
     /** IDs of the actions in the latest status that have been started or handed to a handler. */
@@ -1038,10 +1040,12 @@ class SiloDirectCoordinator(
         stopped.value = generation
         observer?.cancel()
         capabilityJob?.cancel()
+        hostJob?.cancel()
         actionJobs.values.forEach { it.cancel() }
         actionJobs.clear()
         observer = null
         capabilityJob = null
+        hostJob = null
         val stopped = client
         client = null
         firstCapabilityPending = false
@@ -1149,16 +1153,18 @@ class SiloDirectCoordinator(
      * Fetches the document for the account served, under [lifecycle]. With no
      * client yet it decides whether one is made; with one it is handed over as
      * fetched, whatever it says. A failure leaves things as they were: a client
-     * advises regular until a usable document arrives. Only a 503 with
-     * `Retry-After` is tried once more.
+     * advises regular until a usable document arrives. A 503 with
+     * `Retry-After` is tried once more, and a document whose host is not ready
+     * is fetched again later ([awaitHost]); [hostReads] counts those.
      */
-    private fun fetchCapability() {
+    private fun fetchCapability(hostReads: Int = 0) {
         val account = target ?: return
         if (account.profileId.isNullOrBlank()) {
             if (client == null) publish("no_profile")
             return
         }
         val fetching = generation
+        hostJob?.cancel()
         capabilityJob?.cancel()
         capabilityJob = scope.launch {
             var retried = false
@@ -1190,6 +1196,7 @@ class SiloDirectCoordinator(
                                 if (refusal == null) create(account, answer.body) else publish(refusal)
                             }
                         }
+                        if (hostReads < MAX_HOST_READS && directHostNotReady(answer.body)) awaitHost(fetching, hostReads + 1)
                         return@launch
                     }
                     is CapabilityAnswer.RetryAfter -> {
@@ -1223,6 +1230,18 @@ class SiloDirectCoordinator(
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * A server that restarted offers Direct, but its host takes no connections
+     * until the engine lease is free, about 100 seconds. The document fetched
+     * meanwhile, for the client of [fetched], is fetched again.
+     */
+    private fun awaitHost(fetched: Long, hostReads: Int) {
+        hostJob = scope.launch {
+            delay(HOST_READ_DELAY_MS)
+            lifecycle.withLock { if (fetched == generation) fetchCapability(hostReads) }
         }
     }
 
@@ -1433,6 +1452,10 @@ class SiloDirectCoordinator(
 
         /** The server sends 5 or 30. A longer wait is not one worth holding a fetch for. */
         const val MAX_RETRY_AFTER_SECONDS = 60L
+
+        /** A document whose host was not ready is fetched again this often, at most [MAX_HOST_READS] times. */
+        const val HOST_READ_DELAY_MS = 30_000L
+        const val MAX_HOST_READS = 4
 
         /** A start waits this long at most for its client to be decided by the first capability read. */
         const val DECISION_WAIT_MS = 5_000L

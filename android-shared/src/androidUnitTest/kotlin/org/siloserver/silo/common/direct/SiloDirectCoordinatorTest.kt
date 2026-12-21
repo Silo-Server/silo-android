@@ -357,6 +357,49 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `a document whose host is not ready is fetched again until the host is`() = runTest {
+        server.capabilityAnswers += listOf(hostState("unavailable"), hostState("draining"), hostState("available"))
+        started()
+        assertEquals(1, server.capabilityCalls)
+        assertEquals(1, creates)
+
+        repeat(2) { read ->
+            advanceTimeBy(SiloDirectCoordinator.HOST_READ_DELAY_MS)
+            runCurrent()
+            assertEquals(2 + read, server.capabilityCalls)
+        }
+        advanceTimeBy(10 * SiloDirectCoordinator.HOST_READ_DELAY_MS)
+        runCurrent()
+        assertEquals(3, server.capabilityCalls)
+        assertEquals(1, creates)
+    }
+
+    @Test
+    fun `a host that stays unavailable is asked for a limited number of times, and again on the next foreground`() = runTest {
+        val reads = 1 + SiloDirectCoordinator.MAX_HOST_READS
+        repeat(4 * reads) { server.capabilityAnswers += hostState("unavailable") }
+        val direct = started()
+        advanceTimeBy(20 * SiloDirectCoordinator.HOST_READ_DELAY_MS)
+        runCurrent()
+        assertEquals(reads, server.capabilityCalls)
+
+        direct.foreground()
+        advanceTimeBy(20 * SiloDirectCoordinator.HOST_READ_DELAY_MS)
+        runCurrent()
+        assertEquals(2 * reads, server.capabilityCalls)
+    }
+
+    @Test
+    fun `a sign-out ends the wait for a host that is not ready`() = runTest {
+        repeat(3) { server.capabilityAnswers += hostState("unavailable") }
+        val direct = started()
+        direct.update(null)
+        advanceTimeBy(5 * SiloDirectCoordinator.HOST_READ_DELAY_MS)
+        runCurrent()
+        assertEquals(1, server.capabilityCalls)
+    }
+
+    @Test
     fun `a network that comes up after a failed fetch fetches again`() = runTest {
         server.capabilityAnswers += CapabilityAnswer.Failed("unreachable")
         val direct = started()
@@ -2184,6 +2227,11 @@ class SiloDirectCoordinatorTest {
 
     private companion object {
         const val AVAILABLE = """{"state":"available","allowed":true,"hosts":[]}"""
+
+        /** What a server offers while its engine lease is not free yet after a restart. */
+        fun hostState(state: String) = CapabilityAnswer.Document(
+            """{"state":"available","allowed":true,"hosts":[{"host_id":"api","state":"$state"}]}""",
+        )
         val WITH_API_HOST = DirectUnreachableTest.DOCUMENT
     }
 }

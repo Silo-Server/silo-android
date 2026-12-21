@@ -2,6 +2,7 @@ package org.siloserver.silo.common.direct
 
 import java.time.Instant
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.siloserver.direct.ConnectionPath
@@ -61,6 +62,19 @@ internal fun capabilityRefusal(document: String): String? {
         !allowed -> "capability_not_allowed"
         else -> null
     }
+}
+
+/**
+ * Whether [document] offers Direct to this account while the API host takes no
+ * connections yet. The client reads such a document as no host, and nothing
+ * announces that the host became ready.
+ */
+internal fun directHostNotReady(document: String): Boolean {
+    if (capabilityRefusal(document) != null) return false
+    val hosts = (Json.parseToJsonElement(document) as? JsonObject)?.get("hosts") as? JsonArray ?: return false
+    val api = hosts.filterIsInstance<JsonObject>()
+        .firstOrNull { (it["host_id"] as? JsonPrimitive)?.content == "api" } ?: return false
+    return (api["state"] as? JsonPrimitive)?.content != "available"
 }
 
 /** The `playback.connection_path` setting's value; anything but `direct_only` is automatic. */
