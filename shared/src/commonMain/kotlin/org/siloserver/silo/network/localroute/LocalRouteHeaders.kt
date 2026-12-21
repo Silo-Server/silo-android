@@ -14,6 +14,9 @@ object LocalRouteHeaders {
     /** Generation of the route a video stream started on; media is routed only with it. */
     const val MEDIA = "Silo-Local-Route-Media"
 
+    /** Regular video media. 1 requires Local now, 0 rechecks the setting before every send. */
+    const val REQUIRE_LOCAL = "Silo-Local-Route-Required"
+
     /** Hand the body on as it arrives, never read ahead: the caller times it (the bandwidth probe). */
     const val UNBUFFERED = "Silo-Local-Route-Unbuffered"
 }

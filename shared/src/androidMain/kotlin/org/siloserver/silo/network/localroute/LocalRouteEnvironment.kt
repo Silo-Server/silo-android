@@ -16,8 +16,10 @@ object LocalRouteTransport {
 }
 
 /** Installs the process's local route on [this]; see [localRoute]. */
-fun OkHttpClient.Builder.localRoute(media: Boolean = false): OkHttpClient.Builder =
-    localRoute(LocalRoutes.state, LocalRouteTransport.tls, media)
+fun OkHttpClient.Builder.localRoute(
+    media: Boolean = false,
+    requireLocalMedia: () -> Boolean = { false },
+): OkHttpClient.Builder = localRoute(LocalRoutes.state, LocalRouteTransport.tls, media, requireLocalMedia)
 
 /**
  * [LocalRouteRecord]s in app-private preferences. A pin and a LAN address are

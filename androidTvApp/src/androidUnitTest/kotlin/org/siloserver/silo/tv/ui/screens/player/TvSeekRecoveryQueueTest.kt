@@ -6,8 +6,49 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.common.player.seek.forcedSeekMountPosition
+import org.siloserver.silo.model.playback.PlaybackTimelineV3
 
 class TvSeekRecoveryQueueTest {
+    @Test
+    fun directMountRechecksTheLatestTargetWhileWaitingForAdoption() = runTest {
+        val queue = TvSeekRecoveryQueue()
+        val first = assertIs<TvSeekRecoverySubmission.Start>(queue.submit(1L, reanchor(100.0))).request
+        val timeline = PlaybackTimelineV3(timelineOffsetSeconds = 100.0)
+        val accepted = mutableListOf<Double>()
+        val mounted = queue.adoptMount(
+            request = first,
+            resolve = { timeline.forcedSeekMountPosition(100.0, queue.queuedTargetSourceSeconds) },
+        ) { mount, isCurrent ->
+            // First the normal adoption is superseded, then the forced one.
+            when (mount.sourcePositionSeconds) {
+                100.0 -> queue.submit(2L, reanchor(120.0))
+                120.0 -> queue.submit(3L, reanchor(140.0))
+            }
+            isCurrent().also { if (it) accepted += mount.sourcePositionSeconds }
+        }
+
+        assertEquals(listOf(140.0), accepted)
+        assertEquals(40.0, mounted?.playerPositionSeconds)
+        assertEquals(3L, queue.complete(first)?.seekId)
+    }
+
+    @Test
+    fun resetWhileWaitingForAdoptionDropsTheOldMount() = runTest {
+        val queue = TvSeekRecoveryQueue()
+        val first = assertIs<TvSeekRecoverySubmission.Start>(queue.submit(1L, reanchor(100.0))).request
+        val mounted = queue.adoptMount(
+            request = first,
+            resolve = { PlaybackTimelineV3().forcedSeekMountPosition(100.0, null) },
+        ) { _, isCurrent ->
+            queue.reset()
+            assertFalse(isCurrent())
+            false
+        }
+        assertNull(mounted)
+    }
+
     @Test
     fun rapidServerSeeksKeepOnlyLatestPendingTarget() {
         val queue = TvSeekRecoveryQueue()

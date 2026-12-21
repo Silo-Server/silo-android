@@ -2,9 +2,13 @@ package org.siloserver.silo.tv.ui.screens.player
 
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
+import org.siloserver.silo.common.player.video.VideoPlayerUiState
 
 internal data class TvPlayerLoadOwner(
     val generation: Long,
@@ -91,6 +95,44 @@ internal class TvPlayerLoadOwnerRegistry {
     fun invalidate() {
         generation += 1
         current = null
+    }
+}
+
+/**
+ * The one start a TV player screen has in flight. [TvPlayerLoadOwnerRegistry]
+ * keeps a superseded start from publishing, but not from running: left alone it
+ * goes on waiting (for Silo Direct to find a path, or for the server), sends a
+ * start nobody wants, and holds the manager's start lock, so the newer start
+ * queues behind it. [cancel], on a newer load or an exit, ends it there; a start
+ * cancelled before it is sent sends nothing, and one cancelled after is rolled
+ * back by the starter and the load, as on any cancellation.
+ */
+internal class TvStartInFlight {
+    private var current: Job? = null
+
+    suspend fun run(
+        onReadySession: (String) -> Unit,
+        start: suspend () -> VideoPlayerUiState,
+    ): VideoPlayerUiState = coroutineScope {
+        val running = async {
+            // await can throw on cancellation even after this child completed.
+            // Transfer cleanup ownership before handing the result to await.
+            val result = start()
+            if (result is VideoPlayerUiState.Ready) {
+                result.sessionId?.takeIf(String::isNotBlank)?.let(onReadySession)
+            }
+            result
+        }
+        synchronized(this@TvStartInFlight) { current = running }
+        try {
+            running.await()
+        } finally {
+            synchronized(this@TvStartInFlight) { if (current === running) current = null }
+        }
+    }
+
+    fun cancel() {
+        synchronized(this) { current.also { current = null } }?.cancel()
     }
 }
 

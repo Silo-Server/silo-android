@@ -66,6 +66,12 @@ fun connectionSpeedLabel(reading: ConnectionSpeedReading?, nowEpochMs: Long): St
     }
 }
 
+/** The Direct connection speed row's line: the reading in [connectionSpeedLabel]'s form, or "Direct unavailable". */
+@Composable
+fun directSpeedLabel(row: DirectSpeedRow, nowEpochMs: Long): String =
+    if (row.unavailable) stringResource(R.string.settings_connection_directUnavailable)
+    else connectionSpeedLabel(row.reading, nowEpochMs)
+
 /** [kbps] as Settings writes a rate: "850 kbps", "1.4 Mbps", "44 Mbps". */
 @Composable
 fun connectionRateLabel(kbps: Int): String {

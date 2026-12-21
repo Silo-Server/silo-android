@@ -138,7 +138,7 @@ class TvPlaybackFreshLoadOwnershipTest {
             .substringBefore("is VideoPlayerUiState.Error ->")
         val missingSession = ready
             .substringAfter("?: run {")
-            .substringBefore("unpublishedReadySession.acquire")
+            .substringBefore("val subtitleSelection =")
         val failedPublication = ready
             .substringAfter("if (!jointlyConfirmed) {")
             .substringBefore("if (result.resolvedEpisodeSelection != null)")

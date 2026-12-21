@@ -24,6 +24,14 @@ The Dolby Vision bridge AAR is built from the `dolby_vision` crate in [`quietvoi
 
 The packaged AAR uses the lock recorded in `outputs.packagedCargoLockSha256`. The current lock in `source.cargoLockSha256` updates serde_json to 1.0.157 to address RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. Only the benchmark harness depends on it for this build.
 
+## Silo Direct
+
+Both apps package the Silo Direct Android bundle, `org.siloserver:direct-android`: Kotlin classes over a Go library, `libgojni.so`, for arm64-v8a, armeabi-v7a and x86_64. They take it from the [Silo Direct 0.1.0 release](https://github.com/Silo-Server/silo-direct/releases/tag/v0.1.0) of [`Silo-Server/silo-direct`](https://github.com/Silo-Server/silo-direct), built from commit `4245db2a9ac7b8da4e2631b9e569c9b18c9aee4d`.
+
+Silo Direct is distributed under the BSD-3-Clause license ([LICENSE](https://github.com/Silo-Server/silo-direct/blob/v0.1.0/LICENSE)), Copyright (c) 2026, Silo Media L.L.C. and contributors. Its engine is [`github.com/darthShadow/shunpike` v0.2.2](https://github.com/darthShadow/shunpike/tree/v0.2.2), whose Go code is linked into the library and whose Android Kotlin glue is compiled into the bundle, under the BSD-3-Clause license, Copyright (c) 2026, darthShadow.
+
+The library also links the Go runtime and the other Go modules it builds on. Their licenses and notices are in the release's [THIRD_PARTY_NOTICES.txt](https://github.com/Silo-Server/silo-direct/releases/download/v0.1.0/THIRD_PARTY_NOTICES.txt). The release's LICENSE and THIRD_PARTY_NOTICES.txt ship in both apps, byte for byte, as `android-shared/src/androidMain/res/raw/silo_direct_license.txt` and `android-shared/src/androidMain/res/raw/silo_direct_third_party_notices.txt`.
+
 ## TMDB Logo
 
 `android-shared/src/androidMain/res/drawable/tmdb_logo.xml` is TMDB's approved "alt short" logo from <https://www.themoviedb.org/about/logos-attribution>, converted to a VectorDrawable without changing its shape or colours. It is a trademark of TMDB and is not covered by this repository's license. Silo shows it next to TMDB scores; keep it unmodified and less prominent than Silo's own branding.

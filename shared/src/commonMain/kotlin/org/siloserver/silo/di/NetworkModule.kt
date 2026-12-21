@@ -25,6 +25,7 @@ val networkModule = module {
         )
     }
     single { ApiV2Gate(getOrNull()) }
+    single { DirectConnectionsV2Api(get(), get()) }
     single {
         MetadataCurationApi(
             createSiloClient(

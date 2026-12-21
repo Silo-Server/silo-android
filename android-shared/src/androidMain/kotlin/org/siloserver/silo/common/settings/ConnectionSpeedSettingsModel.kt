@@ -3,22 +3,30 @@ package org.siloserver.silo.common.settings
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
 import org.siloserver.silo.common.player.probe.BandwidthEstimate
+import org.siloserver.silo.common.direct.DirectSpeedComparison
 import org.siloserver.silo.common.player.probe.BandwidthProbeScheduler
+import org.siloserver.silo.common.player.probe.DirectDrop
+import org.siloserver.silo.common.player.probe.DirectLegOutcome
 import org.siloserver.silo.common.player.probe.ProbeOutcome
 import org.siloserver.silo.common.player.probe.skipsBandwidthProbe
 import org.siloserver.silo.domain.player.BufferingQualityMode
@@ -70,6 +78,45 @@ sealed interface ConnectionSpeedMessage {
     data object NotSaved : ConnectionSpeedMessage
 }
 
+/**
+ * The Direct connection speed row: the direct reading the bundle holds, in
+ * the speed row's form, or [unavailable] when the last **Test speed** found no
+ * direct connection to measure. [reading] null with neither: not measured yet.
+ */
+data class DirectSpeedRow(val reading: ConnectionSpeedReading? = null, val unavailable: Boolean = false)
+
+/**
+ * The Direct connection speed row, or null without a Direct client
+ * ([hasClient]): "Direct unavailable" after a leg that found no direct
+ * connection ([leg]), else the bundle's direct reading, dated by its own age
+ * as of [readAtEpochMs], the time [comparison] was read. It names the network
+ * the leg ran on when it is the reading that leg took, else none ("this
+ * connection"). A reading [drop] drops, one from before a leg last found no
+ * direct connection, no longer stands and is not shown.
+ */
+internal fun directSpeedRow(
+    hasClient: Boolean,
+    leg: DirectLegOutcome?,
+    comparison: DirectSpeedComparison?,
+    readAtEpochMs: Long,
+    drop: DirectDrop? = null,
+): DirectSpeedRow? {
+    if (!hasClient) return null
+    if (leg == DirectLegOutcome.Unavailable) return DirectSpeedRow(unavailable = true)
+    val held = comparison?.direct
+        ?.takeUnless { drop?.drops(it.startedUnixMs) == true }
+        ?: return DirectSpeedRow()
+    val transport = (leg as? DirectLegOutcome.Measured)?.takeIf { it.startedUnixMs == held.startedUnixMs }?.transport
+    return DirectSpeedRow(
+        ConnectionSpeedReading(
+            kbps = held.kbps.coerceIn(0, Int.MAX_VALUE.toLong()).toInt(),
+            measuredAtEpochMs = readAtEpochMs - held.ageSeconds.coerceAtLeast(0) * 1_000,
+            transport = transport,
+            lowerBound = held.lowerBound,
+        ),
+    )
+}
+
 /** What the phone and TV Connection groups render. */
 data class ConnectionSpeedUiState(
     /** The server advertises `connection_speed_v1` with a probe URL. */
@@ -85,6 +132,8 @@ data class ConnectionSpeedUiState(
     val message: ConnectionSpeedMessage? = null,
     /** Non-null while the network is metered or cellular: no speed test, and no budget line. */
     val skipped: ConnectionSpeedSkip? = null,
+    /** The Direct connection speed row under the speed row; null hides it: no Direct client, or [skipped]. */
+    val direct: DirectSpeedRow? = null,
 )
 
 /**
@@ -116,6 +165,10 @@ fun ConnectionSpeedUiState.shownIn(mode: BufferingQualityMode, learnedLimit: Pla
  * @param hasCellularQuality whether this device has Cellular quality settings
  *   (the phone). The TV has none.
  * @param timeSource times a `429`'s wait.
+ * @param directClient whether the active account has a Silo Direct client,
+ *   which shows the Direct connection speed row.
+ * @param bundleDispatcher where the bundle's readings are read: a native
+ *   call, kept off the main thread.
  */
 class ConnectionSpeedSettingsModel(
     private val probe: BandwidthProbeScheduler,
@@ -123,11 +176,20 @@ class ConnectionSpeedSettingsModel(
     private val scope: CoroutineScope,
     private val hasCellularQuality: Boolean = false,
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    private val directClient: Flow<Boolean> = flowOf(false),
+    private val bundleDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    /**
+     * The bundle's readings as last read, when (epoch milliseconds: its ages
+     * count from then), and the client they are of.
+     */
+    private class DirectRead(val comparison: DirectSpeedComparison?, val atEpochMs: Long, val clientKey: String? = null)
+
     private data class Local(val testing: Boolean = false, val message: ConnectionSpeedMessage? = null)
 
     private val server = MutableStateFlow<PlaybackConnectionSettings?>(null)
     private val local = MutableStateFlow(Local())
+    private val directRead = MutableStateFlow(DirectRead(null, 0))
 
     /**
      * Reads started, and the latest of them whose answer was shown (see
@@ -136,8 +198,18 @@ class ConnectionSpeedSettingsModel(
     private var readsStarted = 0
     private var lastShownRead = 0
 
+    /** The same for [readDirect]. */
+    private var directReadsStarted = 0
+    private var lastShownDirectRead = 0
+
     /** The server's state as last read: null before the first read, or when one failed. */
     val settings: StateFlow<PlaybackConnectionSettings?> = server.asStateFlow()
+
+    private val directRow = combine(
+        directClient, probe.directLeg, directRead, probe.directDropped,
+    ) { hasClient, leg, read, dropped ->
+        directSpeedRow(hasClient, leg, read.comparison, read.atEpochMs, read.clientKey?.let(dropped::get))
+    }
 
     val state: StateFlow<ConnectionSpeedUiState> =
         combine(
@@ -155,7 +227,13 @@ class ConnectionSpeedSettingsModel(
                 message = local.message,
                 skipped = skipped,
             )
-        }.stateIn(scope, SharingStarted.Eagerly, ConnectionSpeedUiState())
+        }.combine(directRow) { shown, direct -> shown.copy(direct = direct.takeIf { shown.skipped == null }) }
+            .stateIn(scope, SharingStarted.Eagerly, ConnectionSpeedUiState())
+
+    init {
+        // A client made or closed while the page is open: its readings, or none.
+        scope.launch { directClient.distinctUntilChanged().collect { readDirect() } }
+    }
 
     /**
      * While Playback settings is open: reads the connection now, and again
@@ -184,10 +262,24 @@ class ConnectionSpeedSettingsModel(
         if (request <= lastShownRead || (settings == null && keepOnFailure)) return
         lastShownRead = request
         server.value = settings
+        readDirect()
     }
 
     /**
-     * Runs the accurate test now (up to 10 seconds), reports the result, then
+     * Reads the bundle's direct reading again; it asks the bundle nothing that
+     * wakes its engine. Like [readConnection], an answer older than one shown is dropped.
+     */
+    private suspend fun readDirect() {
+        val request = ++directReadsStarted
+        val (comparison, clientKey) = withContext(bundleDispatcher) { probe.directComparison() to probe.directClientKey() }
+        if (request <= lastShownDirectRead) return
+        lastShownDirectRead = request
+        directRead.value = DirectRead(comparison, System.currentTimeMillis(), clientKey)
+    }
+
+    /**
+     * Runs the accurate test now (up to 10 seconds, or 8 for each of two legs
+     * when a Silo Direct leg follows), reports the result, then
      * reads the connection again so the row shows what the server stored. A
      * second press while one runs is ignored.
      */
@@ -200,6 +292,8 @@ class ConnectionSpeedSettingsModel(
             var waitEnds: TimeMark? = null
             try {
                 val outcome = probe.runNow()
+                // The reading the test just took, whatever the connection read below comes to.
+                readDirect()
                 message = when (outcome) {
                     is ProbeOutcome.Measured -> when {
                         !outcome.saved -> ConnectionSpeedMessage.NotSaved
@@ -267,6 +361,7 @@ class ConnectionSpeedSettingsModel(
         )
 
         fun BandwidthEstimate.reading() = ConnectionSpeedReading(kbps, measuredAtEpochMs, transport, lowerBound)
+
 
         /** The more recent of the two; a reading with a time beats one without. */
         fun newer(server: ConnectionSpeedReading?, own: ConnectionSpeedReading?): ConnectionSpeedReading? {

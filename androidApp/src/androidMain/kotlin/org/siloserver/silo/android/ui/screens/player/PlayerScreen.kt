@@ -88,8 +88,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.navigation.NavHostController
 import org.siloserver.silo.common.player.ActivePlayerHolder
+import org.siloserver.silo.common.player.streamMayTakeLocalRoute
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.SiloPlaybackService
+import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.DisplayHdrProbe
 import org.siloserver.silo.common.player.playbackDisplayId
 import org.siloserver.silo.common.player.plannedVideoRouteFor
@@ -804,7 +806,12 @@ fun PlayerScreen(
             viewModel.onBackendCapabilities(backend.capabilities)
         }
     }
+    // The stats' Connection path row follows each mount and the Local route.
+    LaunchedEffect(videoBackend) {
+        videoBackend?.connectionPath?.collect(viewModel::onConnectionPath)
+    }
 
+    val latestVideoBackend by rememberUpdatedState(videoBackend)
     DisposableEffect(context) {
         val sessionToken = SessionToken(
             context,
@@ -825,17 +832,16 @@ fun PlayerScreen(
             )
             // A configuration recreation releases only this controller connection;
             // the retained ViewModel and service player keep the active session.
-            // A real destination exit still clears Media3 before releasing.
-            mediaController?.let { controller ->
-                if (shouldClearPlayback) {
-                    runCatching {
-                        controller.pause()
-                        controller.stop()
-                        controller.clearMediaItems()
-                    }
-                }
-                controller.release()
+            // A real destination exit still clears Media3 before releasing,
+            // unless a player screen that replaced this one has already mounted
+            // its stream.
+            if (shouldClearPlayback) {
+                stopSessionPlayerOnScreenExit(
+                    player = activePlayerHolder.player.value,
+                    ownMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                )
             }
+            mediaController?.release()
             mediaController = null
             if (!future.isDone) future.cancel(true)
         }
@@ -1007,6 +1013,7 @@ fun PlayerScreen(
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             routeResumePositionSeconds = resumePositionOverride,
+            playIntent = true,
         )
     }
 
@@ -1133,13 +1140,14 @@ fun PlayerScreen(
             durationSeconds = viewModel.uiState.value.duration,
             audioPassthroughCodecs = plan.validatedPassthroughCodecs(),
             requestHeaders = uiState.requestHeaders,
+            authorizedMediaOriginSessionId = uiState.authorizedMediaOriginSessionId,
             expectedDynamicRange = plan?.source?.hdrFormat,
             expectedColorRange = plan.validatedColorRangeFallback(),
             transformations = plan?.executableMedia3ClientTransformations().orEmpty(),
             runtimeCorrections = plan?.runtimeCorrections.orEmpty(),
             activeClaims = plan?.activeOriginalHttpClaims().orEmpty(),
-            // Watch Party playback stays on the saved address.
-            allowsLocalRoute = !inRoom,
+            // Watch Party playback stays on the saved address, but on a Direct-only device.
+            allowsLocalRoute = streamMayTakeLocalRoute(inWatchParty = inRoom, plan),
             plannedBitrateBps = if (!isLocalMedia) plannedProgressiveBitrateBps(plan, delivery) else null,
         )
         if (!isLocalMedia && uiState.sessionId != null) {
@@ -1219,13 +1227,14 @@ fun PlayerScreen(
                 emptyList()
             },
             requestHeaders = if (!isLocalMedia) uiState.requestHeaders else emptyMap(),
+            authorizedMediaOriginSessionId = uiState.authorizedMediaOriginSessionId.takeIf { !isLocalMedia },
             expectedDynamicRange = plan?.source?.hdrFormat,
             expectedColorRange = plan.validatedColorRangeFallback(),
             transformations = plan?.executableMedia3ClientTransformations().orEmpty(),
             runtimeCorrections = plan?.runtimeCorrections.orEmpty(),
             activeClaims = plan?.activeOriginalHttpClaims().orEmpty(),
-            // Watch Party playback stays on the saved address.
-            allowsLocalRoute = !inRoom,
+            // Watch Party playback stays on the saved address, but on a Direct-only device.
+            allowsLocalRoute = streamMayTakeLocalRoute(inWatchParty = inRoom, plan),
             plannedBitrateBps = if (!isLocalMedia) plannedProgressiveBitrateBps(plan, delivery) else null,
         )
         viewModel.onSubtitleMediaMountChanging()
@@ -1960,6 +1969,12 @@ fun PlayerScreen(
                         }
                         OutlinedButton(onClick = { viewModel.playIgnoringServerReachability() }) {
                             Text(stringResource(CommonR.string.player_tryAnyway))
+                        }
+                    }
+                    // Silo rule 5: a Direct-only device that cannot play offers the one-tap switch.
+                    if (uiState.error is PlayerMessage.DirectUnavailable) {
+                        Button(onClick = { viewModel.switchToAutomatic() }) {
+                            Text(stringResource(CommonR.string.player_error_switchToAutomatic))
                         }
                     }
                 }

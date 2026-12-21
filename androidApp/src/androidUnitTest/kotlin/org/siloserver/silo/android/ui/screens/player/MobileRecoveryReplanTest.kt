@@ -10,12 +10,61 @@ import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
 import org.siloserver.silo.model.playback.PlaybackStreamProtocol
 import org.siloserver.silo.model.playback.PlaybackStreamV3
+import org.siloserver.silo.model.playback.PlaybackTimelineV3
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
 
 class MobileRecoveryReplanTest {
+    @Test
+    fun openedDirectSeekFollowsTargetsQueuedDuringLifecycleAdoption() = runTest {
+        val timeline = PlaybackTimelineV3(sourceStartSeconds = 100.0, timelineOffsetSeconds = 100.0)
+        var queued: Double? = null
+        val offered = mutableListOf<Double>()
+        val mount = timeline.adoptMobileSeekMount(
+            plannedSourceSeconds = 100.0,
+            openedDirect = true,
+            ownsSession = { true },
+            isCurrentSeek = { queued == null },
+            latestTarget = { queued },
+        ) { source, isCurrent ->
+            offered += source
+            // The lifecycle checks currency only once it gets the lock.
+            if (offered.size == 1) queued = 120.0
+            if (offered.size == 2) queued = 140.0
+            isCurrent()
+        }
+        assertEquals(listOf(100.0, 120.0, 140.0), offered)
+        assertEquals(140.0, mount?.sourcePositionSeconds)
+        assertEquals(40.0, mount?.playerPositionSeconds)
+    }
+
+    @Test
+    fun supersededRegularSeekAndClosedDirectSessionAreNeverAdopted() = runTest {
+        for (direct in listOf(false, true)) {
+            var ownsSession = true
+            var current = true
+            var attempts = 0
+            val mount = PlaybackTimelineV3().adoptMobileSeekMount(
+                plannedSourceSeconds = 10.0,
+                openedDirect = direct,
+                ownsSession = { ownsSession },
+                isCurrentSeek = { current },
+                latestTarget = { 20.0 },
+            ) { _, isCurrent ->
+                attempts++
+                current = false
+                if (direct) ownsSession = false
+                isCurrent()
+            }
+            assertNull(mount)
+            assertEquals(1, attempts)
+        }
+    }
+
     @Test
     fun subtitleFallbackErrorsPreserveVideoButOtherRecoveryErrorsRemainFatal() {
         val native = MobileRecoveryReplan("subtitle_embedded_failed", "Retrying", 4)

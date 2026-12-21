@@ -30,17 +30,29 @@ class ServerIdentityRepository(
     suspend fun identityOf(entry: ServerEntry, refresh: Boolean = false): String? {
         val recorded = entry.verifiedServerId?.takeIf { it.isNotBlank() }
         if (recorded != null && !refresh) return recorded
-        return when (val probe = api.probeIdentity(entry.url)) {
-            is ServerIdentityProbe.Identity -> {
-                if (probe.serverId != recorded) registry.setVerifiedServerId(entry.id, probe.serverId)
-                probe.serverId
-            }
-            ServerIdentityProbe.UnsupportedServer -> {
-                if (recorded != null) registry.setVerifiedServerId(entry.id, null)
-                null
-            }
+        return when (val probe = verify(entry)) {
+            is ServerIdentityProbe.Identity -> probe.serverId
+            ServerIdentityProbe.UnsupportedServer -> null
             ServerIdentityProbe.Unreachable -> recorded
         }
+    }
+
+    /**
+     * Probes [entry]'s URL and records what it answered, as [identityOf] does,
+     * returning the probe itself so a caller can tell a server that predates
+     * the identity operation from one that did not answer.
+     */
+    suspend fun verify(entry: ServerEntry): ServerIdentityProbe {
+        val recorded = entry.verifiedServerId?.takeIf { it.isNotBlank() }
+        val probe = api.probeIdentity(entry.url)
+        when (probe) {
+            is ServerIdentityProbe.Identity ->
+                if (probe.serverId != recorded) registry.setVerifiedServerId(entry.id, probe.serverId)
+            ServerIdentityProbe.UnsupportedServer ->
+                if (recorded != null) registry.setVerifiedServerId(entry.id, null)
+            ServerIdentityProbe.Unreachable -> Unit
+        }
+        return probe
     }
 
     /**

@@ -30,6 +30,15 @@
 #                               rebuffers, and any fatal exceptions at the end
 #   party                       Watch Party room and binding state (the "party" object
 #                               of status); never tokens or tickets
+#   direct-unreachable <on|off> debug: keep the Silo Direct path from coming up (the API
+#                               host's node key is swapped for one no host has); a new process
+#                               starts off. In status's "direct" object, "unreachable" shows the
+#                               switch and "unreachableHandedOver" whether the client holds the
+#                               changed document (a capability fetch must bring it first).
+#                               Not a cut network: the engine may still hold a path to the
+#                               real host, and no udp_blocked is noted.
+#                               adb shell am broadcast -n org.siloserver.silo/org.siloserver.silo.common.player.debug.PlaybackDebugReceiver \
+#                                 -a org.siloserver.silo.debug.PLAYBACK_COMMAND --es cmd directUnreachable --ez on true
 #   spread <serialA> <serialB> [samples] [intervalSec]
 #                               sample two devices in a Watch Party and report the
 #                               inter-client position spread on the room's server clock
@@ -58,7 +67,7 @@ if [[ "${1:-}" == "-s" ]]; then
 fi
 
 CMD="${1:-}"
-[[ -n "$CMD" ]] || { sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[[ -n "$CMD" ]] || { sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 shift
 
 adbx() {
@@ -155,6 +164,13 @@ case "$CMD" in
         ;;
     party)
         status_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(d.get("party", {"party": "none"}), sort_keys=True))'
+        ;;
+    direct-unreachable)
+        case "${1:-}" in
+            on) player_command directUnreachable --ez on true ;;
+            off) player_command directUnreachable --ez on false ;;
+            *) die "direct-unreachable needs on or off" ;;
+        esac
         ;;
     spread)
         [[ $# -ge 2 ]] || die "spread needs two serials"
