@@ -93,6 +93,7 @@ class RemotePlayer(
     val play: (Boolean) -> Unit,
     val seek: (Double) -> Unit,
     val exit: () -> Unit,
+    val unsettledSeek: () -> Double? = { null },
 )
 
 data class RemoteState(
@@ -121,9 +122,11 @@ internal class GroupTransportQueue {
     }
     private val items = ArrayDeque<Item>()
     private var pendingPlayback: Item? = null
+    private var submittedSeek: Item? = null
 
     // A wire operation names the leader but not the local session or group that sent it.
     fun submitted(self: RemoteDevice?, command: RemoteOperation) {
+        if (command.action == "seek" && self?.groupId != null) submittedSeek = Item(self, command)
         pendingPlayback = if (self?.groupId != null && (command.action == "play" || command.action == "pause")) {
             Item(self, command)
         } else null
@@ -155,22 +158,32 @@ internal class GroupTransportQueue {
     fun clear() {
         items.clear()
         pendingPlayback = null
+        submittedSeek = null
     }
 
-    /** Read on every press, before the previous seek has necessarily reached the player. */
-    fun seekOrigin(self: RemoteDevice, source: RemoteDevice, pending: RemoteOperation?, live: Double): Double {
-        val queued = items.lastOrNull { it.command.action == "seek" && it.matches(self, source) }
-        if (queued != null) return queued.command.position ?: live
-        return pending?.takeIf {
-            it.action == "seek" && it.sourceId == source.id && it.sessionId == source.sessionId
-        }?.position ?: live
+    /** The receipt confirms dispatch. The player still has to land on the target. */
+    fun requestedSeek(
+        self: RemoteDevice,
+        source: RemoteDevice,
+        pending: RemoteOperation?,
+        unsettled: Double?,
+    ): Double? {
+        items.lastOrNull { it.command.action == "seek" && it.matches(self, source) }?.let {
+            return it.command.position
+        }
+        val request = submittedSeek?.takeIf { it.matches(self, source) }?.command ?: return null
+        val target = request.position ?: return null
+        if (pending?.id == request.id || (unsettled != null && abs(unsettled - target) < 0.001)) return target
+        submittedSeek = null
+        return null
     }
 
-    fun next(roster: RemoteSnapshot, settled: Boolean): RemoteOperation? {
-        if (items.isEmpty() && pendingPlayback == null) return null
+    fun next(roster: RemoteSnapshot, settled: Boolean, failedId: String? = null): RemoteOperation? {
+        if (items.isEmpty() && pendingPlayback == null && submittedSeek == null) return null
         val self = roster.self
         val source = self?.sessionId?.let { roster.controlSources(it).singleOrNull() }
         if (settled || pendingPlayback?.matches(self, source) == false) pendingPlayback = null
+        if (submittedSeek?.matches(self, source) == false || submittedSeek?.command?.id == failedId) submittedSeek = null
         items.removeAll { !it.matches(self, source) }
         return if (settled) items.removeFirstOrNull()?.command else null
     }
@@ -329,7 +342,7 @@ class RemoteDevices(
         val roster = current.roster ?: return live
         val self = roster.self?.takeIf { session != null && it.sessionId == session && it.groupId != null } ?: return live
         val source = roster.controlSources(session).singleOrNull() ?: return live
-        return connection?.transportQueue?.seekOrigin(self, source, current.pending, live) ?: live
+        return connection?.transportQueue?.requestedSeek(self, source, current.pending, player?.unsettledSeek?.invoke()) ?: live
     }
 
     /** True when group ownership forbids executing this command on the local player alone. */
@@ -469,7 +482,7 @@ class RemoteDevices(
             ) return false
             val receipt = snapshot.operations.find { it.id == before.pending?.id }
             val settled = receipt?.status == "completed" || receipt?.status == "failed"
-            val next = transportQueue.next(snapshot, settled)
+            val next = transportQueue.next(snapshot, settled, receipt?.takeIf { it.status == "failed" }?.id)
             val observedAt = SystemClock.elapsedRealtime()
             mutable.value = before.copy(
                 roster = snapshot,
@@ -610,6 +623,7 @@ class RemoteDevices(
             val now = SystemClock.elapsedRealtime()
             if (now - lastCorrection < 4_000) return
             if (local.paused != leader.paused) player?.play?.invoke(!leader.paused)
+            if (transportQueue.requestedSeek(here, leader, mutable.value.pending, player?.unsettledSeek?.invoke()) != null) return
             // Include transit time when our estimate is valid. A long poll
             // itself is not latency: the server stamps the outgoing snapshot.
             val wallNow = System.currentTimeMillis()

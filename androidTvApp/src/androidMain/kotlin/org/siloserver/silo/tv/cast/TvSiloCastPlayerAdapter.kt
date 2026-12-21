@@ -17,7 +17,7 @@ class TvSiloCastPlayerAdapter(
     private val setSubtitlePosition: (String) -> Unit,
     private val setVolume: (Double) -> Unit,
     private val setMuted: (Boolean) -> Unit,
-    private val playNext: () -> Unit,
+    private val playNext: () -> Boolean,
     private val invokeAction: (String) -> Boolean = { false },
     private val allowed: (String) -> Boolean = { true },
     /**
@@ -48,7 +48,7 @@ class TvSiloCastPlayerAdapter(
             SiloCastControlCommand.SetSubtitlePosition -> command.value?.let(setSubtitlePosition) ?: return false
             SiloCastControlCommand.SetVolume -> command.volume?.let(setVolume) ?: return false
             SiloCastControlCommand.SetMuted -> command.enabled?.let(setMuted) ?: return false
-            SiloCastControlCommand.PlayNext -> playNext()
+            SiloCastControlCommand.PlayNext -> return playNext()
             else -> return false
         }
         return true

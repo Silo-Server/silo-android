@@ -714,6 +714,7 @@ fun TvPlayerScreen(
             play = { viewModel.setPausedByViewer(!it) },
             seek = viewModel::seekImmediate,
             exit = { viewModel.remoteStop() },
+            unsettledSeek = { viewModel.unsettledSeekTarget },
         )
     }
     RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
@@ -3165,7 +3166,7 @@ fun TvPlayerScreen(
             loading = !showRemoteStart && state.error == null &&
                 (state.isLoading || state.isBuffering || sessionState is SessionState.Reconnecting),
             sleepTimerState = sleepTimerState,
-            onPlayNextNow = viewModel::playNextEpisodeNow,
+            onPlayNextNow = { viewModel.playNextEpisodeNow() },
             onKeepWatching = viewModel::dismissNextUp,
             onPickAnother = viewModel::pickAnotherShuffle,
             onStopShuffling = {

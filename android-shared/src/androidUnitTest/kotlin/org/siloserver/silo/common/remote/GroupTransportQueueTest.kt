@@ -35,17 +35,33 @@ class GroupTransportQueueTest {
     @Test fun rapidSkipsUseTheNewestTargetForTheCurrentGroup() {
         val queue = GroupTransportQueue()
         val pending = RemoteOperation("first", "seek", leader.id, leader.sessionId, position = 130.0)
+        queue.submitted(self, pending)
         fun skip(delta: Double) {
-            val target = queue.seekOrigin(self, leader, pending, live = 100.0) + delta
+            val target = checkNotNull(queue.requestedSeek(self, leader, pending, unsettled = null)) + delta
             assertTrue(queue.offer(self, leader, "seek", target))
         }
         skip(30.0)
-        assertEquals(160.0, queue.seekOrigin(self, leader, pending, live = 100.0))
+        assertEquals(160.0, queue.requestedSeek(self, leader, pending, unsettled = null))
         queue.offer(self, leader, "pause", null)
         skip(-10.0)
-        assertEquals(100.0, queue.seekOrigin(self, leader.copy(sessionId = "new"), pending, live = 100.0))
+        assertNull(queue.requestedSeek(self, leader.copy(sessionId = "new"), pending, unsettled = null))
         assertEquals("pause", queue.next(roster, settled = true)?.action)
         assertEquals(150.0, queue.next(roster, settled = true)?.position)
+    }
+
+    @Test fun anAcknowledgedSkipRemainsTheOriginUntilItLandsOrIsReplaced() {
+        val queue = GroupTransportQueue()
+        val seek = RemoteOperation("first", "seek", leader.id, leader.sessionId, position = 130.0)
+        for (replacement in listOf(null, 70.0)) {
+            queue.submitted(self, seek)
+            queue.next(roster, settled = true)
+            assertEquals(130.0, queue.requestedSeek(self, leader, pending = null, unsettled = 130.0))
+            assertNull(queue.requestedSeek(self, leader, pending = null, unsettled = replacement))
+            assertNull(queue.requestedSeek(self, leader, pending = null, unsettled = 130.0))
+        }
+        queue.submitted(self, seek)
+        queue.next(roster, settled = true, failedId = seek.id)
+        assertNull(queue.requestedSeek(self, leader, pending = null, unsettled = 130.0))
     }
 
     @Test fun rapidTogglesFollowTheLatestPlaybackIntentAcrossASeek() {
@@ -91,9 +107,11 @@ class GroupTransportQueueTest {
         )) {
             val queue = GroupTransportQueue()
             queue.submitted(self, RemoteOperation("first", "pause", leader.id, leader.sessionId))
+            queue.submitted(self, RemoteOperation("seek", "seek", leader.id, leader.sessionId, position = 40.0))
             queue.offer(self, leader, "pause", null)
             queue.offer(self, leader, "seek", 44.0)
             assertNull(queue.next(changed, settled = false))
+            assertNull(queue.requestedSeek(self, leader, pending = null, unsettled = 40.0))
             assertEquals("pause", queue.toggleAction(self, leader, paused = false))
             assertNull(queue.next(roster, settled = true))
         }

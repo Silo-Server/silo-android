@@ -516,6 +516,7 @@ fun PlayerScreen(
             play = { if (it) viewModel.remoteUnpause() else viewModel.remotePause() },
             seek = viewModel::seekImmediate,
             exit = { viewModel.remoteStop() },
+            unsettledSeek = { viewModel.unsettledSeekTarget },
         )
     }
     RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->

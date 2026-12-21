@@ -60,7 +60,7 @@ internal fun TvRemoteActionOffers(
     solo: Boolean,
     skipIntro: () -> Boolean,
     skipSegment: () -> Boolean,
-    playNext: () -> Unit,
+    playNext: () -> Boolean,
     keepWatching: () -> Boolean,
 ) {
     SideEffect {
@@ -76,10 +76,7 @@ internal fun TvRemoteActionOffers(
         actions.update(SiloCastContextAction.SkipCredits, skipSegmentVisible && kind == ManualMarkerKind.Credits,
             segment.secondsRemainingOrNull, skipSegment)
         actions.update(SiloCastContextAction.PlayNext, showNext && state.nextEpisode != null && state.shuffle == null,
-            state.nextUpCountdownSeconds) {
-            playNext()
-            true
-        }
+            state.nextUpCountdownSeconds, playNext)
         actions.update(SiloCastContextAction.KeepWatching, showNext && !state.nextUpVideoEnded, null, keepWatching)
     }
 }

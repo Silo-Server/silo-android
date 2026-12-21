@@ -1270,6 +1270,8 @@ class TvPlayerViewModel(
     private var quickSkipOriginMs: Long = 0L
     private var activeSeekTargetSec: Double? = null
     private var activeSeekStartedAtMs: Long = 0L
+    internal val unsettledSeekTarget: Double?
+        get() = activeSeekTargetSec?.takeIf { SystemClock.elapsedRealtime() - activeSeekStartedAtMs < SEEK_SETTLE_DEADLINE_MS }
     private var sameRouteSeekRecoveryAttempted = false
     private var seekSequence = 0L
     private var activeSeekId: Long? = null
@@ -6036,24 +6038,23 @@ class TvPlayerViewModel(
      * the next episode starts fresh and isn't gated behind the still-watching
      * prompt. The automatic countdown-expiry path keeps incrementing the streak.
      */
-    fun playNextEpisodeNow() {
+    fun playNextEpisodeNow(): Boolean {
+        if (!advanceToNextEpisode()) return false
         resetPassOutStreak()
-        advanceToNextEpisode()
+        return true
     }
 
-    private fun advanceToNextEpisode() {
-        nextUpCountdownJob?.cancel()
-        nextUpCountdownJob = null
+    private fun advanceToNextEpisode(): Boolean {
         // Watch Together owns the room timeline. The previous navigation
         // collector enforced this guard; keep it here now that TV advances
         // in place so a remote Next command cannot desynchronise the room.
-        if (!shouldNavigateToLocalNext(inWatchTogetherRoom = roomId != null)) return
-        if (shufflePlayback != null) {
-            advanceShuffle()
-            return
-        }
-        val next = _uiState.value.nextEpisode ?: return
-        playInPlace(next.contentId, targetFileId = null)
+        if (!shouldNavigateToLocalNext(inWatchTogetherRoom = roomId != null)) return false
+        val next = _uiState.value.nextEpisode ?: return false
+        val accepted = if (shufflePlayback != null) advanceShuffle() else playInPlace(next.contentId, targetFileId = null)
+        if (!accepted) return false
+        nextUpCountdownJob?.cancel()
+        nextUpCountdownJob = null
+        return true
     }
 
     /**
@@ -6066,9 +6067,9 @@ class TvPlayerViewModel(
         targetContentId: String,
         targetFileId: Int?,
         showCard: Boolean = true,
-    ) {
+    ): Boolean {
         val state = _uiState.value
-        if (!nextUpTransitionGate.begin(targetContentId)) return
+        if (!nextUpTransitionGate.begin(targetContentId)) return false
         _uiState.update {
             it.copy(
                 showNextUp = it.showNextUp || showCard,
@@ -6139,6 +6140,7 @@ class TvPlayerViewModel(
                 suppressResumeRewind = true,
             )
         }
+        return true
     }
 
     /** Finalizes the outgoing episode without clearing the mounted video UI. */
@@ -6277,10 +6279,9 @@ class TvPlayerViewModel(
      * pick from the beginning. The server moves on only while that item is
      * still current, so a repeated press or a retry plays the same pick.
      */
-    private fun advanceShuffle() {
-        val shuffle = shufflePlayback ?: return
-        if (_uiState.value.nextEpisode == null) return
-        if (shuffleAdvanceJob?.isActive == true || nextUpTransitionGate.isActive) return
+    private fun advanceShuffle(): Boolean {
+        val shuffle = shufflePlayback ?: return false
+        if (shuffleAdvanceJob?.isActive == true || nextUpTransitionGate.isActive) return false
         val fromContentId = _uiState.value.contentId
         _uiState.update { it.copy(nextUpCountdownSeconds = null) }
         val pendingPick = shufflePickJob
@@ -6298,6 +6299,7 @@ class TvPlayerViewModel(
             // Like the first pick, every shuffled item plays from the start.
             playInPlace(target, targetFileId = null)
         }
+        return true
     }
 
     /** Up Next "Pick Another": the server replaces the announced pick. */
