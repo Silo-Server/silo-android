@@ -259,8 +259,8 @@ class RemoteDevices(
     private var answer: CompletableDeferred<Boolean>? = null
     private var lastNotice = 0L
     private var retained: Pair<Long, RemoteStart>? = null
-    /** The session a sleep timer paused here although its group plays on. */
-    private var asleep: String? = null
+    /** A sleep timer paused this player although its group plays on. A restart on a new session stays asleep. */
+    private var asleep = false
     private var advancingSince: Long? = null
     private val completedMoves = MutableSharedFlow<RemoteMove>(
         extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -271,6 +271,7 @@ class RemoteDevices(
 
     fun attach(owner: RemotePlayer) {
         connection?.forgetTransport()
+        asleep = false
         player = owner
         playerGeneration = identity.generation.value
         output.value = null
@@ -281,7 +282,7 @@ class RemoteDevices(
         connection?.forgetTransport()
         player = null
         output.value = null
-        asleep = null
+        asleep = false
         advancingSince = null
         wake.value++
     }
@@ -291,7 +292,7 @@ class RemoteDevices(
         val previous = output.value
         if (previous?.session != sample.session || sample.failed) connection?.forgetTransport()
         output.value = sample
-        if (!sample.paused || sample.session != asleep) asleep = null
+        if (sample.playing && !sample.paused) asleep = false
         val now = SystemClock.elapsedRealtime()
         advancingSince = if (sample.advancing) advancingSince ?: now else null
         val expected = if (previous?.paused == false) (now - lastNotice) / 1000.0 else 0.0
@@ -443,7 +444,7 @@ class RemoteDevices(
         }
         val last = output.value ?: return false
         if (last.paused) return true
-        asleep = last.session
+        asleep = true
         return false
     }
 
@@ -732,7 +733,14 @@ class RemoteDevices(
                 if (!current() || refused(reply)) return@launch
                 when (reply) {
                     is ApiResult.Success -> receive(reply.data)
-                    is ApiResult.Error -> if (reply.code == 404 || reply.code == 409) abandon()
+                    is ApiResult.Error -> if (reply.code == 404 || reply.code == 409) {
+                        abandon()
+                        // A player that had to restart plays another attempt than the assigned one, which
+                        // the server never takes. Say it failed, or the source waits for the deadline.
+                        if (reply.code == 409 && response.result == "started") {
+                            replies[command.id] = RemoteResponse(command.id, "failed")
+                        }
+                    }
                     else -> Unit
                 }
                 // A failed response stays cached until the server redelivers
@@ -868,7 +876,7 @@ class RemoteDevices(
             val leader = snapshot.devices.find { it.groupId == here.groupId && it.leader } ?: return
             val local = output.value?.takeIf { it.playing && it.session == here.sessionId } ?: return
             if (leader.fileId != local.file.toString() || leader.contentId != local.content) return
-            if (asleep == here.sessionId) return
+            if (asleep) return
             // The follower can acknowledge its scheduled pause before the leader reports it.
             if (transportQueue.requestedPlayback(here, leader) != null) return
             val now = SystemClock.elapsedRealtime()

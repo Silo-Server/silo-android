@@ -107,10 +107,18 @@ class RemoteDevicesTest {
         }
         assertTrue(player.frame.value.paused, "the leader resumed a sleeping screen")
         assertTrue(player.seeks.isEmpty())
+        // A lost connection restarts the player where it was, still paused, on a new session.
+        player.show { it.copy(session = null, presented = false) }
+        player.show { it.copy(session = "mine-2", presented = true) }
+        val restarted = self.copy(sessionId = "mine-2")
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
+        server.publish(devices = listOf(restarted.copy(paused = true), leader.copy(position = 150.0)))
+        settle()
+        assertTrue(player.frame.value.paused, "a restart woke a sleeping screen")
         // The viewer wakes up and presses Play.
         player.play(true)
         ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
-        server.publish(devices = listOf(self, leader.copy(position = 200.0)))
+        server.publish(devices = listOf(restarted, leader.copy(position = 200.0)))
         settle()
         assertEquals(1, player.seeks.size, "it catches up with the group again")
     }
@@ -191,6 +199,20 @@ class RemoteDevicesTest {
         assertEquals(1, player.exits)
         val waited = currentTime - began
         assertTrue(waited in 60_000..86_000, "reported after $waited ms of 90 seconds")
+    }
+
+    @Test fun aStartTheServerDoesNotAcceptIsReportedAsFailedSoTheSourceComesBack() = remote {
+        server.publish(devices = listOf(self.idleCopy(), leader))
+        player.close()
+        settle()
+        // The player restarted before its first frame, so it plays another attempt than the assigned one.
+        server.refuses = "started"
+        server.publish(commands = listOf(command("start", operationAction = "move")))
+        settle()
+        player.show { it.copy(presented = true) }
+        advanceTimeBy(5_000)
+        assertEquals(listOf("started", "failed"), server.replies.map { it.result })
+        assertEquals(1, player.exits)
     }
 
     @Test fun aSourceThatCouldNotStopSaysWhyItsPlayerClosed() = remote {
@@ -387,6 +409,8 @@ class RemoteDevicesTest {
         var syncError: String? = null
         var operationError: String? = null
         var holdOperations = false
+        /** A result the server answers with a conflict, leaving the command open. */
+        var refuses: String? = null
         /** What the server asks for in the transaction that takes the next reply. */
         var afterReply = emptyList<RemoteCommand>()
         private val receipts = linkedMapOf<String, RemoteReceipt>()
@@ -439,6 +463,7 @@ class RemoteDevicesTest {
                     }
                     else -> {
                         val reply = SiloJson.decodeFromString<RemoteResponse>(body).also(replies::add)
+                        if (reply.result == refuses) return@addHandler problem("conflict")
                         publish(commands = roster.value.commands.filter { it.id != reply.commandId } + afterReply)
                         afterReply = emptyList()
                         replied.value++
