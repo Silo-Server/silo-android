@@ -5,6 +5,7 @@ import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.RemotePlayerBinding
 import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
+import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.rememberRemotePicker
 
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
@@ -384,7 +385,6 @@ fun PlayerScreen(
     var pictureInPictureSourceRect by remember { mutableStateOf<Rect?>(null) }
     var nextUpVideoBounds by remember { mutableStateOf<Rect?>(null) }
     var playerRootBounds by remember { mutableStateOf<Rect?>(null) }
-    var fastForwardHoldActive by remember { mutableStateOf(false) }
     val originalWindowBrightness = remember(activity) {
         activity?.window?.attributes?.screenBrightness
     }
@@ -508,6 +508,8 @@ fun PlayerScreen(
     }
 
     val devices: RemoteDevices = koinInject()
+    val inGroup = devices.isPlayingInGroup(uiState.sessionId)
+    var fastForwardHoldActive by remember(inGroup, uiState.sessionId) { mutableStateOf(false) }
     val openRemotePicker = rememberRemotePicker(devices, uiState.sessionId)
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
@@ -921,8 +923,8 @@ fun PlayerScreen(
     val hdrEnabled by viewModel.hdrEnabled.collectAsState()
     val preferredPlaybackSpeed by viewModel.playbackSpeed.collectAsState()
     // A speed other than 1x plays only on decoded audio (see
-    // PlaybackSpeedAudioPolicy). A party ignores the saved speed.
-    val decodedAudioForSpeed = !inRoom && PlaybackSpeedAudioPolicy.needsDecodedAudio(preferredPlaybackSpeed)
+    // PlaybackSpeedAudioPolicy). Groups and parties ignore the saved speed.
+    val decodedAudioForSpeed = !inRoom && !inGroup && PlaybackSpeedAudioPolicy.needsDecodedAudio(preferredPlaybackSpeed)
     var presetsDecodedAudioForSpeed by remember(videoBackend) { mutableStateOf(false) }
     val presetsSettle = remember(videoBackend) { TrackSelectionSettle(TrackSelectionSettleMs) }
 
@@ -997,12 +999,15 @@ fun PlayerScreen(
         preferredPlaybackSpeed,
         fastForwardHoldActive,
         inRoom,
+        inGroup,
         roomCorrectionRate,
         audioOutput,
     ) {
         val controller = mediaController ?: return@LaunchedEffect
         if (inRoom) {
             controller.setPlaybackSpeed((roomCorrectionRate ?: 1.0).toFloat())
+        } else if (inGroup) {
+            controller.setPlaybackSpeed(1.0f)
         } else if (fastForwardHoldActive) {
             controller.setPlaybackSpeed(2.0f)
         } else {
@@ -2234,6 +2239,7 @@ fun PlayerScreen(
                         roomSnapshot = roomSnapshot,
                         onRoomMarker = { seconds, kind -> watchParty?.requestSeek(seconds, kind) },
                         inRoom = inRoom,
+                        inGroup = inGroup,
                         roomSuspended = roomSuspended,
                         roomStatus = roomStatus,
                         roomPendingSeekSeconds = roomPendingSeekSeconds,

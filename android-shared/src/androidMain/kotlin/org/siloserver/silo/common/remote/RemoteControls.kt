@@ -28,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -59,6 +60,13 @@ import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.common.R
 import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
 import org.siloserver.silo.network.apiv2.RemoteDevice
+
+/** Recompose the player on membership changes, without following the roster's position samples. */
+@Composable
+fun RemoteDevices.isPlayingInGroup(session: String?): Boolean {
+    val current = state.collectAsState()
+    return remember(current, session) { derivedStateOf { current.value.isGrouped(session) } }.value
+}
 
 /** Read source time from the player, independent of the HUD's throttled presentation model. */
 @Composable

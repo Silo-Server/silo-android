@@ -101,7 +101,9 @@ fun PlayerSettingsSheet(
 
     val controller = rememberPlayerMenuController(onDismiss)
     var routeOrdinal by rememberSaveable { mutableIntStateOf(SettingsRoute.Root.ordinal) }
-    val route = SettingsRoute.entries[routeOrdinal]
+    // The active player may join a group while the speed menu is open.
+    val route = SettingsRoute.entries[routeOrdinal].takeUnless { it == SettingsRoute.Speed && !showPlaybackSpeed }
+        ?: SettingsRoute.Root
     val toRoot = { routeOrdinal = SettingsRoute.Root.ordinal }
     val handOff = { next: () -> Unit -> controller.dismiss(then = next) }
 

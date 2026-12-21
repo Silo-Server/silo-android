@@ -7,6 +7,7 @@ import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.RemotePlayerBinding
 import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
+import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.rememberRemotePicker
 
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
@@ -438,7 +439,10 @@ fun TvPlayerScreen(
     val subtitleBrightnessDeviceOverride by brightnessState.deviceOverride.collectAsState()
     val subtitleBrightnessRange by brightnessState.activeDynamicRange.collectAsState()
     val subtitlesMatchDevice by brightnessState.matchesDevice.collectAsState()
-    val playbackSpeed by viewModel.playbackSpeed.collectAsState()
+    val devices: RemoteDevices = koinInject()
+    val inGroup = devices.isPlayingInGroup(state.sessionId)
+    val savedPlaybackSpeed by viewModel.playbackSpeed.collectAsState()
+    val playbackSpeed = if (inGroup) 1.0 else savedPlaybackSpeed
     val sleepTimerState by viewModel.sleepTimerState.collectAsState()
     val introSkipMode by viewModel.introSkipMode.collectAsState()
     val autoPlayNextEnabled by viewModel.autoPlayNextEnabled.collectAsState()
@@ -695,7 +699,6 @@ fun TvPlayerScreen(
         }
     }
     val stopPlaybackAndExit = { exitPlayer(true, null) }
-    val devices: RemoteDevices = koinInject()
     val openRemotePicker = rememberRemotePicker(devices, state.sessionId)
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
@@ -2892,6 +2895,7 @@ fun TvPlayerScreen(
                             onSelectFileVersion = viewModel::onSelectFileVersion,
                             // A Watch Party plays one exact file at 1x.
                             versionAndSpeedControlsVisible = watchParty == null,
+                            speedControlsVisible = watchParty == null && !inGroup,
                             subtitlePresentation = subtitlePresentation,
                             stats = state.stats,
                             playbackPlan = state.playbackPlan,
@@ -2906,7 +2910,12 @@ fun TvPlayerScreen(
                             },
                             onVideoFillModeChanged = viewModel::onVideoFillModeChanged,
                             playbackSpeed = if (watchParty != null) 1.0 else playbackSpeed,
-                            onPlaybackSpeedChanged = viewModel::onSetPlaybackSpeed,
+                            onPlaybackSpeedChanged = { speed ->
+                                // A picker opened before the group formed can outlive its row.
+                                if (!devices.state.value.isGrouped(viewModel.uiState.value.sessionId)) {
+                                    viewModel.onSetPlaybackSpeed(speed)
+                                }
+                            },
                             sleepTimerState = sleepTimerState,
                             onStartSleepTimer = viewModel::onStartSleepTimer,
                             onCancelSleepTimer = viewModel::onCancelSleepTimer,
@@ -3387,6 +3396,7 @@ private fun TvSiloCastPlayerRegistration(
         // membership's permissions decide, so a host's phone controls the
         // room and a guest's is refused with a notice. Stop ends only this
         // device's engagement. Solo casting is unchanged.
+        fun speedLocked() = watchParty != null || devices.state.value.isGrouped(viewModel.uiState.value.sessionId)
         val adapter = TvSiloCastPlayerAdapter(
             play = {
                 if (watchParty != null) watchParty.setPlaying(play = true)
@@ -3425,8 +3435,7 @@ private fun TvSiloCastPlayerRegistration(
             selectAudio = { index -> viewModel.remoteSelectAudio(index.toInt()) },
             selectSubtitle = { index -> viewModel.remoteSelectSubtitle(index?.toInt() ?: -1) },
             setPlaybackSpeed = { speed ->
-                // Refused in a Watch Party, and never written to the preference.
-                tvSiloCastPlaybackSpeed(inWatchParty = watchParty != null, requested = speed)?.let { applied ->
+                tvSiloCastPlaybackSpeed(inWatchParty = speedLocked(), requested = speed)?.let { applied ->
                     viewModel.onSetPlaybackSpeed(applied)
                     latestSiloCastMediaController?.playbackParameters = PlaybackParameters(applied.toFloat())
                 }
@@ -3472,7 +3481,7 @@ private fun TvSiloCastPlayerRegistration(
                     SiloCastControlCommand.Play, SiloCastControlCommand.Pause, SiloCastControlCommand.PlayPause ->
                         watchParty?.canPlayPause() != false
                     SiloCastControlCommand.Seek -> watchParty?.canSeek() != false
-                    SiloCastControlCommand.SetPlaybackSpeed -> watchParty == null
+                    SiloCastControlCommand.SetPlaybackSpeed -> !speedLocked()
                     SiloCastControlCommand.PlayNext -> viewModel.uiState.value.let {
                         watchParty == null && it.nextEpisode != null && it.shuffle == null && !it.isLoading &&
                             !it.awaitingFirstFrame && it.error == null
@@ -3495,8 +3504,8 @@ private fun TvSiloCastPlayerRegistration(
             )
             val current = viewModel.uiState.value
             current.toSiloCastPlaybackState(
-                // A Watch Party plays at 1x; its correction rate is never shown.
-                playbackSpeed = if (watchParty != null) 1.0 else latestSiloCastPlaybackSpeed,
+                // Keep the reported speed aligned with the active session.
+                playbackSpeed = if (speedLocked()) 1.0 else latestSiloCastPlaybackSpeed,
                 hdrEnabled = latestSiloCastHdrEnabled,
                 subtitleDelayMs = latestSiloCastSubtitleDelayMs,
                 subtitleAppearance = latestSiloCastSubtitleAppearance,

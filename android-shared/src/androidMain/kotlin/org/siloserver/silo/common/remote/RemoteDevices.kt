@@ -103,7 +103,10 @@ data class RemoteState(
     val invite: RemoteCommand? = null,
     val pending: RemoteOperation? = null,
     val error: String? = null,
-)
+) {
+    fun isGrouped(session: String?): Boolean =
+        session != null && roster?.self?.let { it.sessionId == session && it.groupId != null } == true
+}
 
 internal fun RemoteDevice.correctionTarget(localPosition: Double, elapsedMs: Long): Double? =
     jumpPosition(0, elapsedMs).takeIf { abs(localPosition - it) > 1.0 }

@@ -6547,21 +6547,7 @@ class PlayerViewModel(
         }
     }
 
-    /**
-     * The intro pill's primary action — a tap on it. The controller decides
-     * where it goes: the intro's end for the `ask` offer, its start for
-     * `always`'s undo. A no-op when no pill is showing.
-     */
-    fun onSelectIntroPrompt() {
-        val target = introAutoSkipController.select() ?: return
-        onSeek(target)
-    }
-
-    /**
-     * The intro pill's Select in a Watch Party: resolves the pill and returns
-     * where to go, so the screen can send it as a room seek instead of moving
-     * this player alone.
-     */
+    /** Resolve Skip or Undo. The screen routes the target to the active player, group or room. */
     fun selectIntroPromptTarget(): Double? = introAutoSkipController.select()
 
     /**
