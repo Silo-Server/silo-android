@@ -4,6 +4,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlinx.serialization.json.Json
+import org.siloserver.silo.network.SiloJson
 
 class RemotePlaybackTest {
     private val incoming = """{
@@ -37,9 +38,27 @@ class RemotePlaybackTest {
         assertEquals(16.25, join.projectedPosition(10_000L, 10_750L))
         assertEquals(15.5, join.copy(paused = true).projectedPosition(10_000L, 10_750L))
         assertEquals(15.5, join.copy(operationAction = "move").projectedPosition(10_000L, 10_750L))
+        assertEquals(16.25, join.copy(operationAction = "next").projectedPosition(10_000L, 10_750L))
+        assertEquals(true, join.copy(operationAction = "next", action = "restore").playbackStart()?.joining)
         assertEquals(0L, join.remainingMs(21_000L))
         assertEquals(1_000L, join.remainingMs(20_000L))
         assertEquals(0L, join.remainingMs(22_000L))
+        assertEquals(6_000L, join.startBudgetMs(10_000L), "a failed start is reported before the server gives up")
+        assertEquals(0L, join.startBudgetMs(17_000L))
+    }
+
+    @Test
+    fun aNewerServerCannotBreakTheRoster() {
+        val snapshot = SiloJson.decodeFromString<RemoteSnapshot>("""{
+          "self_id":"a","revision":9,"server_ms":4,"mood":"calm","groups":[],
+          "devices":[{"id":"a","name":"A","platform":"holodeck","leader":false,"position":0,"paused":false,"rooms":2}],
+          "commands":[{"id":"c","operation_id":"o","operation_action":"teleport","action":"dance","expires_at_ms":5}],
+          "operations":[
+            {"id":"o","action":"teleport","status":"thinking","reason":"why"},
+            {"id":"p","action":"add","status":"completed","skipped":["Bedroom"]}
+          ]}""")
+        assertEquals("dance", snapshot.commands.single().action)
+        assertEquals(listOf(null, listOf("Bedroom")), snapshot.operations.map { it.skipped })
     }
 
     @Test

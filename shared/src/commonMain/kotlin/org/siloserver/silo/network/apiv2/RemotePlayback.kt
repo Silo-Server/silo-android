@@ -65,7 +65,14 @@ data class RemoteOperation(
 )
 
 @Serializable
-data class RemoteReceipt(val id: String, val action: String, val status: String, val reason: String? = null)
+data class RemoteReceipt(
+    val id: String,
+    val action: String,
+    val status: String,
+    val reason: String? = null,
+    /** The requested screens that did not start, by name. Set even when others did. */
+    val skipped: List<String>? = null,
+)
 
 @Serializable
 data class RemoteResponse(
@@ -108,7 +115,12 @@ data class RemoteStart(
     val audio: Int?,
     val subtitle: Int?,
     val sourceName: String? = null,
+    /** The rest of the group already plays this episode. */
+    val joining: Boolean = false,
 )
+
+/** Report a failed start this long before the server gives up, so it can still restore the source. */
+private const val START_REPORT_MARGIN_MS = 5_000L
 
 private val attemptUuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
@@ -133,10 +145,18 @@ data class RemoteCommand(
 ) {
     fun remainingMs(nowMs: Long): Long = expiresAtMs?.let { (it - nowMs).coerceAtLeast(0) } ?: 0
 
-    /** Only an add has a source that continues to advance while the player mounts. */
+    /** The server sends these when another member of the group moved on to the next episode. */
+    val followsEpisode get() = operationAction == "next"
+
+    /** The rest of the group keeps playing while this screen's player mounts. */
+    val joinsGroup get() = followsEpisode || operationAction == "add"
+
+    fun startBudgetMs(nowMs: Long): Long = (remainingMs(nowMs) - START_REPORT_MARGIN_MS).coerceAtLeast(0)
+
+    /** Only a group has a source that continues to advance while the player mounts. */
     fun projectedPosition(receivedMs: Long, nowMs: Long): Double? {
         val start = position ?: return null
-        if (paused || operationAction != "add") return start
+        if (paused || !joinsGroup) return start
         return start + (nowMs - receivedMs).coerceAtLeast(0L) / 1_000.0
     }
 
@@ -153,6 +173,9 @@ data class RemoteCommand(
         val audio = audioTrackId?.let { ordinal(it, "audio") ?: return null }
         val subtitle = subtitleTrackId?.let { ordinal(it, "subtitle") ?: return null }
         if (subtitlesOff && subtitle != null) return null
-        return RemoteStart(id, attempt, item, file, seconds, paused, audio, if (subtitlesOff) -1 else subtitle, sourceName)
+        return RemoteStart(
+            id, attempt, item, file, seconds, paused, audio, if (subtitlesOff) -1 else subtitle, sourceName,
+            joining = followsEpisode,
+        )
     }
 }
