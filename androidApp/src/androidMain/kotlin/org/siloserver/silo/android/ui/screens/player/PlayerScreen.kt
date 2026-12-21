@@ -517,6 +517,7 @@ fun PlayerScreen(
             seek = viewModel::seekImmediate,
             exit = { viewModel.remoteStop() },
             unsettledSeek = { viewModel.unsettledSeekTarget },
+            seeking = { viewModel.isSeekPending },
         )
     }
     RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
@@ -527,6 +528,8 @@ fun PlayerScreen(
             selectedServerSubtitleTrackIndex(sample.selectedSubtitleIndex, sample.subtitleTracks),
             !sample.isLoading && !sample.awaitingFirstFrame, sample.error != null, remotePlayback?.attempt,
             eligible = !inRoom && !castState.isConnected && shuffleId == null,
+            buffering = sample.isBuffering,
+            advancing = sample.isNextUpTransitioning && sample.error == null,
         )
     }
 

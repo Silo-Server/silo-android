@@ -1287,6 +1287,8 @@ class PlayerViewModel(
     private var activeSeekStartedAtMs: Long = 0L
     internal val unsettledSeekTarget: Double?
         get() = activeSeekTargetSec?.takeIf { SystemClock.elapsedRealtime() - activeSeekStartedAtMs < SEEK_SETTLE_DEADLINE_MS }
+    /** A stream the server prepares again for a seek can take longer than the deadline above. */
+    internal val isSeekPending: Boolean get() = roomMediaTransitioning(_uiState.value)
     private var sameRouteSeekRecoveryAttempted = false
     private var seekSequence = 0L
     private var activeSeekId: Long? = null
@@ -1741,14 +1743,17 @@ class PlayerViewModel(
             }
         }
 
-        // A group pauses on the scheduled command. A local pause would drift from the leader.
         sleepTimer.configure {
-            if (!inRoom && remoteDevices?.transport(_uiState.value.sessionId, "pause") == true) return@configure
-            playIntentRevision++
-            _uiState.update { it.copy(isPaused = true) }
-            // In a Watch Party the timer pauses only this device; the room
-            // keeps playing and hears nothing until the viewer resumes.
-            if (inRoom) beginRoomSuspension(RoomSuspensionReason.SleepTimer)
+            val group = remoteDevices?.takeIf { !inRoom && it.state.value.isGrouped(_uiState.value.sessionId) }
+            if (group == null) {
+                remotePause()
+                // In a Watch Party the timer pauses only this device; the room
+                // keeps playing and hears nothing until the viewer resumes.
+                if (inRoom) beginRoomSuspension(RoomSuspensionReason.SleepTimer)
+            } else {
+                // A group pauses on the scheduled command, or this player pauses alone.
+                viewModelScope.launch { if (!group.pauseForSleep()) remotePause() }
+            }
         }
 
         viewModelScope.launch {

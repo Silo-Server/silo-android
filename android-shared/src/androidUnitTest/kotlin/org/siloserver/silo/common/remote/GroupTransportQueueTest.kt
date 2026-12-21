@@ -13,11 +13,20 @@ class GroupTransportQueueTest {
     private val leader = self.copy(id = "b", sessionId = "playing", leader = true)
     private val roster = RemoteSnapshot(self.id, 5, 100, listOf(self, leader))
 
-    @Test fun followerCorrectsOnlyAgainstTheCurrentLeaderPosition() {
-        val playing = leader.copy(position = 100.0)
-        assertNull(playing.correctionTarget(localPosition = 102.5, elapsedMs = 2_500))
-        assertEquals(102.5, playing.correctionTarget(localPosition = 97.0, elapsedMs = 2_500))
-        assertEquals(100.0, playing.copy(paused = true).correctionTarget(localPosition = 102.5, elapsedMs = 2_500))
+    @Test fun aPhoneThatControlsTheGroupWithoutPlayingKeepsItsLatestTaps() {
+        val phone = RemoteDevice("phone", "Phone", "android")
+        val seen = roster.copy(selfId = phone.id, devices = roster.devices + phone)
+        val queue = GroupTransportQueue()
+        queue.offer(phone, leader, queue.toggleAction(phone, leader, paused = false), null)
+        queue.submitted(phone, checkNotNull(queue.next(seen, settled = true)))
+        assertEquals("pause", queue.playbackIntent?.action)
+        assertEquals("play", queue.toggleAction(phone, leader, paused = false))
+        queue.offer(phone, leader, "seek", 60.0)
+        assertNull(queue.next(seen, settled = true, held = true), "screens are leaving")
+        assertNull(queue.playbackIntent)
+        assertEquals(60.0, queue.next(seen, settled = true)?.position)
+        queue.offer(phone, leader, "seek", 90.0)
+        assertNull(queue.next(seen.copy(devices = listOf(phone, leader.copy(leader = false))), settled = true))
     }
 
     @Test fun aStaleLeaderReportCannotResumeTheFollowerWhilePauseIsPending() {

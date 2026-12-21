@@ -1272,6 +1272,8 @@ class TvPlayerViewModel(
     private var activeSeekStartedAtMs: Long = 0L
     internal val unsettledSeekTarget: Double?
         get() = activeSeekTargetSec?.takeIf { SystemClock.elapsedRealtime() - activeSeekStartedAtMs < SEEK_SETTLE_DEADLINE_MS }
+    /** A stream the server prepares again for a seek can take longer than the deadline above. */
+    internal val isSeekPending: Boolean get() = roomSeekPending(_uiState.value)
     private var sameRouteSeekRecoveryAttempted = false
     private var seekSequence = 0L
     private var activeSeekId: Long? = null
@@ -2392,13 +2394,20 @@ class TvPlayerViewModel(
             }
         }
 
-        // Watch Party holds only this player. A Remote group pauses on the scheduled command.
+        // Watch Party holds only this player.
         sleepTimer.configure {
-            if (roomId != null) {
-                holdRoomPlayback(TvRoomHold.SleepTimer)
-            } else if (remoteDevices?.transport(_uiState.value.sessionId, "pause") != true) {
+            fun pauseHere() {
                 playIntentRevision++
                 _uiState.update { it.copy(isPaused = true) }
+            }
+            val group = remoteDevices?.takeIf { it.state.value.isGrouped(_uiState.value.sessionId) }
+            if (roomId != null) {
+                holdRoomPlayback(TvRoomHold.SleepTimer)
+            } else if (group != null) {
+                // A group pauses on the scheduled command, or this player pauses alone.
+                viewModelScope.launch { if (!group.pauseForSleep()) pauseHere() }
+            } else {
+                pauseHere()
             }
         }
 

@@ -715,6 +715,7 @@ fun TvPlayerScreen(
             seek = viewModel::seekImmediate,
             exit = { viewModel.remoteStop() },
             unsettledSeek = { viewModel.unsettledSeekTarget },
+            seeking = { viewModel.isSeekPending },
         )
     }
     RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
@@ -724,6 +725,8 @@ fun TvPlayerScreen(
             viewModel.currentAudioTrackIndex(sample), viewModel.selectedSubtitleTrackIndex(sample),
             !sample.isLoading && !sample.awaitingFirstFrame, sample.error != null, remotePlayback?.attempt,
             eligible = watchParty == null && sample.shuffle == null,
+            buffering = sample.isBuffering,
+            advancing = sample.isNextUpTransitioning && sample.error == null,
         )
     }
     // The viewer chose to leave with the TV's own remote: a phone controlling
