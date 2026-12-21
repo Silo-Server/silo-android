@@ -70,7 +70,9 @@ class DiagnosticsRedactor(
                 append(':')
                 append(uri.port)
             }
-            append(sanitizePath(uri.rawPath.orEmpty()))
+            val path = uri.rawPath.orEmpty()
+            // A Silo Direct gateway URL's first segments are `/d/<token>`: the token opens the route.
+            append(sanitizePath(if (isLoopbackHost(host)) path.replace(GATEWAY_TOKEN_PATH, "/d/{token}") else path))
         }
     }
 
@@ -186,5 +188,6 @@ class DiagnosticsRedactor(
             "(?i)\\b(access_token|refresh_token|profile_token|token|api_key)\\s*[:=]\\s*[^\\s,;&]+",
         )
         val IPV4_LOOPBACK_PATTERN = Regex("127(?:\\.\\d{1,3}){3}")
+        val GATEWAY_TOKEN_PATH = Regex("^/d/[^/]+")
     }
 }

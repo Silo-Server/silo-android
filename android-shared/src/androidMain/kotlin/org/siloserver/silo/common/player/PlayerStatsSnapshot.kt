@@ -1,9 +1,14 @@
 package org.siloserver.silo.common.player
 
+import androidx.annotation.StringRes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import org.siloserver.silo.common.R
+import org.siloserver.silo.network.localroute.LocalRoute
 
 /**
  * Snapshot of player statistics surfaced in playback diagnostics UI.
@@ -48,7 +53,49 @@ data class PlayerStatsSnapshot(
     val lastSeekDurationMs: Long? = null,
     val seekTotalMs: Long = 0,
     val seekMaxMs: Long = 0,
+    /** The network path of the mounted stream (contract v1 step 11); null until a stream mounts. */
+    val connectionPath: ConnectionPathLabel? = null,
 )
+
+/** What the stats call the path the mounted stream travels (contract v1 step 11, Silo rule 7). */
+enum class ConnectionPathLabel(@StringRes val label: Int) {
+    DIRECT(R.string.player_stats_connectionPathDirect),
+    LOCAL(R.string.player_stats_connectionPathLocal),
+    REGULAR(R.string.player_stats_connectionPathRegular),
+}
+
+/**
+ * The path of a mounted stream: Direct when it plays through a Silo Direct
+ * gateway ([gateway], a loopback URL), Local while it travels the Local route
+ * it started on ([mountedRouteGeneration]) and that route is still the active
+ * one ([activeRouteGeneration]), else Regular. A Local route that fails
+ * mid-stream sends the stream's requests to the saved address, so it reads
+ * Regular from then on.
+ */
+/**
+ * One mount of the video stream: [gateway] when its URL is a Silo Direct
+ * gateway's, [routeGeneration] the Local route it started on, or null.
+ * [mountInstanceId] makes each mount a new value.
+ */
+data class MountedStreamPath(val mountInstanceId: Long, val gateway: Boolean, val routeGeneration: Long?)
+
+/**
+ * The stats' Connection path of each [mounts] value, again whenever the
+ * active Local route ([activeRoutes]) changes under it: a Silo Direct
+ * fallback remounts on the regular path, so its row reads Regular from that
+ * mount on. Null before the first mount.
+ */
+fun connectionPathLabels(mounts: Flow<MountedStreamPath?>, activeRoutes: Flow<LocalRoute?>): Flow<ConnectionPathLabel?> =
+    combine(mounts, activeRoutes) { mounted, active ->
+        mounted?.let { connectionPathLabelOf(it.gateway, it.routeGeneration, active?.generation) }
+    }
+
+fun connectionPathLabelOf(gateway: Boolean, mountedRouteGeneration: Long?, activeRouteGeneration: Long?): ConnectionPathLabel =
+    when {
+        gateway -> ConnectionPathLabel.DIRECT
+        mountedRouteGeneration != null && mountedRouteGeneration == activeRouteGeneration -> ConnectionPathLabel.LOCAL
+        else -> ConnectionPathLabel.REGULAR
+    }
 
 /**
  * Pure event-to-snapshot reducer. It never clears state on unrelated events,

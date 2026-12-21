@@ -41,6 +41,9 @@ class Media3VideoPlaybackBackend(
     override val decodedDynamicRange: kotlinx.coroutines.flow.StateFlow<org.siloserver.silo.common.player.DecodedVideoDynamicRangeSample>
         get() = playerFactory.decodedDynamicRange(player)
 
+    override val connectionPath: kotlinx.coroutines.flow.Flow<org.siloserver.silo.common.player.ConnectionPathLabel?>
+        get() = playerFactory.connectionPath
+
     override fun mount(
         spec: VideoPlayerMediaSpec,
         startPositionMs: Long,

@@ -46,6 +46,13 @@ interface VideoPlaybackBackend {
     val decodedDynamicRange: kotlinx.coroutines.flow.StateFlow<org.siloserver.silo.common.player.DecodedVideoDynamicRangeSample>
         get() = kotlinx.coroutines.flow.MutableStateFlow(org.siloserver.silo.common.player.DecodedVideoDynamicRangeSample.UNKNOWN)
 
+    /**
+     * The network path of the mounted stream, for the stats (contract v1 step
+     * 11); null for a backend that cannot tell.
+     */
+    val connectionPath: kotlinx.coroutines.flow.Flow<org.siloserver.silo.common.player.ConnectionPathLabel?>
+        get() = kotlinx.coroutines.flow.flowOf(null)
+
     fun selectSubtitle(track: VideoPlayerTrackEntry?): Boolean
 
     fun selectMountedSubtitle(

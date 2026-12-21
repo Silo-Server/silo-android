@@ -212,6 +212,15 @@ jobs:
             --max-workers=2
           test -s "${MODULE}/build/outputs/bundle/release/${MODULE}-release.aab"
 
+      # Debug-only hooks are kept out of release builds by BuildConfig.DEBUG and
+      # R8; this looks in the bundle that was built.
+      - name: Check the release bundle holds no debug-only switch
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          ./scripts/check-release-debug-switch.sh --self-test
+          ./scripts/check-release-debug-switch.sh "${MODULE}/build/outputs/bundle/release/${MODULE}-release.aab"
+
   unit-tests:
     name: Unit tests
     env:

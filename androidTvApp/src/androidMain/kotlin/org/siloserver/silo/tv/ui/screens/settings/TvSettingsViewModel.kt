@@ -3,10 +3,12 @@ package org.siloserver.silo.tv.ui.screens.settings
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.settings.AdvisoryAgeState
 import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.CardPresentationSupport
+import org.siloserver.silo.common.settings.ConnectionPathSettingsModel
 import org.siloserver.silo.common.settings.EpisodeSpoilerSetting
 import org.siloserver.silo.common.settings.EpisodeSpoilerState
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
@@ -14,6 +16,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.player.AudiobookSettingsStore
+import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.SubtitleBrightness
@@ -101,12 +104,27 @@ class TvSettingsViewModel(
         }
 
     /**
-     * Playback → Connection: the measured speed, **Test speed** and Auto's
+     * Playback → Connection: the measured speed, **Test speed**, the Silo
+     * Direct speed while the account has a Direct client, and Auto's
      * budget. Null without the probe; hidden unless the server measures speed.
      */
     val connectionSpeed: ConnectionSpeedSettingsModel? = bandwidthProbe?.let { probe ->
-        playbackConnection?.let { connection -> ConnectionSpeedSettingsModel(probe, connection, viewModelScope) }
+        playbackConnection?.let { connection ->
+            ConnectionSpeedSettingsModel(probe, connection, viewModelScope, directClient = SiloDirect.hasClient)
+        }
     }
+
+    /**
+     * Playback → Connection path: Silo Direct's setting of the active saved
+     * account on this device. Hidden unless the server offers the account
+     * Direct or the stored value is Direct only.
+     */
+    val connectionPath = ConnectionPathSettingsModel(
+        playerSettingsStore,
+        serverRegistry.activeAccountIds(),
+        SiloDirect.states,
+        viewModelScope,
+    )
 
     enum class NavAction { SWITCH_PROFILE }
 

@@ -177,7 +177,7 @@ class TvWatchPartyPlayerTest {
             .substringAfter("sleepTimer.configure {")
             .substringBefore("fun onBackendCapabilities(")
         val roomBranch = init.indexOf("if (roomId != null) {")
-        val soloLoad = init.indexOf("loadContent(startPositionOverride = resumePositionOverride)")
+        val soloLoad = init.indexOf("loadContent(startPositionOverride = resumePositionOverride")
 
         assertTrue(roomBranch >= 0 && soloLoad > roomBranch, "the solo auto-load must sit behind the room check")
     }

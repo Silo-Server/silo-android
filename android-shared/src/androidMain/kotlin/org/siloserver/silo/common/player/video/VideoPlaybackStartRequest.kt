@@ -62,14 +62,22 @@ data class VideoPlaybackStartRequest(
      * version switch), so no replan may swap it for another version.
      */
     val versionChosen: Boolean = false,
+    /** The server binds a transfer to one v3 attempt. Never carry it to retries or the next episode. */
+    val remoteAttempt: String? = null,
     /**
      * Audio and subtitle the viewer picked earlier in this player session,
      * laid over the target's effective tracks when it is the same series.
      */
-    /** The server binds a transfer to one v3 attempt. Never carry it to retries or the next episode. */
-    val remoteAttempt: String? = null,
     val carriedTrackChoices: org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? = null,
+    /**
+     * The viewer's Play or Resume, or an autoplay of the next item. A retry, a
+     * renewal, a version switch or another restart in place leaves it false.
+     */
+    val playIntent: Boolean = false,
 ) {
+    /** Whether this start tells Silo Direct a play was committed: a [playIntent] outside a Watch Party. */
+    fun sendsPlayIntent(): Boolean = playIntent && room == null && roomId == null
+
     /**
      * `allow_alternate_versions` for this start. False pins the file: a Watch
      * Party room, or a version the viewer chose. A renewal keeps what its

@@ -113,6 +113,10 @@ import org.siloserver.silo.common.network.clientVersionLabel
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.settings.CardPresentationSupport
+import org.siloserver.silo.common.settings.CONNECTION_PATH_AUTOMATIC
+import org.siloserver.silo.common.settings.CONNECTION_PATH_DIRECT_ONLY
+import org.siloserver.silo.common.settings.ConnectionPathSettingsModel
+import org.siloserver.silo.common.settings.ConnectionPathUiState
 import org.siloserver.silo.common.settings.ConnectionSpeedSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsUiState
@@ -323,6 +327,7 @@ fun TvSettingsScreen(
         onUseProfileSetting = viewModel::onUseProfileSetting,
         seekIntervals = viewModel.seekIntervals,
         connectionSpeed = viewModel.connectionSpeed,
+        connectionPath = viewModel.connectionPath,
         onSubtitleModeChanged = viewModel::onSubtitleModeChanged,
         onSubtitleLanguageChanged = viewModel::onSubtitleLanguageChanged,
         onMetadataLanguageChanged = viewModel::onMetadataLanguageChanged,
@@ -476,6 +481,7 @@ private fun SettingsSplitLayout(
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    connectionPath: ConnectionPathSettingsModel? = null,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onMetadataLanguageChanged: (String) -> Unit,
@@ -562,6 +568,7 @@ private fun SettingsSplitLayout(
             onUseProfileSetting = onUseProfileSetting,
             seekIntervals = seekIntervals,
             connectionSpeed = connectionSpeed,
+            connectionPath = connectionPath,
             onSubtitleModeChanged = onSubtitleModeChanged,
             onSubtitleLanguageChanged = onSubtitleLanguageChanged,
             onMetadataLanguageChanged = onMetadataLanguageChanged,
@@ -837,6 +844,7 @@ private fun SettingsDetailPane(
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    connectionPath: ConnectionPathSettingsModel? = null,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onMetadataLanguageChanged: (String) -> Unit,
@@ -912,6 +920,7 @@ private fun SettingsDetailPane(
                         onUseProfileSetting = onUseProfileSetting,
                         seekIntervals = seekIntervals,
                         connectionSpeed = connectionSpeed,
+                        connectionPath = connectionPath,
                     )
                     TvSettingsCategory.Subtitles -> TvSubtitleSettingsPane(
                         state = state,
@@ -1379,6 +1388,7 @@ private fun TvPlaybackSettingsPane(
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    connectionPath: ConnectionPathSettingsModel? = null,
 ) {
     var activePicker by remember { mutableStateOf<PlaybackPicker?>(null) }
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
@@ -1445,6 +1455,7 @@ private fun TvPlaybackSettingsPane(
 
     val seekState = seekIntervals?.state?.collectAsState()?.value
     val connectionState = connectionSpeed?.state?.collectAsState()?.value
+    val pathState = connectionPath?.state?.collectAsState()?.value ?: ConnectionPathUiState()
     val audioLanguages = remember(state.audioLanguage, state.audioLanguageSuggestions) {
         LanguageOptions.namedOptions(
             key = SettingKeys.PLAYBACK_AUDIO_LANGUAGE,
@@ -1520,12 +1531,13 @@ private fun TvPlaybackSettingsPane(
                         SettingsFooterText(text = stringResource(CommonR.string.settings_learnedLimit_resetFailed))
                     }
                 }
-                if (connectionState?.visible == true) {
-                    TvConnectionSettingsRows(
-                        state = connectionState.shownIn(state.bufferingQualityMode, state.learnedLimit),
-                        onTestSpeed = { connectionSpeed?.testSpeed() },
-                    )
-                }
+                TvConnectionSettingsRows(
+                    speed = connectionState?.takeIf { it.visible }
+                        ?.shownIn(state.bufferingQualityMode, state.learnedLimit),
+                    path = pathState,
+                    onTestSpeed = { connectionSpeed?.testSpeed() },
+                    onConnectionPath = { activePicker = PlaybackPicker.ConnectionPath },
+                )
             }
         }
         item {
@@ -1698,6 +1710,25 @@ private fun TvPlaybackSettingsPane(
                 onDismiss = { activePicker = null },
             )
         }
+        PlaybackPicker.ConnectionPath -> TvSettingsPickerSheet(
+            title = stringResource(CommonR.string.settingsManifest_playback_connection_path_label),
+            options = listOf(
+                PickerOption(
+                    CONNECTION_PATH_AUTOMATIC,
+                    stringResource(CommonR.string.settingsManifest_playback_connection_path_option_automatic),
+                ),
+                PickerOption(
+                    CONNECTION_PATH_DIRECT_ONLY,
+                    stringResource(CommonR.string.settingsManifest_playback_connection_path_option_direct_only),
+                ),
+            ),
+            selectedId = if (pathState.directOnly) CONNECTION_PATH_DIRECT_ONLY else CONNECTION_PATH_AUTOMATIC,
+            onSelect = { id ->
+                connectionPath?.set(id == CONNECTION_PATH_DIRECT_ONLY)
+                activePicker = null
+            },
+            onDismiss = { activePicker = null },
+        )
         PlaybackPicker.PassOutThreshold -> {
             val choices = (PassOutThresholdOptions + state.passOutThreshold).distinct().sorted()
             TvSettingsPickerSheet(
@@ -2518,6 +2549,7 @@ private enum class PlaybackPicker {
     MaxBitrate,
     AudioLanguage,
     PassOutThreshold,
+    ConnectionPath,
 }
 
 @StringRes

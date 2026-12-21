@@ -30,6 +30,9 @@ import org.koin.dsl.module
 val PLAYER_OKHTTP_QUALIFIER = named("player-okhttp")
 val PLAYER_TRANSPORT_OKHTTP_QUALIFIER = named("player-transport-okhttp")
 val PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER = named("player-http-data-source-factory")
+/** HTTP/1.1-only twins of the two media transports, for `require_http11` sessions. */
+val PLAYER_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER = named("player-http11-data-source-factory")
+val PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER = named("player-sidecar-subtitle-http11-data-source-factory")
 val PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER = named("player-sidecar-subtitle-http-data-source-factory")
 val AUDIOBOOK_PLAYBACK_SESSION_MANAGER_QUALIFIER = named("audiobook-playback-session-manager")
 val AUDIOBOOK_PLAYBACK_SESSION_LIFECYCLE_QUALIFIER = named("audiobook-playback-session-lifecycle")
@@ -73,6 +76,15 @@ val playerModule = module {
             org.siloserver.silo.common.player.auxiliaryAwareCallFactory(
                 get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER).withSidecarSubtitleTimeouts(),
             ),
+        )
+    }
+
+    single<HttpDataSource.Factory>(PLAYER_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER) {
+        org.siloserver.silo.common.player.http11DataSourceFactory(get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER))
+    }
+    single<HttpDataSource.Factory>(PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER) {
+        org.siloserver.silo.common.player.http11DataSourceFactory(
+            get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER).withSidecarSubtitleTimeouts(),
         )
     }
 

@@ -3,6 +3,7 @@ package org.siloserver.silo.common.player.probe
 import android.os.SystemClock
 import io.ktor.http.URLBuilder
 import io.ktor.http.takeFrom
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -14,11 +15,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.domain.player.SpeedTestLimits
 import org.siloserver.silo.domain.player.SpeedTestMeter
 import org.siloserver.silo.domain.player.SpeedTestMode
 import org.siloserver.silo.domain.player.SpeedTestResult
 import org.siloserver.silo.network.apiv2.BandwidthProbeResponseV2
 import org.siloserver.silo.network.apiv2.ParallelProbeDownload
+import org.siloserver.silo.network.apiv2.ProbeHttpProtocol
 
 /*
  * The connection speed test: *Connection speed test* in the server repo's
@@ -29,12 +32,23 @@ import org.siloserver.silo.network.apiv2.ParallelProbeDownload
 /** How much one read asks for. */
 private const val READ_BUFFER_BYTES = 64 * 1024
 
+/**
+ * The fewest whole windows a probe URL's remaining life must hold after the
+ * first byte: the ramp-up window and two counted ones, so no rate rests on
+ * one half-second window.
+ */
+private const val MIN_URL_WINDOWS = 3
+
 /** One speed test, timed: a rate or why there is none. */
 sealed interface BandwidthProbeResult {
     /** What the windows measured. */
     data class Measured(
         val measurement: SpeedTestResult,
         val comparison: ParallelProbeDownload? = null,
+        /** The download's `Silo-Connection-Receipt`, which the report returns to the server. */
+        val connectionReceipt: String? = null,
+        /** The HTTP version the download negotiated; null when the stack named none of these. */
+        val protocol: ProbeHttpProtocol? = null,
     ) : BandwidthProbeResult
 
     /** HTTP 429: the server allows another probe after [retryAfterSeconds]. */
@@ -84,17 +98,37 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
      * Runs [download], which issues the request for [mode] and hands its answer
      * to the reader it is given, returning what that reader returns.
      * [targetKbps] is `bandwidth_probe_target_kbps`; the accurate test ignores it.
+     * [limits] replace [mode]'s size and time ([SpeedTestMeter]).
+     *
+     * [urlLifetimeMs] is for a download whose URL stops working that long
+     * after this call and whose body is then cut: reading stops by then,
+     * after the whole windows that fit, however long the first byte took
+     * (nothing is measured when fewer than [MIN_URL_WINDOWS] fit), and a
+     * read that fails once bytes were measured ends the transfer early.
      */
     suspend fun measure(
         mode: SpeedTestMode,
         targetKbps: Int?,
+        limits: SpeedTestLimits? = null,
+        urlLifetimeMs: Long? = null,
         download: suspend (read: suspend (BandwidthProbeResponseV2) -> BandwidthProbeResult) -> BandwidthProbeResult,
     ): BandwidthProbeResult = coroutineScope {
+        val readsUntil = urlLifetimeMs?.let { clock() + it }
         val firstByte = AtomicBoolean(false)
         val missedFirstByte = AtomicBoolean(false)
+
+        /** The meter for a body whose first byte came at [originMs]; null when fewer than [MIN_URL_WINDOWS] are left. */
+        fun meterFrom(originMs: Long): SpeedTestMeter? {
+            if (readsUntil == null) return SpeedTestMeter(mode, targetKbps, limits)
+            val leftMs = (readsUntil - originMs) / SpeedTestMeter.WINDOW_MS * SpeedTestMeter.WINDOW_MS
+            if (leftMs < MIN_URL_WINDOWS * SpeedTestMeter.WINDOW_MS) return null
+            val bounded = limits ?: SpeedTestLimits(mode.requestBytes, mode.maxMs)
+            return SpeedTestMeter(mode, targetKbps, bounded.copy(maxMs = minOf(bounded.maxMs, leftMs)))
+        }
+
         val transfer = async {
             try {
-                download { response -> read(response, SpeedTestMeter(mode, targetKbps), firstByte) }
+                download { response -> read(response, firstByte, cutEndsTransfer = readsUntil != null, ::meterFrom) }
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (failure: Exception) {
@@ -185,39 +219,62 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
 
     private suspend fun read(
         response: BandwidthProbeResponseV2,
-        meter: SpeedTestMeter,
         firstByte: AtomicBoolean,
+        cutEndsTransfer: Boolean,
+        meterFrom: (originMs: Long) -> SpeedTestMeter?,
     ): BandwidthProbeResult = when (response) {
         is BandwidthProbeResponseV2.RateLimited -> BandwidthProbeResult.RateLimited(response.retryAfterSeconds)
         is BandwidthProbeResponseV2.Unavailable -> BandwidthProbeResult.Unavailable(response.status)
         is BandwidthProbeResponseV2.Body -> {
-            time(response.read, meter, firstByte)
-            meter.result()?.let { BandwidthProbeResult.Measured(it, response.parallel) } ?: BandwidthProbeResult.TooLittleData
+            time(response.read, firstByte, cutEndsTransfer, meterFrom)?.result()?.let {
+                BandwidthProbeResult.Measured(it, response.parallel, response.connectionReceipt, response.protocol)
+            }
+                ?: BandwidthProbeResult.TooLittleData
         }
     }
 
     /**
-     * Reads the body into [meter] until it stops. A reader takes bytes as they
+     * Reads the body into the meter [meterFrom] makes at the first byte until
+     * it stops, and returns that meter; null when the body ended before a
+     * byte or no time is left to measure. A reader takes bytes as they
      * come while a ticker closes each window on the clock, so a silent window
      * still counts, and cancels the reader once the meter stops. Both run on
      * the caller's dispatcher, which the scheduler keeps single-threaded, so
-     * they share [meter] without a lock.
+     * they share the meter without a lock.
+     *
+     * With [cutEndsTransfer], a read that fails after the first byte ends the
+     * transfer there, as a lower bound; when that leaves nothing measured,
+     * the failure is thrown after all.
      */
-    private suspend fun time(read: suspend (ByteArray) -> Int, meter: SpeedTestMeter, firstByte: AtomicBoolean) {
+    private suspend fun time(
+        read: suspend (ByteArray) -> Int,
+        firstByte: AtomicBoolean,
+        cutEndsTransfer: Boolean,
+        meterFrom: (originMs: Long) -> SpeedTestMeter?,
+    ): SpeedTestMeter? {
         val buffer = ByteArray(READ_BUFFER_BYTES)
         var first: Int
         do {
             first = read(buffer)
         } while (first == 0)
-        if (first < 0) return
+        if (first < 0) return null
         // The clock starts at the first byte, so request latency does not count.
         val origin = clock()
         firstByte.set(true)
+        val meter = meterFrom(origin) ?: return null
         meter.onBytes(0, first.toLong())
+        var cut: IOException? = null
         coroutineScope {
             val reader = launch {
                 while (!meter.stopped) {
-                    val count = read(buffer)
+                    val count = try {
+                        read(buffer)
+                    } catch (failure: IOException) {
+                        if (!cutEndsTransfer) throw failure
+                        // A read the stop interrupted is no cut.
+                        if (!meter.stopped) cut = failure
+                        -1
+                    }
                     val at = clock() - origin
                     if (count < 0) meter.onEnd(at) else meter.onBytes(at, count.toLong())
                 }
@@ -233,5 +290,7 @@ class BandwidthProbe(private val clock: () -> Long = { SystemClock.elapsedRealti
             reader.join()
             ticker.cancel()
         }
+        cut?.let { if (meter.result() == null) throw it }
+        return meter
     }
 }

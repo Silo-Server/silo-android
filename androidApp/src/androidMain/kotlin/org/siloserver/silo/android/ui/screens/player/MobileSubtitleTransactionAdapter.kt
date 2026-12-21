@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.player.PlaybackQualityPair
 import org.siloserver.silo.common.player.PlaybackServerEnd
+import org.siloserver.silo.common.player.isDirectUnavailable
 import org.siloserver.silo.common.player.playbackServerEnd
 import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.PlaybackTrackSelectionWriteCoordinator
@@ -1386,6 +1387,12 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
      * settles as a failure.
      */
     private val onPausedTimeout: (sessionId: String) -> Unit = {},
+    /**
+     * A replan a Direct-only device may not play (`direct_unavailable`): the
+     * screen shows the Direct-unavailable stop if it still plays the session
+     * the replan was made for.
+     */
+    private val onDirectUnavailable: (sessionId: String) -> Unit = {},
 ) : MobileSubtitleStagedReplanPort {
     override suspend fun stage(
         request: MobileSubtitleStageRequest,
@@ -1423,12 +1430,17 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
                 ),
             )
         }
-        is ApiResult.Error -> result.alsoLeaveOnPausedTimeout(request.sessionId)
+        is ApiResult.Error -> result.reportReplanFailure(request.sessionId)
         is ApiResult.NetworkError -> result
     }
 
-    private fun ApiResult.Error.alsoLeaveOnPausedTimeout(sessionId: String): ApiResult.Error = also {
+    /** [baseSessionId] is the session on screen when the replan was made, which a commit's own [sessionId] may replace. */
+    private fun ApiResult.Error.reportReplanFailure(
+        sessionId: String,
+        baseSessionId: String = sessionId,
+    ): ApiResult.Error = also {
         if (playbackServerEnd() == PlaybackServerEnd.PAUSED_TIMEOUT) onPausedTimeout(sessionId)
+        if (isDirectUnavailable()) onDirectUnavailable(baseSessionId)
     }
 
     override suspend fun commit(
@@ -1449,7 +1461,7 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
                         ?: result.data.plan.effectiveMediaFileId,
                 ),
             )
-            is ApiResult.Error -> result.alsoLeaveOnPausedTimeout(candidate.sessionId)
+            is ApiResult.Error -> result.reportReplanFailure(candidate.sessionId, handle.baseSessionId)
             is ApiResult.NetworkError -> result
         }
     }

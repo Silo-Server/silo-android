@@ -185,6 +185,15 @@ interface TokenManager {
      */
     val temporarySessionExpired: SharedFlow<String> get() = NoTemporarySessionExpiry
 
+    /**
+     * Signals an applied [saveTokens] or [saveTokensForScope], including a
+     * temporary refresh. Rejected saves and clears stay silent. Signals may
+     * coalesce, so a gateway route reads its own scope's latest bearer after
+     * registering and on each signal. Implementations without external bearer
+     * copies never emit.
+     */
+    val tokensSaved: SharedFlow<Unit> get() = NoTokensSaved
+
     suspend fun getProfileId(): String?
     suspend fun setProfileId(profileId: String?)
     suspend fun getProfileToken(): String?
@@ -390,3 +399,4 @@ interface TokenManager {
 }
 
 private val NoTemporarySessionExpiry: SharedFlow<String> = MutableSharedFlow<String>().asSharedFlow()
+private val NoTokensSaved: SharedFlow<Unit> = MutableSharedFlow<Unit>().asSharedFlow()

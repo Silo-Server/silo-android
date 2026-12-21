@@ -26,13 +26,18 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
         request: PlaybackStartRequestV3,
         expectedMetadataOwner: AuthScopeSnapshot? = null,
         allowsLocalRoute: Boolean = false,
-    ): ApiResult<PlaybackDecisionResponseV3> = guarded { sequenced.start(request, expectedMetadataOwner, allowsLocalRoute) }
+        /** See [SequencedPlayback.start]. */
+        regularTransport: Boolean = false,
+    ): ApiResult<PlaybackDecisionResponseV3> =
+        guarded { sequenced.start(request, expectedMetadataOwner, allowsLocalRoute, regularTransport) }
 
     /** Requests a replacement protocol-v3 plan for an active [sessionId]. */
     suspend fun replanPlaybackV3(
         sessionId: String,
         request: PlaybackReplanRequestV3,
-    ): ApiResult<PlaybackDecisionResponseV3> = guarded { sequenced.replan(sessionId, request) }
+        /** See [SequencedPlayback.replan]. */
+        transport: ReplanTransportContext? = null,
+    ): ApiResult<PlaybackDecisionResponseV3> = guarded { sequenced.replan(sessionId, request, transport) }
 
     /** Re-dispatches an unresolved journaled replan for [sessionId] verbatim, or null if none is pending. */
     suspend fun settlePendingReplanV3(

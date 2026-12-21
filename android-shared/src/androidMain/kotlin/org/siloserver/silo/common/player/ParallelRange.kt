@@ -47,7 +47,8 @@ internal fun Uri.isRemoteMediaUri(): Boolean {
 
 internal fun DataSpec.canSplitRanges(): Boolean =
     httpMethod == DataSpec.HTTP_METHOD_GET && length == C.LENGTH_UNSET.toLong() &&
-        LocalRouteHeaders.MEDIA !in httpRequestHeaders && uri.isRemoteMediaUri()
+        LocalRouteHeaders.MEDIA !in httpRequestHeaders && httpRequestHeaders[LocalRouteHeaders.REQUIRE_LOCAL] != "1" &&
+        uri.isRemoteMediaUri()
 
 /** Return a failed piece to the authenticated Media3 source for one ordinary ranged reopen. */
 internal class RangeReadException(val size: Long, cause: IOException) : IOException("Range read failed", cause)
@@ -56,13 +57,38 @@ private val openRange = Regex("bytes=([0-9]+)-")
 private val contentRange = Regex("bytes ([0-9]+)-([0-9]+)/([0-9]+)")
 private val strongTag = Regex("\"[^\"]*\"")
 
-internal fun parallelRangeFactory(base: OkHttpClient): HttpDataSource.Factory =
-    OkHttpDataSource.Factory(auxiliaryAwareCallFactory(parallelRangeClient(base)))
+/**
+ * A single open owns its authorization lookup. A signed URL or explicit plan
+ * credential has none. A session lookup must return that identity's current
+ * bearer or throw, never fall back to the opening bearer.
+ */
+fun interface RangeDataSourceFactory {
+    fun createDataSource(sessionAuthorization: ((requestUrl: String) -> String)?): HttpDataSource
+}
 
-/** HTTP/2 would put all requests on one TCP connection. Keep the player's network interceptors. */
+private class RangeAuthorization(val current: (String) -> String)
+
+internal fun parallelRangeFactory(base: OkHttpClient): RangeDataSourceFactory =
+    rangeDataSourceFactory(auxiliaryAwareCallFactory(parallelRangeClient(base)))
+
+internal fun rangeDataSourceFactory(calls: Call.Factory): RangeDataSourceFactory =
+    RangeDataSourceFactory { sessionAuthorization ->
+        val authorization = sessionAuthorization?.let(::RangeAuthorization)
+        OkHttpDataSource.Factory { request ->
+            // Bind the opening identity before the first GET, including when
+            // the token rotates while that response is in flight.
+            calls.newCall(request.newBuilder().tag(RangeAuthorization::class.java, authorization).build())
+        }.createDataSource()
+    }
+
+/**
+ * HTTP/2 would put all requests on one TCP connection. Keep the player's network interceptors.
+ *
+ * A slice inherits the opening request's headers. Only a session credential
+ * carries a [RangeAuthorization] tag that can replace its bearer.
+ */
 internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
-    val transport = base.newBuilder()
-        .protocols(listOf(Protocol.HTTP_1_1))
+    val transport = http11Only(base).newBuilder()
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = CONNECTIONS })
         .build()
     return transport.newBuilder().apply {
@@ -77,7 +103,7 @@ internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
             val first = chain.proceed(original.slice(start, start + CHUNK - 1, null))
             if (first.code == 400 || first.code == 416 || first.code == 501) {
                 first.close()
-                return@add chain.proceed(original)
+                return@add chain.proceed(original.withCurrentAuthorization())
             }
             if (first.code != 206) return@add first
             val tag = first.header("ETag")
@@ -87,7 +113,7 @@ internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
                 !first.matchesRange(original, start, minOf(size - 1, start + CHUNK - 1), size, tag)
             ) {
                 first.close()
-                return@add chain.proceed(original)
+                return@add chain.proceed(original.withCurrentAuthorization())
             }
             if (size - start <= CHUNK) return@add first
 
@@ -105,6 +131,17 @@ internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
                 }).build()
         }
     }.build()
+}
+
+private fun Request.withCurrentAuthorization(): Request {
+    val authorization = tag(RangeAuthorization::class.java) ?: return this
+    val value = try {
+        authorization.current(url.toString())
+    } catch (_: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw InterruptedIOException("Range read interrupted")
+    }
+    return newBuilder().header(AUTHORIZATION_HEADER, value).build()
 }
 
 private fun Request.slice(start: Long, end: Long, tag: String?) = newBuilder()
@@ -136,7 +173,7 @@ private class RangeSource(
     private var closed = false
 
     private inner class Piece(private val offset: Long, private val end: Long) : Callback {
-        val call = client.newCall(original.slice(offset, end, tag))
+        val call = client.newCall(original.slice(offset, end, tag).withCurrentAuthorization())
         val data = Buffer()
         private val done = CountDownLatch(1)
         private var failure: IOException? = null
@@ -179,7 +216,14 @@ private class RangeSource(
     private fun fill(limit: Int) {
         while (queue.size < limit && next < size) {
             val end = next + minOf(CHUNK.toLong(), size - next) - 1
-            val piece = Piece(next, end)
+            // Check each piece, even within one batch. A sign-out or token
+            // rotation can happen between any two enqueues.
+            val piece = try {
+                Piece(next, end)
+            } catch (e: Exception) {
+                close()
+                throw e
+            }
             queue.addLast(piece)
             next = end + 1
             piece.call.enqueue(piece)
@@ -207,13 +251,13 @@ private class RangeSource(
             val piece = queue.first
             try {
                 piece.await()
-                current = queue.removeFirst().data
-                fill(CONNECTIONS)
             } catch (e: IOException) {
                 cancelAhead()
                 if (e is EntityChangedException || Thread.currentThread().isInterrupted) throw e
                 throw RangeReadException(size, e)
             }
+            current = queue.removeFirst().data
+            fill(CONNECTIONS)
         }
         val n = current.read(sink, byteCount)
         if (n < 0) throw EOFException()
@@ -229,5 +273,40 @@ private class RangeSource(
         cancelAhead()
         first.close()
         current.clear()
+    }
+}
+
+/**
+ * [base] restricted to HTTP/1.1: the parallel range reads, and the media of a
+ * session Silo Direct moved to the regular path with `require_http11`. Same
+ * interceptors and pool; a connection it opens never negotiates HTTP/2.
+ */
+internal fun http11Only(base: OkHttpClient): OkHttpClient =
+    base.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
+
+/**
+ * The player's data sources for a session pinned to HTTP/1.1 ([Http11SwitchingDataSourceFactory]):
+ * [transport]'s calls, on [http11Only], with the same auxiliary handling as every other.
+ */
+internal fun http11DataSourceFactory(transport: OkHttpClient): HttpDataSource.Factory =
+    androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(auxiliaryAwareCallFactory(http11Only(transport)))
+
+/**
+ * Creates each data source from [http11] while [useHttp11] says so, else from
+ * [default]: the player asks it once per stream it mounts.
+ */
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+internal class Http11SwitchingDataSourceFactory(
+    private val default: HttpDataSource.Factory,
+    private val http11: HttpDataSource.Factory?,
+    private val useHttp11: () -> Boolean,
+) : HttpDataSource.Factory {
+    override fun createDataSource(): HttpDataSource =
+        (http11?.takeIf { useHttp11() } ?: default).createDataSource()
+
+    override fun setDefaultRequestProperties(defaultRequestProperties: Map<String, String>): HttpDataSource.Factory {
+        default.setDefaultRequestProperties(defaultRequestProperties)
+        http11?.setDefaultRequestProperties(defaultRequestProperties)
+        return this
     }
 }

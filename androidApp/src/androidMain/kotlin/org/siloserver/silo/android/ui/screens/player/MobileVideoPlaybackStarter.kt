@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.player
 
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.isDirectUnavailable
 import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
 import android.util.Log
@@ -36,6 +37,7 @@ import org.siloserver.silo.model.playback.buildPlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.model.playback.applyResumeRewind
+import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.resolvePlaybackStartRequestPosition
 import org.siloserver.silo.model.playback.resolvedSelectedSubtitleIndex
 import org.siloserver.silo.model.playback.videoQualityPreference
@@ -186,6 +188,8 @@ internal class MobileVideoPlaybackStarter(
         if (!shouldReachServerForPlayback(reachabilityMonitor, request.force)) {
             return VideoPlaybackStartResult.ServerUnreachable(request.contentId)
         }
+        // A committed play from the server: Silo Direct starts its engine.
+        if (request.sendsPlayIntent()) org.siloserver.silo.common.direct.SiloDirect.playCommitted()
         val expectedMetadataOwner = catalogRepository.captureWatchAuthority()
             ?: return failure(request.contentId, MobilePlayerStartErrors.IDENTITY_UNAVAILABLE + MobilePlayerStartErrors.METADATA_NEEDS_PROFILE, diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED)
         suspend fun ownerCurrent(): Boolean {
@@ -431,7 +435,8 @@ internal class MobileVideoPlaybackStarter(
 
             if (!ownerCurrent() || profileId != expectedMetadataOwner.profileId || serverUrl != expectedMetadataOwner.serverUrl)
                 return failure(request.contentId, MobilePlayerStartErrors.IDENTITY_CHANGED + MobilePlayerStartErrors.VIEWER_CHANGED_BEFORE_ADMISSION, diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST)
-            // Watch Party playback stays on the saved address, admission included.
+            // Watch Party playback stays on the saved address, admission included, unless its attempt
+            // asks Silo Direct: the shared start decides that, for the request as for the stream.
             val allowsLocalRoute = request.roomId.isNullOrBlank() && room == null
             // A rung picked in the player on this file keeps the cap that pick played at.
             val maxBitrateKbps = startBandwidthCapKbps(
@@ -470,19 +475,32 @@ internal class MobileVideoPlaybackStarter(
                     allowAlternateVersions = allowAlternateVersions,
                     allowsLocalRoute = allowsLocalRoute,
                     pausedTimeout = true,
+                    headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
                     remoteAttempt = request.remoteAttempt,
+                    // A room member's start has no preparation without an up-next
+                    // transition; it is a Watch Party start all the same.
+                    watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
                 )
             ) {
                 is ApiResult.Success -> r.data
                 is ApiResult.Error -> return failure(
                     request.contentId,
-                    MobilePlayerStartErrors.START_FAILED_PREFIX + r.message,
+                    // direct_unavailable keeps the English it was answered with for the logs;
+                    // the screen shows the Direct-unavailable stop.
+                    if (r.isDirectUnavailable()) r.message else MobilePlayerStartErrors.START_FAILED_PREFIX + r.message,
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
+                    directUnavailable = r.isDirectUnavailable(),
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    MobilePlayerStartErrors.NETWORK_PREFIX + r.exception.message,
+                    // A Direct plan that could not be opened carries no message: the catalog's
+                    // "Playback is unavailable right now." stands in, translated, never "null".
+                    if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
+                        SERVER_TERMINAL_FALLBACK_MESSAGE
+                    } else {
+                        MobilePlayerStartErrors.NETWORK_PREFIX + r.exception.message
+                    },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )
@@ -608,6 +626,7 @@ internal class MobileVideoPlaybackStarter(
                 playbackPlan = resolved.playbackPlan,
                 playbackPlanV3 = readyV3.plan,
                 requestHeaders = readyV3.plan.stream.effectiveRequestHeaders,
+                authorizedMediaOriginSessionId = readyV3.plan.authorizedMediaOriginSessionId,
                 delivery = resolvedDelivery,
                 container = readyV3.plan.stream.container ?: effectiveVersion?.container,
                 title = watchDetail.title,
@@ -698,6 +717,7 @@ internal class MobileVideoPlaybackStarter(
         diagnosticsCode: PlaybackDiagnosticsCode? = null,
         terminalReason: String? = null,
         @androidx.annotation.StringRes messageRes: Int? = null,
+        directUnavailable: Boolean = false,
     ): VideoPlaybackStartResult.Error {
         // Log the throwable here instead of stashing it on the (unread) result —
         // the message already carries the human-facing detail.
@@ -708,6 +728,7 @@ internal class MobileVideoPlaybackStarter(
             diagnosticsCode = diagnosticsCode,
             terminalReason = terminalReason,
             messageRes = messageRes,
+            directUnavailable = directUnavailable,
         )
     }
 

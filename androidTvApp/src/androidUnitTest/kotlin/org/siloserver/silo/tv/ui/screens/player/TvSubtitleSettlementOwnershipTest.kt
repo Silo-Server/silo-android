@@ -16,6 +16,7 @@ import org.siloserver.silo.model.playback.PlaybackOutputContext
 import org.siloserver.silo.model.playback.PlaybackSubtitleModeV3
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -24,6 +25,128 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvSubtitleSettlementOwnershipTest {
+    @Test
+    fun `late Direct failure carries the requesting session through the callback`() {
+        val reported = mutableListOf<String>()
+        val failure = ApiResult.Error(0, DIRECT_UNAVAILABLE_ERROR, "unavailable")
+        val returned = failure.reportTvReplanFailure(
+            sessionId = "old",
+            onPausedTimeout = { error("Unexpected pause timeout") },
+            onDirectUnavailable = { reported += it },
+        )
+        assertEquals(failure, returned)
+        assertEquals(listOf("old"), reported)
+    }
+
+    @Test
+    fun `retained sidecar waits for mount proof before series and item preferences can change`() = runTest {
+        val harness = harness(backgroundScope)
+        harness.adapter.resetContent(context(sessionId = "session-1"), SubtitleIdentity.Off)
+        harness.mountUnpublished(sidecarB)
+        harness.port.retainCommit = true
+        val reservation = requireNotNull(harness.adapter.reserveDurableFinalPersistence())
+        harness.adapter.reportMountedSelection(sidecarB, selected = false, snapshotKey = "failed", settled = true)
+        runCurrent()
+
+        fun screen() = harness.adapter.snapshot.let { snapshot ->
+            TvPlayerViewModel.UiState(
+                committedSubtitleIdentity = snapshot.committedIdentity,
+                pendingSubtitleIdentity = snapshot.pendingIdentity,
+                subtitleSelectionConfirmed = snapshot.committedSelectionConfirmed,
+            )
+        }
+        assertEquals(sidecarB, screen().committedSubtitleIdentity)
+        assertNull(screen().pendingSubtitleIdentity)
+        assertFalse(screen().canSaveSubtitlePreference)
+        harness.adapter.persistCommittedSelection()
+        assertFalse(harness.adapter.persistCommittedSelectionAndFlush())
+        harness.adapter.requestDurableFinalPersistence(reservation)
+        assertNull(harness.adapter.reserveDurableFinalPersistence())
+        harness.adapter.reportMountedSelection(sidecarA, selected = true, snapshotKey = "old")
+        runCurrent()
+        assertFalse(screen().canSaveSubtitlePreference)
+        assertTrue(harness.persistence.isEmpty())
+
+        harness.adapter.reportMountedSelection(sidecarB, selected = true, snapshotKey = "retained")
+        harness.adapter.reportMountedSelection(sidecarB, selected = true, snapshotKey = "again")
+        runCurrent()
+        assertTrue(screen().canSaveSubtitlePreference)
+        assertEquals(listOf(sidecarB), harness.persistence.map { it.identity })
+    }
+
+    @Test
+    fun `mount proof during retained settlement allows the selection to persist`() = runTest {
+        val harness = harness(backgroundScope)
+        harness.mountUnpublished(sidecarB)
+        harness.port.retainCommit = true
+        harness.port.suspendNextRollback()
+        harness.adapter.reportMountedSelection(sidecarB, selected = false, snapshotKey = "failed", settled = true)
+        runCurrent()
+        harness.port.awaitRollbackStarted()
+        harness.adapter.reportMountedSelection(sidecarB, selected = true, snapshotKey = "retained")
+        harness.port.releaseRollback()
+        runCurrent()
+
+        assertTrue(harness.adapter.snapshot.committedSelectionConfirmed)
+        assertEquals(listOf(sidecarB), harness.persistence.map { it.identity })
+    }
+
+    @Test
+    fun `invalidation keeps the same session sidecar when its predecessor cannot reopen`() = runTest {
+        val harness = harness(backgroundScope)
+        harness.adapter.resetContent(context(sessionId = "session-1"), SubtitleIdentity.Off)
+        harness.mountUnpublished(sidecarB)
+        harness.port.retainCommit = true
+        assertEquals(sidecarB, harness.adapter.retainedCommitIdentity("session-1"))
+
+        assertTrue(harness.adapter.invalidateAndSettle())
+
+        assertEquals(sidecarB, harness.adapter.retainedCommitIdentity("session-1"))
+        assertEquals(sidecarB, harness.adapter.snapshot.committedIdentity)
+        assertNull(harness.adapter.snapshot.pendingIdentity)
+        assertNull(harness.adapter.snapshot.failureMessage)
+        assertFalse(harness.adapter.hasActiveTransaction)
+        assertTrue("lifecycle-confirm:session-1" in harness.events)
+        assertFalse("lifecycle-rollback:session-1" in harness.events)
+        assertTrue(harness.persistence.isEmpty())
+    }
+
+    @Test
+    fun `queued quality change uses the retained sidecar even if the new stage fails`() = runTest {
+        val harness = harness(backgroundScope)
+        harness.mountUnpublished(sidecarB)
+        harness.port.retainCommit = true
+        harness.port.suspendNextStage()
+
+        harness.adapter.selectQuality("720p")
+        runCurrent()
+        harness.port.awaitStageStarted()
+        assertEquals(sidecarB, harness.adapter.snapshot.committedIdentity)
+        assertEquals(sidecarB, harness.adapter.snapshot.pendingIdentity)
+
+        harness.port.failNextStage = true
+        harness.port.releaseStage()
+        runCurrent()
+        assertEquals(sidecarB, harness.adapter.snapshot.committedIdentity)
+        assertEquals("session-1", harness.lifecycle.currentSessionId)
+        assertTrue(harness.persistence.isEmpty())
+    }
+
+    @Test
+    fun `a retained commit during compensation does not stage a predecessor restore`() = runTest {
+        val harness = harness(backgroundScope)
+        harness.mountUnpublished(sidecarB)
+        harness.port.retainCommit = true
+
+        harness.adapter.reportMountedSelection(sidecarB, selected = false, snapshotKey = "failed-b", settled = true)
+        runCurrent()
+
+        assertEquals(sidecarB, harness.adapter.snapshot.committedIdentity)
+        assertFalse(harness.adapter.hasActiveTransaction)
+        assertEquals(1, harness.port.requests.size)
+        assertTrue(harness.persistence.isEmpty())
+    }
+
     @Test
     fun `new subtitle rolls back unpublished B before C stages and stale B ack is inert`() =
         runTest {
@@ -1009,6 +1132,7 @@ class TvSubtitleSettlementOwnershipTest {
         private var rollbackRelease: CompletableDeferred<Unit>? = null
         var nextSubtitleMode: PlaybackSubtitleModeV3? = null
         var failRollback = false
+        var retainCommit = false
         var failConfirm = false
         var failNextStage = false
 
@@ -1099,6 +1223,11 @@ class TvSubtitleSettlementOwnershipTest {
                 pendingPlayback = null
                 settlement.complete(Unit)
             }
+        }
+
+        override suspend fun rollBackCommitted(playback: TvSubtitleCommittedPlayback): TvSubtitleCommittedRollback {
+            abandonCommitted(playback)
+            return if (retainCommit) TvSubtitleCommittedRollback.CommitRetained else TvSubtitleCommittedRollback.RolledBack
         }
 
         override suspend fun abandonCommitted(playback: TvSubtitleCommittedPlayback) {
