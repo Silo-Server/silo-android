@@ -449,13 +449,14 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   before its time is a lower bound. A path still coming up is waited for only
   after the ordinary test had its turn. The server's `retest_after` holds a
   comparison as it does any automatic test. One that ran to its end, whatever
-  it measured, is not repeated on that connection for an hour. One that
+  it measured, is not repeated on that network for an hour. One that
   playback held off or cut short runs after the playback and its quiet
   period. `DirectRouteComparisonStore` keeps the result on the device, per
-  saved account and network key, for the 16 newest networks: 24 hours when
-  regular won, 7 days otherwise. The network key holds Android's network
-  handle, which is new for each connection, so a reconnect compares again.
-  Android can hand out the same handle after a restart.
+  saved account and network, for the 16 newest networks: 24 hours when regular
+  won, 7 days otherwise. A network is named by its transport, interface and
+  router addresses, which stay the same after a reconnect. Two networks whose
+  routers share an address read as one. Whether the connection changed under a
+  test is told by Android's network handle instead, which is new each time.
 - **When not.** Never on a metered or cellular network, by the rule that picks
   the phone's cellular pair (`usesCellularQuality`, which ignores a VPN's own
   metered flag), and never while local media plays or loads. The process's one Media3 player

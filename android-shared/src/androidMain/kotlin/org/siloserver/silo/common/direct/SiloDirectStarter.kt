@@ -37,7 +37,6 @@ import kotlinx.coroutines.sync.withLock
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.Intent
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
-import org.siloserver.silo.common.player.probe.probeNetworkKey
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.DIRECT_DEVICE_LIMIT
 import org.siloserver.silo.common.settings.activeAccountIds
@@ -371,8 +370,9 @@ class SiloDirectStarter private constructor(
                 // A start waits until this coordinator has the login's saved path.
                 awaitsConnectionPath = true,
                 regularIsMuchFaster = { accountId ->
-                    val inUse = probeNetworkKey(network.snapshot(), LocalRoutes.state.active.value)
-                    routeComparisons.current(accountId, inUse)?.prefersRegular == true
+                    // Nothing is compared over the Local route, whose starts the client answers.
+                    LocalRoutes.state.active.value == null &&
+                        routeComparisons.current(accountId, comparisonNetworkKey(network.snapshot()))?.prefersRegular == true
                 },
             )
             return SiloDirectStarter(

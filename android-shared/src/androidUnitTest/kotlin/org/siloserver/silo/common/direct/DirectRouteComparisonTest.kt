@@ -5,6 +5,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import java.net.InetAddress
+import kotlin.test.assertNotEquals
+import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
+import org.siloserver.silo.common.player.networkLinkKey
 import org.siloserver.silo.common.profiles.InMemoryPrefs
 import org.siloserver.silo.common.store.AccountScopedKeys
 
@@ -81,5 +85,22 @@ class DirectRouteComparisonTest {
         assertNull(store.current(first, "home"))
         store.record(first, "home", comparison(100_000, 100_000))
         assertEquals(comparison(100_000, 100_000), store.current(first, "home"))
+    }
+
+    @Test
+    fun `a network keeps its comparison through a reconnect, and another router is another network`() {
+        fun wifi(connection: Long, vararg routers: String) = PlaybackNetworkSnapshot(
+            connected = true, transport = "wifi", networkId = connection,
+            linkKey = networkLinkKey("wlan0", routers.map(InetAddress::getByName)),
+        )
+        val home = comparisonNetworkKey(wifi(1, "192.168.1.1", "fe80::1"))
+        assertEquals(home, comparisonNetworkKey(wifi(2, "fe80::1", "192.168.1.1")))
+        assertNotEquals(home, comparisonNetworkKey(wifi(1, "192.168.50.1")))
+        assertNotEquals(home, comparisonNetworkKey(wifi(1, "192.168.1.1", "fe80::1").copy(metered = true)))
+        // With no link to go by, each connection is a network of its own.
+        assertNotEquals(
+            comparisonNetworkKey(wifi(1).copy(linkKey = null)),
+            comparisonNetworkKey(wifi(2).copy(linkKey = null)),
+        )
     }
 }

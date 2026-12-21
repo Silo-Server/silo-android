@@ -36,6 +36,7 @@ import org.siloserver.silo.common.diagnostics.SiloLog
 import org.siloserver.silo.common.direct.DirectProbeOpening
 import org.siloserver.silo.common.direct.DirectRouteComparison
 import org.siloserver.silo.common.direct.DirectSpeedComparison
+import org.siloserver.silo.common.direct.comparisonNetworkKey
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
 import org.siloserver.silo.common.player.PlaybackThroughputMeter
@@ -78,7 +79,7 @@ const val PLAYBACK_START_QUIET_MS = 60_000L
 
 /**
  * How soon an automatic test of both paths that ran to its end may run again
- * on the same connection. It spends up to 200 MB.
+ * on the same network. It spends up to 200 MB.
  */
 const val COMPARISON_RETRY_MS = 60 * 60 * 1000L
 
@@ -576,7 +577,7 @@ class BandwidthProbeScheduler(
 
     /**
      * When the last automatic test of both paths ran to its end, whatever it
-     * measured, by account and network key. One cut short leaves it.
+     * measured, by account and [comparisonNetworkKey]. One cut short leaves it.
      */
     private val lastComparisons = mutableMapOf<Pair<String?, String>, Long>()
 
@@ -961,7 +962,7 @@ class BandwidthProbeScheduler(
         )
         lastChecked = target
         val linkIsProven = provesTheLink(entry)
-        val comparisonIsWanted = comparisonIsWanted(target, networkKey)
+        val comparisonIsWanted = comparisonIsWanted(target)
         if (linkIsProven) {
             scheduleRetestWakeup(entry.retestAfterEpochMs, target.automatic)
             log(
@@ -1097,7 +1098,7 @@ class BandwidthProbeScheduler(
             coroutineScope { run.comparison = launch { directRetryAt = measureDirect(target, networkKey, estimate, manual) } }
             run.reporting = false
             if (comparesRoutes && !run.comparisonsStopped && stillOn(target, networkKey)) {
-                lastComparisons[target.scope.accountId to networkKey] = elapsedClock()
+                lastComparisons[target.scope.accountId to comparisonNetworkKey(network.snapshot())] = elapsedClock()
             }
             retryAt = listOfNotNull(retryAt, directRetryAt).maxOrNull()
         }
@@ -1119,7 +1120,7 @@ class BandwidthProbeScheduler(
         if (rateLimits[target.serverId]?.let { it > elapsedClock() } == true) return ProbeOutcome.NotTested
         val outcome = gate(manual = false) ?: return null
         val lastPlayback = lastPlaybackAtElapsedMs
-        val runsLater = constrained || comparisonIsWanted(target, networkKey)
+        val runsLater = constrained || comparisonIsWanted(target)
         if (outcome == ProbeOutcome.PlaybackActive && runsLater && !mediaActive.value && lastPlayback != null) {
             val remainingMs = (lastPlayback + PLAYBACK_START_QUIET_MS - elapsedClock()).coerceAtLeast(1L)
             scheduleRetestWakeupAfter(remainingMs, target.automatic)
@@ -1133,12 +1134,13 @@ class BandwidthProbeScheduler(
      * not holding tests. A comparison's result, like any other test's, could
      * make the server lift a limit it has just learned.
      */
-    private fun comparisonIsWanted(target: BandwidthProbeTarget, networkKey: String): Boolean {
+    private fun comparisonIsWanted(target: BandwidthProbeTarget): Boolean {
         if (!target.automatic || localRoute.value?.serverId == target.serverId) return false
         if (cached?.retestAfterEpochMs?.let { wallClock() < it } == true) return false
-        val last = lastComparisons[target.scope.accountId to networkKey]
+        val comparedOn = comparisonNetworkKey(network.snapshot())
+        val last = lastComparisons[target.scope.accountId to comparedOn]
         if (last != null && elapsedClock() - last < COMPARISON_RETRY_MS) return false
-        return direct.lacksRouteComparison(target.scope, networkKey)
+        return direct.lacksRouteComparison(target.scope, comparedOn)
     }
 
     /**
@@ -1148,7 +1150,7 @@ class BandwidthProbeScheduler(
     private suspend fun checkAfterPlaybackForComparison() {
         val target = lastChecked ?: return
         val networkKey = probeNetworkKey(network.snapshot(), localRoute.value)
-        if (!comparisonIsWanted(target, networkKey) || !direct.hasDirectPath(target.scope, waits = false)) return
+        if (!comparisonIsWanted(target) || !direct.hasDirectPath(target.scope, waits = false)) return
         if (!stillOn(target, networkKey)) return
         val quietLeftMs = lastPlaybackAtElapsedMs?.let { it + PLAYBACK_START_QUIET_MS - elapsedClock() } ?: 0L
         if (quietLeftMs > 0) scheduleRetestWakeupAfter(quietLeftMs, target.automatic) else if (!mediaActive.value) check()
@@ -1215,7 +1217,7 @@ class BandwidthProbeScheduler(
             directIsLowerBound = measured.lowerBound,
             measuredAtEpochMs = wallClock(),
         )
-        direct.recordRouteComparison(target.scope, networkKey, compared)
+        direct.recordRouteComparison(target.scope, comparisonNetworkKey(network.snapshot()), compared)
         log("bandwidth probe: routes compared, " + if (compared.prefersRegular) "regular is much faster" else "direct")
         val receipt = readings.connectionReceipt
         // Without the receipt the server would file it under the regular connection.

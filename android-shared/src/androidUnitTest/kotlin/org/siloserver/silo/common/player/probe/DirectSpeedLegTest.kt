@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.siloserver.direct.Reading
+import org.siloserver.silo.common.direct.comparisonNetworkKey
 import org.siloserver.silo.common.direct.DirectBinding
 import org.siloserver.silo.common.direct.DirectClient
 import org.siloserver.silo.common.direct.DirectProbeOpening
@@ -353,7 +354,7 @@ class DirectSpeedLegTest {
         assertEquals(listOf(160_000, 80_000), harness.server.reports.map { it.kbps })
         assertTrue(harness.server.reports.all { it.manual == null && it.lowerBound == null })
         val (network, compared) = harness.direct.comparisons.single()
-        assertEquals(probeNetworkKey(WIFI, null), network)
+        assertEquals(comparisonNetworkKey(WIFI), network)
         assertEquals(DirectRouteComparison(160_000, 80_000, false, WALL + COMPARISON_MS), compared)
         assertTrue(compared.prefersRegular)
     }
@@ -381,7 +382,7 @@ class DirectSpeedLegTest {
     private val Harness.directLegs get() = events.count { it == "openProbe" }
 
     @Test
-    fun `a comparison that measured nothing is not repeated at once, and is an hour later or on another connection`() = runTest {
+    fun `a comparison that measured nothing is not repeated at once, and is an hour later or on another network`() = runTest {
         val harness = uncompared()
         harness.directAnswer = { BandwidthProbeResult.TooLittleData }
         foreground(harness)
@@ -399,6 +400,20 @@ class DirectSpeedLegTest {
         advanceTimeBy(COMPARISON_MS)
         runCurrent()
         assertEquals(3, harness.directLegs)
+    }
+
+    @Test
+    fun `a reconnect to the same network does not run a comparison again`() = runTest {
+        val harness = uncompared()
+        harness.directAnswer = { BandwidthProbeResult.TooLittleData }
+        harness.network.state.value = WIFI.copy(linkKey = "wlan0|192.168.1.1")
+        foreground(harness)
+        assertEquals(1, harness.directLegs)
+
+        harness.network.state.value = WIFI.copy(networkId = 2, linkKey = "wlan0|192.168.1.1")
+        advanceTimeBy(COMPARISON_MS)
+        runCurrent()
+        assertEquals(1, harness.directLegs)
     }
 
     @Test

@@ -66,7 +66,7 @@ interface DirectSpeedTests {
     /** Whether a **Test speed** made as [scope] runs a Direct leg. Asks the bundle nothing. */
     suspend fun runsDirectLeg(scope: AuthScopeSnapshot): Boolean
 
-    /** Whether Silo Direct runs and no comparison of the two paths stands for [scope]'s account on [network] ([probeNetworkKey]). */
+    /** Whether Silo Direct runs and no comparison of the two paths stands for [scope]'s account on [network] ([org.siloserver.silo.common.direct.comparisonNetworkKey]). */
     fun lacksRouteComparison(scope: AuthScopeSnapshot, network: String): Boolean = false
 
     /** Whether an automatic test made as [scope] has a direct path to measure; when it [waits], one still coming up counts. Wakes no engine. */

@@ -3,6 +3,7 @@ package org.siloserver.silo.common.direct
 import android.content.SharedPreferences
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
 import org.siloserver.silo.common.settings.AccountDeviceSettings
 import org.siloserver.silo.network.SiloJson
 
@@ -41,10 +42,20 @@ data class DirectRouteComparison(
 }
 
 /**
- * The last [DirectRouteComparison] of each network, per saved account, on this
- * device. A network is named by the speed test's own key
- * ([org.siloserver.silo.common.player.probe.probeNetworkKey]). The values are
- * the account's device settings, so they go when the account is removed.
+ * Which network a [DirectRouteComparison] is kept for. It stays the same when
+ * the device reconnects, which the speed test's own key
+ * ([org.siloserver.silo.common.player.probe.probeNetworkKey]) does not: that
+ * one tells whether the connection changed under a test. The Local route is
+ * left out, as nothing is compared over it.
+ */
+internal fun comparisonNetworkKey(snapshot: PlaybackNetworkSnapshot): String = with(snapshot) {
+    "$transport|$cellular|$metered|$vpn|${linkKey ?: "connection $networkId"}"
+}
+
+/**
+ * The last [DirectRouteComparison] of each network ([comparisonNetworkKey]),
+ * per saved account, on this device. The values are the account's device
+ * settings, so they go when the account is removed.
  */
 class DirectRouteComparisonStore(
     private val nowEpochMs: () -> Long = System::currentTimeMillis,
