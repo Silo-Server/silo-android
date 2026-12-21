@@ -99,8 +99,9 @@ internal suspend fun PhoneSync.enrollmentKey(
     }
     val held = read()
     val known = prior?.optional("person_key")?.takeUnless { "unverified" in local.value("accounts").value(key) }
-    val scalar = staged?.str("scalar")?.raw(32) ?: known?.raw(32) ?: SyncKey.scalar()
-    if (held == null || held == SyncKey.fromScalar(scalar).kid) {
+    val scalar = staged?.str("scalar")?.raw(SIGNING_SEED_LENGTH) ?: known?.raw(SIGNING_SEED_LENGTH) ?: SyncSigningKey.seed()
+    val scalarKid = SyncSigningKey.fromSeed(scalar).let { try { it.kid } finally { it.destroy() } }
+    if (held == null || held == scalarKid) {
         if (attempt.conflict != null && (held == null || staged == null)) throw SyncReviewChanged()
         if (held == null && staged == null && known == null) {
             // A lost enrollment response may still have installed this key.
@@ -114,15 +115,19 @@ internal suspend fun PhoneSync.enrollmentKey(
     val refreshed = store.refresh(local)
     if (refreshed.book() != local.book() || refreshed.optional("record") != local.optional("record")) throw SyncReviewChanged()
     requireCurrentLogin(target)
-    val replacement = SyncKey.scalar()
-    val proposed = SyncKey.fromScalar(replacement)
-    val pending = emptyBody.set("login", target.login).set("scalar", replacement.b64()).set("held", held)
-        .let { if (join != null) it.set("join", join) else it }
-    // A lost PUT response must leave us able to prove the newly installed key.
-    vault.write(refreshed.with("enrollment_keys" to refreshed.value("enrollment_keys").with(key to pending)))
-    if (read() != held) throw SyncReviewChanged()
-    requireCurrentLogin(target)
-    val response = route.request("$base/person", "PUT", emptyBody.set("person_key", proposed.point.b64()), headers)
-    if (response.body.str("person_key_id") != proposed.kid) throw SyncReviewChanged()
-    return replacement
+    val replacement = SyncSigningKey.seed()
+    val proposed = SyncSigningKey.fromSeed(replacement)
+    return try {
+        val pending = emptyBody.set("login", target.login).set("scalar", replacement.b64()).set("held", held)
+            .let { if (join != null) it.set("join", join) else it }
+        // A lost PUT response must leave us able to prove the newly installed key.
+        vault.write(refreshed.with("enrollment_keys" to refreshed.value("enrollment_keys").with(key to pending)))
+        if (read() != held) throw SyncReviewChanged()
+        requireCurrentLogin(target)
+        val response = route.request("$base/person", "PUT", emptyBody.set("person_key", proposed.publicKey.b64()), headers)
+        if (response.body.str("person_key_id") != proposed.kid) throw SyncReviewChanged()
+        replacement
+    } finally {
+        proposed.destroy()
+    }
 }

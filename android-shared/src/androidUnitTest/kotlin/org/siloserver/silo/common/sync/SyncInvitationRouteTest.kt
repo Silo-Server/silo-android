@@ -50,14 +50,14 @@ class SyncInvitationRouteTest {
         val now = stamp()
         val edit = emptyBody.set("server_id", target.serverId).set("account_id", target.accountId)
             .set("at", now).set("server_name", target.server).set("address", base).set("tls_pin", pin)
-            .set("device_kid", SyncKey.fromScalar(SyncKey.scalar()).kid)
+            .set("device_kid", SyncSigningKey.fromSeed(SyncSigningKey.seed()).kid)
         val inbox = emptyBody.set("id", random().b64()).set("key", random().b64()).set("last_entry", 0)
             .set("last_note", 0).with("fingerprints" to listOf(fingerprint).asStrings(), "used_fingerprints" to noItems)
         val device = emptyBody.set("id", tv).set("kind", "tv").set("name", "TV").with("inbox" to inbox, "servers" to noItems)
         val doc = initialList(id, "Phone", now).applyAccount(edit, id).replaceRow("devices", device)
         val owner = emptyBody.set("server", server).set("account", account).set("login", login).set("join", now)
         val vault = object : RecordVault {
-            var state = emptyBody.set("id", id).set("store", "https://store.test").set("token", "device")
+            var state = emptyBody.set("vault_version", PHONE_VAULT_VERSION).set("id", id).set("store", "https://store.test").set("token", "device")
                 .with("doc" to doc, "accounts" to emptyBody.with(target.key() to owner))
             override fun read() = state
             override fun write(doc: JsonObject) { state = doc }
@@ -74,6 +74,43 @@ class SyncInvitationRouteTest {
             }, barrier, object : CleartextOriginConsent {
                 override suspend fun isApproved(origin: String) = false
             }, vault = vault, http = transport)
+    }
+
+    @Test
+    fun throttledStoreLeavesSendsQueuedButStillWithdrawsServerApprovals() = runBlocking {
+        for (throttle in listOf("status", "entries")) {
+            val storeCalls = mutableListOf<String>()
+            var withdrawals = 0
+            val phone = phone("https://media.test", random().b64(), SyncTransport { request ->
+                when (val path = request.url.pathSegments.last()) {
+                    "status", "entries" -> {
+                        storeCalls += path
+                        if (path == throttle) throw SyncProblem(429, "rate_limited", 120)
+                        SyncResponse(emptyBody.set("last_entry", 0), 200, null)
+                    }
+                    "identity" -> SyncResponse(emptyBody.set("server_id", target.serverId), 200, null)
+                    "preapprovals" -> {
+                        withdrawals++
+                        SyncResponse(emptyBody.with("items" to noItems), 200, null)
+                    }
+                    else -> error("Unexpected request")
+                }
+            })
+            val state = phone.vault.read()
+            val join = requireNotNull(state.book().server(target.serverId)?.account(target.accountId)).joinAt()
+            val inbox = state.book().publicDevice(tv).value("inbox").str("id")
+            val job = emptyBody.set("server_id", target.serverId).set("account_id", target.accountId)
+                .set("tv", tv).set("inbox", inbox).set("join_id", join).set("binding", fingerprint)
+            val queued = state.replaceRow("invitations", job.set("id", "first"))
+                .replaceRow("invitations", job.set("id", "second").set("binding", random().b64()))
+                .replaceRow("invitations", job.set("id", "cancel").set("binding", random().b64()).set("withdraw", stamp()))
+            phone.vault.write(queued)
+            val saved = phone.reconcileInvitations(queued)
+            assertEquals(if (throttle == "status") listOf("status") else listOf("status", "entries"), storeCalls)
+            assertEquals(1, withdrawals)
+            assertEquals(setOf("first", "second"), saved.rows("invitations").map { it.str("id") }.toSet())
+            assertEquals(saved, phone.vault.read())
+        }
     }
 
     @Test

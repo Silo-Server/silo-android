@@ -22,10 +22,10 @@ class SyncContinuityTest {
     private val edit = emptyBody.set("server_id", member.serverId).set("account_id", member.accountId)
         .set("name", member.name).set("device_kid", random(16).b64()).set("tls_pin", random().b64())
         .set("address", "https://media.example.com").set("server_name", member.server).set("at", time)
-        .set("person_key", SyncKey.scalar().b64()).with("uses_profiles" to JsonPrimitive(true))
+        .set("person_key", SyncSigningKey.seed().b64()).with("uses_profiles" to JsonPrimitive(true))
     private val doc = initialList(device, "Android", time).applyAccount(edit, device)
     private val saved = emptyBody.set("server", "local").set("account", "slot").set("login", "original").set("join", time)
-    private val state = emptyBody.set("id", device).set("record", random(16).b64()).set("version", 4)
+    private val state = emptyBody.set("vault_version", PHONE_VAULT_VERSION).set("id", device).set("record", random(16).b64()).set("version", 4)
         .set("store", "https://sync.example.test").set("token", random().b64()).set("epoch", 1).set("key", random().b64())
         .with("doc" to doc, "accounts" to emptyBody.with(member.key() to saved))
 

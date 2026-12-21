@@ -21,7 +21,7 @@ class SyncDepartureTest {
     private val member = SyncAccount("a", "1", "Home", "Jamie")
     private val edit = emptyBody.set("server_id", "a").set("account_id", "1").set("device_kid", ownKey)
         .set("address", "https://home.test").set("tls_pin", random().b64()).set("server_name", "Home")
-        .set("name", "Jamie").set("at", start).set("person_key", SyncKey.scalar().b64())
+        .set("name", "Jamie").set("at", start).set("person_key", SyncSigningKey.seed().b64())
     private val doc = initialList(own, "Phone", start).applyAccount(edit, own)
     private val login = emptyBody.set("server", "local").set("account", "saved").set("login", "marker").set("join", start)
     private val state = emptyBody.set("id", own).set("record", "record")
@@ -234,7 +234,7 @@ class SyncDepartureTest {
 
     @Test
     fun laterServerFloorPreservesOnlyActualDepartureReceiptInEitherOrder() {
-        val both = doc.applyAccount(edit.set("account_id", "2").set("person_key", SyncKey.scalar().b64()), own)
+        val both = doc.applyAccount(edit.set("account_id", "2").set("person_key", SyncSigningKey.seed().b64()), own)
         val first = both.withoutAccount("a", "1", stamp(2_000))
         val receipt = first.value("removed").objects("accounts").single().set("server_signout_at", stamp(2_100))
         val confirmed = first.with("removed" to first.value("removed").replaceRow("accounts", receipt))
@@ -246,7 +246,7 @@ class SyncDepartureTest {
             assertEquals(stamp(2_100), old.str("server_signout_at"))
             assertFalse(old.owesSignOut())
         }
-        val new = last.applyAccount(last.fenceJoin(edit.set("at", stamp(4_000)).set("person_key", SyncKey.scalar().b64())), own)
+        val new = last.applyAccount(last.fenceJoin(edit.set("at", stamp(4_000)).set("person_key", SyncSigningKey.seed().b64())), own)
             .withoutAccount("a", "1", stamp(5_000)).value("removed").member("accounts", "a/1")!!
         assertNull(new["departure_at"])
         assertNull(new["server_signout_at"])
@@ -261,7 +261,7 @@ class SyncDepartureTest {
 
     @Test
     fun offlineImportFindsLateGrantAndWaitsForRedemptionBeforeLogout() = runTest {
-        val both = doc.applyAccount(edit.set("account_id", "2").set("person_key", SyncKey.scalar().b64()), own)
+        val both = doc.applyAccount(edit.set("account_id", "2").set("person_key", SyncSigningKey.seed().b64()), own)
         val offline = JsonObject(state - "record").with("doc" to both).requestLeave(member, stamp(2_000))
         val local = offline.replaceRow("departures", offline.job().set("apps_done", stamp(2_100)))
         val late = player("late", "1", stamp(3_000))
@@ -300,7 +300,7 @@ class SyncDepartureTest {
     fun offlineImportScopesGrantsByMembershipAcrossRejoinInEitherOrder() {
         val removed = doc.withoutAccount("a", "1", stamp(2_000))
         val joined = removed.applyAccount(removed.fenceJoin(edit.set("at", stamp(3_000))
-            .set("person_key", SyncKey.scalar().b64())), own)
+            .set("person_key", SyncSigningKey.seed().b64())), own)
         val stale = doc.replaceRow("apps", player("old", "1", stamp(5_000)))
         val current = joined.replaceRow("apps", player("new", "1", stamp(4_000)))
             .replaceRow("apps", JsonObject(player("legacy", "1", start) - "account_id"))

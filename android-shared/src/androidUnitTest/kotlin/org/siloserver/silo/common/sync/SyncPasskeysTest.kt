@@ -53,11 +53,18 @@ class SyncPasskeysTest {
         provider.selected = random().b64()
         assertFailsWith<IllegalArgumentException> { request.register(provider, record, "Silo servers") }
         provider.selected = id
+        val tokenHash = random().b64()
         val registered = request.register(provider, record, "Silo servers")
-        val opened = request.open(provider)
-        assertEquals(output, registered.secret.b64())
-        assertEquals(output, opened.secret.b64())
+        val opened = request.open(provider, tokenHash)
+        assertEquals(output, registered.withSecret { it.b64() })
+        assertEquals(output, opened.withSecret { it.b64() })
+        registered.clear()
+        opened.clear()
         assertEquals(record, opened.proof.str("user_handle"))
+        val pqKey = registered.proof.str("pq_key").raw(SIGNING_COMMITMENT_LENGTH)
+        val pqSig = opened.proof.str("pq_sig").raw(SIGNING_SIGNATURE_LENGTH)
+        val input = SyncSigningKey.passkeyProofInput(challenge, record, id, tokenHash).encodeToByteArray()
+        assertTrue(SyncSigningKey.verify(pqKey, input, pqSig))
         for (proof in listOf(registered.proof, opened.proof)) {
             assertFalse(output in proof.toString())
             assertFalse("clientExtensionResults" in proof)
@@ -68,8 +75,8 @@ class SyncPasskeysTest {
         var state = emptyBody
         override fun write(doc: JsonObject) { state = doc }
         override fun lockAppKey(item: String) = "locked"
-        override fun newWrapKey() = emptyBody.set("scalar", SyncKey.scalar().b64())
-        override fun wrapKey(info: JsonObject) = SyncKey.fromScalar(info.str("scalar").raw(32))
+        override fun newWrapKey() = emptyBody.set("seed", SyncKemKey.seed().b64())
+        override fun wrapKey(info: JsonObject) = SyncKemKey.fromSeed(info.str("seed").raw(KEM_SEED_LENGTH))
     }
 
     private class Platform : SyncPlatform {
@@ -86,7 +93,42 @@ class SyncPasskeysTest {
 
     private fun local(): JsonObject {
         val device = random(16).b64()
-        return emptyBody.set("id", device).with("doc" to initialList(device, "Test", stamp()))
+        return emptyBody.set("vault_version", PHONE_VAULT_VERSION).set("id", device).with("doc" to initialList(device, "Test", stamp()))
+    }
+
+    @Test
+    fun lostRegistrationKeepsOnlyLocalProvenanceUntilANewerRecordConfirmsIt() = runBlocking {
+        val vault = Vault()
+        var uploaded: JsonObject? = null
+        val store = SyncStore(vault, SyncTransport { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/options") -> SyncResponse(options.set("record_id", record), 200, null)
+                path == "/v1/records" -> SyncResponse(
+                    emptyBody.set("record_id", record).set("version", 1).set("key_epoch", 1), 201, null)
+                request.method == "GET" -> SyncResponse(emptyBody, 304, null)
+                request.method == "PUT" -> {
+                    val body = Buffer().apply { request.body!!.writeTo(this) }.readByteArray().json()
+                    assertFalse("passkey_attempts" in body)
+                    assertEquals(1L, vault.state.value("passkey_attempts").number(id))
+                    assertFalse(output in vault.state.toString())
+                    uploaded = SyncRecord.open(body.str("sealed_list"), vault.state.str("key").raw(32), record.raw(16), 1)
+                    throw java.io.IOException()
+                }
+                else -> error("Unexpected request")
+            }
+        }, "Test")
+        val created = store.create(local())
+        assertFailsWith<java.io.IOException> { store.addPasskey(created, Provider(true), "Test") }
+        val unchanged = store.refresh(vault.state)
+        assertTrue("passkey_attempts" in unchanged)
+        assertFalse("local_passkeys" in unchanged)
+        val refused = unchanged.set("version", 2).reconcileWrites()
+        assertFalse("passkey_attempts" in refused)
+        assertFalse("local_passkeys" in refused)
+        val confirmed = unchanged.with("doc" to requireNotNull(uploaded)).set("version", 2).reconcileWrites()
+        assertFalse("passkey_attempts" in confirmed)
+        assertEquals(listOf(id), confirmed.stringList("local_passkeys"))
     }
 
     @Test
@@ -145,7 +187,7 @@ class SyncPasskeysTest {
         assertEquals(3L, restored.number("epoch"))
         assertTrue("opener_lost" in restored)
         assertTrue(restored.book().objects("openers").none { it.str("type") == "passkey" })
-        assertTrue(restored.book().objects("openers").none { it.str("id") == SyncKey.appKey(original.secret(null)).kid })
+        assertTrue(restored.book().objects("openers").none { it.str("id") == SyncSigningKey.appKey(original.secret(null)).kid })
         assertTrue(platform.saved != original.item)
         assertEquals(listOf(challenge.raw().hash().b64()), platform.hashes)
         store.clearBackup()

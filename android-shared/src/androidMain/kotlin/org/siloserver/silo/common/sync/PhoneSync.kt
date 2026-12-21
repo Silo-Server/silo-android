@@ -175,7 +175,7 @@ class PhoneSync internal constructor(
     private var shared = emptySet<String>()
     private val name = Build.MODEL.orEmpty().ifBlank { "Android" }
     val services = SyncServices(context)
-    internal val store = SyncStore(vault, http, name, platform = platform, capture = ::captureDeparture)
+    internal val store = SyncStore(vault, http, name, platform = platform, capture = ::captureDeparture, settlePasskeys = ::retirePasskeyApprovals)
     internal val profiles = SyncProfiles(http, store, consent, ::session)
     private val result = MutableStateFlow(PhoneSyncState())
     val state = result.asStateFlow()
@@ -184,6 +184,36 @@ class PhoneSync internal constructor(
     // Keep the fragment in memory for this panel only, outside saved navigation state.
     private val panel = MutableStateFlow<SyncPanelRequest?>(null)
     val panelRequest = panel.asStateFlow()
+    private val approvalLock = Any()
+    private var activeApproval: PasskeyApprovalSession? = null
+
+    internal fun clearPasskeyApproval() {
+        val previous = synchronized(approvalLock) {
+            activeApproval.also { activeApproval = null }
+        }
+        previous?.close()
+    }
+
+    internal fun installOrClosePasskeyApproval(session: PasskeyApprovalSession, liveState: JsonObject) {
+        if (!session.hasPendingTargets(liveState)) {
+            session.close()
+            clearPasskeyApproval()
+            return
+        }
+        val previous = synchronized(approvalLock) {
+            activeApproval.also { activeApproval = session }
+        }
+        if (previous !== session) previous?.close()
+    }
+
+    internal fun currentPasskeyApproval(): PasskeyApprovalSession? = synchronized(approvalLock) {
+        val session = activeApproval ?: return null
+        if (!session.isActive()) {
+            activeApproval = null
+            return null
+        }
+        session
+    }
 
     init {
         startCleanup()
@@ -196,7 +226,7 @@ class PhoneSync internal constructor(
                 try {
                     serialized {
                         val state = load()
-                        if (state.rows("edits").isEmpty()) finishRemovals(state) else drainDepartures(state)
+                        if (state.rows("edits").isEmpty()) finishRemovals(state) else drainDepartures(retirePasskeyApprovals(state))
                         show(load())
                     }
                 } catch (cancel: CancellationException) {
@@ -229,7 +259,10 @@ class PhoneSync internal constructor(
             entry = if (enabled) SyncEntry.Accounts else SyncEntry.Enroll))
     }
 
-    fun hidePanel() { panel.value = null }
+    fun hidePanel() {
+        clearPasskeyApproval()
+        panel.value = null
+    }
 
     private val connectRequests = Channel<Unit>(Channel.CONFLATED)
     val connectServerRequests = connectRequests.receiveAsFlow()
@@ -241,9 +274,10 @@ class PhoneSync internal constructor(
 
     private fun load(): JsonObject {
         val saved = vault.read()
-        if (saved.isNotEmpty()) return saved
+        if (saved.isNotEmpty()) return saved.checkPhoneVaultState()
         val id = random(16).b64()
-        return emptyBody.set("id", id).with("doc" to initialList(id, name, stamp())).also(vault::write)
+        return emptyBody.set("vault_version", PHONE_VAULT_VERSION).set("id", id)
+            .with("doc" to initialList(id, name, stamp())).also(vault::write)
     }
 
     private fun show(local: JsonObject) {
@@ -258,9 +292,10 @@ class PhoneSync internal constructor(
                 row.username?.takeIf { it.isNotBlank() } ?: user)
         }
         val unpublished = local.rows("edits").isNotEmpty() || "creating" in local || "retire_openers" in local
-        val removing = local.rows("departures").isNotEmpty() || local.rows("device_removals").isNotEmpty() || doc.pendingCleanup()
+        val removing = local.rows("departures").isNotEmpty() || local.rows("device_removals").isNotEmpty() ||
+            local.rows("passkey_retirements").isNotEmpty() || doc.pendingCleanup()
         val delivery = local.rows("invitations").any { "sent" !in it || "withdraw" in it }
-        val outstanding = if (removing) doc.pagePending(local.rows("departures")).map { it as JsonObject } else emptyList()
+        val outstanding = if (removing) doc.pagePending(local.rows("departures"), passkeyRetirements = local.rows("passkey_retirements")).map { it as JsonObject } else emptyList()
         fun labels(vararg kinds: String) = outstanding.filter { it.str("kind") in kinds }.mapNotNull {
             listOfNotNull(it.optional("account"), it.optional("server"), it.optional("name"))
                 .joinToString(" · ").takeIf(String::isNotBlank)
@@ -332,7 +367,8 @@ class PhoneSync internal constructor(
             } finally {
                 val latest = load()
                 show(latest)
-                if (latest != local && (latest.book().pendingCleanup() || latest.rows("departures").isNotEmpty())) {
+                if (latest != local && (latest.book().pendingCleanup() || latest.rows("departures").isNotEmpty() ||
+                        latest.rows("passkey_retirements").isNotEmpty())) {
                     cleanup.trySend(Unit)
                 }
             }
@@ -380,7 +416,7 @@ class PhoneSync internal constructor(
                     null
                 }
                 require(capability == null || capability.str("server_id") == sid)
-                val mode = if (capability?.str("state") == "available") "key" else "password"
+                val mode = if (capability?.supportsV2Keys() == true) "key" else "password"
                 if (server.text("sign_in") != mode) {
                     state = state.queue(emptyBody.set("type", "sign_in").set("mode", mode).set("at", stamp())
                         .set("server_id", sid).set("join", server.text("added_at"))).also(vault::write)
@@ -472,7 +508,15 @@ class PhoneSync internal constructor(
         val refresh = tokens.getRefreshTokenForScope(scope)
         if (tokens.savedLoginId(sid, uid) != saved.str("login")) return null
         val result = job.set("address", server.url.savedSyncAddress()).set("auth", "Bearer $token")
-        return if (refresh == null) result else result.set("refresh", refresh)
+        val withRefresh = if (refresh == null) result else result.set("refresh", refresh)
+        if ("credential" !in job) return withRefresh
+        val active = tokens.snapshotCurrentScope()?.takeIf {
+            it.credentialGenerationId == null && it.serverId == sid && it.accountId == uid
+        } ?: return withRefresh
+        var withProfile = withRefresh
+        active.profileId?.let { withProfile = withProfile.set("profile_id", it) }
+        active.profileToken?.let { withProfile = withProfile.set("profile_token", it) }
+        return withProfile
     }
 
     suspend fun foreground() {
@@ -496,7 +540,10 @@ class PhoneSync internal constructor(
     suspend fun revokeRecovery(expected: String?) = run { show(store.recovery(it, null, null, expected)) }
     suspend fun retryBackup() = run { show(store.retryBackup(it)) }
     suspend fun clearNotice() = run { vault.write(JsonObject(it - "review_again" - "recovery_confirmed")) }
-    suspend fun turnOff() = run { store.turnOff(it) }
+    suspend fun turnOff() = run {
+        clearPasskeyApproval()
+        store.turnOff(it)
+    }
     suspend fun invite(device: SyncDevice, account: SyncAccount) = run {
         show(inviteTv(store.refresh(it), device.id, account))
     }
@@ -523,10 +570,14 @@ class PhoneSync internal constructor(
     }
 
     suspend fun restore(code: String, password: String?, selected: Set<SyncAccount>? = null) = run {
+        clearPasskeyApproval()
         show(introduceAccounts(store.restore(it, SyncKit.parseRecovery(code), password, selected)))
     }
 
-    suspend fun delete(expectedVersion: Long) = run { show(store.delete(it, expectedVersion)) }
+    suspend fun delete(expectedVersion: Long) = run {
+        clearPasskeyApproval()
+        show(store.delete(it, expectedVersion))
+    }
 
     private suspend fun beforeJoin(local: JsonObject): JsonObject = try {
         store.refresh(local)
@@ -733,8 +784,21 @@ class PhoneSync internal constructor(
     suspend fun retryRestoration(account: SyncAccount) = run { state ->
         val local = beforeJoin(state)
         if (account !in local.book().members()) throw SyncReviewChanged()
-        val result = attemptAccount(local, account)
-        if (result != AccountAccess.Connected) vault.write(load().accessStatus(account, result))
+        val retained = currentPasskeyApproval()
+        val result = try {
+            attemptAccount(local, account, retained)
+        } catch (cancel: CancellationException) {
+            if (retained != null) clearPasskeyApproval()
+            throw cancel
+        }
+        val latest = if (result != AccountAccess.Connected) {
+            load().accessStatus(account, result).also(vault::write)
+        } else {
+            load()
+        }
+        if (retained != null && !retained.hasPendingTargets(latest)) {
+            clearPasskeyApproval()
+        }
         result
     }
 
@@ -826,14 +890,24 @@ class PhoneSync internal constructor(
         )
     }
 
-    internal suspend fun introduceAccounts(initial: JsonObject, selected: Set<SyncAccount>? = null): JsonObject {
+    internal suspend fun introduceAccounts(
+        initial: JsonObject,
+        selected: Set<SyncAccount>? = null,
+        passkeyApproval: PasskeyApprovalSession? = null,
+        includeApproval: Boolean = false,
+    ): JsonObject {
         val previous = registry.activeAccount.value?.takeUnless { it.needsSignIn }
         val connected = mutableListOf<org.siloserver.silo.model.server.AccountEntry>()
+        val eligible = if (passkeyApproval != null && includeApproval) {
+            setOf(AccountAccess.Waiting, AccountAccess.Offline, AccountAccess.Approval)
+        } else {
+            setOf(AccountAccess.Waiting, AccountAccess.Offline)
+        }
         for (account in initial.book().members()) {
             if (selected != null && account !in selected) continue
             val local = load()
-            if (local.access(account) !in setOf(AccountAccess.Waiting, AccountAccess.Offline)) continue
-            val result = withTimeoutOrNull(20_000) { attemptAccount(local, account) }
+            if (local.access(account) !in eligible) continue
+            val result = withTimeoutOrNull(20_000) { attemptAccount(local, account, passkeyApproval) }
                 ?: load().access(account)?.takeIf { it == AccountAccess.Connected }
                 ?: AccountAccess.Offline
             if (result == AccountAccess.Connected) {
@@ -865,7 +939,7 @@ class PhoneSync internal constructor(
         return load()
     }
 
-    private suspend fun attemptAccount(local: JsonObject, account: SyncAccount): AccountAccess {
+    internal suspend fun attemptAccount(local: JsonObject, account: SyncAccount, passkeyApproval: PasskeyApprovalSession? = null): AccountAccess {
         val server = requireNotNull(local.book().server(account.serverId))
         val row = requireNotNull(server.account(account.accountId))
         val entry = verifiedEntry(registry.entries.value, registry.accounts.value, account.serverId, account.accountId, null)
@@ -880,14 +954,15 @@ class PhoneSync internal constructor(
                 val route = http.selectRoute(server, entry?.url?.savedSyncAddress(), key = introduce, consent)
                 val capability = route.request(route.base + "/api/v2/auth/keys/capability").body
                 require(capability.str("server_id") == account.serverId)
-                val available = capability.str("state") == "available"
+                val available = capability.supportsV2Keys()
                 val mode = if (available) "key" else "password"
                 val next = if (server.text("sign_in") == mode) local else local.queue(emptyBody.set("type", "sign_in")
                     .set("mode", mode).set("at", stamp()).set("server_id", account.serverId)
                     .set("join", server.text("added_at"))).also(vault::write)
                 if (!available) AccountAccess.SignIn
                 else if (connect(next, route.base, expectedServer = account.serverId,
-                        expectedAccount = account.accountId, selected = route)) AccountAccess.Connected
+                        expectedAccount = account.accountId, selected = route,
+                        passkeyApproval = passkeyApproval)) AccountAccess.Connected
                 else AccountAccess.Approval
             }
         } catch (e: CancellationException) {
@@ -933,18 +1008,22 @@ class PhoneSync internal constructor(
             val member = server.account(uid) ?: return@withContext null
             if (saved.optional("join")?.let { it != member.joinAt() } == true) return@withContext null
             val device = vault.signingKey(saved.str("alias"), false)
-            if (doc.publicDevice(local.str("id")).rows("keys").none { it.accountKey() == "$sid/$uid" && it.str("kid") == device.kid })
-                return@withContext null
-            val route = http.selectRoute(server, scope.serverUrl.savedSyncAddress(), false, consent)
-            route.pinSighting(server)?.let { edit ->
-                if (operation == null) vault.write(local.queue(edit))
-                else operation.after += {
-                    val latest = vault.read()
-                    if (latest.book().server(sid) == server) vault.write(latest.queue(edit))
+            val session = try {
+                if (doc.publicDevice(local.str("id")).rows("keys").none { it.accountKey() == "$sid/$uid" && it.str("kid") == device.kid })
+                    return@withContext null
+                val route = http.selectRoute(server, scope.serverUrl.savedSyncAddress(), false, consent)
+                route.pinSighting(server)?.let { edit ->
+                    if (operation == null) vault.write(local.queue(edit))
+                    else operation.after += {
+                        val latest = vault.read()
+                        if (latest.book().server(sid) == server) vault.write(latest.queue(edit))
+                    }
                 }
+                SyncSignIn(route, name).authenticate(route.base, sid, device, null,
+                    expectedAccount = uid, expectedPin = server.optional("tls_pin"))
+            } finally {
+                device.destroy()
             }
-            val session = SyncSignIn(route, name).authenticate(route.base, sid, device, null,
-                expectedAccount = uid, expectedPin = server.optional("tls_pin"))
             val login = session.login ?: return@withContext null
             currentCoroutineContext().ensureActive()
             if (saved.str("login") != tokens.savedLoginId(scope.serverId, accountId) || tokens.hasTemporaryScope() ||
@@ -1043,6 +1122,7 @@ class PhoneSync internal constructor(
         expectedAccount: String? = null,
         selected: SyncRoute? = null,
         review: ReviewIdentity = { IdentityChoice.Cancel },
+        passkeyApproval: PasskeyApprovalSession? = null,
     ): Boolean {
         var local = initial
         require("creating" !in local && !tokens.hasTemporaryScope())
@@ -1075,13 +1155,14 @@ class PhoneSync internal constructor(
         val headers = enrollment?.let { enrollmentHeaders(route, it) }.orEmpty()
         val signIn = join == null && enrollment == null
         val savedAlias = if (signIn && prior != null) local.signInAlias("$serverId/$expectedAccount", prior.joinAt()) else null
+        val pendingAlias = signIn && prior != null && savedAlias != null && local.isPendingAlias("$serverId/$expectedAccount", prior.joinAt())
         val alias = savedAlias ?: random(16).b64()
         val person = when {
             enrollment != null -> enrollmentKey(route, headers, local, enrollment)
             signIn && savedAlias != null -> null
-            signIn && prior?.optional("person_key") != null -> prior.str("person_key").raw(32)
+            signIn && prior?.optional("person_key") != null -> prior.str("person_key").raw(SIGNING_SEED_LENGTH)
             signIn -> error("A fresh sign-in is required")
-            else -> SyncKey.scalar()
+            else -> SyncSigningKey.seed()
         }
         if (enrollment != null) {
             local = load()
@@ -1089,17 +1170,50 @@ class PhoneSync internal constructor(
             if (enrollment.scope.identityGeneration != identities.generation.value) throw SyncReviewChanged()
         }
         val device = vault.signingKey(alias, savedAlias == null)
-        val signer = person?.let(SyncKey::fromScalar)
+        val signer = person?.let(SyncSigningKey::fromSeed)
+        val deviceKid = device.kid
+        val signerKid = signer?.kid
+        val personKeyId = signerKid ?: prior?.optional("person_public_key")?.raw(SIGNING_COMMITMENT_LENGTH)?.kid()
+        val eligibleApproval = if (signIn && prior?.optional("role") == "admin" && (savedAlias == null || pendingAlias)) {
+            passkeyApproval
+        } else {
+            null
+        }
+        val confirmedPersonKey: String?
         val session = try {
-            client.authenticate(address, serverId, device, signer, join?.code, headers, expectedAccount,
-                server?.optional("tls_pin"), enrollmentCapability = capability)
+            val result = client.authenticate(
+                address = address,
+                serverId = serverId,
+                device = device,
+                person = signer,
+                code = join?.code,
+                headers = headers,
+                expectedAccount = expectedAccount,
+                expectedPin = server?.optional("tls_pin"),
+                enrollmentCapability = capability,
+                passkeyApproval = eligibleApproval,
+                personKeyId = personKeyId,
+                liveState = local,
+                pendingKey = pendingAlias,
+                onApprovalSuiteObserved = { sid, aid, pkid ->
+                    local = load().rememberApprovalServer(sid, aid, pkid).also(vault::write)
+                },
+            )
+            confirmedPersonKey = if (result.login != null && signerKid != null && result.personKeyId == signerKid) {
+                requireNotNull(person).b64()
+            } else null
+            result
         } catch (failure: SyncProblem) {
             if (signIn && expectedAccount != null && failure.problem == "signature_invalid") {
                 failedKey(local, serverId, expectedAccount, device = savedAlias != null)
             }
             throw failure
+        } finally {
+            person?.fill(0)
+            device.destroy()
+            signer?.destroy()
         }
-        if (enrollment != null && session.personKeyId != signer?.kid) throw SyncReviewChanged()
+        if (enrollment != null && session.personKeyId != signerKid) throw SyncReviewChanged()
         val key = "$serverId/${session.accountId}"
         val old = server?.account(session.accountId)
         val saved = emptyBody.set("alias", alias)
@@ -1122,8 +1236,8 @@ class PhoneSync internal constructor(
                 val decision = old.replaceIdentity(serverName, login.user.username, session.createdAt, review)
                 val refreshed = store.refresh(blocked)
                 require(refreshed.book() == local.book() && refreshed["version"] == local["version"])
-                val known = old.optional("person_public_key")?.raw(65)?.kid()
-                require(session.personKeyId == signer?.kid || (!decision && session.personKeyId == known))
+                val known = old.optional("person_public_key")?.raw(SIGNING_COMMITMENT_LENGTH)?.kid()
+                require(session.personKeyId == signerKid || (!decision && session.personKeyId == known))
                 decision
             } catch (failure: Exception) {
                 withContext(kotlinx.coroutines.NonCancellable) {
@@ -1150,16 +1264,16 @@ class PhoneSync internal constructor(
             session.tlsPin?.let { put("tls_pin", it) }
             if (!route.reached) put("reported", true)
             if (session.pinned || route.presented != null) put("pinned", true)
-            put("device_kid", device.kid)
+            put("device_kid", deviceKid)
             if (enrollment != null) {
                 val pending = local.value("enrollment_keys").value(key)
                 if (pending.optional("login") == enrollment.target.login && pending.optional("join") == old?.joinAt() &&
-                    pending.optional("scalar") == person?.b64()) {
+                    pending.optional("scalar") == confirmedPersonKey) {
                     pending.optional("held")?.let { put("retired", it) }
                 }
             }
             session.createdAt?.let { put("account_created_at", it) }
-            if (signer != null && session.personKeyId == signer.kid) put("person_key", requireNotNull(person).b64())
+            confirmedPersonKey?.let { put("person_key", it) }
         }
         var updated = local.queue(local.book().fenceJoin(edit))
         val current = requireNotNull(updated.book().server(serverId))
@@ -1255,7 +1369,10 @@ class PhoneSync internal constructor(
 
     suspend fun sendDevice(request: DevicePairRequest) = run { transfer.send(store.refresh(it), request) }
 
-    suspend fun receiveDevice(selected: Set<SyncAccount>? = null, advertise: (String?) -> Unit) = run { show(introduceAccounts(transfer.receive(it, selected, advertise))) }
+    suspend fun receiveDevice(selected: Set<SyncAccount>? = null, advertise: (String?) -> Unit) = run {
+        clearPasskeyApproval()
+        show(introduceAccounts(transfer.receive(it, selected, advertise)))
+    }
 
     private val sender = SyncTvSender(http, registry, approver)
 

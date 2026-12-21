@@ -5,6 +5,7 @@ import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -28,8 +29,9 @@ internal suspend fun finishSessionWork(end: suspend () -> Unit): Boolean {
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (problem: SyncProblem) {
+            if (problem.isLimitReached) return false
             if (problem.status !in listOf(408, 429, 500, 502, 503, 504) || attempt == 2) return false
-            val seconds = problem.retrySeconds ?: 1L
+            val seconds = problem.retrySeconds ?: if (problem.status == 429) 5L else 1L
             if (seconds !in 0..5) return false
             delay(1000L * seconds)
         } catch (_: SyncPinMismatch) {
@@ -137,7 +139,426 @@ internal suspend fun PhoneSync.finishRemovals(state: JsonObject): JsonObject {
     }
     doc = doc.with("removed" to pending)
     val next = if (doc != base) store.commitList(state, doc, revoking = true) else state
-    return drainDepartures(reconcileInvitations(next))
+    return drainDepartures(reconcileInvitations(retirePasskeyApprovals(next)))
+}
+
+/** Record that a server/account/personKey advertised passkey approval on an authenticated key-level route. */
+internal fun JsonObject.rememberApprovalServer(serverId: String, accountId: String, personKeyId: String): JsonObject {
+    val scopeKey = "$serverId/$accountId/$personKeyId"
+    val existing = stringList("approval_servers")
+    if (scopeKey in existing) return this
+    return with("approval_servers" to (existing + scopeKey).asStrings())
+}
+
+private fun passkeyRetirementTask(
+    state: JsonObject,
+    server: JsonObject,
+    account: JsonObject,
+    credential: String,
+): JsonObject? {
+    if (account.optional("role") == "user") return null
+    val personPublicKey = account.optional("person_public_key") ?: return null
+    val rawKey = runCatching { personPublicKey.raw(SIGNING_COMMITMENT_LENGTH) }.getOrNull() ?: return null
+    val personKeyId = rawKey.kid()
+    val serverId = server.str("server_id")
+    val accountId = account.str("account_id")
+    val tag = runCatching { passkeyApprovalTag(serverId, accountId, personKeyId, credential) }.getOrNull() ?: return null
+    val serverJoin = server.optional("added_at").orEmpty()
+    val join = account.joinAt()
+    val scopeId = buildJsonObject {
+        put("server_id", serverId)
+        put("account_id", accountId)
+        put("server_join", serverJoin)
+        put("join", join)
+        put("person_public_key", personPublicKey)
+        put("credential", credential)
+    }.fingerprint()
+    val key = "$serverId/$accountId"
+    val owner = state.value("accounts").value(key).takeIf {
+        "server" in it && "account" in it && "login" in it &&
+            (it.optional("join")?.ifEmpty { EARLIEST } ?: join) == join
+    }
+    val departure = state.rows("departures").firstOrNull {
+        it.str("server_id") == serverId && it.str("account_id") == accountId && it.departureJoin() == join
+    }
+    return buildJsonObject {
+        put("id", scopeId)
+        put("server_id", serverId)
+        put("account_id", accountId)
+        put("server_join", serverJoin)
+        put("join", join)
+        put("person_public_key", personPublicKey)
+        put("person_key_id", personKeyId)
+        put("credential", credential)
+        put("tag", tag)
+        put("server", server.only(setOf("server_id", "name", "addresses", "tls_pin", "added_at")))
+        val saved = departure?.value("saved")?.takeIf { "server" in it && "account" in it && "login" in it } ?: owner
+        if (saved != null) put("saved", saved.only(setOf("server", "account", "login")))
+        departure?.optional("address")?.let { put("address", it) }
+        departure?.optional("auth")?.let { put("auth", it) }
+        departure?.optional("refresh")?.let { put("refresh", it) }
+    }
+}
+
+/** Queue pending passkey approval retirements for explicit credential IDs (e.g. before record deletion). */
+internal fun JsonObject.queueRetirementsForPasskeys(credentials: List<String>, doc: JsonObject = book()): JsonObject {
+    if (credentials.isEmpty()) return this
+    var next = this
+    for (credential in credentials.distinct()) {
+        for (server in doc.objects("servers")) {
+            for (account in server.objects("accounts")) {
+                val task = passkeyRetirementTask(next, server, account, credential) ?: continue
+                if (next.member("passkey_retirements", task.str("id")) == null) {
+                    next = next.replaceRow("passkey_retirements", task)
+                }
+            }
+        }
+    }
+    return next
+}
+
+/**
+ * Queue pending passkey approval retirements whenever passkey tombstones appear in the encrypted list
+ * (from local edits, remote merges, skipped openers, or lost replies recovered on fetch).
+ * Scopes each task to the original membership and person key, including accounts departing in the same read.
+ */
+internal fun JsonObject.queuePasskeyRetirements(previousDoc: JsonObject, currentDoc: JsonObject = book()): JsonObject {
+    val priorSeen = stringList("passkey_retirement_seen").toSet() +
+        previousDoc.value("removed").rows("openers").map { it.str("id") }
+    val newlyRemoved = currentDoc.value("removed").rows("openers")
+        .map { it.str("id") }
+        .filter { it.startsWith("passkey/") && it !in priorSeen }
+    if (newlyRemoved.isEmpty()) return this
+    var next = this
+    for (openerKey in newlyRemoved) {
+        val credential = openerKey.removePrefix("passkey/")
+        next = next.queueRetirementsForPasskeys(listOf(credential), currentDoc)
+        // An import or remote merge can remove both the passkey opener and an admin account in the same read.
+        for (server in previousDoc.objects("servers")) {
+            val serverId = server.str("server_id")
+            val serverJoin = server.optional("added_at").orEmpty()
+            for (account in server.objects("accounts")) {
+                val accountId = account.str("account_id")
+                val join = account.joinAt()
+                // A demotion can arrive with the removal. Keep the earlier
+                // admin's obligation even when the join and key are unchanged.
+                val stillEligible = currentDoc.server(serverId)?.let { liveServer ->
+                    liveServer.optional("added_at").orEmpty() == serverJoin &&
+                        liveServer.account(accountId)?.let { liveAccount ->
+                            liveAccount.joinAt() == join && liveAccount.optional("role") != "user" &&
+                                liveAccount.optional("person_public_key") == account.optional("person_public_key")
+                        } == true
+                } == true
+                if (!stillEligible) {
+                    val task = passkeyRetirementTask(next, server, account, credential) ?: continue
+                    if (next.member("passkey_retirements", task.str("id")) == null) {
+                        next = next.replaceRow("passkey_retirements", task)
+                    }
+                }
+            }
+        }
+    }
+    val seen = (stringList("passkey_retirement_seen") + newlyRemoved).distinct().asStrings()
+    return next.with("passkey_retirement_seen" to seen)
+}
+
+private val retirementCredentials = setOf("address", "auth", "refresh", "profile_id", "profile_token")
+
+private fun JsonObject.hasProfileProof() = text("profile_id").isNotBlank() && text("profile_token").isNotBlank()
+
+/** Retain credentials on pending passkey retirements before a membership departs or is detached locally. */
+internal suspend fun JsonObject.withPasskeyRetirementAuthority(
+    capture: suspend (JsonObject) -> JsonObject?,
+    forceAll: Boolean = false,
+): JsonObject {
+    val jobs = rows("passkey_retirements")
+    if (jobs.isEmpty()) return this
+    val doc = book()
+    var next = this
+    for (job in jobs) {
+        if ("saved" !in job || ("auth" in job && job.hasProfileProof())) continue
+        if (!forceAll) {
+            val serverId = job.str("server_id")
+            val accountId = job.str("account_id")
+            val live = doc.server(serverId)?.let { s ->
+                s.optional("added_at").orEmpty() == job.text("server_join") &&
+                    s.account(accountId)?.joinAt() == job.text("join")
+            } == true
+            val departing = rows("departures").any {
+                it.str("server_id") == serverId && it.str("account_id") == accountId && it.departureJoin() == job.text("join")
+            }
+            if (live && !departing) continue
+        }
+        // A departure may already have supplied a bearer without the profile
+        // proof. Ask for one complete snapshot of that same saved login.
+        val scope = JsonObject(job - retirementCredentials)
+        val captured = capture(scope) ?: continue
+        require(JsonObject(captured - retirementCredentials) == scope && "address" in captured && "auth" in captured)
+        if ("auth" in job && (!captured.hasProfileProof() || captured["address"] != job["address"])) continue
+        next = next.replaceRow("passkey_retirements", captured)
+    }
+    return next
+}
+
+/**
+ * Attempt to settle a single pending passkey approval retirement task against a verified server route.
+ * Requires either HTTP 204 or an independently confirmed replacement of the person key via
+ * GET /api/v2/auth/keys. Never treats a generic 409 as success.
+ */
+internal suspend fun settlePasskeyRetirementTask(
+    state: JsonObject,
+    original: JsonObject,
+    route: SyncRoute,
+    withRefresh: suspend (suspend (Map<String, String>) -> JsonObject) -> JsonObject,
+    withRefreshStatus: suspend (suspend (Map<String, String>) -> Int) -> Int,
+    onApprovalObserved: (String, String, String) -> Unit = { _, _, _ -> },
+    onMainProfileUnavailable: () -> Unit = {},
+): Boolean {
+    val doc = state.book()
+    val serverId = original.str("server_id")
+    val accountId = original.str("account_id")
+    val personKeyId = original.str("person_key_id")
+    val originalPub = original.str("person_public_key")
+    val credential = original.str("credential")
+    val tag = original.str("tag")
+
+    val liveServer = doc.server(serverId)?.takeIf { it.optional("added_at").orEmpty() == original.text("server_join") }
+    val liveAccount = liveServer?.account(accountId)?.takeIf { it.joinAt() == original.text("join") }
+    val replaced = liveAccount != null && liveAccount.optional("person_public_key") != originalPub
+    if (replaced && personKeyId !in liveAccount.stringList("retired_person_key_ids")) {
+        return false
+    }
+
+    val cap = try {
+        route.request("${route.base}/api/v2/auth/keys/capability").body
+    } catch (e: SyncProblem) {
+        if (e.status != 404) throw e
+        null
+    }
+    if (cap != null && cap.optional("server_id") != serverId) {
+        return false
+    }
+    if (replaced) {
+        // Independently verify on the server that the replacement person key is active.
+        val expectedPub = liveAccount.optional("person_public_key") ?: return false
+        val expectedKid = runCatching { expectedPub.raw(SIGNING_COMMITMENT_LENGTH).kid() }.getOrNull() ?: return false
+        val keys = withRefresh { h -> route.request("${route.base}/api/v2/auth/keys", headers = h).body }
+        val serverKid = (keys["person_key"] as? JsonObject)?.optional("kid")
+        return serverKid == expectedKid && serverKid != personKeyId
+    }
+    if (cap == null || !cap.supportsPasskeyApproval()) {
+        // An absent route or suite alone cannot prove retirement. Only settle when this device
+        // alone created the credential, no other past or present device existed, and this
+        // server/account/personKey never advertised the approval suite.
+        val scopeKey = "$serverId/$accountId/$personKeyId"
+        return credential in state.stringList("local_passkeys") &&
+            scopeKey !in state.stringList("approval_servers") &&
+            doc.objects("devices").size == 1 &&
+            doc.objects("devices").single().str("id") == state.str("id") &&
+            doc.value("removed").rows("devices").isEmpty() &&
+            (cap == null || cap.optional("state") != "unsupported")
+    }
+    onApprovalObserved(serverId, accountId, personKeyId)
+    val me = withRefresh { h -> route.request("${route.base}/api/v2/account/me", headers = h).body }
+    require(me.str("id") == accountId)
+    require(me["impersonation"] == null || me["impersonation"] == JsonNull)
+    if (me.optional("role") == "user") {
+        // Demotion alone says nothing about a binding if this account is
+        // promoted again. A user may read its own keys but cannot retire a tag.
+        val keys = withRefresh { h ->
+            val reply = route.request("${route.base}/api/v2/auth/keys", headers = h)
+            if (reply.status == 200) reply.body else emptyBody
+        }
+        val devices = keys["devices"] as? JsonArray ?: return false
+        if (devices.any { it !is JsonObject }) return false
+        if ("person_key" !in keys) return true
+        val kid = (keys["person_key"] as? JsonObject)?.optional("kid") ?: return false
+        return kid != personKeyId && runCatching { kid.raw(16) }.isSuccess
+    }
+    if (me.optional("role") != "admin") return false
+    val body = buildJsonObject {
+        put("person_key_id", personKeyId)
+        put("tag", tag)
+    }
+    return try {
+        withRefreshStatus { h ->
+            val mainHeaders = mainProfileHeaders(route, h) ?: run {
+                onMainProfileUnavailable()
+                return@withRefreshStatus 0
+            }
+            route.request("${route.base}/api/v2/auth/keys/passkey-approval", "PUT", body, mainHeaders).status
+        } == 204
+    } catch (conflict: SyncProblem) {
+        if (conflict.status != 409) throw conflict
+        // Never treat a generic 409 as retired. Independently check GET /auth/keys
+        // to verify the original person key is no longer active on this server.
+        val keys = withRefresh { h -> route.request("${route.base}/api/v2/auth/keys", headers = h).body }
+        // A keyless account omits person_key. Explicit null, missing devices or
+        // a truncated kid do not establish what happened to the previous key.
+        if ("person_key" !in keys) return keys["devices"] is JsonArray
+        val serverKid = (keys["person_key"] as? JsonObject)?.optional("kid") ?: return false
+        if (runCatching { serverKid.raw(16) }.isFailure) return false
+        when {
+            serverKid == personKeyId -> false
+            liveAccount != null -> {
+                val expected = liveAccount.optional("person_public_key")
+                    ?.let { runCatching { it.raw(SIGNING_COMMITMENT_LENGTH).kid() }.getOrNull() }
+                expected != null && serverKid == expected
+            }
+            else -> true
+        }
+    }
+}
+
+/**
+ * Retire pending passkey approval tasks independently per original membership and person key.
+ * Requires either HTTP 204 or an independently confirmed replacement of the person key via
+ * GET /api/v2/auth/keys. Never treats a generic 409 as success.
+ */
+internal suspend fun PhoneSync.retirePasskeyApprovals(initial: JsonObject): JsonObject {
+    var state = initial.queuePasskeyRetirements(initial.book(), initial.book())
+    if (state != initial) vault.write(state)
+    val tasks = state.rows("passkey_retirements")
+    if (tasks.isEmpty()) return pruneLocalPasskeys(state)
+    for (original in tasks) {
+        val doc = state.book()
+        val serverId = original.str("server_id")
+        val accountId = original.str("account_id")
+        val personKeyId = original.str("person_key_id")
+        val originalPub = original.str("person_public_key")
+
+        val liveServer = doc.server(serverId)?.takeIf { it.optional("added_at").orEmpty() == original.text("server_join") }
+        val liveAccount = liveServer?.account(accountId)?.takeIf { it.joinAt() == original.text("join") }
+        val replaced = liveAccount != null && liveAccount.optional("person_public_key") != originalPub
+        if (replaced && personKeyId !in liveAccount.stringList("retired_person_key_ids")) {
+            continue
+        }
+
+        val resolved = resolveRetirementRoute(state, original, liveAccount != null) ?: continue
+        val settled = try {
+            settleRetirementWithAuthority(
+                original, resolved, state = { state },
+                retained = { capturedRetirementRoute(original) },
+                onRenewed = { task -> state = state.replaceRow("passkey_retirements", task).also(vault::write) },
+                onApprovalObserved = { sid, aid, pkid ->
+                    state = state.rememberApprovalServer(sid, aid, pkid).also(vault::write)
+                },
+            )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            false
+        }
+
+        if (settled) {
+            state = state.dropRow("passkey_retirements", original.str("id")).also(vault::write)
+        }
+    }
+    return pruneLocalPasskeys(state)
+}
+
+internal data class RetirementRoute(
+    val route: SyncRoute,
+    val headers: Map<String, String>,
+    val captured: Boolean = false,
+)
+
+private fun JsonObject.retirementHeaders() = buildMap {
+    put("Authorization", str("auth"))
+    if (hasProfileProof()) {
+        put("X-Profile-Id", str("profile_id"))
+        put("X-Profile-Token", str("profile_token"))
+    }
+}
+
+internal suspend fun settleRetirementWithAuthority(
+    original: JsonObject,
+    selected: RetirementRoute,
+    state: () -> JsonObject,
+    retained: suspend () -> RetirementRoute?,
+    onRenewed: (JsonObject) -> Unit,
+    onApprovalObserved: (String, String, String) -> Unit,
+): Boolean {
+    var needsMain = false
+    suspend fun settle(resolved: RetirementRoute): Boolean {
+        val route = resolved.route
+        var headers = resolved.headers
+        var task = original
+        require(route.serverId == original.str("server_id"))
+        if (resolved.captured) {
+            require(route.permitsCredential(original.str("address"), original.value("server").optional("tls_pin")))
+            require(headers == original.retirementHeaders())
+        }
+
+        suspend fun <T> withRefresh(call: suspend (Map<String, String>) -> T): T = try {
+            call(headers)
+        } catch (expired: SyncProblem) {
+            val refresh = task.optional("refresh")
+            // The job's refresh token belongs only to its captured session.
+            if (expired.status != 401 || !resolved.captured || refresh == null) throw expired
+            val renewed = route.request("${route.base}/api/v2/auth/refresh", "POST", emptyBody.set("refresh_token", refresh)).body
+            task = task.set("auth", "Bearer ${renewed.str("access_token")}").set("refresh", renewed.str("refresh_token"))
+            onRenewed(task)
+            headers = task.retirementHeaders()
+            call(headers)
+        }
+
+        return settlePasskeyRetirementTask(
+            state(), original, route, { call -> withRefresh(call) }, { call -> withRefresh(call) },
+            onApprovalObserved = onApprovalObserved,
+            onMainProfileUnavailable = { needsMain = true },
+        )
+    }
+
+    if (settle(selected)) return true
+    // Retry only before a PUT, when the active profile cannot manage the
+    // primary one. The retained session must pass every server check again.
+    if (!needsMain || selected.captured || !original.hasProfileProof()) return false
+    val fallback = retained() ?: return false
+    if (!fallback.captured || fallback.headers == selected.headers) return false
+    return settle(fallback)
+}
+
+private suspend fun PhoneSync.capturedRetirementRoute(task: JsonObject): RetirementRoute? {
+    if ("auth" !in task || "address" !in task) return null
+    val route = attempt {
+        http.selectRoute(task.value("server"), task.str("address"), key = true, consent = consent, credentials = true)
+    } ?: return null
+    return RetirementRoute(route, task.retirementHeaders(), captured = true)
+}
+
+private suspend fun PhoneSync.resolveRetirementRoute(
+    state: JsonObject,
+    task: JsonObject,
+    liveMembership: Boolean,
+): RetirementRoute? {
+    val target = SyncAccount(task.str("server_id"), task.str("account_id"), "", "")
+    if (liveMembership) {
+        val live = attempt { authenticatedRoute(target, key = true) }
+        if (live != null) return RetirementRoute(live.first, live.second)
+    }
+    // Prefer a fresh verified saved session when available (carries current verified main-profile PIN headers).
+    val saved = attempt { savedCleanupSession(target, key = true) }
+    if (saved != null) return RetirementRoute(saved.first, saved.second)
+    capturedRetirementRoute(task)?.let { return it }
+    val departure = state.rows("departures").firstOrNull {
+        it.str("server_id") == target.serverId && it.str("account_id") == target.accountId &&
+            it.departureJoin() == task.text("join") && "auth" in it && "address" in it
+    } ?: return null
+    val route = attempt {
+        http.selectRoute(departure.value("server"), departure.str("address"), key = true, consent = consent, credentials = true)
+    } ?: return null
+    return RetirementRoute(route, mapOf("Authorization" to departure.str("auth")))
+}
+
+private fun PhoneSync.pruneLocalPasskeys(state: JsonObject): JsonObject {
+    val local = state.stringList("local_passkeys")
+    if (local.isEmpty()) return state
+    val active = state.book().objects("openers").filter { it.str("type") == "passkey" }.map { it.str("id") }.toSet()
+    val pending = state.rows("passkey_retirements").map { it.str("credential") }.toSet()
+    val kept = local.filter { it in active || it in pending }
+    if (kept == local) return state
+    return state.putField("local_passkeys", kept.takeIf { it.isNotEmpty() }?.asStrings()).also(vault::write)
 }
 
 // A removal may no longer have a live membership. Use only the
@@ -153,7 +574,7 @@ internal suspend fun PhoneSync.savedCleanupSession(account: SyncAccount, key: Bo
     require(who.body["impersonation"] == null || who.body["impersonation"] == kotlinx.serialization.json.JsonNull)
     val verified = requireNotNull(session(account))
     require(verified.first == url && verified.second["Authorization"] == bearer["Authorization"])
-    return route to bearer
+    return route to (if (key) verified.second else bearer)
 }
 
 internal fun JsonObject.pendingSavedPairings(doc: JsonObject): List<JsonObject> {

@@ -198,6 +198,7 @@ private suspend fun PhoneSync.withdraw(item: JsonObject, account: SyncAccount) {
 /** Keep a pending send across crashes, including a lost response after the store accepted the write. */
 internal suspend fun PhoneSync.reconcileInvitations(local: JsonObject): JsonObject {
     var state = discoverInvitations(local)
+    var storeThrottled = false
     for (item in state.rows("invitations")) {
         try {
             val target = SyncAccount(item.str("server_id"), item.str("account_id"), "", "")
@@ -214,9 +215,16 @@ internal suspend fun PhoneSync.reconcileInvitations(local: JsonObject): JsonObje
                 state = state.dropRow("invitations", item.str("id")).also(vault::write)
                 continue
             }
+            // Withdrawals above use the member server, independently of the store.
+            if (storeThrottled) continue
             val current = requireNotNull(inbox)
             val address = httpsAddress(state.str("store"))
-            val status = http.request("$address/v1/inboxes/$id/status", headers = state.deviceHeaders()).body
+            val status = try {
+                http.request("$address/v1/inboxes/$id/status", headers = state.deviceHeaders()).body
+            } catch (problem: SyncProblem) {
+                if (problem.isRateLimited && !problem.isLimitReached) storeThrottled = true
+                continue
+            }
             if ("sent" in item) {
                 val declined = status.tvNote(current)?.stringList("declined").orEmpty()
                 val handled = "position" in item && "acknowledged_through" in status &&
@@ -239,6 +247,7 @@ internal suspend fun PhoneSync.reconcileInvitations(local: JsonObject): JsonObje
                 if (problem.status == 409) {
                     state = state.replaceRow("invitations", JsonObject(item - "sealed" - "counter")).also(vault::write)
                 }
+                if (problem.isRateLimited && !problem.isLimitReached) storeThrottled = true
                 continue
             }
             val newest = maxOf(current.number("last_entry"), frame.number("counter"))

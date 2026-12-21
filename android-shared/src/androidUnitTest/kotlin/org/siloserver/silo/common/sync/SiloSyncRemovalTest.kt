@@ -71,13 +71,13 @@ class SiloSyncRemovalTest {
     fun removalRotatesExposedPersonKeysAndKeepsOtherAccounts() {
         val id = random(16).b64()
         val time = stamp()
-        val person = SyncKey.scalar()
-        val kid = SyncKey.fromScalar(person).kid
+        val person = SyncSigningKey.seed()
+        val kid = SyncSigningKey.fromSeed(person).kid
         val edit = emptyBody.set("server_id", "s").set("account_id", "a").set("device_kid", random(16).b64())
             .set("tls_pin", random().b64()).set("address", "https://media.example.com").set("server_name", "Media")
             .set("at", time).set("person_key", person.b64())
         val doc = initialList(id, "Android", time).applyAccount(edit, id)
-            .applyAccount(edit.set("account_id", "b").set("person_key", SyncKey.scalar().b64()), id)
+            .applyAccount(edit.set("account_id", "b").set("person_key", SyncSigningKey.seed().b64()), id)
         val old = doc.server("s")!!
         val tombstone = emptyBody.set("id", random(16).b64()).set("at", time)
             .with("person_key_ids" to listOf(kid).asStrings())
@@ -85,7 +85,7 @@ class SiloSyncRemovalTest {
         val updated = after.server("s")!!
         val account = updated.account("a")!!
         assertTrue(account.str("person_key") != person.b64())
-        assertTrue(account.str("person_public_key") == SyncKey.fromScalar(account.str("person_key").raw()).point.b64())
+        assertTrue(account.str("person_public_key") == SyncSigningKey.fromSeed(account.str("person_key").raw()).publicKey.b64())
         assertEquals(listOf(kid), account.stringList("retired_person_key_ids"))
         assertTrue(account.value("changed").str("person_key") > time)
         assertTrue(updated.account("b") == old.account("b"))
@@ -96,7 +96,7 @@ class SiloSyncRemovalTest {
     fun removedLoginIsDetachedOnlyForTheMatchingJoinAndNeverCopiesPersonKeysIntoExitWork() {
         val id = random(16).b64()
         val time = stamp()
-        val person = SyncKey.scalar()
+        val person = SyncSigningKey.seed()
         val edit = emptyBody.set("server_id", "s").set("account_id", "a").set("device_kid", random(16).b64())
             .set("tls_pin", random().b64()).set("address", "https://media.example.com").set("server_name", "Media")
             .set("at", time).set("person_key", person.b64())

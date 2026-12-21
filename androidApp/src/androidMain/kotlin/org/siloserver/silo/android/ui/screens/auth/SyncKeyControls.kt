@@ -26,12 +26,14 @@ import androidx.credentials.exceptions.GetCredentialException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.R
+import org.siloserver.silo.common.sync.AccountAccess
 import org.siloserver.silo.common.sync.PhoneSync
 import org.siloserver.silo.common.sync.PhoneSyncState
 import org.siloserver.silo.common.sync.SyncAccount
 import org.siloserver.silo.common.sync.SyncPasskeys
 import org.siloserver.silo.common.sync.SyncPrfUnavailable
 import org.siloserver.silo.common.sync.addPasskey
+import org.siloserver.silo.common.sync.approveWithPasskey
 import org.siloserver.silo.common.sync.hasTransferredKey
 import org.siloserver.silo.common.sync.openPasskey
 import org.siloserver.silo.common.sync.openTransferredKey
@@ -87,6 +89,9 @@ internal fun SyncKeyControls(
         }
     }
     SyncPasskeyAction(sync, state.enabled, imports, confirm, onDone)
+    if (state.enabled && state.hasPasskey && state.access.values.any { it == AccountAccess.Approval }) {
+        SyncPasskeyAction(sync, adding = false, imports = null, confirm = confirm, onDone = onDone)
+    }
 }
 
 @Composable
@@ -100,6 +105,7 @@ internal fun SyncPasskeyAction(
     primary: Boolean = false,
     onUnavailable: () -> Unit = {},
     onPrompt: (Boolean) -> Unit = {},
+    account: SyncAccount? = null,
 ) {
     val activity = LocalActivity.current ?: return
     if (Build.VERSION.SDK_INT < 28) return
@@ -111,7 +117,11 @@ internal fun SyncPasskeyAction(
         confirm {
             val provider = CredentialPasskeys(activity, onPrompt)
             try {
-                if (adding) sync.addPasskey(provider, name) else sync.openPasskey(provider, imports)
+                when {
+                    adding -> sync.addPasskey(provider, name)
+                    account != null -> sync.approveWithPasskey(provider, account)
+                    else -> sync.openPasskey(provider, imports)
+                }
             } catch (_: CreateCredentialCancellationException) {
                 return@confirm
             } catch (_: GetCredentialCancellationException) {

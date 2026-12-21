@@ -11,7 +11,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import java.io.IOException
-import java.math.BigInteger
 import java.util.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -28,7 +27,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import okio.Buffer
-import org.bouncycastle.crypto.ec.CustomNamedCurves
+import java.security.SecureRandom
+import org.bouncycastle.crypto.kems.MLKEMGenerator
+import org.bouncycastle.crypto.params.MLKEMParameters
+import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.siloserver.silo.common.pairing.CompanionDeviceLoginApprover
@@ -50,7 +52,8 @@ import org.siloserver.silo.repository.AuthRepository
 @RunWith(RobolectricTestRunner::class)
 class SyncSavedLoginRecoveryTest {
     private val url = "https://media.example.com"
-    private val device = SyncKey.fromScalar(SyncKey.scalar())
+    private val deviceSeed = SyncSigningKey.seed()
+    private val device = SyncSigningKey.fromSeed(deviceSeed)
     private val pin = random()
     private val challenge = random()
     private val target = SyncAccount("deployment", "saved", "Media", "Saved")
@@ -62,16 +65,16 @@ class SyncSavedLoginRecoveryTest {
             .set("at", now).set("server_name", "Media").set("address", url).set("device_kid", device.kid).set("tls_pin", pin.b64())
         val doc = initialList(id, "Phone", now).applyAccount(edit, id)
         val owner = emptyBody.set("server", server).set("account", account).set("login", login).set("alias", "device").set("join", now)
-        val state = emptyBody.set("id", id).with("doc" to doc, "accounts" to emptyBody.with(target.key() to owner))
+        val state = emptyBody.set("vault_version", PHONE_VAULT_VERSION).set("id", id).with("doc" to doc, "accounts" to emptyBody.with(target.key() to owner))
         return object : RecordVault {
             override fun read() = state
             override fun write(doc: JsonObject) {
                 if (cancelWrite) throw CancellationException("deferred write cancelled")
                 error("Unexpected vault replacement")
             }
-            override fun signingKey(id: String, create: Boolean): SyncKey {
+            override fun signingKey(id: String, create: Boolean): SyncSigningKey {
                 check(!create && id == "device")
-                return device
+                return SyncSigningKey.fromSeed(deviceSeed)
             }
             override fun lockAppKey(item: String) = error("Unexpected")
             override fun newWrapKey() = error("Unexpected")
@@ -81,19 +84,17 @@ class SyncSavedLoginRecoveryTest {
 
     private fun reply(envelope: JsonObject, person: String? = null): JsonObject {
         check(envelope.str("kid") == (person ?: device.kid))
-        val reply = envelope.str("payload").raw().json().str("reply_key").raw(65)
-        val scalar = SyncKey.scalar()
-        val ephemeral = SyncKey.fromScalar(scalar).point
-        val curve = CustomNamedCurves.getByName("secp256r1")
-        val secret = curve.curve.decodePoint(reply).multiply(BigInteger(1, scalar)).normalize().affineXCoord.encoded
-        val key = (secret + ephemeral + reply).derive(challenge, "silo-sync-v1.reply")
+        val reply = envelope.str("payload").raw().json().str("reply_key").raw(KEM_PUBLIC_KEY_LENGTH)
+        val enc = MLKEMGenerator(SecureRandom()).generateEncapsulated(MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, reply))
+        val epk = enc.encapsulation
+        val key = (enc.secret + epk + reply).derive(challenge, "$SYNC_PROTOCOL_VERSION.reply")
         val user = emptyBody.set("id", "saved").set("username", "Saved").set("email", "s@example.com").set("role", "user")
         val tokens = emptyBody.set("access_token", "fresh").set("refresh_token", "rotated").set("expires_in", 3600).with("user" to user)
         val data = emptyBody.set("status", "signed_in").set("account_id", "saved").with("tokens" to tokens,
             "local_route" to emptyBody.set("spki_sha256", Base64.getEncoder().encodeToString(pin)))
         val body = if (person == null) data else data.set("person_key_id", person)
         val sealed = key.seal(body.toString().encodeToByteArray(), byteArrayOf())
-        return emptyBody.set("epk", ephemeral.b64()).set("nonce", sealed.copyOf(12).b64())
+        return emptyBody.set("epk", epk.b64()).set("nonce", sealed.copyOf(12).b64())
             .set("ciphertext", sealed.copyOfRange(12, sealed.size).b64())
     }
 
@@ -121,9 +122,9 @@ class SyncSavedLoginRecoveryTest {
             var local = emptyBody
             override fun read() = local
             override fun write(doc: JsonObject) { local = doc }
-            override fun signingKey(id: String, create: Boolean): SyncKey {
+            override fun signingKey(id: String, create: Boolean): SyncSigningKey {
                 check(!password && create)
-                return device
+                return SyncSigningKey.fromSeed(deviceSeed)
             }
         }
         var enrollments = 0
@@ -135,8 +136,8 @@ class SyncSavedLoginRecoveryTest {
             val body = when (request.url.pathSegments.last()) {
                 "identity" -> emptyBody.set("server_id", target.serverId)
                 "capability" -> if (password) emptyBody.set("server_id", target.serverId).set("state", "disabled") else
-                    """{"server_id":"deployment","state":"available","protocol":"silo-sync-v1",
-                        "signature_suites":["ES256"],"sealed_reply_suites":["P256-HKDF-SHA256-AES256GCM"],"enroll":true}"""
+                    """{"server_id":"deployment","state":"available","protocol":"silo-sync-v2",
+                        "signature_suites":["ML-DSA-44-SHA256-KID"],"sealed_reply_suites":["MLKEM768-HKDF-SHA256-AES256GCM"],"enroll":true}"""
                         .encodeToByteArray().json()
                 "me" -> emptyBody.set("id", "saved").set("username", "Saved").set("role", "user").also { enrollments++ }
                 "session" -> """{"manage":true,"approve":false}""".encodeToByteArray().json()
@@ -146,7 +147,7 @@ class SyncSavedLoginRecoveryTest {
                 "enroll" -> {
                     enrollments++
                     val input = Buffer().also { request.body!!.writeTo(it) }.readByteArray().json()
-                    reply(input.value("message"), input.str("person_key").raw(65).kid())
+                    reply(input.value("message"), input.str("person_key").raw(SIGNING_COMMITMENT_LENGTH).kid())
                 }
                 else -> error("Unexpected request")
             }
@@ -211,8 +212,8 @@ class SyncSavedLoginRecoveryTest {
             }
             val body = when (request.url.pathSegments.last()) {
                 "identity" -> emptyBody.set("server_id", target.serverId)
-                "capability" -> """{"server_id":"deployment","state":"available","protocol":"silo-sync-v1",
-                    "signature_suites":["ES256"],"sealed_reply_suites":["P256-HKDF-SHA256-AES256GCM"],"sign_in":true}""".encodeToByteArray().json()
+                "capability" -> """{"server_id":"deployment","state":"available","protocol":"silo-sync-v2",
+                    "signature_suites":["ML-DSA-44-SHA256-KID"],"sealed_reply_suites":["MLKEM768-HKDF-SHA256-AES256GCM"],"sign_in":true}""".encodeToByteArray().json()
                 "challenge" -> emptyBody.set("server_id", target.serverId).set("challenge", challenge.b64()).set("server_time", 1)
                 "sign-in" -> {
                     if (stallBeforeCommit) awaitCancellation()
@@ -351,8 +352,8 @@ class SyncSavedLoginRecoveryTest {
         val transport = SyncTransport { request ->
             val body = when (request.url.pathSegments.last()) {
                 "identity" -> emptyBody.set("server_id", target.serverId)
-                "capability" -> """{"server_id":"deployment","state":"available","protocol":"silo-sync-v1",
-                    "signature_suites":["ES256"],"sealed_reply_suites":["P256-HKDF-SHA256-AES256GCM"],"sign_in":true}""".encodeToByteArray().json()
+                "capability" -> """{"server_id":"deployment","state":"available","protocol":"silo-sync-v2",
+                    "signature_suites":["ML-DSA-44-SHA256-KID"],"sealed_reply_suites":["MLKEM768-HKDF-SHA256-AES256GCM"],"sign_in":true}""".encodeToByteArray().json()
                 "challenge" -> emptyBody.set("server_id", target.serverId).set("challenge", challenge.b64()).set("server_time", 1)
                 "sign-in" -> {
                     started.complete(Unit)

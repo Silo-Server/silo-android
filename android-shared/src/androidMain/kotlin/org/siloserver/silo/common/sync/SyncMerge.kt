@@ -19,7 +19,7 @@ internal val listOrder = Comparator<String> { a, b ->
 
 internal fun JsonObject.text(field: String) = optional(field).orEmpty()
 internal fun JsonObject.change(field: String) = value("changed").text(field)
-internal fun JsonObject.personId() = optional("person_public_key")?.raw(65)?.kid()
+internal fun JsonObject.personId() = optional("person_public_key")?.raw(SIGNING_COMMITMENT_LENGTH)?.kid()
 internal fun JsonObject.personIds() = stringList("retired_person_key_ids") + listOfNotNull(personId())
 internal fun List<String>.stringSet() = JsonArray(distinct().sortedWith(listOrder).map(::JsonPrimitive))
 internal fun JsonObject.only(fields: Set<String>) = JsonObject(filterKeys { it in fields })

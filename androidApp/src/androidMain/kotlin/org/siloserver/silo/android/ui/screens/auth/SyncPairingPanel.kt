@@ -59,7 +59,7 @@ private sealed interface PairReview {
         val accepted = CompletableDeferred<Boolean>()
     }
     class Personal(val name: String) : PairReview {
-        val accepted = CompletableDeferred<Unit>()
+        val accepted = CompletableDeferred<Boolean>()
     }
     data object SendingDevice : PairReview
     class Page(val request: PagePairRequest) : PairReview
@@ -106,7 +106,11 @@ internal fun SyncPairingPanel(
                         }
                         val prompt = PairReview.Personal(request.name)
                         review = prompt
-                        prompt.accepted.await()
+                        if (!prompt.accepted.await()) {
+                            request.decline()
+                            onClose()
+                            return@LaunchedEffect
+                        }
                         review = PairReview.SendingDevice
                         sync.sendDevice(request)
                         onClose()
@@ -165,8 +169,8 @@ internal fun SyncPairingPanel(
             title = stringResource(CommonR.string.siloSync_reviewDeviceTitle),
             message = stringResource(CommonR.string.sync_confirmDevice),
             detail = if (name.isEmpty()) "" else "“$name”",
-            onAllow = { current.accepted.complete(Unit) },
-            onDecline = onClose,
+            onAllow = { current.accepted.complete(true) },
+            onDecline = { current.accepted.complete(false) },
         )
         return
     }

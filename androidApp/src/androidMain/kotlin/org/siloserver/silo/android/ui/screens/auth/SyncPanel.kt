@@ -198,6 +198,13 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
             catch (_: org.siloserver.silo.common.sync.IdentityDeclined) { home() }
             catch (_: org.siloserver.silo.common.sync.SyncPinMismatch) { failure = CommonR.string.sync_serverKeyChanged }
             catch (_: org.siloserver.silo.common.sync.PairExpired) { failure = CommonR.string.sync_pairExpired }
+            catch (problem: org.siloserver.silo.common.sync.SyncProblem) {
+                val saved = sync.state.value
+                if (problem.isRateLimited) failure = CommonR.string.error_rate_limited
+                else if (!ready) failure = CommonR.string.sync_retry
+                else if (saved.recoveryPending || saved.deletePending || saved.unavailable) home()
+                else failure = CommonR.string.sync_retry
+            }
             catch (_: Exception) {
                 val saved = sync.state.value
                 if (!ready) failure = CommonR.string.sync_retry
@@ -340,6 +347,9 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                 restored()
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (problem: org.siloserver.silo.common.sync.SyncProblem) {
+                home()
+                failure = if (problem.isRateLimited) CommonR.string.error_rate_limited else CommonR.string.sync_retry
             } catch (_: Exception) {
                 home()
                 failure = CommonR.string.sync_retry
@@ -564,6 +574,24 @@ private fun SyncPanelContent(sync: PhoneSync, panel: SyncPanelRequest, onSignedI
                                 SyncLink(CommonR.string.common_signIn) { work { sync.signInOnServer(account) } }
                             } else if (access == AccountAccess.Waiting || access == AccountAccess.Offline || access == AccountAccess.Approval) {
                                 SyncLink(CommonR.string.common_retry) { work { signed(sync.signIn(account)) } }
+                                if (access == AccountAccess.Approval && state.enabled && state.hasPasskey && account in state.admins) {
+                                    SyncPasskeyAction(
+                                        sync = sync,
+                                        adding = false,
+                                        imports = null,
+                                        confirm = ::confirm,
+                                        onDone = {
+                                            when (sync.state.value.access[account]) {
+                                                AccountAccess.Connected -> signed(true)
+                                                AccountAccess.Approval -> signed(false)
+                                                AccountAccess.Offline, AccountAccess.Waiting -> failure = CommonR.string.sync_retry
+                                                AccountAccess.ChangedKey, AccountAccess.SignIn -> Unit
+                                                null -> home(CommonR.string.sync_reviewAgain)
+                                            }
+                                        },
+                                        account = account,
+                                    )
+                                }
                             }
                             SyncRow(stringResource(CommonR.string.account_profiles), stringResource(when (state.profileSharing[account]) {
                                 true -> CommonR.string.siloSync_profilesShared

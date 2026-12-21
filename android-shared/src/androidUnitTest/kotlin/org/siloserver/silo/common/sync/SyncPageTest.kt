@@ -19,9 +19,9 @@ class SyncPageTest {
     private fun json(text: String) = text.encodeToByteArray().json()
     private val page = "https://sync.example:8080"
     private val relay = "https://relay.example"
-    private val person = SyncKey.scalar()
-    private val public = SyncKey.fromScalar(person).point.b64()
-    private val keys = List(2) { SyncKey.fromScalar(SyncKey.scalar()).point.b64() }
+    private val person = SyncSigningKey.seed()
+    private val public = SyncSigningKey.fromSeed(person).publicKey.b64()
+    private val keys = List(2) { SyncSigningKey.fromSeed(SyncSigningKey.seed()).publicKey.b64() }
     private val player = PagePlayer("Example", keys)
 
     private fun doc(): JsonObject {
@@ -82,13 +82,13 @@ class SyncPageTest {
         var writes = 0
         val lostWrite = IOException("lost write")
         suspend fun issue(now: Long, selected: List<PageTarget> = targets, destination: String = "relay"): JsonObject =
-            saved.issueGrants(player, selected, destination, now, { saved = it }) { prepared, updated ->
+            saved.issueGrants(player, selected, destination, now, { saved = it }, { prepared, updated ->
                 writes++
                 assertEquals(saved, prepared)
                 assertFalse(updated.toString().contains("grant_replies"))
                 if (writes == 1) throw lostWrite
                 saved = prepared.with("doc" to updated)
-            }
+            })
         assertSame(lostWrite, assertFailsWith<IOException> { issue(123000) })
         val first = saved.objects("grant_replies").single().value("reply")
         saved = json(saved.toString())
@@ -186,7 +186,7 @@ class SyncPageTest {
             assertEquals(300, payload.number("exp") - payload.number("iat"))
             assertEquals(JsonArray(listOf(JsonPrimitive("https://example.org"))), payload["origins"])
             assertTrue(server["addresses"].toString().contains("/base"))
-            assertEquals(id, result.doc.member("apps", keys[index].raw(65).kid())?.str("account_id"))
+            assertEquals(id, result.doc.member("apps", keys[index].raw(SIGNING_COMMITMENT_LENGTH).kid())?.str("account_id"))
         }
         assertFails { result.doc.prepareGrants(player, listOf(first), 123000) }
         assertFails { doc.prepareGrants(player, listOf(first, first), 123000) }
@@ -194,6 +194,7 @@ class SyncPageTest {
         assertFails { doc.prepareGrants(player, listOf(first.copy(addresses = listOf(page))), 123000) }
         assertFails { PagePlayer("Player", listOf(keys.first(), keys.first())) }
         assertFails { PagePlayer("Player", listOf(ByteArray(65).b64())) }
+        assertFails { PagePlayer("Player", listOf(ByteArray(31).b64())) }
         val request = json("""{"accounts":[{"serverId":"password","accountId":"1","addressesOnly":true}]}""")
         assertFails { request.requestedTargets(doc.pageTargets()) }
     }

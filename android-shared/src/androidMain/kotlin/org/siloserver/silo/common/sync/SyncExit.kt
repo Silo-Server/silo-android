@@ -15,11 +15,28 @@ class SyncExitReview internal constructor(
 class SyncReviewChanged internal constructor() : Exception()
 class SyncExitPending internal constructor() : Exception()
 
-internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false): JsonObject {
-    val queued = rows("device_removals").isNotEmpty() || rows("edits").any { it.str("type") in setOf("leave", "disconnect") }
+internal fun JsonObject.passkeyCleanup(sameList: Boolean): JsonObject {
+    val fields = setOf("passkey_retirements", "approval_servers")
+    return only(if (sameList) fields + setOf("local_passkeys", "passkey_retirement_seen") else fields)
+}
+
+internal fun JsonObject.checkExitReady(keepKeys: Boolean) {
+    val queued = rows("device_removals").isNotEmpty() ||
+        rows("passkey_retirements").isNotEmpty() ||
+        rows("edits").any { it.str("type") in setOf("leave", "disconnect") }
     if (queued && "unavailable" !in this) throw SyncExitPending()
-    val jobs = only(setOf("departures", "invitations"))
-    val leaving = jobs.with("invitations" to JsonArray(jobs.rows("invitations").map { it.set("withdraw", stamp()) }))
+    // A published disconnect may have no remaining edit. Its server job
+    // still needs the original authority until revocation is confirmed.
+    if (!keepKeys && book().value("removed").rows("apps").any { app ->
+            app.rows("revocations").any { it.appPending() }
+        }) throw SyncExitPending()
+}
+
+internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false): JsonObject {
+    checkExitReady(keepKeys)
+    val leaving = passkeyCleanup(sameList = true)
+        .putField("departures", get("departures"))
+        .with("invitations" to JsonArray(rows("invitations").map { it.set("withdraw", stamp()) }))
     val id = str("id")
     var list = book()
     // A missing record cannot accept an upload. Materialize the local requests
@@ -30,13 +47,8 @@ internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false
     }
     val own = JsonObject(list.publicDevice(id) - "token_hash" - "wrap_key")
     if (!keepKeys) {
-        // A published disconnect may have no remaining edit. Its server
-        // job and authority are still needed until revocation is confirmed.
-        if (list.value("removed").rows("apps").any { app ->
-                app.rows("revocations").any { it.appPending() }
-            }) throw SyncExitPending()
         val fresh = random(16).b64()
-        return leaving.set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
+        return leaving.set("vault_version", PHONE_VAULT_VERSION).set("id", fresh).with("doc" to initialList(fresh, own.str("name"), stamp()))
     }
     var doc = list.with("devices" to JsonArray(listOf(own)), "openers" to noItems, "apps" to noItems)
         .set("wrap_secret", random().b64()).bump()
@@ -48,7 +60,7 @@ internal fun JsonObject.detached(keepKeys: Boolean = true, stop: Boolean = false
                 }
             }
     }
-    return leaving.set("id", id).with("doc" to doc, "accounts" to value("accounts"))
+    return leaving.set("vault_version", PHONE_VAULT_VERSION).set("id", id).with("doc" to doc, "accounts" to value("accounts"))
 }
 
 internal fun JsonObject.members(): List<SyncAccount> = objects("servers").flatMap { server ->

@@ -99,6 +99,108 @@ class SyncLanTest {
     }
 
     @Test
+    fun onlyADeclineAcknowledgingDeviceInfoClosesTheRelay() = runBlocking {
+        withTimeout(5_000) {
+            for (acknowledged in listOf(false, true)) {
+                val mailboxes = Mailboxes()
+                var closes = 0
+                val service = SyncTransport {
+                    if (it.url.encodedPath == "/v1/close") {
+                        closes++
+                        throw IOException("lost close response")
+                    }
+                    mailboxes.execute(it)
+                }
+                val key = PairCode()
+                val receiver = SyncRelay(service, key, receiver = true)
+                receiver.open()
+                val sender = SyncRelay(service, key, receiver = false)
+                val peer = async {
+                    sender.select("device")
+                    if (acknowledged) assertEquals("deviceInfo", sender.receive().str("type"))
+                    sender.send("cancel", emptyBody.set("reason", "declined"))
+                }
+                val select = receiver.receive()
+                receiver.send("hello", emptyBody.set("intent", "device").set("selectNonce", select.str("nonce")))
+                receiver.send("deviceInfo", emptyBody)
+                assertFailsWith<IllegalArgumentException> { receiver.receive() }
+                peer.await()
+                assertEquals(if (acknowledged) 1 else 0, closes)
+                if (!acknowledged) assertEquals("deviceInfo", sender.receive().str("type"))
+            }
+        }
+    }
+
+    @Test
+    fun decliningADeviceRequestLetsTheReceiverCloseTheRelay() = runBlocking {
+        withTimeout(5_000) {
+            for (declined in listOf(false, true)) {
+                val mailboxes = Mailboxes()
+                var closes = 0
+                val service = SyncTransport {
+                    if (it.url.encodedPath == "/v1/close") closes++
+                    mailboxes.execute(it)
+                }
+                val key = PairCode()
+                val receiver = SyncRelay(service, key, receiver = true)
+                receiver.open()
+                val sender = SyncRelay(service, key, receiver = false)
+                val peer = async {
+                    sender.select("device")
+                    assertEquals("deviceInfo", sender.receive().str("type"))
+                    val request = DevicePairRequest(sender, emptyBody.set("name", "Tablet"))
+                    if (declined) request.decline()
+                    request.endPairing()
+                }
+                val select = receiver.receive()
+                receiver.send("hello", emptyBody.set("intent", "device").set("selectNonce", select.str("nonce")))
+                receiver.send("deviceInfo", emptyBody)
+                assertFailsWith<IllegalArgumentException> { receiver.receive() }
+                peer.await()
+                assertEquals(if (declined) 1 else 0, closes)
+            }
+        }
+    }
+
+    @Test
+    fun aThrottledReceiveWaitsForTheRelayDelay() = runBlocking {
+        withTimeout(10_000) {
+            val mailboxes = Mailboxes()
+            var throttled = 0
+            val service = SyncTransport {
+                // The receiver polls first, so only its first receive is refused.
+                if (it.url.encodedPath == "/v1/receive" && throttled++ == 0) throw SyncProblem(429, "rate_limited", 1)
+                mailboxes.execute(it)
+            }
+            val key = PairCode()
+            val receiver = SyncRelay(service, key, receiver = true)
+            receiver.open()
+            val started = System.nanoTime()
+            val sender = async { SyncRelay(service, key, receiver = false).select("tv") }
+            assertEquals("relay", receiver.receive().str("route"))
+            assert(System.nanoTime() - started >= 900_000_000L) { "the retry ignored Retry-After" }
+            sender.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun aThrottleLongerThanTheSessionEndsThePairing() = runBlocking {
+        withTimeout(5_000) {
+            var reads = 0
+            val service = SyncTransport {
+                if (it.url.encodedPath == "/v1/receive") {
+                    reads++
+                    throw SyncProblem(429, "rate_limited", 500)
+                }
+                SyncResponse(emptyBody, 200, null)
+            }
+            val sender = SyncRelay(service, PairCode(), receiver = false)
+            assertFailsWith<PairExpired> { sender.select("tv") }
+            assertEquals(1, reads)
+        }
+    }
+
+    @Test
     fun disposingAnAccountPickerOrMismatchedPurposeEndsTheSelectedRelay() = runBlocking {
         withTimeout(5_000) {
             for (purpose in listOf("tv", "device")) {
@@ -176,7 +278,36 @@ class SyncLanTest {
             receivePair(SyncTransport { throw failure }, { links.add(it) }, null) { _, _ -> error("No winner") }
         }
         assertEquals(failure.message, cause.message)
-        assertNull(links.last())
+        assertEquals(listOf<String?>(null), links)
+    }
+
+    @Test
+    fun relayRefusalSurvivesCodeRotationAndExpiresWithoutBlockingOtherOrigins() = runBlocking {
+        var now = 0L
+        val wait = RelayOpenDelay { now }
+        var opens = 0
+        val service = SyncTransport {
+            opens++
+            if (opens == 1) throw SyncProblem(429, "limit_reached", 7)
+            SyncResponse(emptyBody.set("expires_in", 120), 201, null)
+        }
+        suspend fun open(base: String) = SyncRelay(service, PairCode(), true, base, openDelay = wait).open()
+        val origin = "https://relay.example"
+        assertEquals(7L, assertFailsWith<SyncProblem> { open(origin) }.retrySeconds)
+        now = 6_999_000_000
+        assertEquals(1L, assertFailsWith<SyncProblem> { open(origin) }.retrySeconds)
+        assertEquals(1, opens)
+        open("https://other.example")
+        now = 7_000_000_000
+        open(origin)
+        assertEquals(3, opens)
+        wait.refused(origin, null)
+        wait.refused(origin, 1)
+        wait.refused("https://other.example", 1)
+        assertEquals(60L, wait.remaining(origin))
+        now += 1_000_000_000
+        assertEquals(0L, wait.remaining("https://other.example"))
+        assertEquals(59L, wait.remaining(origin))
     }
 
     @Test

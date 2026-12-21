@@ -417,7 +417,7 @@ internal class SyncProfiles(
             outstanding[slot] = target
         } else outstanding.remove(slot)
         result.etag?.let { cache[key] = Cache(it, held) }
-        return Destination(route, target, base, headers, held, cap.yes("profile_set") && cap.optional("state") == "available" &&
+        return Destination(route, target, base, headers, held, cap.yes("profile_set") && cap.supportsV2Keys() &&
             row.optional("role") != "admin" && row.optional("person_key") != null && server.optional("sign_in") == "key")
     }
 
@@ -999,8 +999,17 @@ internal class SyncProfiles(
                 if (dest.signed) {
                     val challenge = dest.http.request(dest.base + "/auth/keys/challenge", "POST", emptyBody).body
                     require(challenge.str("server_id") == dest.account.serverId)
-                    val envelope = signSyncEnvelope("profile-set", challenge, body.set("account_id", dest.account.accountId),
-                        SyncKey.fromScalar(row.str("person_key").raw(32)))
+                    val personSeed = row.str("person_key").raw(SIGNING_SEED_LENGTH)
+                    val personKey = try {
+                        SyncSigningKey.fromSeed(personSeed)
+                    } finally {
+                        personSeed.fill(0)
+                    }
+                    val envelope = try {
+                        signSyncEnvelope("profile-set", challenge, body.set("account_id", dest.account.accountId), personKey)
+                    } finally {
+                        personKey.destroy()
+                    }
                     enrollment?.check()
                     dest.http.request(url, "PUT", envelope)
                 } else {
