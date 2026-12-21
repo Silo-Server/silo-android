@@ -66,6 +66,8 @@ data class VideoPlaybackStartRequest(
      * Audio and subtitle the viewer picked earlier in this player session,
      * laid over the target's effective tracks when it is the same series.
      */
+    /** The server binds a transfer to one v3 attempt. Never carry it to retries or the next episode. */
+    val remoteAttempt: String? = null,
     val carriedTrackChoices: org.siloserver.silo.model.playback.CarriedSeriesTrackChoices? = null,
 ) {
     /**

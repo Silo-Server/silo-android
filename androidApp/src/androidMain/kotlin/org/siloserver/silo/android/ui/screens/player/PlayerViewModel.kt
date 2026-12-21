@@ -1832,6 +1832,7 @@ class PlayerViewModel(
         // renewal) unless the viewer explicitly changes play/pause intent
         // while the load is in flight or a Watch Party controls playback.
         preservePaused: Boolean? = null,
+        remoteAttempt: String? = null,
     ) {
         if (room != null &&
             (contentId != room.contentId || preferredFileId != room.fileId || libraryId != room.libraryId)
@@ -1967,7 +1968,7 @@ class PlayerViewModel(
                 // Title + duration are best-effort — we attempt the watch
                 // detail fetch but tolerate failure. A Watch Party always
                 // streams the room's file, so it never plays a download.
-                val localPlaybackStarted = room == null && tryLocalPlayback(
+                val localPlaybackStarted = room == null && remoteAttempt == null && tryLocalPlayback(
                     contentId = contentId,
                     preferredFileId = preferredFileId,
                     resumePositionOverride = resumePositionOverride,
@@ -1993,6 +1994,7 @@ class PlayerViewModel(
                 if (!ownsLoad(loadOwner)) return@launch
                 when (val playbackState = videoPlaybackCoordinator.start(
                     VideoPlaybackStartRequest(
+                        remoteAttempt = remoteAttempt,
                         libraryId = libraryId,
                         contentId = contentId,
                         preferredFileId = preferredFileId,

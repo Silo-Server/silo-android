@@ -1,5 +1,11 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.RemotePlayer
+import org.siloserver.silo.common.remote.RemotePlayerBinding
+import org.siloserver.silo.common.remote.RemoteOutput
+import org.siloserver.silo.common.remote.RemoteControls
+
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.i18n.text
@@ -265,6 +271,7 @@ private fun SubtitleIdentity.requiresMountedMobileSelection(): Boolean =
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
+    remotePlayback: org.siloserver.silo.network.apiv2.RemoteStart? = null,
     contentId: String,
     libraryId: Int? = null,
     initialFileId: Int? = null,
@@ -497,6 +504,25 @@ fun PlayerScreen(
         exitRequested = true
         viewModel.onExit()
         if (!navController.popBackStack()) activity?.finish()
+    }
+
+    val devices: RemoteDevices = koinInject()
+    val remoteOwner = remember(viewModel) {
+        RemotePlayer(
+            play = { if (it) viewModel.remoteUnpause() else viewModel.remotePause() },
+            seek = viewModel::seekImmediate,
+            exit = { viewModel.remoteStop() },
+        )
+    }
+    RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
+        val version = sample.versions.getOrNull(sample.selectedVersionIndex)
+        RemoteOutput(
+            sample.contentId, sample.mediaFileId, sample.sessionId, sample.position, sample.duration, sample.isPaused,
+            selectedServerAudioTrackIndex(sample.selectedAudioIndex, version?.audioTracks.orEmpty()),
+            selectedServerSubtitleTrackIndex(sample.selectedSubtitleIndex, sample.subtitleTracks),
+            !sample.isLoading && !sample.awaitingFirstFrame, sample.error != null, remotePlayback?.attempt,
+            eligible = !inRoom && !castState.isConnected && shuffleId == null,
+        )
     }
 
     // Replaces the player with the Watch Party hub: after process death (the
@@ -1007,6 +1033,9 @@ fun PlayerScreen(
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             routeResumePositionSeconds = resumePositionOverride,
+            suppressResumeRewind = remotePlayback != null,
+            remoteAttempt = remotePlayback?.attempt,
+            preservePaused = remotePlayback?.paused,
         )
     }
 
@@ -1384,6 +1413,17 @@ fun PlayerScreen(
                     val provenance = playWhenReadyReconciliationGate
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
+                    if (watchParty == null && provenance.shouldReconcile &&
+                        devices.transport(viewModel.uiState.value.sessionId, if (playWhenReady) "play" else "pause")
+                    ) {
+                        // A headset or lock-screen button asks the group. Keep the committed
+                        // state until its scheduled play or pause arrives.
+                        val committed = !viewModel.uiState.value.isPaused
+                        if (controller.playWhenReady != committed &&
+                            playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
+                        ) controller.playWhenReady = committed
+                        return
+                    }
                     val party = watchParty ?: return
                     // Audio focus loss and a noisy route pause this device
                     // only. The room hears nothing until the viewer resumes.
@@ -1465,6 +1505,15 @@ fun PlayerScreen(
                     // synchronously, so a host cannot report the unaccepted
                     // target while the Media3 seek travels back to the service.
                     val party = watchParty
+                    if (party == null && reason == Player.DISCONTINUITY_REASON_SEEK &&
+                        oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
+                        issuedSeeks.isExternal(newPosition.positionMs)
+                    ) {
+                        devices.transport(
+                            viewModel.uiState.value.sessionId, "seek",
+                            viewModel.sourceSecondsForPlayerMs(newPosition.positionMs),
+                        )
+                    }
                     if (party != null &&
                         reason == Player.DISCONTINUITY_REASON_SEEK &&
                         issuedSeeks.isExternal(newPosition.positionMs) &&
@@ -2227,6 +2276,9 @@ fun PlayerScreen(
                         castSlot = { discModifier ->
                             // No Cast in a party (D7).
                             if (!inRoom) {
+                                if (uiState.sessionId != null && !castState.isConnected) {
+                                    RemoteControls(devices, uiState.sessionId)
+                                }
                                 SiloCastButton(
                                     modifier = discModifier,
                                     castManager = castManager,
@@ -2251,14 +2303,18 @@ fun PlayerScreen(
                             val party = watchParty
                             if (party != null) {
                                 requestRoomPlayPause(party, pause = !viewModel.uiState.value.isPaused)
-                            } else {
+                            } else if (!devices.transport(
+                                    viewModel.uiState.value.sessionId, if (viewModel.uiState.value.isPaused) "play" else "pause",
+                                )
+                            ) {
                                 viewModel.onPlayPause()
                             }
                         },
                         onSeek = { position ->
                             // Authorized seeks land only through the room's command.
                             val party = watchParty
-                            if (party != null) party.requestSeek(position) else viewModel.onSeek(position)
+                            if (party != null) party.requestSeek(position)
+                            else if (!devices.transport(viewModel.uiState.value.sessionId, "seek", position)) viewModel.onSeek(position)
                         },
                         onToggleControls = { viewModel.onToggleControls() },
                         onFastForwardHold = { active -> fastForwardHoldActive = active },

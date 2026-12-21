@@ -538,7 +538,15 @@ class PlaybackSessionLifecycle(
     suspend fun retireUnpublishedSession(sessionId: String): Boolean =
         stopOwnedSession(sessionId, unpublished = true)
 
-    private suspend fun stopOwnedSession(expectedSessionId: String?, unpublished: Boolean): Boolean {
+    /** A transfer can yield the source only after the native stop reached the server. */
+    suspend fun stopForRemote(sessionId: String): Boolean =
+        stopOwnedSession(sessionId, unpublished = false, requireReceipt = true)
+
+    private suspend fun stopOwnedSession(
+        expectedSessionId: String?,
+        unpublished: Boolean,
+        requireReceipt: Boolean = false,
+    ): Boolean {
         DiagnosticsPlaybackLogger.sessionEvent("session stop requested")
         return mutex.withLock {
             if (expectedSessionId != null) {
@@ -547,7 +555,7 @@ class PlaybackSessionLifecycle(
                 // "no id" there let a stale stop cancel a live recovery.
                 val activeSessionId =
                     (_state.value as? SessionState.Active)?.session?.sessionId ?: lastAdoptedSessionId
-                if ((unpublished || activeSessionId != null) && activeSessionId != expectedSessionId) {
+                if ((requireReceipt || unpublished || activeSessionId != null) && activeSessionId != expectedSessionId) {
                     DiagnosticsPlaybackLogger.sessionEvent("session stop skipped, ownership moved")
                     return@withLock false
                 }
@@ -602,6 +610,7 @@ class PlaybackSessionLifecycle(
 
             // A failed stop stays in the playback journal, which retries it before the next
             // start; the server expires the session if that never comes.
+            var confirmed = false
             if (sessionId != null && stopActiveSessionOnStop) {
                 val stopResult = if (sequencedStopWithFinalSample) {
                     sessionManager.stopSession(
@@ -612,6 +621,7 @@ class PlaybackSessionLifecycle(
                 } else {
                     sessionManager.stopSession(sessionId)
                 }
+                confirmed = stopResult is ApiResult.Success
                 when (stopResult) {
                     is ApiResult.Error -> Log.w(TAG, "stopSession error: ${stopResult.code} ${stopResult.message}")
                     is ApiResult.NetworkError ->
@@ -632,7 +642,7 @@ class PlaybackSessionLifecycle(
             lastAdoptedSessionId = null
             _state.value = SessionState.Idle
             DiagnosticsPlaybackLogger.sessionEvent("session stopped")
-            true
+            !requireReceipt || confirmed
         }
     }
 

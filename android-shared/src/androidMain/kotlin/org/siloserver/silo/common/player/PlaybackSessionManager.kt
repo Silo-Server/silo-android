@@ -898,6 +898,7 @@ open class PlaybackSessionManager(
          */
         pausedTimeout: Boolean = false,
         watchPartyPreparation: WatchPartyPreparation? = null,
+        remoteAttempt: String? = null,
     ): ApiResult<VideoSessionStartV3> = contentStartMutex.withLock {
         if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
             return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
@@ -958,7 +959,7 @@ open class PlaybackSessionManager(
             bandwidthEstimates.playbackStarting()
             if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
                 return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")
-            val playbackAttemptId = UUID.randomUUID().toString()
+            val playbackAttemptId = remoteAttempt ?: UUID.randomUUID().toString()
             val owedClear = takeOwedClear(profileId)
             val request = PlaybackStartRequestV3(
                 fileId = fileId,

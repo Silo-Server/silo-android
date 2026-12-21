@@ -301,6 +301,13 @@ internal class MobileVideoPlaybackStarter(
             val configuredAudioLanguage = playerSettingsStore.audioLanguageFlow
                 .first().ifBlank { null }
             val room = request.room
+            if (request.remoteAttempt != null && watchDetail.versions.none { it.fileId == request.preferredFileId }) {
+                return failure(
+                    request.contentId,
+                    MobilePlayerStartErrors.NO_VERSIONS,
+                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
+                )
+            }
             // A room plays exactly its file; never a preferred or remembered one.
             val version = if (room != null) {
                 watchDetail.versions.firstOrNull { it.fileId == room.fileId }
@@ -413,7 +420,9 @@ internal class MobileVideoPlaybackStarter(
             }
             // A room starts at the room position, including an explicit zero;
             // personal resume never applies.
-            val startRequestPosition = room?.positionSeconds ?: rewound(
+            val startRequestPosition = room?.positionSeconds
+                ?: request.resumePositionOverride?.takeIf { request.remoteAttempt != null }
+                ?: rewound(
                 resolvePlaybackStartRequestPosition(
                     overridePosition = request.resumePositionOverride,
                     detailPosition = watchDetail.userData?.positionSeconds,
@@ -462,6 +471,7 @@ internal class MobileVideoPlaybackStarter(
                     allowsLocalRoute = allowsLocalRoute,
                     pausedTimeout = true,
                     watchPartyPreparation = room?.preparation,
+                    remoteAttempt = request.remoteAttempt,
                 )
             ) {
                 is ApiResult.Success -> r.data
@@ -503,7 +513,9 @@ internal class MobileVideoPlaybackStarter(
             val effectiveFileId = resolved.mediaFileId.takeIf { it > 0 }
                 ?: readyV3.plan.effectiveMediaFileId
                 ?: version.fileId
-            if (room != null && effectiveFileId != room.fileId) {
+            if ((room != null && effectiveFileId != room.fileId) ||
+                (request.remoteAttempt != null && effectiveFileId != request.preferredFileId)
+            ) {
                 stopAllocatedButUnpublishedSession(allocatedButUnpublishedSessionId)
                 allocatedButUnpublishedSessionId = null
                 return failure(

@@ -364,6 +364,9 @@ private fun RemoteTopBar(
             )
         }
         Spacer(modifier = Modifier.weight(1f))
+        if (playback?.sessionId != null) {
+            org.siloserver.silo.common.remote.RemoteControls(org.koin.compose.koinInject(), playback.sessionId)
+        }
         Box {
             IconButton(onClick = { menuExpanded = true }, modifier = Modifier.background(SiloOverlayPillSurface, CircleShape)) {
                 Icon(

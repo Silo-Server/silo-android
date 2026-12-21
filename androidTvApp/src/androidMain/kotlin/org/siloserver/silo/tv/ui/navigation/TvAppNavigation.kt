@@ -1,5 +1,9 @@
 package org.siloserver.silo.tv.ui.navigation
 
+import androidx.lifecycle.repeatOnLifecycle
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.IncomingRemotePlayback
+
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.tv.ui.screens.boxset.TvBoxSetScreen
@@ -956,6 +960,37 @@ fun TvAppNavigation(
         value = tokenManager.getProfileId()
     }
 
+    val remoteDevices: RemoteDevices = koinInject()
+    val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(remoteDevices, remoteLifecycle) {
+        remoteLifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
+            remoteDevices.foreground(
+                tv = true,
+                canOpen = {
+                    navController.currentDestination?.route?.let {
+                        it !in preMainAuthRoutes && it !in TvProfilePromptPickerRoutes &&
+                            it != TvRoute.Player.ROUTE && it != TvRoute.AudiobookPlayer.ROUTE &&
+                            it != TvRoute.WatchPartyLobby.ROUTE && it != TvRoute.WatchPartyHub.ROUTE
+                    } == true
+                },
+                open = { start ->
+                    navController.navigate(
+                        TvRoute.Player(
+                            contentId = start.contentId,
+                            fileId = start.fileId,
+                            versionChosen = true,
+                            resumePositionSeconds = start.position,
+                            audioTrackIndex = start.audio,
+                            subtitleTrackIndex = start.subtitle,
+                        ).route,
+                    )
+                    navController.currentBackStackEntry?.savedStateHandle?.set("remote_command", start.commandId)
+                },
+            )
+        }
+    }
+    IncomingRemotePlayback(remoteDevices)
+
     ProvideCardOverlays(store = overlayPrefsStore, sessionKey = overlaySessionKey) {
     ProvideCardPresentation(store = cardPresentationStore, sessionKey = overlaySessionKey) {
     ProvideEpisodeSpoilerPrefs(store = episodeSpoilerStore, sessionKey = overlaySessionKey) {
@@ -1871,6 +1906,14 @@ fun TvAppNavigation(
                 },
             ),
         ) { backStack ->
+            val commandId = backStack.savedStateHandle.get<String>("remote_command")
+            val remoteStart = remember(backStack.id) { commandId?.let(remoteDevices::pendingStart) }
+            if (commandId != null && remoteStart == null) {
+                LaunchedEffect(backStack.id) {
+                    if (navController.currentBackStackEntry?.id == backStack.id) navController.popBackStack()
+                }
+                return@composable
+            }
             val castLaunchId = backStack.arguments?.getString(TvRoute.Player.ARG_CAST_LAUNCH)
             // Acts only while this entry is on top: once a newer launch has
             // replaced it, that navigation already tears this player down.
@@ -1959,6 +2002,7 @@ fun TvAppNavigation(
                 capabilityDetector.bindPlaybackDisplay(earlyPlaybackDisplayId)
             }
             TvPlayerScreen(
+                remotePlayback = remoteStart,
                 libraryId = backStack.arguments?.getString("libraryId")?.toIntOrNull(),
                 contentId = contentId,
                 preferredFileId = preferredFileId,

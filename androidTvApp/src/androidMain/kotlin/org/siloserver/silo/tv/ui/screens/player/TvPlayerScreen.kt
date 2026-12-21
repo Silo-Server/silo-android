@@ -2,6 +2,12 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.RemotePlayer
+import org.siloserver.silo.common.remote.RemotePlayerBinding
+import org.siloserver.silo.common.remote.RemoteOutput
+import org.siloserver.silo.common.remote.RemoteControls
+
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
@@ -294,6 +300,7 @@ internal fun advanceCleanPlaybackSeekPreview(
  */
 @Composable
 fun TvPlayerScreen(
+    remotePlayback: org.siloserver.silo.network.apiv2.RemoteStart? = null,
     contentId: String,
     libraryId: Int? = null,
     onExit: () -> Unit,
@@ -347,6 +354,7 @@ fun TvPlayerScreen(
         parameters = {
             parametersOf(
                 TvPlayerLaunchArgs(
+                    remotePlayback = remotePlayback,
                     libraryId = libraryId,
                     contentId = contentId,
                     preferredFileId = preferredFileId,
@@ -572,6 +580,9 @@ fun TvPlayerScreen(
     // downstream effects gate on a non-null controller.
     var mediaController by remember { mutableStateOf<MediaController?>(null) }
     var mountedTransportNonce by remember { mutableStateOf<Long?>(null) }
+    val issuedSeeks = remember(mediaController) {
+        org.siloserver.silo.common.player.watchparty.IssuedSeekTracker()
+    }
     val playWhenReadyReconciliationGate = remember(mediaController, roomId) {
         PlayWhenReadyReconciliationGate()
     }
@@ -635,7 +646,9 @@ fun TvPlayerScreen(
     }
     var staleCastLaunch by remember(castLaunchId) { mutableStateOf(false) }
     val remoteStart = remember(siloCastReceiver, castLaunchId) {
-        siloCastReceiver.preparingForLaunch(castLaunchId)
+        siloCastReceiver.preparingForLaunch(castLaunchId) ?: remotePlayback?.let {
+            TvSiloCastReceiver.StandbyState.Preparing(title = null, controllerName = it.sourceName)
+        }
     }
     val remoteActions = remember(viewModel, contentId) { TvRemoteActions() }
     TvSiloCastPlayerRegistration(
@@ -679,6 +692,23 @@ fun TvPlayerScreen(
         }
     }
     val stopPlaybackAndExit = { exitPlayer(true, null) }
+    val devices: RemoteDevices = koinInject()
+    val remoteOwner = remember(viewModel) {
+        RemotePlayer(
+            play = { viewModel.setPausedByViewer(!it) },
+            seek = viewModel::seekImmediate,
+            exit = { viewModel.remoteStop() },
+        )
+    }
+    RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
+        RemoteOutput(
+            sample.contentId, sample.selectedFileId ?: sample.mediaFileId, sample.sessionId,
+            sample.position, sample.duration, sample.isPaused,
+            viewModel.currentAudioTrackIndex(sample), viewModel.selectedSubtitleTrackIndex(sample),
+            !sample.isLoading && !sample.awaitingFirstFrame, sample.error != null, remotePlayback?.attempt,
+            eligible = watchParty == null && sample.shuffle == null,
+        )
+    }
     // The viewer chose to leave with the TV's own remote: a phone controlling
     // the TV lets go first, so the screen they return to is not covered by
     // the "Ready for <phone>" standby. A phone's Stop exits without this, and
@@ -873,7 +903,7 @@ fun TvPlayerScreen(
             if (!watchParty.seek(target, RoomTransportIntent.SkipIntro)) return false
         } else {
             val soloTarget = viewModel.onSelectIntroPrompt() ?: return false
-            viewModel.seekImmediate(soloTarget)
+            if (!devices.transport(viewModel.uiState.value.sessionId, "seek", soloTarget)) viewModel.seekImmediate(soloTarget)
         }
         // The pill unmounts with the intro state, taking its focus with it, so
         // aim at the scrubber (where Down from the pill goes). Only with the
@@ -966,7 +996,7 @@ fun TvPlayerScreen(
             if (!watchParty.seek(target, intent)) return false
         } else {
             val target = viewModel.onSelectSegmentPrompt() ?: return false
-            viewModel.seekImmediate(target)
+            if (!devices.transport(viewModel.uiState.value.sessionId, "seek", target)) viewModel.seekImmediate(target)
         }
         if (current.showControls) requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
         return true
@@ -1008,6 +1038,9 @@ fun TvPlayerScreen(
         val playerState = viewModel.uiState.value
         val duration = playerState.duration.takeIf { it > 0.0 }
             ?: if (playerState.playbackPlan == null) controller.duration / 1000.0 else 0.0
+        val groupTarget = (playerState.position + deltaMs / 1000.0).coerceAtLeast(0.0)
+            .let { if (duration > 0.0) it.coerceAtMost(duration) else it }
+        if (watchParty == null && devices.transport(playerState.sessionId, "seek", groupTarget)) return true
         val targetSec = if (watchParty == null) {
             viewModel.onSkipBy(deltaMs / 1000.0)
         } else {
@@ -1212,7 +1245,7 @@ fun TvPlayerScreen(
         if (watchParty != null) {
             watchParty.seek(targetSec)
         } else {
-            viewModel.seekImmediate(targetSec)
+            if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
         }
         requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
         viewModel.setControlsVisible(true)
@@ -1688,7 +1721,7 @@ fun TvPlayerScreen(
                     // refuses with a notice, or resumes a local hold.
                     if (watchParty != null) {
                         watchParty.togglePlayPause()
-                    } else {
+                    } else if (!devices.transport(viewModel.uiState.value.sessionId, if (viewModel.uiState.value.isPaused) "play" else "pause")) {
                         viewModel.onPlayPause()
                     }
                     viewModel.setControlsVisible(true)
@@ -2051,6 +2084,17 @@ fun TvPlayerScreen(
                     val provenance = playWhenReadyReconciliationGate
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
+                    if (watchParty == null && provenance.shouldReconcile &&
+                        devices.transport(viewModel.uiState.value.sessionId, if (playWhenReady) "play" else "pause")
+                    ) {
+                        // A headset or lock-screen button asks the group. Keep the committed
+                        // state until its scheduled play or pause arrives.
+                        val committed = !viewModel.uiState.value.isPaused
+                        if (controller.playWhenReady != committed &&
+                            playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
+                        ) controller.playWhenReady = committed
+                        return
+                    }
                     val party = watchParty ?: return
                     // Audio focus loss and a noisy route are local holds:
                     // nothing is sent to the room.
@@ -2091,6 +2135,12 @@ fun TvPlayerScreen(
                     newPosition: Player.PositionInfo,
                     reason: Int,
                 ) {
+                    if (watchParty == null && reason == Player.DISCONTINUITY_REASON_SEEK &&
+                        oldPosition.mediaItemIndex == newPosition.mediaItemIndex && issuedSeeks.isExternal(newPosition.positionMs)
+                    ) {
+                        val target = viewModel.roomSourcePositionForPlayer(newPosition.positionMs)
+                        if (target != null) devices.transport(viewModel.uiState.value.sessionId, "seek", target)
+                    }
                     val party = watchParty ?: return
                     // A seek this screen did not issue (notification, headset,
                     // MediaSession seek back/forward, any other controller).
@@ -2272,6 +2322,7 @@ fun TvPlayerScreen(
                         val target = (controller.currentPosition - PostResumeVideoStallDetector.SEEK_BACK_MS)
                             .coerceAtLeast(0L)
                         // A local recovery action, never a room seek.
+                        issuedSeeks.note(target)
                         watchParty?.recordIssuedSeek(target)
                         controller.seekTo(target)
                         viewModel.onRuntimeCorrection(
@@ -2286,6 +2337,7 @@ fun TvPlayerScreen(
                         controller.stop()
                         playerViewRef?.player = null
                         surfaceRecoveryGeneration++
+                        issuedSeeks.note(position)
                         watchParty?.recordIssuedSeek(position)
                         controller.seekTo(position)
                         controller.prepare()
@@ -2459,6 +2511,7 @@ fun TvPlayerScreen(
     }
 
     TvPlayerCommandEffects(
+        issuedSeeks = issuedSeeks,
         videoBackend = videoBackend,
         mediaController = mediaController,
         sessionId = state.sessionId,
@@ -2730,6 +2783,9 @@ fun TvPlayerScreen(
                         (mediaController?.bufferedPosition ?: 0L) -
                             (mediaController?.currentPosition ?: 0L)
                     ).coerceAtLeast(0L) / 1000.0
+                    if (watchParty == null && !state.hudOpen && state.sessionId != null) {
+                        RemoteControls(devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp))
+                    }
                     TvPlayerClockScope(viewModel, roomPendingSeekSeconds) { clock ->
                     TvPlayerIdleOverlay(
                         title = state.title,
@@ -2779,7 +2835,7 @@ fun TvPlayerScreen(
                                 // seekImmediate pre-writes position so a scrub
                                 // committed into the credits region isn't mistaken
                                 // for natural playback crossing the Up Next point.
-                                viewModel.seekImmediate(targetSec)
+                                if (!devices.transport(viewModel.uiState.value.sessionId, "seek", targetSec)) viewModel.seekImmediate(targetSec)
                             }
                             viewModel.setControlsVisible(true)
                         },
@@ -2791,7 +2847,7 @@ fun TvPlayerScreen(
                             // remote's play/pause key.
                             if (watchParty != null) {
                                 watchParty.togglePlayPause()
-                            } else {
+                            } else if (!devices.transport(viewModel.uiState.value.sessionId, if (viewModel.uiState.value.isPaused) "play" else "pause")) {
                                 viewModel.onPlayPause()
                             }
                             viewModel.setControlsVisible(true)
@@ -2919,7 +2975,7 @@ fun TvPlayerScreen(
                                         // Solo: seekImmediate pre-writes position so a
                                         // chapter jump into credits isn't mistaken for
                                         // natural playback crossing the Up Next point.
-                                        viewModel.seekImmediate(sec)
+                                        if (!devices.transport(viewModel.uiState.value.sessionId, "seek", sec)) viewModel.seekImmediate(sec)
                                     }
                                 }
                             },
@@ -3163,6 +3219,7 @@ fun TvPlayerScreen(
  */
 @Composable
 private fun TvPlayerCommandEffects(
+    issuedSeeks: org.siloserver.silo.common.player.watchparty.IssuedSeekTracker,
     videoBackend: VideoPlaybackBackend?,
     mediaController: MediaController?,
     sessionId: String?,
@@ -3282,6 +3339,7 @@ private fun TvPlayerCommandEffects(
         val player = videoBackend?.player ?: return@LaunchedEffect
         viewModel.seekRequests.collect { targetSec ->
             val targetMs = (targetSec * 1000).toLong()
+            issuedSeeks.note(targetMs)
             watchParty?.recordIssuedSeek(targetMs)
             player.seekTo(targetMs)
         }
@@ -3319,6 +3377,7 @@ private fun TvSiloCastPlayerRegistration(
     hdrEnabled: Boolean,
     subtitleAppearance: SubtitleAppearance,
 ) {
+    val devices: RemoteDevices = koinInject()
     val latestSiloCastPlaybackSpeed by rememberUpdatedState(playbackSpeed)
     val latestSiloCastSubtitleDelayMs by rememberUpdatedState(subtitleDelayMs)
     val latestSiloCastHdrEnabled by rememberUpdatedState(hdrEnabled)
@@ -3332,7 +3391,7 @@ private fun TvSiloCastPlayerRegistration(
         val adapter = TvSiloCastPlayerAdapter(
             play = {
                 if (watchParty != null) watchParty.setPlaying(play = true)
-                else {
+                else devices.routeGroupCommand(viewModel.uiState.value.sessionId, "play") ?: run {
                     viewModel.setPausedByViewer(false)
                     latestSiloCastMediaController?.play()
                     true
@@ -3340,7 +3399,7 @@ private fun TvSiloCastPlayerRegistration(
             },
             pause = {
                 if (watchParty != null) watchParty.setPlaying(play = false)
-                else {
+                else devices.routeGroupCommand(viewModel.uiState.value.sessionId, "pause") ?: run {
                     viewModel.setPausedByViewer(true)
                     latestSiloCastMediaController?.pause()
                     true
@@ -3348,14 +3407,14 @@ private fun TvSiloCastPlayerRegistration(
             },
             playPause = {
                 if (watchParty != null) watchParty.togglePlayPause()
-                else {
+                else devices.routeGroupCommand(viewModel.uiState.value.sessionId, if (viewModel.uiState.value.isPaused) "play" else "pause") ?: run {
                     viewModel.onPlayPause()
                     true
                 }
             },
             seek = { seconds ->
                 if (watchParty != null) watchParty.seek(seconds)
-                else {
+                else devices.routeGroupCommand(viewModel.uiState.value.sessionId, "seek", seconds) ?: run {
                     viewModel.seekImmediate(seconds)
                     true
                 }

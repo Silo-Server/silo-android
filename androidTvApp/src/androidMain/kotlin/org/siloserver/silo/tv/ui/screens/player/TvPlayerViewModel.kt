@@ -898,6 +898,7 @@ data class TvPlayerLaunchArgs(
     val episodeSelectionHandoff: EpisodeSelectionHandoff? = null,
     /** The running shuffle this item is a pick of; picks play from the beginning. */
     val shuffleId: String? = null,
+    val remotePlayback: org.siloserver.silo.network.apiv2.RemoteStart? = null,
 )
 
 /**
@@ -2416,7 +2417,17 @@ class TvPlayerViewModel(
             // A Watch Party waits for the room's playback context
             // (loadRoomPlayback): the route's own content and file must never
             // start solo playback first.
-            loadContent(startPositionOverride = resumePositionOverride)
+            val remote = launchArgs.remotePlayback
+            if (remote == null) {
+                loadContent(startPositionOverride = resumePositionOverride)
+            } else {
+                loadContent(
+                    startPositionOverride = remote.position,
+                    suppressResumeRewind = true,
+                    remoteAttempt = remote.attempt,
+                    preservePaused = remote.paused,
+                )
+            }
         }
     }
 
@@ -2506,6 +2517,16 @@ class TvPlayerViewModel(
         )
     }
 
+    internal fun currentAudioTrackIndex(state: UiState): Int? {
+        val version = state.fileVersions.firstOrNull { it.fileId == (state.selectedFileId ?: state.mediaFileId) }
+        return state.desiredAudioOrdinal?.takeIf { state.desiredAudioConfirmed }
+            ?: selectedServerAudioTrackIndex(
+                selectedPlayerOrdinal = state.audioTracks.firstOrNull { it.isSelected }?.index,
+                catalogAudioTracks = version?.audioTracks,
+                currentPlanTrackIndex = state.playbackPlan?.selectedTracks?.audioIndex,
+            )
+    }
+
     private fun subtitlePlaybackContext(
         state: UiState,
         capabilities: ClientCodecCapabilities,
@@ -2519,12 +2540,7 @@ class TvPlayerViewModel(
         // previous audio — and a subtitle, quality or output-route transaction
         // built from it would replan the viewer straight back onto the track
         // they had just switched away from.
-        val selectedAudio = state.desiredAudioOrdinal?.takeIf { state.desiredAudioConfirmed }
-            ?: selectedServerAudioTrackIndex(
-                selectedPlayerOrdinal = state.audioTracks.firstOrNull { it.isSelected }?.index,
-                catalogAudioTracks = version?.audioTracks,
-                currentPlanTrackIndex = state.playbackPlan?.selectedTracks?.audioIndex,
-            )
+        val selectedAudio = currentAudioTrackIndex(state)
         return TvSubtitlePlaybackContext(
             contentId = contentId,
             mediaFileId = fileId,
@@ -2904,6 +2920,7 @@ class TvPlayerViewModel(
     }
 
     private fun loadContent(
+        remoteAttempt: String? = null,
         startPositionOverride: Double? = null,
         preferredFileIdOverride: Int? = null,
         // Pins the file this start plays: the viewer's pick, or an in-place restart's exact file.
@@ -3023,6 +3040,7 @@ class TvPlayerViewModel(
                 val episodeSelectionHandoff = episodeSelectionHandoffLease?.handoff
                 noteEpisodeIntent(contentId, episodeSelectionHandoff)
                 val request = VideoPlaybackStartRequest(
+                        remoteAttempt = remoteAttempt,
                         libraryId = requestRoom?.libraryId ?: launchArgs.libraryId,
                         contentId = contentId,
                         preferredFileId = requestRoom?.fileId ?: loadFileId,
@@ -4096,7 +4114,7 @@ class TvPlayerViewModel(
         else -> this?.takeIf { it.startsWith("audio/") }
     }
 
-    private fun selectedSubtitleTrackIndex(state: UiState): Int? {
+    internal fun selectedSubtitleTrackIndex(state: UiState): Int? {
         // A burn-in selects no text track: the captions are in the video, and
         // the server keeps burning that track in only if it is asked for.
         (state.committedSubtitleIdentity as? SubtitleIdentity.ServerBurnIn)?.let { return it.serverIndex }

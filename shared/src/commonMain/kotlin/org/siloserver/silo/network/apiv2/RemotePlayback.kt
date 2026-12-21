@@ -1,0 +1,143 @@
+package org.siloserver.silo.network.apiv2
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+const val REMOTE_DEVICES = "remote_devices_v1"
+const val REMOTE_MOVE = "playback_move_v1"
+const val REMOTE_GROUP = "playback_group_v1"
+
+@Serializable
+data class RemotePresence(
+    val name: String,
+    val platform: String,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("content_id") val contentId: String? = null,
+    val position: Double? = null,
+    val paused: Boolean? = null,
+    @SerialName("audio_track_id") val audioTrackId: String? = null,
+    @SerialName("subtitle_track_id") val subtitleTrackId: String? = null,
+    @SerialName("subtitles_off") val subtitlesOff: Boolean? = null,
+    val revision: Long = 0,
+    @SerialName("wait_ms") val waitMs: Int = 0,
+)
+
+@Serializable
+data class RemoteDevice(
+    val id: String,
+    val name: String,
+    val platform: String,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("content_id") val contentId: String? = null,
+    @SerialName("file_id") val fileId: String? = null,
+    val position: Double = 0.0,
+    val paused: Boolean = false,
+    @SerialName("group_id") val groupId: String? = null,
+    val leader: Boolean = false,
+) {
+    val idle get() = sessionId == null && contentId == null && groupId == null
+    val isTv get() = platform == "tvos" || platform == "android_tv" || platform == "roku"
+}
+
+@Serializable
+data class RemoteGroup(
+    val id: String,
+    val name: String,
+    @SerialName("device_ids") val deviceIds: List<String>,
+)
+
+@Serializable
+data class RemoteOperation(
+    val id: String,
+    val action: String,
+    @SerialName("source_id") val sourceId: String? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("target_ids") val targetIds: List<String>? = null,
+    val position: Double? = null,
+    val name: String? = null,
+    @SerialName("group_id") val groupId: String? = null,
+)
+
+@Serializable
+data class RemoteReceipt(val id: String, val action: String, val status: String, val reason: String? = null)
+
+@Serializable
+data class RemoteResponse(
+    @SerialName("command_id") val commandId: String,
+    val result: String,
+    val position: Double? = null,
+    @SerialName("session_id") val sessionId: String? = null,
+)
+
+@Serializable
+data class RemoteSnapshot(
+    @SerialName("self_id") val selfId: String,
+    val revision: Long,
+    @SerialName("server_ms") val serverMs: Long,
+    val devices: List<RemoteDevice>,
+    val groups: List<RemoteGroup> = emptyList(),
+    val commands: List<RemoteCommand> = emptyList(),
+    val operations: List<RemoteReceipt> = emptyList(),
+) {
+    fun availableTvs() = devices.filter { it.id != selfId && it.idle && it.isTv }.distinctBy { it.id }
+    val self get() = devices.firstOrNull { it.id == selfId }
+}
+
+data class RemoteStart(
+    val commandId: String,
+    val attempt: String,
+    val contentId: String,
+    val fileId: Int,
+    val position: Double,
+    val paused: Boolean,
+    val audio: Int?,
+    val subtitle: Int?,
+    val sourceName: String? = null,
+)
+
+private val attemptUuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+@Serializable
+data class RemoteCommand(
+    val id: String,
+    @SerialName("operation_id") val operationId: String,
+    @SerialName("operation_action") val operationAction: String? = null,
+    val action: String,
+    @SerialName("session_id") val sessionId: String? = null,
+    @SerialName("content_id") val contentId: String? = null,
+    @SerialName("file_id") val fileId: String? = null,
+    @SerialName("playback_attempt_id") val playbackAttemptId: String? = null,
+    val position: Double? = null,
+    val paused: Boolean = false,
+    @SerialName("audio_track_id") val audioTrackId: String? = null,
+    @SerialName("subtitle_track_id") val subtitleTrackId: String? = null,
+    @SerialName("subtitles_off") val subtitlesOff: Boolean = false,
+    @SerialName("execute_at_ms") val executeAtMs: Long? = null,
+    @SerialName("expires_at_ms") val expiresAtMs: Long? = null,
+    @SerialName("source_name") val sourceName: String? = null,
+) {
+    fun remainingMs(nowMs: Long): Long = expiresAtMs?.let { (it - nowMs).coerceAtLeast(0) } ?: 0
+
+    /** Only an add has a source that continues to advance while the player mounts. */
+    fun projectedPosition(receivedMs: Long, nowMs: Long): Double? {
+        val start = position ?: return null
+        if (paused || operationAction != "add") return start
+        return start + (nowMs - receivedMs).coerceAtLeast(0L) / 1_000.0
+    }
+
+    fun playbackStart(): RemoteStart? {
+        if (action != "start" && action != "restore") return null
+        val attempt = playbackAttemptId?.takeIf(attemptUuid::matches) ?: return null
+        val item = contentId?.takeIf { it.isNotBlank() } ?: return null
+        val file = fileId?.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val seconds = position?.takeIf { it.isFinite() && it >= 0 } ?: return null
+        fun ordinal(id: String, kind: String): Int? {
+            val index = id.substringAfterLast(':').toIntOrNull() ?: return null
+            return index.takeIf { it >= 0 && id == "file:$file:$kind:$it" }
+        }
+        val audio = audioTrackId?.let { ordinal(it, "audio") ?: return null }
+        val subtitle = subtitleTrackId?.let { ordinal(it, "subtitle") ?: return null }
+        if (subtitlesOff && subtitle != null) return null
+        return RemoteStart(id, attempt, item, file, seconds, paused, audio, if (subtitlesOff) -1 else subtitle, sourceName)
+    }
+}

@@ -170,6 +170,11 @@ fun SiloCastTargetPickerSheet(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (launchRequest == null) {
+                    org.siloserver.silo.common.remote.RemoteControls(
+                        org.koin.compose.koinInject(), session = null, modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 state.error?.let { error ->
                     Text(
                         error.resolve(),
