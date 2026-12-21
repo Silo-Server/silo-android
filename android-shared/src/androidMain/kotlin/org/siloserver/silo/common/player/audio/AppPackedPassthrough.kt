@@ -1,5 +1,7 @@
 package org.siloserver.silo.common.player.audio
 
+import androidx.annotation.OptIn
+import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.AudioPassthroughEntry
 import java.util.concurrent.CopyOnWriteArrayList
@@ -23,6 +25,7 @@ const val APP_PACKED_PASSTHROUGH_LOG_TAG = "SiloIecPassthrough"
  * app can query says the receiver decodes these formats, so the user vouches
  * for it.
  */
+@OptIn(UnstableApi::class)
 class AppPackedPassthroughSwitch(initial: Boolean = false) {
     @Volatile
     var enabled: Boolean = initial
@@ -31,8 +34,11 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
     private val listeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
     private val retryListeners = CopyOnWriteArrayList<() -> Unit>()
 
-    /** HDMI dropped since the last verdict, so refused kinds get another try. Guarded by `this`. */
-    private var retryRefused = false
+    /**
+     * What was already refused when HDMI dropped, or null with no drop since
+     * the last verdict. Guarded by `this`.
+     */
+    private var refusedBeforeDrop: Set<AppPackedStreams.Kind>? = null
 
     /** Advances on a toggle or a change in HDMI evidence, guarded by `this`. */
     private var generation = 0L
@@ -47,7 +53,7 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
             // pack nothing until the capability manager maps the route again.
             routeIsHdmi = false
             routeDts = DtsSupport.NONE
-            retryRefused = false
+            refusedBeforeDrop = null
             AppPackedFallback.clear()
         }
         listeners.forEach { it(value) }
@@ -98,27 +104,30 @@ class AppPackedPassthroughSwitch(initial: Boolean = false) {
     internal fun invalidateHdmi(disconnected: Boolean) {
         if (!enabled) return
         generation++
-        if (disconnected) retryRefused = true
+        if (disconnected && refusedBeforeDrop == null) refusedBeforeDrop = AppPackedFallback.refusals()
     }
 
     /** False means the caller must discard the matching capability overlay too. */
     internal fun publishRoute(generation: Long, hdmi: Boolean, dts: DtsSupport): Boolean {
         val retry = synchronized(this) {
             if (generation != this.generation) return false
-            // A track refused while HDMI was down says nothing about the receiver.
-            val refused = retryRefused && AppPackedFallback.hasRefusals()
-            if (refused || (routeIsHdmi && !hdmi)) AppPackedFallback.clear()
-            retryRefused = false
+            // A track refused while HDMI was down says nothing about the
+            // receiver, so the player chooses again now. An older refusal only
+            // gets its new try at the next open: a device that always refuses
+            // must not have playback interrupted after every mode switch.
+            val refusedInDrop = refusedBeforeDrop?.let(AppPackedFallback::retryAfterDrop) == true
+            refusedBeforeDrop = null
+            if (routeIsHdmi && !hdmi) AppPackedFallback.clear()
             routeIsHdmi = hdmi
             routeDts = dts
-            refused && hdmi
+            refusedInDrop && hdmi
         }
         // Outside the lock: the player reads this verdict while it selects.
         if (retry) retryListeners.forEach { it() }
         return true
     }
 
-    @androidx.media3.common.util.UnstableApi
+    @UnstableApi
     @Synchronized
     internal fun allowsPacking(kind: AppPackedStreams.Kind): Boolean = enabled && routeIsHdmi && when (kind) {
         AppPackedStreams.Kind.TRUEHD -> true

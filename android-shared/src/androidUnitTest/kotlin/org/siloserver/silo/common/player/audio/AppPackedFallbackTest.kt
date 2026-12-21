@@ -206,6 +206,25 @@ class AppPackedFallbackTest {
     }
 
     @Test
+    fun anOlderRefusalIsForgottenAfterAHdmiDropWithoutInterruptingPlayback() {
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        fun settle() = switch.publishRoute(checkNotNull(switch.generationIfEnabled()), hdmi = true, dts = DtsSupport.HD)
+        settle()
+        var retries = 0
+        switch.addRetryListener { retries++ }
+        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.DTS)
+        val openedOn = AppPackedFallback.generation
+
+        switch.invalidateHdmi(disconnected = true)
+        switch.invalidateHdmi(disconnected = true)
+        settle()
+        assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
+        assertEquals(0, retries)
+        // A track of another kind that is already playing stays valid.
+        assertEquals(openedOn, AppPackedFallback.generation)
+    }
+
+    @Test
     fun aDelayedOpenAfterHdmiLossCannotBlacklistTheNextReceiver() {
         val switch = AppPackedPassthroughSwitch(initial = true)
         val generation = checkNotNull(switch.generationIfEnabled())

@@ -137,13 +137,13 @@ internal object AppPackedStreams {
 internal class AppPackedAudioOutputProvider(
     private val delegate: AudioOutputProvider,
     /**
-     * Whether [kind] may be packed right now: app packing is on, HDMI owns
-     * the route and, for DTS, the sink decodes DTS. The same verdict decides
+     * Whether [kind] may be packed: app packing is on and, when the route last
+     * settled, HDMI owned it and, for DTS, the sink decoded DTS. The same verdict decides
      * what Silo advertises, so the output packs only what was claimed.
      */
     private val allows: (AppPackedStreams.Kind) -> Boolean,
     private val generateSessionId: () -> Int,
-    /** Source of [onRefusalsCleared] calls; null when nothing can clear a refusal. */
+    /** Calls [onRefusalsCleared]. Without it the player is not told to choose again. */
     private val passthroughSwitch: AppPackedPassthroughSwitch? = null,
 ) : ForwardingAudioOutputProvider(delegate) {
     @Volatile private var clock: Clock = Clock.DEFAULT
@@ -228,7 +228,7 @@ internal class AppPackedAudioOutputProvider(
         if (allows(kind) && AppPackedFallback.decodeInstead(kind, openedOn)) {
             Log.w(
                 APP_PACKED_PASSTHROUGH_LOG_TAG,
-                "IEC 61937 track refused, decoding $kind until HDMI disconnects, the setting changes or Silo restarts",
+                "IEC 61937 track refused, decoding $kind until HDMI reconnects, the setting changes or Silo restarts",
             )
         }
         listeners.forEach { it.onFormatSupportChanged() }
@@ -645,8 +645,8 @@ internal class AppPackedAudioOutput(
     override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT
 
     // DefaultAudioSink flushes a stalled output after an incomplete write.
-    // A route that returned with identical support may never trigger decoder
-    // reselection, so discard the obsolete output instead of timing out.
+    // Once the verdict or [AppPackedFallback.generation] has moved on, nothing
+    // else may trigger reselection, so discard the output instead of timing out.
     override fun isStalled(): Boolean = !canOpen() || inner?.isStalled == true
 
     override fun addListener(listener: AudioOutput.Listener) {
