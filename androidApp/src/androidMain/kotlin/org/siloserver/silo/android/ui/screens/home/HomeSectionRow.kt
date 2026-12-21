@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.android.ui.components.CollectionPosterRow
 import org.siloserver.silo.android.ui.components.rememberCollectionOwnerName
 import org.siloserver.silo.common.R as CommonR
@@ -75,6 +76,8 @@ fun HomeSectionRow(
         section.sectionType == "in_progress"
     val showProgress = isContinueWatching
     val offersRemoval = onRemoveFromHome != null && section.sectionType in HomeDismissal.sectionTypes
+    val removeContinueText = stringResource(CommonR.string.cardMenu_removeContinueWatching)
+    val removeNextUpText = stringResource(CommonR.string.cardMenu_removeNextUp)
 
     // An audiobook row keeps square cover cards even when it resumes: the
     // cover is square with no backdrop, so a 16:9 still would crop it. The
@@ -103,7 +106,7 @@ fun HomeSectionRow(
                 onToggleFavorite = onToggleFavorite?.let { cb -> { fav -> cb(item.contentId, fav) } },
                 onToggleWatchlist = onToggleWatchlist?.let { cb -> { wl -> cb(item.contentId, wl) } },
                 onRemoveFromHome = dismissal?.let { { onRemoveFromHome?.invoke(item) } },
-                removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
+                removeFromHomeLabel = dismissal?.let { if (it.surface == "next_up") removeNextUpText else removeContinueText },
             )
         },
         onCenteredItemChanged = if (isContinueWatching) onCenteredContinueWatchingItemChanged else null,

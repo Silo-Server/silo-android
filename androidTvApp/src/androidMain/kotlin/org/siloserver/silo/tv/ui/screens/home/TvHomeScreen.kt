@@ -335,6 +335,8 @@ internal fun tvSectionCardActions(
 ): (ResolvedSection, SectionItem) -> TvMediaCardActions {
     val resumeText = stringResource(CommonR.string.cardMenu_resume)
     val playText = stringResource(CommonR.string.cardMenu_play)
+    val removeContinueText = stringResource(CommonR.string.cardMenu_removeContinueWatching)
+    val removeNextUpText = stringResource(CommonR.string.cardMenu_removeNextUp)
     return { section, item ->
         val isContinueWatching = section.isTvContinueWatchingRow()
         val dismissal = if (section.isTvProgressRow()) HomeDismissal.of(item) else null
@@ -356,7 +358,7 @@ internal fun tvSectionCardActions(
             onToggleFavorite = { fav -> onToggleFavorite(item.contentId, fav) },
             onToggleWatchlist = { wl -> onToggleWatchlist(item.contentId, wl) },
             onRemoveFromHome = dismissal?.let { { onRemoveFromHome(item) } },
-            removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
+            removeFromHomeLabel = dismissal?.let { if (it.surface == "next_up") removeNextUpText else removeContinueText },
         )
     }
 }

@@ -235,6 +235,7 @@
     <string name="cardMenu_notInterested">Pas intéressé</string>
     <string name="cardMenu_play">Lire</string>
     <string name="cardMenu_removeContinueWatching">Retirer de « Reprendre la lecture »</string>
+    <string name="cardMenu_removeNextUp">Retirer de « À suivre »</string>
     <string name="cardMenu_resume">Reprendre</string>
     <string name="cardMenu_showInRecommendations">Afficher dans les recommandations</string>
     <string name="cast_button">Caster</string>

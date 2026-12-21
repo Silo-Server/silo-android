@@ -424,6 +424,8 @@
     <string name="cardMenu_play">Play</string>
     <!-- Menu row in the Options menu (Roku) or long-press menu (Android phone and TV) of a card in the Continue Watching row. Removes the item from that row. Apple: long-press menu of a Continue Watching card on iPhone, iPad and Mac, and its context menu on Apple TV. -->
     <string name="cardMenu_removeContinueWatching">Remove from Continue Watching</string>
+    <!-- Menu row in the long-press menu (Android phone and TV) of a card in the Next Up row. Removes the show from that row. -->
+    <string name="cardMenu_removeNextUp">Remove from Next Up</string>
     <!-- Menu row on Roku, in the Options menu of a focused poster card. Continues playback of a partly watched item where it stopped. -->
     <string name="cardMenu_resume">Resume</string>
     <!-- Apple iOS, iPadOS, macOS and tvOS, and Android phone and TV: action in a movie or series card's long-press menu and in a title page's More menu, shown instead of Not Interested once the title is marked. Clears the mark so the title can be recommended again. -->
