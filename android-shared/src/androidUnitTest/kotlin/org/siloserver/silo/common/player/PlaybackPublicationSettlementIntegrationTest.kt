@@ -69,6 +69,24 @@ import kotlin.test.assertTrue
 
 class PlaybackPublicationSettlementIntegrationTest {
     @Test
+    fun `remote stop during publication requires the receipt for the presented session`() = runTest {
+        for (failed in listOf("session-a", "session-b")) {
+            val harness = SettlementHarness(
+                scope = backgroundScope,
+                starts = listOf(response(plan("session-a", 42)), response(plan("session-b", 84))),
+                stopBehavior = { id, _ -> if (id == failed) HttpStatusCode.Forbidden else HttpStatusCode.OK },
+            )
+            harness.startAndAdopt(fileId = 42, deferPublication = false)
+            harness.startAndAdopt(fileId = 84, deferPublication = true)
+
+            assertEquals(failed != "session-b", harness.lifecycle.stopForRemote("session-b"), "failed $failed")
+            assertTrue(harness.stopAttempts("session-b") > 0)
+            assertEquals(null, harness.lifecycle.activeSessionId())
+            assertEquals(null, harness.manager.activeSessionIdForTest())
+        }
+    }
+
+    @Test
     fun `joint rollback converges before failed B cleanup and next C drains orphan`() =
         runTest {
             val harness = SettlementHarness(

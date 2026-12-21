@@ -520,7 +520,8 @@ internal class MobileVideoPlaybackStarter(
                 allocatedButUnpublishedSessionId = null
                 return failure(
                     request.contentId,
-                    MobilePlayerStartErrors.WATCH_PARTY_VERSION_MISMATCH,
+                    if (room != null) MobilePlayerStartErrors.WATCH_PARTY_VERSION_MISMATCH else SERVER_TERMINAL_FALLBACK_MESSAGE,
+                    messageRes = if (room == null) CommonR.string.remote_devices_failed else null,
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
                 )
             }

@@ -1366,7 +1366,7 @@ class SiloCastController(
                 val payload = withContext(Dispatchers.IO) { activeSession.readFrame() } ?: break
                 if (session !== activeSession) break
                 // A kind added after this build is skipped, not fatal.
-                SiloCastMessage.decodeOrNull(json, payload.decodeToString())?.let { handleMessage(it) }
+                SiloCastMessage.decodeOrNull(json, payload.decodeToString())?.let { handleMessage(activeSession, it) }
             }
         } catch (e: CancellationException) {
             throw e
@@ -1500,8 +1500,8 @@ class SiloCastController(
 
     /** Lets go of an auto-resumed session without forgetting the persisted
      *  target, so a later foreground probe may still resume. */
-    private fun quietDisconnect() {
-        val closing = session ?: return
+    private fun quietDisconnect(expected: SiloCastConnection? = session) {
+        val closing = expected ?: return
         val generation = intentGeneration.get()
         scope.launch {
             connectionMutex.withLock {
@@ -1523,7 +1523,7 @@ class SiloCastController(
         clearSessionState(keepPendingLaunch = true)
     }
 
-    private suspend fun handleMessage(message: SiloCastMessage) {
+    private suspend fun handleMessage(source: SiloCastConnection, message: SiloCastMessage) {
         val errorBeforeMessage = lastMessageError
         // Heartbeats can fall between an error and the goodbye it explains. A
         // reply to a control (not ready, failed, rate limited) never explains
@@ -1587,6 +1587,7 @@ class SiloCastController(
             is SiloCastMessage.CommandReceipt -> {
                 val receipt = message.commandReceipt
                 synchronized(volumeStateLock) {
+                    if (controlTransport?.connection !== source || _state.value.connectedTarget == null) return
                     val name = pendingReceipts.entries.firstOrNull { it.value.id == receipt.commandId }?.key ?: return
                     val request = pendingReceipts.remove(name) ?: return
                     if (receipt.accepted) return
@@ -1622,6 +1623,7 @@ class SiloCastController(
             }
             is SiloCastMessage.State -> {
                 synchronized(volumeStateLock) {
+                    if (controlTransport?.connection !== source || _state.value.connectedTarget == null) return
                     if (!feedback.accept(message.state.revision)) return
                 }
                 val isIdle = message.state.contentId.isNullOrEmpty()
@@ -1629,7 +1631,7 @@ class SiloCastController(
                     // The user never engaged with this silently-resumed
                     // session; holding it open against an idle TV would flip
                     // the TV into standby takeover — let go quietly.
-                    quietDisconnect()
+                    quietDisconnect(source)
                     return
                 }
                 val now = nowMs()
@@ -1637,6 +1639,7 @@ class SiloCastController(
                 var failed = false
                 var applied = false
                 synchronized(volumeStateLock) {
+                    if (controlTransport?.connection !== source || _state.value.connectedTarget == null) return
                     val incoming = message.state
                     if (lastReported?.sessionId != incoming.sessionId || lastReported?.contentId != incoming.contentId) {
                         volumeReconciler.clear()
@@ -1790,8 +1793,8 @@ class SiloCastController(
      *  fields, so a reconnect renders continuity instead of a blank remote. */
     private fun teardownTransportLocked() {
         // Invalidate queued controls before closing or replacing the stream.
-        controlTransport = null
         synchronized(volumeStateLock) {
+            controlTransport = null
             lastReported = null
             feedback.reset()
             pendingReceipts.clear()
@@ -1824,6 +1827,7 @@ class SiloCastController(
     /** Resets what the UI shows of a session; the transport is torn down separately. */
     private fun clearSessionState(launchId: String? = null, keepPendingLaunch: Boolean = false) {
         synchronized(volumeStateLock) {
+            pendingReceipts.clear()
             volumeReconciler.clear()
             _state.update {
                 it.copy(

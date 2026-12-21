@@ -130,6 +130,7 @@ fun PlayerOverlay(
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
     onSeek: (Double) -> Unit,
+    onSkipBy: (Double) -> Unit,
     onToggleControls: () -> Unit,
     onFastForwardHold: (Boolean) -> Unit = {},
     onSelectSubtitle: (Int) -> Unit,
@@ -196,7 +197,7 @@ fun PlayerOverlay(
                 val live = viewModel.uiState.value
                 gatedSeek(roomSkipTarget(roomSeekOrigin(live.position), step, live.duration))
             } else {
-                viewModel.onSkipBy(step)
+                onSkipBy(step)
             }
         }
     }
@@ -207,7 +208,7 @@ fun PlayerOverlay(
                 val live = viewModel.uiState.value
                 gatedSeek(roomSkipTarget(roomSeekOrigin(live.position), -step, live.duration))
             } else {
-                viewModel.onSkipBy(-step)
+                onSkipBy(-step)
             }
         }
     }

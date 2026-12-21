@@ -61,11 +61,11 @@ internal fun TvRemoteActionOffers(
     skipIntro: () -> Boolean,
     skipSegment: () -> Boolean,
     playNext: () -> Unit,
-    keepWatching: () -> Unit,
+    keepWatching: () -> Boolean,
 ) {
     SideEffect {
         actions.select(state.contentId, state.sessionId)
-        val ready = !state.isLoading && !state.awaitingFirstFrame && state.error == null && !state.hudOpen
+        val ready = !state.isLoading && !state.isNextUpTransitioning && !state.awaitingFirstFrame && state.error == null && !state.hudOpen
         val showNext = ready && solo && state.showNextUp
         val canSkip = ready && !state.showNextUp
         val skipSegmentVisible = canSkip && segment.isVisible && segment !is IntroAutoSkipState.Skipped
@@ -80,9 +80,6 @@ internal fun TvRemoteActionOffers(
             playNext()
             true
         }
-        actions.update(SiloCastContextAction.KeepWatching, showNext && !state.nextUpVideoEnded, null) {
-            keepWatching()
-            true
-        }
+        actions.update(SiloCastContextAction.KeepWatching, showNext && !state.nextUpVideoEnded, null, keepWatching)
     }
 }

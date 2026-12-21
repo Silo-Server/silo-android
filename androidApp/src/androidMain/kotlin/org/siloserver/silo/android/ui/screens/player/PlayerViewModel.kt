@@ -476,6 +476,7 @@ class PlayerViewModel(
         val initialSubtitleTrackIndex: Int?,
         val resumePositionOverride: Double?,
         val suppressResumeRewind: Boolean,
+        val preservePaused: Boolean?,
         val room: WatchPartyPlaybackContext? = null,
     )
 
@@ -1908,6 +1909,7 @@ class PlayerViewModel(
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             suppressResumeRewind = suppressResumeRewind,
+            preservePaused = preservePaused,
             room = room,
         )
         // A version switch hands over what plays now; anything else starts
@@ -2134,6 +2136,7 @@ class PlayerViewModel(
             initialSubtitleTrackIndex = args.initialSubtitleTrackIndex,
             resumePositionOverride = args.resumePositionOverride,
             suppressResumeRewind = args.suppressResumeRewind,
+            preservePaused = args.preservePaused,
             force = force,
             preserveRouteIntent = true,
             room = args.room?.let(::roomRetryContext),

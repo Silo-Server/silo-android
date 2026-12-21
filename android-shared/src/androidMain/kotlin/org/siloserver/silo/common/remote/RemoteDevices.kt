@@ -105,9 +105,17 @@ data class RemoteState(
     val error: String? = null,
 )
 
+internal fun RemoteDevice.correctionTarget(localPosition: Double, elapsedMs: Long): Double? =
+    jumpPosition(0, elapsedMs).takeIf { abs(localPosition - it) > 1.0 }
+
 /** At most one play/pause and one seek. A newer intent takes its place at the tail. */
 internal class GroupTransportQueue {
-    private data class Item(val self: RemoteDevice, val command: RemoteOperation)
+    private data class Item(val self: RemoteDevice, val command: RemoteOperation) {
+        fun matches(current: RemoteDevice?, source: RemoteDevice?) =
+            current != null && current.id == self.id && current.sessionId == self.sessionId &&
+                current.groupId == self.groupId && source?.id == command.sourceId &&
+                source?.sessionId == command.sessionId
+    }
     private val items = ArrayDeque<Item>()
 
     fun offer(self: RemoteDevice, source: RemoteDevice, action: String, position: Double?): Boolean {
@@ -121,15 +129,20 @@ internal class GroupTransportQueue {
 
     fun clear() = items.clear()
 
+    /** Read on every press, before the previous seek has necessarily reached the player. */
+    fun seekOrigin(self: RemoteDevice, source: RemoteDevice, pending: RemoteOperation?, live: Double): Double {
+        val queued = items.lastOrNull { it.command.action == "seek" && it.matches(self, source) }
+        if (queued != null) return queued.command.position ?: live
+        return pending?.takeIf {
+            it.action == "seek" && it.sourceId == source.id && it.sessionId == source.sessionId
+        }?.position ?: live
+    }
+
     fun next(roster: RemoteSnapshot, settled: Boolean): RemoteOperation? {
         if (items.isEmpty()) return null
         val self = roster.self
         val source = self?.sessionId?.let { roster.controlSources(it).singleOrNull() }
-        items.removeAll { (previous, command) ->
-            self == null || self.id != previous.id || self.sessionId != previous.sessionId ||
-                self.groupId != previous.groupId || source?.id != command.sourceId ||
-                source?.sessionId != command.sessionId
-        }
+        items.removeAll { !it.matches(self, source) }
         return if (settled) items.removeFirstOrNull()?.command else null
     }
 }
@@ -272,6 +285,14 @@ class RemoteDevices(
         request("seek", leader, position = leader.jumpPosition(deltaSeconds, elapsedMs))
     }
 
+    fun relativeSeekOrigin(session: String?, live: Double): Double {
+        val current = mutable.value
+        val roster = current.roster ?: return live
+        val self = roster.self?.takeIf { session != null && it.sessionId == session && it.groupId != null } ?: return live
+        val source = roster.controlSources(session).singleOrNull() ?: return live
+        return connection?.transportQueue?.seekOrigin(self, source, current.pending, live) ?: live
+    }
+
     /** True when group ownership forbids executing this command on the local player alone. */
     fun transport(session: String?, action: String, position: Double? = null): Boolean {
         if (session == null) return false
@@ -397,9 +418,10 @@ class RemoteDevices(
             val receipt = snapshot.operations.find { it.id == before.pending?.id }
             val settled = receipt?.status == "completed" || receipt?.status == "failed"
             val next = transportQueue.next(snapshot, settled)
+            val observedAt = SystemClock.elapsedRealtime()
             mutable.value = before.copy(
                 roster = snapshot,
-                observedAtMs = SystemClock.elapsedRealtime(),
+                observedAtMs = observedAt,
                 pending = if (settled) next else before.pending,
                 error = if (receipt?.status == "failed") receipt.reason ?: "failed" else before.error,
             )
@@ -407,14 +429,13 @@ class RemoteDevices(
             val command = snapshot.commands.firstOrNull()
             if (command == null) {
                 if (mutable.value.invite != null) answer?.complete(false)
-                realign(snapshot)
+                realign(snapshot, observedAt)
                 return true
             }
             if (running?.isActive == true && runningId == command.id) return true
             // A response can deliver the next stage before the next long poll.
             val previous = running
             runningId = command.id
-            val observedAt = SystemClock.elapsedRealtime()
             running = work.launch {
                 previous?.join()
                 if (!current() || mutable.value.roster?.commands?.none { it.id == command.id } != false) return@launch
@@ -527,7 +548,7 @@ class RemoteDevices(
             return RemoteResponse(cmd.id, "applied", sessionId = source.session)
         }
 
-        private fun realign(snapshot: RemoteSnapshot) {
+        private fun realign(snapshot: RemoteSnapshot, observedAt: Long) {
             val here = snapshot.self?.takeIf { it.groupId != null && !it.leader } ?: return
             val leader = snapshot.devices.find { it.groupId == here.groupId && it.leader } ?: return
             val local = output.value?.takeIf { it.playing && it.session == here.sessionId } ?: return
@@ -535,9 +556,14 @@ class RemoteDevices(
             val now = SystemClock.elapsedRealtime()
             if (now - lastCorrection < 4_000) return
             if (local.paused != leader.paused) player?.play?.invoke(!leader.paused)
-            if (abs(local.position - leader.position) > 1.0) {
+            // Include transit time when our estimate is valid. A long poll
+            // itself is not latency: the server stamps the outgoing snapshot.
+            val wallNow = System.currentTimeMillis()
+            clock.checkContinuity(wallNow, now)
+            val elapsed = clock.estimate.offsetMs?.let { wallNow + it - snapshot.serverMs } ?: (now - observedAt)
+            leader.correctionTarget(local.position, elapsed)?.let { target ->
                 lastCorrection = now
-                player?.seek?.invoke(leader.position)
+                player?.seek?.invoke(target)
             }
         }
     }

@@ -560,6 +560,18 @@ class PlaybackSessionLifecycle(
                     return@withLock false
                 }
             }
+            // Remote targets the session already on screen. Settle its publication
+            // under the same lock, or rollback would discard its stop result and
+            // report the predecessor's receipt instead.
+            if (requireReceipt) {
+                val replacement = pendingActiveSessionPublication?.replacementSessionId
+                if (replacement != null) {
+                    if (replacement != expectedSessionId || !sessionManager.confirmVideoSessionPublication(replacement)) {
+                        return@withLock false
+                    }
+                    pendingActiveSessionPublication = null
+                }
+            }
             // Past the ownership guard: this stop is going to tear down, so any
             // start currently in flight must not publish over it.
             stopEpoch++
@@ -621,7 +633,7 @@ class PlaybackSessionLifecycle(
                 } else {
                     sessionManager.stopSession(sessionId)
                 }
-                confirmed = stopResult is ApiResult.Success
+                confirmed = sessionId == expectedSessionId && stopResult is ApiResult.Success
                 when (stopResult) {
                     is ApiResult.Error -> Log.w(TAG, "stopSession error: ${stopResult.code} ${stopResult.message}")
                     is ApiResult.NetworkError ->

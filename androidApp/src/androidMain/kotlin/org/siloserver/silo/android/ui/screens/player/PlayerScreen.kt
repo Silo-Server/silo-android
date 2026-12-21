@@ -2318,6 +2318,12 @@ fun PlayerScreen(
                             if (party != null) party.requestSeek(position)
                             else if (!devices.transport(viewModel.uiState.value.sessionId, "seek", position)) viewModel.onSeek(position)
                         },
+                        onSkipBy = { delta ->
+                            val live = viewModel.uiState.value
+                            val origin = devices.relativeSeekOrigin(live.sessionId, live.position)
+                            val target = roomSkipTarget(origin, delta, live.duration)
+                            if (!devices.transport(live.sessionId, "seek", target)) viewModel.onSkipBy(delta)
+                        },
                         onToggleControls = { viewModel.onToggleControls() },
                         onFastForwardHold = { active -> fastForwardHoldActive = active },
                         onSelectSubtitle = { viewModel.onSelectSubtitle(it) },

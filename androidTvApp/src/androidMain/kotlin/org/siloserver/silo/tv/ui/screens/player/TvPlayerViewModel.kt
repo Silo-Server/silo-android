@@ -6338,6 +6338,13 @@ class TvPlayerViewModel(
         }
     }
 
+    internal fun keepWatchingFromRemote(): Boolean {
+        val current = _uiState.value
+        if (nextUpTransitionGate.isActive || current.isNextUpTransitioning || !current.showNextUp || current.nextUpVideoEnded) return false
+        dismissNextUp()
+        return true
+    }
+
     /** Up-Next "Keep Watching" — dismiss the overlay and stay on the current episode. */
     fun dismissNextUp() {
         if (nextUpTransitionGate.isActive) return

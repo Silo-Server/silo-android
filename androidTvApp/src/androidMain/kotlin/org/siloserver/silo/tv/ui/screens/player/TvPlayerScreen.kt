@@ -1011,7 +1011,7 @@ fun TvPlayerScreen(
         watchParty == null,
         { watchParty?.canSeek() != false && handleIntroPromptSelect() },
         { watchParty?.canSeek() != false && handleSegmentPromptSelect() },
-        viewModel::playNextEpisodeNow, viewModel::dismissNextUp,
+        viewModel::playNextEpisodeNow, viewModel::keepWatchingFromRemote,
     )
 
     fun armQuickSkipCapture() {
@@ -1042,35 +1042,27 @@ fun TvPlayerScreen(
         val playerState = viewModel.uiState.value
         val duration = playerState.duration.takeIf { it > 0.0 }
             ?: if (playerState.playbackPlan == null) controller.duration / 1000.0 else 0.0
-        val groupTarget = (playerState.position + deltaMs / 1000.0).coerceAtLeast(0.0)
+        val deltaSec = deltaMs / 1000.0
+        val origin = watchParty?.playback?.relativeSeekOrigin(playerState.position)
+            ?: devices.relativeSeekOrigin(playerState.sessionId, playerState.position)
+        val requested = (origin + deltaSec).coerceAtLeast(0.0)
             .let { if (duration > 0.0) it.coerceAtMost(duration) else it }
-        if (watchParty == null && devices.transport(playerState.sessionId, "seek", groupTarget)) return true
-        val targetSec = if (watchParty == null) {
-            viewModel.onSkipBy(deltaMs / 1000.0)
-        } else {
-            // Presses inside the room's round trip build on the last request,
-            // not on the position the player has not left yet.
-            (watchParty.playback.relativeSeekOrigin(playerState.position) + deltaMs / 1000.0)
-                .coerceAtLeast(0.0)
-                .let { if (duration > 0.0) it.coerceAtMost(duration) else it }
-        }
-        // In a room the skip is a request; a refused one changes nothing here
-        // and the room's notice explains why.
-        if (watchParty != null && !watchParty.seek(targetSec)) return true
+        val group = if (watchParty == null) devices.routeGroupCommand(playerState.sessionId, "seek", requested) else null
+        if (group == false || (watchParty != null && !watchParty.seek(requested))) return true
+        val solo = watchParty == null && group == null
+        val targetSec = if (solo) viewModel.onSkipBy(deltaSec) else requested
         if (revealControls) {
             if (!playerState.showControls) {
                 requestIdleOverlayFocus(TvIdleOverlayFocusTarget.Scrubber)
             }
             viewModel.setControlsVisible(true)
         }
-        // The chip runs on BOTH paths. Revealing the transport shows where the
-        // playhead landed but not that it moved, nor by how much — a solitary
-        // press reads as the bar twitching. Room seeks commit per press with no
-        // accumulator, so there the per-press delta IS the total.
+        // Solo skips accumulate locally. A room or group accepts each press
+        // against its latest target, even before the live player catches up.
         val burstDeltaSec = viewModel.quickSkipBurstOriginSec
-            ?.takeIf { watchParty == null }
+            ?.takeIf { solo }
             ?.let { targetSec - it }
-            ?: (deltaMs / 1000.0)
+            ?: (targetSec - origin)
         skipSeekFeedback = SkipSeekFeedback(
             deltaSeconds = burstDeltaSec.roundToInt(),
             targetSec = targetSec,

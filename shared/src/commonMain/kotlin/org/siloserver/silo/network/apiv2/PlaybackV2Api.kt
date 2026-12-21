@@ -360,6 +360,7 @@ class PlaybackV2Api(
             client.post("/api/v2/playback/remote/$resource") {
                 authScope(scope)
                 requireSiloAuth()
+                freshSiloAuth()
                 singleAttempt()
                 contentType(ContentType.Application.Json)
                 setBody(body)

@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.remote
 
 import org.siloserver.silo.network.apiv2.RemoteDevice
+import org.siloserver.silo.network.apiv2.RemoteOperation
 import org.siloserver.silo.network.apiv2.RemoteSnapshot
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -11,6 +12,29 @@ class GroupTransportQueueTest {
     private val self = RemoteDevice("a", "A", "android", "local", groupId = "rooms")
     private val leader = self.copy(id = "b", sessionId = "playing", leader = true)
     private val roster = RemoteSnapshot(self.id, 5, 100, listOf(self, leader))
+
+    @Test fun followerCorrectsOnlyAgainstTheCurrentLeaderPosition() {
+        val playing = leader.copy(position = 100.0)
+        assertNull(playing.correctionTarget(localPosition = 102.5, elapsedMs = 2_500))
+        assertEquals(102.5, playing.correctionTarget(localPosition = 97.0, elapsedMs = 2_500))
+        assertEquals(100.0, playing.copy(paused = true).correctionTarget(localPosition = 102.5, elapsedMs = 2_500))
+    }
+
+    @Test fun rapidSkipsUseTheNewestTargetForTheCurrentGroup() {
+        val queue = GroupTransportQueue()
+        val pending = RemoteOperation("first", "seek", leader.id, leader.sessionId, position = 130.0)
+        fun skip(delta: Double) {
+            val target = queue.seekOrigin(self, leader, pending, live = 100.0) + delta
+            assertTrue(queue.offer(self, leader, "seek", target))
+        }
+        skip(30.0)
+        assertEquals(160.0, queue.seekOrigin(self, leader, pending, live = 100.0))
+        queue.offer(self, leader, "pause", null)
+        skip(-10.0)
+        assertEquals(100.0, queue.seekOrigin(self, leader.copy(sessionId = "new"), pending, live = 100.0))
+        assertEquals("pause", queue.next(roster, settled = true)?.action)
+        assertEquals(150.0, queue.next(roster, settled = true)?.position)
+    }
 
     @Test fun pendingAddKeepsTheLatestTransportAndSeekInTapOrder() {
         val queue = GroupTransportQueue()
