@@ -14,6 +14,8 @@ const val DOWNLOADED_SUBTITLE_ARTIFACT_TRACK_ID_PREFIX =
 private val HEARING_IMPAIRED_TOKEN_REGEX =
     Regex("""(^|[^a-z0-9])(cc|sdh)([^a-z0-9]|$)""")
 
+private val COMMENTARY_WORD_REGEX = Regex("""(^|[^a-z0-9])comment[a-z]""")
+
 /**
  * Builds the canonical typed identity for a subtitle row on both Android
  * clients. Protocol-v3 server identity wins over local download metadata.
@@ -185,6 +187,15 @@ private fun String.subtitleCodecFromUrl(): String? =
         .substringBefore('#')
         .substringAfterLast('.', missingDelimiterValue = "")
         .takeIf(String::isNotBlank)
+
+/**
+ * A commentary track: a word in the label that starts with "comment" (Commentary,
+ * Commentaire, Comments). The server's audio test (`mediatrack.IsCommentaryTrack`)
+ * matches "comment" anywhere, but a subtitle sidecar's label is often its file name,
+ * and the French "comment" ("how") starts many titles.
+ */
+fun subtitleLabelIndicatesCommentary(label: String?): Boolean =
+    label != null && COMMENTARY_WORD_REGEX.containsMatchIn(label.lowercase())
 
 fun subtitleLabelIndicatesHearingImpaired(label: String?): Boolean {
     val value = label?.lowercase() ?: return false

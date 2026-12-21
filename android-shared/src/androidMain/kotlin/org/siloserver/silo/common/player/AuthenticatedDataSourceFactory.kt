@@ -484,6 +484,10 @@ private class RoutedDataSource(
 
     override fun getUri(): Uri? = active?.uri
 
+    // DataSource's default answers no headers. Media3 picks a progressive extractor by
+    // Content-Type, so without them an AVI whose CBR MP3 audio sniffs as MP3 plays without video.
+    override fun getResponseHeaders(): Map<String, List<String>> = active?.responseHeaders.orEmpty()
+
     override fun close() {
         active?.close()
         active = null
@@ -588,6 +592,8 @@ internal class SubripNormalizingDataSource(
     }
 
     override fun getUri(): Uri? = normalizedData?.let { uri } ?: upstream.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
 
     override fun close() {
         if (normalizedData == null) {

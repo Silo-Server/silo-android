@@ -3,6 +3,8 @@ package org.siloserver.silo.android.ui.screens.detail
 import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPicker
+import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
+import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
@@ -48,11 +50,13 @@ import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalDensity
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
@@ -97,6 +101,10 @@ fun SeriesDetailContent(
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: (String, Boolean) -> Unit,
     onSeasonSelected: (Int) -> Unit,
+    /** A season the library has none of was picked; it has no episodes to read. */
+    onUnavailableSeasonSelected: (Int) -> Unit = onSeasonSelected,
+    /** The page's list of such seasons has answered: their numbers, to drop a selection it no longer lists. */
+    onUnavailableSeasonsSettled: (Set<Int>) -> Unit = {},
     onSeasonWatchedChange: ((Season, Boolean) -> Unit)? = null,
     // Shuffle the whole series, or the season on screen; null where the
     // server doesn't offer that scope.
@@ -136,15 +144,40 @@ fun SeriesDetailContent(
     var showSubtitlePicker by remember { mutableStateOf(false) }
 
     val sourceTokens = HeroMetadata.seriesSourceTokens(detail)
-    val factsLine = HeroMetadata.seriesFactsLine(detail)
+    val factsLine = HeroMetadata.seriesFactsLine(detail, seasons)
 
-    val selectedSeason = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
+    // The season picker also lists the seasons the library has none of;
+    // selecting one shows its episodes as gap cards.
+    val gapsController = rememberEpisodeGapsController(detail.contentId, libraryId)
+    LaunchedEffect(gapsController, detail.contentId) { gapsController.loadSeasons(detail.contentId) }
+    val gapsState = gapsController.state.collectAsState().value
+    // Back from another page, this read may no longer list the season still
+    // selected: once it answers, such a selection returns to the opening season.
+    LaunchedEffect(gapsState.unavailableSeasonsSettled, gapsState.unavailableSeasons, seasons, selectedSeasonNumber) {
+        if (gapsState.unavailableSeasonsSettled && seasons.isNotEmpty()) {
+            onUnavailableSeasonsSettled(SeasonPicker.listedSeasonNumbers(gapsState.unavailableSeasons))
+        }
+    }
+    val seasonPicker = rememberSeasonPicker(seasons, gapsState.unavailableSeasons, resetKey = detail.contentId)
+    val selectedUnavailableSeason = seasonPicker.season(selectedSeasonNumber)
+    // Such a season's rail is its gap cards alone: it loads until they answer,
+    // and back from another page until the list read again answers.
+    val awaitsUnavailableSeasonGaps = selectedUnavailableSeason?.let { !gapsState.gapsAnswered(it.contentId) } == true ||
+        (!gapsState.unavailableSeasonsSettled && SeasonPicker.selectsUnavailableSeason(seasons, selectedSeasonNumber))
+    val selectedSeason = selectedUnavailableSeason ?: seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber }
+    // Nothing to play while a season the library has none of is selected:
+    // decided from the library seasons, since the unavailable list is read
+    // again on return from another page. Watch Party plays the episode Play
+    // would, so it drops out with Play, as on TV.
+    val offersPlay = !SeasonPicker.selectsUnavailableSeason(seasons, selectedSeasonNumber)
+    val seasonPartyAction = partyAction.takeIf { offersPlay }
     val gapRail = rememberEpisodeGapRail(
         series = detail,
         season = selectedSeason,
         episodes = episodes,
         episodesLoading = isLoadingEpisodes,
         libraryId = libraryId,
+        controller = gapsController,
     )
     // An episode folded into another row's video (opened from search or an
     // old link) is no rail row; its page shows it from that row's video.
@@ -305,14 +338,24 @@ fun SeriesDetailContent(
         }
     }
 
+    val feedState = rememberDetailListState()
+    // A picked season can change the hero's height (one with nothing to play
+    // has no Play or version card): the season row stays where it was tapped,
+    // whether it is its own feed item or, on a wide screen, inside the hero.
+    val heldFeedPosition = rememberHeldListPosition(feedState)
     val episodeSection: @Composable (Boolean) -> Unit = { showsEpisodeDetails ->
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (seasons.isNotEmpty()) {
                 SeasonChips(
                     seasons = seasons,
                     selectedSeasonNumber = selectedSeasonNumber,
-                    onSeasonSelected = onSeasonSelected,
+                    modifier = Modifier.holdAnchor(heldFeedPosition),
+                    onSeasonSelected = { number ->
+                        heldFeedPosition.hold(if (showsEpisodeDetails) HeroFeedItemKey else EpisodesFeedItemKey)
+                        if (seasonPicker.season(number) != null) onUnavailableSeasonSelected(number) else onSeasonSelected(number)
+                    },
                     onSeasonWatchedChange = onSeasonWatchedChange,
+                    picker = seasonPicker,
                 )
             }
             if (showsEpisodeDetails) {
@@ -340,7 +383,7 @@ fun SeriesDetailContent(
                     selectedSeasonNumber = selectedSeasonNumber,
                     episodes = episodes,
                     episodesBySeason = episodesBySeason,
-                    isLoadingEpisodes = isLoadingEpisodes,
+                    isLoadingEpisodes = isLoadingEpisodes || awaitsUnavailableSeasonGaps,
                     onSeasonSelected = onSeasonSelected,
                     onEpisodePlayClick = onEpisodePlayClick,
                     onEpisodeDetailClick = onEpisodeDetailClick,
@@ -358,9 +401,6 @@ fun SeriesDetailContent(
         }
     }
 
-    // iOS below-fold section spacing is 36 (hero→first section 32). Use 36
-    // uniformly — the closest single-value match to the iOS column rhythm.
-    val feedState = rememberDetailListState()
     // Feed the pinned header. Only the first item (the hero) matters: it is
     // taller than the fade range, so once it has scrolled away the header is
     // already fully settled.
@@ -385,13 +425,15 @@ fun SeriesDetailContent(
         tint = dominantColor,
     ) {
     DeferImagePresentationWhileScrolling(feedState) {
+    // iOS below-fold section spacing is 36 (hero→first section 32). Use 36
+    // uniformly — the closest single-value match to the iOS column rhythm.
     LazyColumn(
         state = feedState,
         modifier = Modifier
             .fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(36.dp),
     ) {
-        item(contentType = "detail-hero") {
+        item(key = HeroFeedItemKey, contentType = "detail-hero") {
             AdaptiveDetailHero(
                 detail = detail,
                 eyebrow = null,
@@ -432,8 +474,10 @@ fun SeriesDetailContent(
                         } ?: nextEpisodeLabel,
                         resumes = onPlayFromBeginning != null,
                     ),
-                    onPlay = onPlayClick,
-                    onPlayFromBeginning = onPlayFromBeginning,
+                    // A season the library has none of has nothing to play,
+                    // and Play must not fall back to the series.
+                    onPlay = onPlayClick.takeIf { offersPlay },
+                    onPlayFromBeginning = onPlayFromBeginning.takeIf { offersPlay },
                     resumeStoppedAtLabel = resumeStoppedAtLabel,
                     primaryProgress = primaryProgress,
                     isFavorite = isFavorite,
@@ -446,7 +490,9 @@ fun SeriesDetailContent(
                         val part = partTabs?.selected
                         val episodeId = part?.contentId ?: selectedEpisodeContentId
                         val children = listOfNotNull(
-                            selectedSeason?.let { MetadataTarget(it.contentId, "season", phoneSeasonLabel(resources, it), series = detail.contentId) },
+                            // Only a library season has metadata to manage.
+                            selectedSeason?.takeIf { selectedUnavailableSeason == null }
+                                ?.let { MetadataTarget(it.contentId, "season", phoneSeasonLabel(resources, it), series = detail.contentId) },
                             episodeId?.let {
                                 val number = part?.episodeNumber ?: selectedEpisode?.episodeNumber ?: loadedSelectedEpisodeDetail?.episodeNumber
                                 val code = number?.let { n -> episodeCode(resources, selectedSeasonNumber, n) }
@@ -497,7 +543,7 @@ fun SeriesDetailContent(
                                 },
                             )
                         }
-                        if (partyAction != null) DetailPartyActionRow(partyAction, dismiss)
+                        if (seasonPartyAction != null) DetailPartyActionRow(seasonPartyAction, dismiss)
                         TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss)
                         ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)
                     },
@@ -574,7 +620,7 @@ fun SeriesDetailContent(
         }
 
         if (!isExpandedDetailLayout) {
-            item(contentType = "detail-episodes") {
+            item(key = EpisodesFeedItemKey, contentType = "detail-episodes") {
                 episodeSection(false)
             }
         }
@@ -671,3 +717,6 @@ internal fun seasonDownloadContentDescription(
         resources.getString(CommonR.string.detail_downloadSeason, label.displayLowercaseFirst())
     }
 }
+
+private const val HeroFeedItemKey = "detail-hero"
+private const val EpisodesFeedItemKey = "detail-episodes"

@@ -85,6 +85,9 @@ internal class SiloMediaLoadErrorHandlingPolicy(
                 return upstream.open(dataSpec)
             }
 
+            // `by` does not forward Java default methods; Media3 chooses extractors by these.
+            override fun getResponseHeaders(): Map<String, List<String>> = upstream.responseHeaders
+
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
                 val count = upstream.read(buffer, offset, length)
                 if (count > 0 && request != null) {

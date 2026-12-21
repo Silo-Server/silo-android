@@ -49,12 +49,18 @@ fun PlaybackQualitySheet(
     inRoom: Boolean,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
+    onBack: () -> Unit,
     tabletopPaneHeight: Dp? = null,
 ) {
     val controller = rememberPlayerMenuController(onDismiss)
 
     PlayerMenu(controller = controller, tabletopPaneHeight = tabletopPaneHeight) {
-        PlayerPanelHeader(title = stringResource(CommonR.string.options_quality), onClose = { controller.dismiss() })
+        PlayerPanelHeader(
+            title = stringResource(CommonR.string.options_quality),
+            onClose = { controller.dismiss() },
+            onBack = { controller.dismiss(then = onBack) },
+            backDescription = stringResource(CommonR.string.player_menu_backToSettings),
+        )
         PlayerMenuScrollColumn(horizontalPadding = 12.dp) {
             if (inRoom) {
                 PlayerFootnote(stringResource(CommonR.string.player_quality_roomNote))
