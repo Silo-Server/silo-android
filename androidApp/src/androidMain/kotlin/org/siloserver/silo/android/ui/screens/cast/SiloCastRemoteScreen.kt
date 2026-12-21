@@ -1,6 +1,10 @@
 package org.siloserver.silo.android.ui.screens.cast
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -547,7 +551,7 @@ private fun RemoteNowPlaying(
         val compact = maxHeight < 540.dp
         val gap = if (compact) 6.dp else 14.dp
         val scroll = rememberScrollState()
-        val controlsHeight = if (subtitle == null) 420.dp else 448.dp
+        val controlsHeight = if (subtitle == null) 468.dp else 496.dp
         val panel: @Composable () -> Unit = {
             Column(
                 modifier = Modifier.widthIn(max = 460.dp).fillMaxSize().verticalScroll(scroll)
@@ -569,7 +573,7 @@ private fun RemoteNowPlaying(
                 // This also cancels a queued scrub for a previous episode.
                 key(state.connectedTarget?.deviceId, playback?.contentId, playback?.sessionId, transitioning) {
                     val active = playback?.takeUnless { transitioning }
-                    if (active != null) RemoteActions(active, controller)
+                    RemoteActions(active, controller)
                     RemoteScrubber(active, state.connectedTarget?.deviceId, controller)
                     RemoteTransport(active, state.isPlaying, controller)
                     if (state.volumeMuteOnly) {
@@ -713,17 +717,23 @@ private fun RemotePoster(artwork: SiloCastArtwork, transitioning: Boolean, maxHe
                 modifier = Modifier.fillMaxSize(),
             )
         }
-        if (transitioning) {
-            if (url != null) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .32f)))
-            RemoteLaunchIndicator(Modifier.size(98.dp), SiloAccent.Blue, reduce)
+        val overlay by animateFloatAsState(
+            if (transitioning) 1f else 0f,
+            animationSpec = tween(if (reduce) 0 else 180),
+            label = "remoteArtworkOverlay",
+        )
+        if (overlay > 0f) {
+            Box(
+                Modifier.fillMaxSize().graphicsLayer { alpha = overlay },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (url != null) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .32f)))
+                RemoteLaunchIndicator(Modifier.size(98.dp), SiloAccent.Blue, reduce)
+                Icon(Icons.Outlined.SettingsRemote, null, tint = RemoteOnSurface, modifier = Modifier.size(38.dp))
+            }
         }
-        if (url == null || transitioning) {
-            Icon(
-                if (transitioning) Icons.Outlined.SettingsRemote else Icons.Outlined.Tv,
-                contentDescription = null,
-                tint = if (transitioning) RemoteOnSurface else RemoteSecondary,
-                modifier = Modifier.size(38.dp),
-            )
+        if (url == null && overlay < 1f) {
+            Icon(Icons.Outlined.Tv, null, tint = RemoteSecondary.copy(alpha = 1f - overlay), modifier = Modifier.size(38.dp))
         }
     }
 }
@@ -808,11 +818,26 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RemoteActions(playback: SiloCastPlaybackState, controller: SiloCastController) {
-    val actions = playback.contextActions?.takeIf { it.isNotEmpty() } ?: return
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun RemoteActions(playback: SiloCastPlaybackState?, controller: SiloCastController) {
+    val actions = playback?.contextActions.orEmpty()
+    val duration = if (rememberReduceMotion()) 0 else 140
+    Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
+        AnimatedVisibility(
+            visible = actions.isNotEmpty(),
+            enter = fadeIn(tween(duration)),
+            exit = fadeOut(tween(duration)),
+        ) {
+            val shown = remember { mutableStateOf(actions) }
+            if (actions.isNotEmpty()) androidx.compose.runtime.SideEffect { shown.value = actions }
+            RemoteActionButtons(shown.value, controller)
+        }
+    }
+}
+
+@Composable
+private fun RemoteActionButtons(actions: List<SiloCastContextAction>, controller: SiloCastController) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (action in actions) {
             val label = when (action.name) {
                 SiloCastContextAction.SkipIntro -> CommonR.string.introSkip_pill_skip
@@ -845,8 +870,8 @@ private fun RemoteTransport(
     val loadingLabel = stringResource(CommonR.string.common_loading)
     LeftToRight {
         BoxWithConstraints(Modifier.widthIn(max = 370.dp).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val hasNext = playback?.hasNextEpisode == true &&
-                playback.contextActions?.none { it.name == SiloCastContextAction.PlayNext } != false
+            val hasNext = playback?.hasNextEpisode == true
+            val nextPrompt = playback?.contextActions?.any { it.name == SiloCastContextAction.PlayNext } == true
             val balanceNext = hasNext && maxWidth >= 260.dp
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -914,7 +939,9 @@ private fun RemoteTransport(
                         modifier = Modifier.size(34.dp),
                     )
                 }
-                if (hasNext) {
+                if (hasNext && nextPrompt) {
+                    Spacer(Modifier.size(48.dp))
+                } else if (hasNext) {
                     IconButton(onClick = controller::playNext) {
                         Icon(
                             Icons.Filled.SkipNext,
@@ -942,6 +969,8 @@ private fun RemoteVolumeRow(
     var preview by remember(playback?.sessionId, playback?.contentId) { mutableStateOf<Float?>(null) }
     val shown = preview ?: if (muted || playback == null) 0f else playback.volume.toFloat().coerceIn(0f, 1f)
     val volumeLabel = stringResource(CommonR.string.player_controls_volume)
+    val interactions = remember { MutableInteractionSource() }
+    val dragging by interactions.collectIsDraggedAsState()
     var lastSent by remember { mutableStateOf<Float?>(null) }
     fun flush() {
         val value = preview ?: return
@@ -954,6 +983,18 @@ private fun RemoteVolumeRow(
         ) {
             controller.setVolume(value.toDouble())
             lastSent = value
+        }
+    }
+    fun clearPreview() {
+        preview = null
+        lastSent = null
+    }
+    LaunchedEffect(dragging, preview != null) {
+        if (!dragging && preview != null) {
+            // A cancelled drag skips onValueChangeFinished. One frame lets
+            // ordinary taps and releases finish before dropping their preview.
+            androidx.compose.runtime.withFrameNanos { }
+            if (!dragging && preview != null) clearPreview()
         }
     }
     LaunchedEffect(preview != null) {
@@ -970,7 +1011,10 @@ private fun RemoteVolumeRow(
             .fillMaxWidth()
             .alpha(if (playback == null) 0.35f else 1f),
     ) {
-        IconButton(enabled = playback != null, onClick = { controller.setMuted(!muted) }) {
+        IconButton(enabled = playback != null, onClick = {
+            clearPreview()
+            controller.setMuted(!muted)
+        }) {
             Icon(
                 if (shown <= 0.001f) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeDown,
                 contentDescription = stringResource(
@@ -981,12 +1025,12 @@ private fun RemoteVolumeRow(
         }
         Slider(
             value = shown,
+            interactionSource = interactions,
             enabled = playback != null,
             onValueChange = { preview = it },
             onValueChangeFinished = {
                 flush()
-                preview = null
-                lastSent = null
+                clearPreview()
             },
             colors = remoteSliderColors(),
             modifier = Modifier.weight(1f).semantics { contentDescription = volumeLabel },

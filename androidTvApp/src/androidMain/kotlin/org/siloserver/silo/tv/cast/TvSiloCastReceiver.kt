@@ -813,8 +813,12 @@ class TvSiloCastReceiver(
             session.send(SiloCastMessage.CommandReceipt(receipt))
         } else if (code == "rate_limited") {
             noteRateLimited(session)
-        } else if (code != null) {
+        } else if (code == "player_not_ready") {
             session.send(SiloCastMessage.Error(SiloCastError(code, "The TV player is not ready yet.")))
+        } else if (code != null && command.name == SiloCastControlCommand.ContextAction &&
+            session.supports(SiloCastFeature.ContextActions)
+        ) {
+            session.send(SiloCastMessage.Error(SiloCastError(code, "This action is no longer available.")))
         }
         if (code == null) broadcastState()
     }

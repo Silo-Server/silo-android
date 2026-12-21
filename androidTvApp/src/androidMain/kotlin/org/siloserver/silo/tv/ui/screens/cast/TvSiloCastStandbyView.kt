@@ -83,13 +83,17 @@ private fun RemoteStatus(
             modifier = Modifier.padding(horizontal = 96.dp, vertical = 24.dp),
         ) {
             Box(
-                modifier = if (loading) Modifier.size(128.dp) else Modifier.size(104.dp)
-                    .background(RemoteBlue.copy(alpha = 0.09f), CircleShape)
-                    .border(1.dp, RemoteBlue.copy(alpha = 0.18f), CircleShape),
+                modifier = Modifier.size(128.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (loading) {
                     RemoteLaunchIndicator(Modifier.fillMaxSize(), RemoteBlue)
+                } else {
+                    Box(
+                        Modifier.size(115.dp)
+                            .background(RemoteBlue.copy(alpha = 0.09f), CircleShape)
+                            .border(1.dp, RemoteBlue.copy(alpha = 0.18f), CircleShape),
+                    )
                 }
                 Icon(
                     imageVector = Icons.Outlined.SettingsRemote,

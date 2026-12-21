@@ -3,10 +3,10 @@ package org.siloserver.silo.tv.cast
 import org.siloserver.silo.cast.SiloCastControlCommand
 
 class TvSiloCastPlayerAdapter(
-    private val play: () -> Unit,
-    private val pause: () -> Unit,
-    private val playPause: () -> Unit,
-    private val seek: (Double) -> Unit,
+    private val play: () -> Boolean,
+    private val pause: () -> Boolean,
+    private val playPause: () -> Boolean,
+    private val seek: (Double) -> Boolean,
     private val stop: () -> Unit,
     private val selectAudio: (Long) -> Unit,
     private val selectSubtitle: (Long?) -> Unit,
@@ -34,11 +34,11 @@ class TvSiloCastPlayerAdapter(
         // delay is `milliseconds`, mute rides `enabled`.
         when (command.name) {
             SiloCastControlCommand.ContextAction -> return command.value?.let(invokeAction) == true
-            SiloCastControlCommand.Play -> play()
-            SiloCastControlCommand.Pause -> pause()
-            SiloCastControlCommand.PlayPause -> playPause()
+            SiloCastControlCommand.Play -> return play()
+            SiloCastControlCommand.Pause -> return pause()
+            SiloCastControlCommand.PlayPause -> return playPause()
             SiloCastControlCommand.Stop -> stop()
-            SiloCastControlCommand.Seek -> command.seconds?.let(seek) ?: return false
+            SiloCastControlCommand.Seek -> return command.seconds?.takeIf { it.isFinite() && it >= 0 }?.let(seek) == true
             SiloCastControlCommand.SelectAudioTrack -> command.trackId?.let(selectAudio) ?: return false
             SiloCastControlCommand.SelectSubtitleTrack -> selectSubtitle(command.trackId)
             SiloCastControlCommand.SetQuality -> command.value?.let(setQuality) ?: return false

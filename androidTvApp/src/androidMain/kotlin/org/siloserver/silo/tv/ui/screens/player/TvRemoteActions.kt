@@ -36,13 +36,17 @@ internal class TvRemoteActions {
         offers[name] = Offer(SiloCastContextAction(id, name, remaining), perform, previous?.consumed == true)
     }
 
-    fun visible(): List<SiloCastContextAction> = offers.values.mapNotNull { if (it.consumed) null else it.action }
+    fun visible(content: String, session: String?): List<SiloCastContextAction> {
+        if (content != contentId || session != sessionId) return emptyList()
+        return offers.values.mapNotNull { if (it.consumed) null else it.action }
+    }
 
     fun consume(id: String, content: String, session: String?): Boolean {
         if (content != contentId || session != sessionId) return false
         val offer = offers.values.firstOrNull { it.action.id == id && !it.consumed } ?: return false
+        if (!offer.invoke()) return false
         offer.consumed = true
-        return offer.invoke()
+        return true
     }
 }
 

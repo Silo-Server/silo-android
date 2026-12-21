@@ -870,7 +870,7 @@ fun TvPlayerScreen(
         if (watchParty != null) {
             if (!watchParty.canSeek()) return true
             val target = viewModel.onSelectIntroPrompt() ?: return false
-            watchParty.seek(target, RoomTransportIntent.SkipIntro)
+            if (!watchParty.seek(target, RoomTransportIntent.SkipIntro)) return false
         } else {
             val soloTarget = viewModel.onSelectIntroPrompt() ?: return false
             viewModel.seekImmediate(soloTarget)
@@ -963,7 +963,7 @@ fun TvPlayerScreen(
             if (!watchParty.canSeek()) return true
             val target = viewModel.onSelectSegmentPrompt() ?: return false
             val intent = if (latestSegmentKind == ManualMarkerKind.Recap) RoomTransportIntent.SkipRecap else RoomTransportIntent.Seek
-            watchParty.seek(target, intent)
+            if (!watchParty.seek(target, intent)) return false
         } else {
             val target = viewModel.onSelectSegmentPrompt() ?: return false
             viewModel.seekImmediate(target)
@@ -974,7 +974,9 @@ fun TvPlayerScreen(
 
     TvRemoteActionOffers(
         remoteActions, state, visibleIntroSkipState, visibleSegmentSkipState, latestSegmentKind,
-        watchParty == null, ::handleIntroPromptSelect, ::handleSegmentPromptSelect,
+        watchParty == null,
+        { watchParty?.canSeek() != false && handleIntroPromptSelect() },
+        { watchParty?.canSeek() != false && handleSegmentPromptSelect() },
         viewModel::playNextEpisodeNow, viewModel::dismissNextUp,
     )
 
@@ -3329,26 +3331,34 @@ private fun TvSiloCastPlayerRegistration(
         // device's engagement. Solo casting is unchanged.
         val adapter = TvSiloCastPlayerAdapter(
             play = {
-                if (watchParty != null) {
-                    watchParty.setPlaying(play = true)
-                } else {
+                if (watchParty != null) watchParty.setPlaying(play = true)
+                else {
                     viewModel.setPausedByViewer(false)
                     latestSiloCastMediaController?.play()
+                    true
                 }
             },
             pause = {
-                if (watchParty != null) {
-                    watchParty.setPlaying(play = false)
-                } else {
+                if (watchParty != null) watchParty.setPlaying(play = false)
+                else {
                     viewModel.setPausedByViewer(true)
                     latestSiloCastMediaController?.pause()
+                    true
                 }
             },
             playPause = {
-                if (watchParty != null) watchParty.togglePlayPause() else viewModel.onPlayPause()
+                if (watchParty != null) watchParty.togglePlayPause()
+                else {
+                    viewModel.onPlayPause()
+                    true
+                }
             },
             seek = { seconds ->
-                if (watchParty != null) watchParty.seek(seconds) else viewModel.seekImmediate(seconds)
+                if (watchParty != null) watchParty.seek(seconds)
+                else {
+                    viewModel.seekImmediate(seconds)
+                    true
+                }
             },
             stop = {
                 watchParty?.leave()
@@ -3404,7 +3414,13 @@ private fun TvSiloCastPlayerRegistration(
                     SiloCastControlCommand.Play, SiloCastControlCommand.Pause, SiloCastControlCommand.PlayPause ->
                         watchParty?.canPlayPause() != false
                     SiloCastControlCommand.Seek -> watchParty?.canSeek() != false
-                    SiloCastControlCommand.SetPlaybackSpeed, SiloCastControlCommand.PlayNext -> watchParty == null
+                    SiloCastControlCommand.SetPlaybackSpeed -> watchParty == null
+                    SiloCastControlCommand.PlayNext -> viewModel.uiState.value.let {
+                        watchParty == null && it.nextEpisode != null && it.shuffle == null && !it.isLoading &&
+                            !it.awaitingFirstFrame && it.error == null
+                    }
+                    SiloCastControlCommand.SetVolume, SiloCastControlCommand.SetMuted ->
+                        latestSiloCastMediaController != null
                     else -> true
                 }
             },
@@ -3419,14 +3435,15 @@ private fun TvSiloCastPlayerRegistration(
             val volumeState = siloCastReceiver.resolvePlayerVolume(
                 currentVolume = latestSiloCastMediaController?.volume?.toDouble(),
             )
-            viewModel.uiState.value.toSiloCastPlaybackState(
+            val current = viewModel.uiState.value
+            current.toSiloCastPlaybackState(
                 // A Watch Party plays at 1x; its correction rate is never shown.
                 playbackSpeed = if (watchParty != null) 1.0 else latestSiloCastPlaybackSpeed,
                 hdrEnabled = latestSiloCastHdrEnabled,
                 subtitleDelayMs = latestSiloCastSubtitleDelayMs,
                 subtitleAppearance = latestSiloCastSubtitleAppearance,
                 volumeState = volumeState,
-            ).copy(contextActions = actions.visible())
+            ).copy(contextActions = actions.visible(current.contentId, current.sessionId))
         }
         onDispose { registration.close() }
     }
