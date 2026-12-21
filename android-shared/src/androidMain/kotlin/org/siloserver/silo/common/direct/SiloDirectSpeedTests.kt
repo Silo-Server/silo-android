@@ -12,10 +12,23 @@ import org.siloserver.silo.network.AuthScopeSnapshot
  */
 class SiloDirectSpeedTests(
     private val coordinator: () -> SiloDirectCoordinator?,
+    private val comparisons: DirectRouteComparisonStore,
     private val bearer: suspend (AuthScopeSnapshot) -> String?,
 ) : DirectSpeedTests {
     override suspend fun runsDirectLeg(scope: AuthScopeSnapshot): Boolean =
         coordinator()?.runsDirectSpeedLeg(scope) == true
+
+    override fun lacksRouteComparison(scope: AuthScopeSnapshot, network: String): Boolean {
+        val accountId = scope.accountId ?: return false
+        return coordinator() != null && comparisons.current(accountId, network) == null
+    }
+
+    override suspend fun hasDirectPath(scope: AuthScopeSnapshot, waits: Boolean): Boolean =
+        coordinator()?.hasDirectPathToMeasure(scope, waits) == true
+
+    override fun recordRouteComparison(scope: AuthScopeSnapshot, network: String, comparison: DirectRouteComparison) {
+        scope.accountId?.let { comparisons.record(it, network, comparison) }
+    }
 
     override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long): DirectProbeOpening {
         val owner = coordinator() ?: return DirectProbeOpening.NoLeg

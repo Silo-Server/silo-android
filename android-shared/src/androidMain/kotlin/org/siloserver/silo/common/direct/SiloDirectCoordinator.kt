@@ -22,6 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.ErrorCode
 import org.siloserver.direct.Intent
+import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.PlanRoute
 import org.siloserver.direct.Reading
 import org.siloserver.direct.SiloDirectException
@@ -81,6 +82,12 @@ class SiloDirectCoordinator(
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     /** Keeps the direct path up while the app is open ([followPresence]). */
     private val presence: DirectPathPresence = RepeatedIntentPresence(scope),
+    /**
+     * Whether the regular path measured much faster than the direct one for
+     * this saved account ([DirectAccount.localAccountId]) on the network in
+     * use ([DirectRouteComparison.prefersRegular]).
+     */
+    private val regularIsMuchFaster: (localAccountId: String) -> Boolean = { false },
 ) {
     /** [scope]'s dispatcher, for suspending callers that must run confined to it. */
     private val confined = scope.coroutineContext.minusKey(Job)
@@ -294,7 +301,7 @@ class SiloDirectCoordinator(
     /** Whether the server refused an enrollment of the served client with a code the bundle holds Direct off for. */
     private fun refused(): Boolean = enrollRefusal?.let { (key, code) -> key == targetKey && code in REFUSING } == true
 
-    /** The `playback.connection_path` setting on this device, as stored for the saved account [localAccountId] (null: none). */
+    /** The connection path on this device, as the settings store holds it for the saved account [localAccountId] (null: none). */
     fun connectionPath(path: ConnectionPath, localAccountId: String?) {
         scope.launch {
             val changed = path != connectionPath
@@ -371,11 +378,17 @@ class SiloDirectCoordinator(
      * request goes out as it did before Silo Direct.
      *
      * On an Automatic device the account's own login first waits for Direct
-     * ([awaitDirect]) unless [waitForDirect] is false: a retry or a replan
-     * the app starts itself, which must not be held up.
+     * ([awaitDirect]) unless [waitForDirect] is false: a retry or a replan,
+     * which must not be held up. Where the regular path measured much faster
+     * it waits for no path and gets regular, the client not asked; a
+     * [recovery] is not a new choice of path, and asks the client.
      */
-    suspend fun mediaTransport(scope: AuthScopeSnapshot, waitForDirect: Boolean = true): MediaTransportAdvice {
-        if (!waitForDirect) return answer(scope, "no wait", decided = false)
+    suspend fun mediaTransport(
+        scope: AuthScopeSnapshot,
+        waitForDirect: Boolean = true,
+        recovery: Boolean = false,
+    ): MediaTransportAdvice {
+        if (!waitForDirect) return answer(scope, "no wait", decided = false, recovery = recovery)
         val asking = now()
         awaitDirect(scope)
         return answer(scope, null, decided = true, since = asking)
@@ -405,26 +418,32 @@ class SiloDirectCoordinator(
      * names the ask when [awaitDirect] did not. [decided]: [awaitDecision]
      * already ran for this start.
      */
-    private suspend fun answer(scope: AuthScopeSnapshot, asked: String?, decided: Boolean, since: Long? = null): MediaTransportAdvice = withContext(confined) {
+    private suspend fun answer(
+        scope: AuthScopeSnapshot,
+        asked: String?,
+        decided: Boolean,
+        since: Long? = null,
+        recovery: Boolean = false,
+    ): MediaTransportAdvice = withContext(confined) {
         val asking = since ?: now()
         if (asked != null) log("direct transport: asked ($asked)")
         if (!decided) awaitDecision(scope)
-        val (answer, reason) = adviceFor(scope)
+        val (answer, reason) = adviceFor(scope, recovery)
         val why = if (answer is MediaTransportAdvice.Send && reason.isNotEmpty()) " ($reason)" else ""
         log("direct transport: ${answer.label()} after ${now() - asking} ms$why")
         answer
     }
 
     /** The advice and the bundle's reason for it (empty with none), each start its own. */
-    private suspend fun adviceFor(scope: AuthScopeSnapshot): Pair<MediaTransportAdvice, String> {
+    private suspend fun adviceFor(scope: AuthScopeSnapshot, recovery: Boolean): Pair<MediaTransportAdvice, String> {
         if (!pathHeldFor(scope)) return unknownPath() to ""
         val asked = playbackClient
-        askClient(scope)?.let { return it }
+        askClient(scope, recovery)?.let { return it }
         // The wait for the route also ends when a client is made meanwhile (a fetch that
         // outlasted the decision wait): that client answers after all.
         val answer = withoutClient(scope) { playbackClient != null && playbackClient !== asked }
         if (answer == MediaTransportAdvice.Stop && playbackClient !== asked && pathHeldFor(scope)) {
-            askClient(scope)?.let { return it }
+            askClient(scope, recovery)?.let { return it }
         }
         return answer to ""
     }
@@ -441,10 +460,12 @@ class SiloDirectCoordinator(
      * Direct first. Before the first capability read has ended it waits for
      * that read, at most [decisionWaitMs]; then, with a client, it waits on
      * that client's search for a path ([DirectPathSearch.await]). The client
-     * is asked after, as before: it says regular when no path came.
+     * is asked after, as before: it says regular when no path came. Nothing
+     * is waited for where the start takes the regular path anyway.
      */
     private suspend fun awaitDirectPath(scope: AuthScopeSnapshot) {
         if (account?.let { isAccountLogin(scope, it) } != true) return
+        if (takesRegular(scope)) return log("direct wait: none ($REGULAR_FASTER)")
         if (undecided(scope)) {
             log("direct wait: waiting for the capability read")
             withTimeoutOrNull(decisionWaitMs) {
@@ -464,6 +485,10 @@ class SiloDirectCoordinator(
         )
     }
 
+    /** Whether [scope], its account's own login on an Automatic device, takes the regular path because it measured much faster. */
+    private fun takesRegular(scope: AuthScopeSnapshot): Boolean =
+        !isDirectOnly && scope.accountId?.let(regularIsMuchFaster) == true
+
     /**
      * Whether [scope]'s account, the latest, is not decided yet: its change
      * has not been taken in ([reconciled]), or its first capability read has
@@ -479,13 +504,17 @@ class SiloDirectCoordinator(
     /**
      * The served client's answer for [scope], its account's own login: null
      * with no client for it, or when the client's call failed. The check and
-     * the call run with no suspension between them.
+     * the call run with no suspension between them. Regular without asking
+     * where the scope [takesRegular], unless this is a [recovery].
      */
-    private suspend fun askClient(scope: AuthScopeSnapshot): Pair<MediaTransportAdvice, String>? {
+    private suspend fun askClient(scope: AuthScopeSnapshot, recovery: Boolean): Pair<MediaTransportAdvice, String>? {
         val current = playbackClient ?: return null
         val served = target ?: return null
         if (!isAccountLogin(scope, served)) return null
         val binding = DirectBinding(current, generation, ::isServed)
+        if (!recovery && takesRegular(scope)) {
+            return MediaTransportAdvice.Send(MediaTransport.REGULAR.wire, binding) to REGULAR_FASTER
+        }
         val advice = try {
             current.mediaTransport()
         } catch (e: CancellationException) {
@@ -740,6 +769,19 @@ class SiloDirectCoordinator(
      * active. Asks the bundle nothing.
      */
     suspend fun runsDirectSpeedLeg(scope: AuthScopeSnapshot): Boolean = withContext(confined) { speedClient(scope) != null }
+
+    /**
+     * Whether an automatic test made as [scope] can measure a direct path:
+     * one is up or, when it [waits], comes up in what is left of the engine's
+     * search ([DirectPathSearch.awaitPath]). Asks the bundle nothing and wakes
+     * no engine.
+     */
+    suspend fun hasDirectPathToMeasure(scope: AuthScopeSnapshot, waits: Boolean): Boolean = withContext(confined) {
+        val current = speedClient(scope) ?: return@withContext false
+        if (allowedFor != targetKey || refused()) return@withContext false
+        if (waits) search.awaitPath(stillCurrent = { client === current })
+        else search.verdict() == DirectPathSearch.Verdict.Path
+    }
 
     /**
      * Opens the Direct speed probe of [sizeBytes] for a **Test speed** made as
@@ -1465,6 +1507,9 @@ class SiloDirectCoordinator(
 
         /** After a first `not_ready`, a speed probe waits this long at most for a direct path before asking again. */
         const val PROBE_PATH_WAIT_MS = 3_000L
+
+        /** The log's reason for a regular start the client was not asked about. */
+        private const val REGULAR_FASTER = "regular_much_faster"
 
         /** `Status.path` while the bundle can reach the server directly. */
         private const val DIRECT_PATH = "direct"

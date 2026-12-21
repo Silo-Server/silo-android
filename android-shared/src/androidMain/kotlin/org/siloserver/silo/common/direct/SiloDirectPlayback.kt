@@ -91,8 +91,8 @@ class SiloDirectPlayback(
     override suspend fun advise(scope: AuthScopeSnapshot): MediaTransportAdvice =
         coordinator()?.adviseAfterWait(scope) ?: withoutCoordinator(scope, decided = true)
 
-    override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot): MediaTransportAdvice =
-        coordinator()?.mediaTransport(scope, waitForDirect = false) ?: withoutCoordinator(scope, decided = false)
+    override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot, recovery: Boolean): MediaTransportAdvice =
+        coordinator()?.mediaTransport(scope, waitForDirect = false, recovery = recovery) ?: withoutCoordinator(scope, decided = false)
 
     override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean): MediaTransportAdvice =
         coordinator()?.mediaTransportWithoutDirect(scope, decided) ?: withoutCoordinator(scope, decided)

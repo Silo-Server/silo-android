@@ -3,8 +3,6 @@ package org.siloserver.silo.android.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.direct.SiloDirect
-import org.siloserver.silo.common.settings.ConnectionPathSettingsModel
-import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.auth.SignOutTeardown
 import org.siloserver.silo.common.settings.AdvisoryAgeState
@@ -46,11 +44,13 @@ import org.siloserver.silo.repository.PlaybackConnectionRepository
 import org.siloserver.silo.common.player.probe.BandwidthProbeScheduler
 import org.siloserver.silo.common.settings.ConnectionSpeedSettingsModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.settings.SettingsSaveError
@@ -267,14 +267,9 @@ class SettingsViewModel(
         }?.launchIn(viewModelScope)
     }
 
-    /**
-     * Playback → Connection path: Silo Direct's setting of the active saved
-     * account on this device. Null without the registry; hidden unless the
-     * server offers the account Direct or the stored value is Direct only.
-     */
-    val connectionPath: ConnectionPathSettingsModel? = serverRegistry?.let { registry ->
-        ConnectionPathSettingsModel(playerSettingsStore, registry.activeAccountIds(), SiloDirect.states, viewModelScope)
-    }
+    /** The server refused to enroll this device for Silo Direct: the account has its most devices on it. */
+    val directDeviceLimitReached: StateFlow<Boolean> =
+        SiloDirect.deviceLimitReached.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
         loadUserInfo()

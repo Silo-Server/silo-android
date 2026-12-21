@@ -2023,29 +2023,31 @@ class AndroidPlayerSettingsStoreTest {
     }
 
     @Test
-    fun `the connection path writer sets the saved account's value, whatever its profile or address, and no other account's`() = runTest {
-        val shared = org.siloserver.silo.common.profiles.InMemoryPrefs()
+    fun `the connection path is the saved account's while the app runs, whatever its profile, and is not saved`() = runTest {
         val first = "11111111-1111-4111-8111-111111111111"
         val second = "22222222-2222-4222-8222-222222222222"
-        fun store(profileId: String?, url: String?) = AndroidPlayerSettingsStore(
+        var profile: String? = "p1"
+        // The stub context fails on any access: neither reading nor setting the path touches the device's storage.
+        fun store() = AndroidPlayerSettingsStore(
             context = mockContextStub(),
             legacyCache = fakeLegacyCache,
-            getActiveProfileId = { profileId },
-            getServerUrl = { url },
+            getActiveProfileId = { profile },
+            getServerUrl = { "https://a.example" },
             serverSettingsFlusher = fakeFlusher,
             getActiveAccountId = { first },
-            accountDevicePrefs = { shared },
-            dataStoreFactory = { _, id -> PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_write_$id.preferences_pb") }) },
+            dataStoreFactory = { _, id -> PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_path_$id.preferences_pb") }) },
         )
-        store("p1", "https://a.example").setConnectionPath(first, CONNECTION_PATH_DIRECT_ONLY)
-        for ((profileId, url) in listOf("p1" to "https://a.example", "p2" to "https://a.example", null to null, "p1" to "https://b.example")) {
-            assertEquals(CONNECTION_PATH_DIRECT_ONLY, store(profileId, url).connectionPathFlow(first).first(), "$profileId $url")
-        }
-        assertEquals(CONNECTION_PATH_AUTOMATIC, store("p1", "https://a.example").connectionPathFlow(second).first())
-        // Written from another profile, it changes the same account's value; an unknown value is automatic.
-        store("p2", "https://b.example").setConnectionPath(first, "sideways")
-        assertEquals(CONNECTION_PATH_AUTOMATIC, store("p1", "https://a.example").connectionPathFlow(first).first())
-        assertEquals(setOf(first), org.siloserver.silo.common.store.AccountScopedKeys.accountIdsIn(shared.all.keys.single()))
+        val store = store()
+        assertEquals(CONNECTION_PATH_AUTOMATIC, store.connectionPathFlow(first).first())
+        store.setConnectionPath(first, CONNECTION_PATH_DIRECT_ONLY)
+        profile = "p2"
+        assertEquals(CONNECTION_PATH_DIRECT_ONLY, store.connectionPathFlow(first).first())
+        assertEquals(CONNECTION_PATH_AUTOMATIC, store.connectionPathFlow(second).first())
+        assertEquals(CONNECTION_PATH_AUTOMATIC, store().connectionPathFlow(first).first(), "the next launch")
+
+        // An unknown value is automatic.
+        store.setConnectionPath(first, "sideways")
+        assertEquals(CONNECTION_PATH_AUTOMATIC, store.connectionPathFlow(first).first())
     }
 
     @Test
@@ -2247,30 +2249,6 @@ class AndroidPlayerSettingsStoreTest {
      * factory, so the Context is never dereferenced — return a stub that
      * triggers a useful failure if anything ever does touch it.
      */
-    @Test
-    fun `the connection path is the saved account's on this device, whatever its profile or address`() = runTest {
-        val shared = org.siloserver.silo.common.profiles.InMemoryPrefs()
-        val first = "11111111-1111-4111-8111-111111111111"
-        val second = "22222222-2222-4222-8222-222222222222"
-        shared.edit().putString(AccountDeviceSettings.key(first, SettingKeys.PLAYBACK_CONNECTION_PATH), "direct_only").commit()
-        fun store(profileId: String?, url: String?) = AndroidPlayerSettingsStore(
-            context = mockContextStub(),
-            legacyCache = fakeLegacyCache,
-            getActiveProfileId = { profileId },
-            getServerUrl = { url },
-            serverSettingsFlusher = fakeFlusher,
-            getActiveAccountId = { first },
-            accountDevicePrefs = { shared },
-            dataStoreFactory = { _, id -> PreferenceDataStoreFactory.create(produceFile = { File(tempFolder.root, "ds_path_$id.preferences_pb") }) },
-        )
-        for ((profileId, url) in listOf("p1" to "https://a.example", "p2" to "https://a.example", null to null, "p1" to "https://b.example")) {
-            assertEquals("direct_only", store(profileId, url).connectionPathFlow(first).first(), "$profileId $url")
-        }
-        assertEquals(CONNECTION_PATH_AUTOMATIC, store("p1", "https://a.example").connectionPathFlow(second).first())
-        // The key carries the account's token, so the account's sign-out purge removes it.
-        assertEquals(setOf(first), org.siloserver.silo.common.store.AccountScopedKeys.accountIdsIn(shared.all.keys.single()))
-    }
-
     private fun mockContextStub(): android.content.Context {
         return object : android.content.ContextWrapper(null) {}
     }

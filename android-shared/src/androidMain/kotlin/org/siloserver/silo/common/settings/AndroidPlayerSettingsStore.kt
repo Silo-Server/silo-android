@@ -1,7 +1,6 @@
 package org.siloserver.silo.common.settings
 
 import android.content.Context
-import android.content.SharedPreferences
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
@@ -11,7 +10,6 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
-import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.store.AccountScopedKeys
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.IntroSkipMode
@@ -34,6 +32,7 @@ import org.siloserver.silo.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -42,6 +41,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonElement
@@ -71,10 +71,6 @@ class AndroidPlayerSettingsStore(
     private val contractRevision: SettingsContractRevision? = null,
     /** The active saved account; each account's profiles keep their own files. */
     private val getActiveAccountId: suspend () -> String? = DefaultNullStringProvider,
-    /** Values of one saved account on this device, whatever its profile or address ([AccountDeviceSettings]). */
-    private val accountDevicePrefs: () -> SharedPreferences = {
-        context.getSharedPreferences(AccountDeviceSettings.PREFS_NAME, Context.MODE_PRIVATE)
-    },
     private val dataStoreFactory: (accountId: String?, profileId: String) -> DataStore<Preferences> = { accountId, profileId ->
         PreferenceDataStoreFactory.create(
             produceFile = { context.preferencesDataStoreFile(fileNameFor(accountId, profileId)) },
@@ -387,15 +383,19 @@ class AndroidPlayerSettingsStore(
     override val downloadsWifiOnlyFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.DownloadsWifiOnly, true) }
 
-    override fun connectionPathFlow(accountId: String): Flow<String> {
-        val key = AccountDeviceSettings.key(accountId, SettingKeys.PLAYBACK_CONNECTION_PATH)
-        return AccountDeviceSettings.stringFlow(accountDevicePrefs(), key, CONNECTION_PATH_AUTOMATIC)
-    }
+    /**
+     * The accounts set to Direct only while the app runs. Nothing is saved,
+     * and a `direct_only` an earlier build saved is not read: that account
+     * plays as every other does.
+     */
+    private val directOnlyAccounts = MutableStateFlow(emptySet<String>())
+
+    override fun connectionPathFlow(accountId: String): Flow<String> = directOnlyAccounts
+        .map { if (accountId in it) CONNECTION_PATH_DIRECT_ONLY else CONNECTION_PATH_AUTOMATIC }
+        .distinctUntilChanged()
 
     override suspend fun setConnectionPath(accountId: String, value: String) {
-        val key = AccountDeviceSettings.key(accountId, SettingKeys.PLAYBACK_CONNECTION_PATH)
-        val stored = if (value == CONNECTION_PATH_DIRECT_ONLY) CONNECTION_PATH_DIRECT_ONLY else CONNECTION_PATH_AUTOMATIC
-        withContext(Dispatchers.IO) { accountDevicePrefs().edit().putString(key, stored).commit() }
+        directOnlyAccounts.update { if (value == CONNECTION_PATH_DIRECT_ONLY) it + accountId else it - accountId }
     }
 
     override val keepWatchedDownloadsFlow: Flow<Boolean> =

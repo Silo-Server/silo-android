@@ -1,0 +1,80 @@
+package org.siloserver.silo.common.direct
+
+import android.content.SharedPreferences
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import org.siloserver.silo.common.settings.AccountDeviceSettings
+import org.siloserver.silo.network.SiloJson
+
+/**
+ * What one speed test measured on the regular path and then on the direct
+ * one, over one network. A start takes the direct path unless this says the
+ * regular one is much faster there.
+ */
+@Serializable
+data class DirectRouteComparison(
+    val regularKbps: Int,
+    val directKbps: Int,
+    /** The direct path is at least this fast: its test never saw it settle. */
+    val directIsLowerBound: Boolean,
+    val measuredAtEpochMs: Long,
+) {
+    val prefersRegular: Boolean
+        get() = !directIsLowerBound && regularKbps * 100L >= directKbps * REGULAR_MARGIN_PERCENT
+
+    /** One from the future, left by a clock set back, is not current: it would stand for as long as the clock is behind. */
+    fun isCurrent(nowEpochMs: Long): Boolean {
+        val lifetimeMs = if (prefersRegular) REGULAR_LIFETIME_MS else DIRECT_LIFETIME_MS
+        return nowEpochMs - measuredAtEpochMs in 0 until lifetimeMs
+    }
+
+    companion object {
+        /** How much of the direct path's speed the regular path has to reach before a start takes it: half as fast again. */
+        const val REGULAR_MARGIN_PERCENT = 150L
+
+        /** How long a comparison that chose the direct path stands. */
+        const val DIRECT_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000L
+
+        /** How long one that chose the regular path stands: shorter, so a network that was slow for a while goes back to Direct. */
+        const val REGULAR_LIFETIME_MS = 24 * 60 * 60 * 1000L
+    }
+}
+
+/**
+ * The last [DirectRouteComparison] of each network, per saved account, on this
+ * device. A network is named by the speed test's own key
+ * ([org.siloserver.silo.common.player.probe.probeNetworkKey]). The values are
+ * the account's device settings, so they go when the account is removed.
+ */
+class DirectRouteComparisonStore(
+    private val nowEpochMs: () -> Long = System::currentTimeMillis,
+    prefs: () -> SharedPreferences,
+) {
+    private val prefs by lazy(prefs)
+
+    /** The comparison of [network] for saved account [accountId] that stands now, if any. */
+    fun current(accountId: String, network: String): DirectRouteComparison? =
+        all(accountId)[network]?.takeIf { it.isCurrent(nowEpochMs()) }
+
+    @Synchronized
+    fun record(accountId: String, network: String, comparison: DirectRouteComparison) {
+        val now = nowEpochMs()
+        val kept = (all(accountId).filterValues { it.isCurrent(now) } + (network to comparison)).entries
+            .sortedByDescending { it.value.measuredAtEpochMs }
+            .take(NETWORK_LIMIT)
+            .associate { it.toPair() }
+        prefs.edit().putString(key(accountId), SiloJson.encodeToString(kept)).apply()
+    }
+
+    private fun all(accountId: String): Map<String, DirectRouteComparison> =
+        prefs.getString(key(accountId), null)
+            ?.let { runCatching { SiloJson.decodeFromString<Map<String, DirectRouteComparison>>(it) }.getOrNull() }
+            .orEmpty()
+
+    companion object {
+        /** The networks remembered for one account; the oldest goes first. */
+        const val NETWORK_LIMIT = 16
+
+        internal fun key(accountId: String) = AccountDeviceSettings.key(accountId, "direct.route_comparisons")
+    }
+}

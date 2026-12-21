@@ -242,6 +242,23 @@ internal class DirectPathSearch(
         return if (changed != null && stillCurrent()) verdict else Verdict.Searching
     }
 
+    /**
+     * Whether a path is there, or comes in what is left of the search's time,
+     * for a caller that is no start: it wakes no engine and begins no search.
+     * An engine that is not running yet gets the whole [boundMs]; one that had
+     * its time, or whose search met a fact, gets none. Ends as [await] does.
+     */
+    suspend fun awaitPath(stillCurrent: () -> Boolean): Boolean {
+        if (verdict() == Verdict.Searching && !metFact) {
+            val left = began?.let { it + boundMs - now() } ?: if (running(status)) 0 else boundMs
+            val waitingOn = endings
+            withTimeoutOrNull(left) {
+                changes.first { !stillCurrent() || verdict() != Verdict.Searching || endings != waitingOn || metFact }
+            }
+        }
+        return stillCurrent() && verdict() == Verdict.Path
+    }
+
     private fun begin(why: String, renewal: Boolean = false): Long {
         began?.let { return it }
         renewWhenEligible = false
