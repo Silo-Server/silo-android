@@ -66,6 +66,7 @@ import org.siloserver.silo.common.cast.SiloCastPairingLink
 import org.siloserver.silo.common.cast.SiloCastPairingRefusedException
 import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.common.cast.SiloCastTransport
+import org.siloserver.silo.common.cast.singleNamed
 import org.siloserver.silo.common.lan.SiloCastConnection
 import org.siloserver.silo.common.lan.SiloCastSealed
 import org.siloserver.silo.network.AndroidServerRegistry
@@ -79,6 +80,7 @@ import org.siloserver.silo.network.api.DeviceLoginApi
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.ServerIdentityRepository
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.remote.RemoteMove
 
 data class SiloCastControllerState(
     val targets: List<SiloCastTarget> = emptyList(),
@@ -245,6 +247,9 @@ class SiloCastController(
     private val pendingReceipts = mutableMapOf<String, PendingReceipt>()
     private val intentGeneration = AtomicLong()
     private var lastReported: SiloCastPlaybackState? = null
+    /** What this TV last played, kept after it stops so that [follow] can recognise the title that left. */
+    @Volatile
+    private var lastPlayed: SiloCastPlaybackState? = null
     private val feedback = RemoteControlFeedback()
 
     private val _state = MutableStateFlow(SiloCastControllerState())
@@ -695,6 +700,89 @@ class SiloCastController(
     }
 
     /**
+     * This phone moved what it controls to another TV: control it there. The current connection stays
+     * until that TV confirms, over a connection of its own, that it plays the moved session.
+     */
+    fun follow(move: RemoteMove) {
+        val from = _state.value.destination ?: return
+        val title = lastPlayed?.takeIf { it.sessionId == move.session } ?: return
+        val session = move.destination.sessionId ?: return
+        val generation = intentGeneration.get()
+        val disconnectsAtMove = disconnectCount()
+        fun undisturbed() = generation == intentGeneration.get() && _state.value.launch == null &&
+            _state.value.destination?.deviceId == from.deviceId
+        scope.launch {
+            startBrowsing()
+            val target = withTimeoutOrNull(FOLLOW_SCAN_MS) {
+                _state.mapNotNull {
+                    it.targets.singleNamed(move.destination.name, roku = move.destination.platform == "roku")
+                }.first()
+            } ?: return@launch
+            if (target.deviceId == from.deviceId || !undisturbed() || !plays(target, session) || !undisturbed()) return@launch
+            // The remote keeps showing the title while the connection changes underneath it.
+            val pending = SiloCastPendingLaunch(
+                contentId = title.contentId.orEmpty(),
+                isSent = true,
+                targetName = target.pickerTitle,
+                title = title.title,
+            )
+            _state.update { it.copy(launch = pending, error = null) }
+            try {
+                ensureConnected(
+                    target, disconnectsAtStart = disconnectsAtMove, launchId = pending.id, goodbye = true,
+                    stillWanted = { generation == intentGeneration.get() },
+                )
+                markEngaged()
+                awaitLaunch(pending.id)
+            } catch (error: CancellationException) {
+                _state.update { if (it.launch?.id == pending.id) it.copy(launch = null) else it }
+                throw error
+            } catch (error: Exception) {
+                failLaunch(error.castText(CommonR.string.cast_remote_error_unableToConnect), pending.id)
+                _state.update { if (it.launch == null) it.copy(isConnecting = false, connectingDeviceId = null) else it }
+            }
+        }
+    }
+
+    /** Asks [target] what it plays without touching the current connection. */
+    private suspend fun plays(target: SiloCastTarget, sessionId: String): Boolean {
+        val connection = try {
+            val key = if (target.transport == SiloCastTransport.Sealed) sealedPairingKey(target) else null
+            withContext(Dispatchers.IO) { dial(target, key) }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.i(TAG, "Could not ask the destination TV what it plays: ${error.message}")
+            return false
+        }
+        fun write(message: SiloCastMessage) =
+            connection.writeFrame(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray())
+        // Closing the socket is what ends a blocked read.
+        val answer = scope.async {
+            runCatching {
+                write(SiloCastMessage.Hello(makeHello(passive = true)))
+                while (true) {
+                    val frame = connection.readFrame() ?: break
+                    when (val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())) {
+                        is SiloCastMessage.State -> if (message.state.sessionId == sessionId) return@runCatching true
+                        is SiloCastMessage.Ping -> write(SiloCastMessage.Pong())
+                        else -> Unit
+                    }
+                }
+                false
+            }.getOrDefault(false)
+        }
+        return try {
+            withTimeoutOrNull(FOLLOW_CONFIRM_MS) { answer.await() } == true
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) {
+                runCatching { write(SiloCastMessage.Close()) }
+                runCatching { connection.close() }
+            }
+        }
+    }
+
+    /**
      * User-initiated disconnect: also forgets the persisted target so a later
      * foreground probe doesn't silently reattach to a TV the user let go of.
      */
@@ -1067,10 +1155,15 @@ class SiloCastController(
         // disconnect can come while it waits behind another attempt.
         disconnectsAtStart: Int = disconnectCount(),
         launchId: String? = null,
+        /** Tell the TV this phone is leaving, so it does not wait for it to come back. */
+        goodbye: Boolean = false,
+        /** Read under the lock: a Play that got there first keeps its TV. */
+        stillWanted: () -> Boolean = { true },
     ) = connectionMutex.withLock {
         // An uncontended lock does not notice a cancelled caller, which must
         // not mark a connection as starting.
         currentCoroutineContext().ensureActive()
+        if (!stillWanted()) throw CancellationException("Superseded by a newer request.")
         val activeServer = serverRegistry.activeEntry.value
             ?: throw SiloCastFailure(CommonR.string.cast_remote_error_chooseServer)
         val activeServerId = activeServer.id
@@ -1091,6 +1184,7 @@ class SiloCastController(
         }
         reconnectJob?.cancel()
         reconnectJob = null
+        if (goodbye) runCatching { send(SiloCastMessage.Close()) }
         closeConnectionLocked(launchId)
         suppressReconnect = false
         _state.update {
@@ -1651,6 +1745,7 @@ class SiloCastController(
                         pendingReceipts.remove(SiloCastControlCommand.SetSubtitleSyncMs)
                     }
                     lastReported = incoming
+                    if (incoming.sessionId != null) lastPlayed = incoming
                     val next = if (isIdle) {
                         volumeReconciler.clear()
                         message.state
@@ -1827,6 +1922,7 @@ class SiloCastController(
     /** Resets what the UI shows of a session; the transport is torn down separately. */
     private fun clearSessionState(launchId: String? = null, keepPendingLaunch: Boolean = false) {
         synchronized(volumeStateLock) {
+            lastPlayed = null
             pendingReceipts.clear()
             volumeReconciler.clear()
             _state.update {
@@ -1920,6 +2016,8 @@ class SiloCastController(
         const val MAX_RECONNECT_ATTEMPTS = 5
         const val AUTO_RESUME_SCAN_MS = 4_000L
         const val AUTO_RESUME_CONFIRM_TIMEOUT_MS = 6_000L
+        const val FOLLOW_SCAN_MS = 6_000L
+        const val FOLLOW_CONFIRM_MS = 6_000L
         const val VOLUME_STEPS = 16.0
         const val SILENT_VOLUME = 0.001
     }

@@ -76,6 +76,12 @@ private val invisibleFormatting = Regex("""[\p{Cf}\p{Cc}\u034F\uFE00-\uFE0F]""")
 private fun String.pickerKey(): String =
     Normalizer.normalize(replace(invisibleFormatting, "").trim(), Normalizer.Form.NFKC)
 
+/** The only discovered TV called [name], or null when none or several are. */
+fun List<SiloCastTarget>.singleNamed(name: String, roku: Boolean): SiloCastTarget? {
+    val key = name.pickerKey()
+    return filter { it.isRoku == roku && (it.name.pickerKey() == key || it.pickerTitle.pickerKey() == key) }.singleOrNull()
+}
+
 /** Reserve actual names first so a generated label cannot hide another TV. */
 fun List<SiloCastTarget>.pickerNames(): Map<String, String> {
     val groups = groupBy { it.pickerTitle.pickerKey() }

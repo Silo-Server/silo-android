@@ -50,6 +50,21 @@ class SiloCastRokuTransportTest {
     }
 
     @Test
+    fun aMovedTitleIsFollowedOnlyToTheOneTvWithThatName() {
+        fun tv(id: String, name: String, service: String = name, transport: SiloCastTransport = SiloCastTransport.TlsPsk) =
+            SiloCastTarget(id, name, "192.0.2.1", 5555, 2, serviceName = service, transport = transport)
+        val den = tv("a", "Apple TV", service = "Den")
+        val bedroom = tv("b", "Bedroom\u200B")
+        val roku = tv("c", "Bedroom", transport = SiloCastTransport.Plain)
+        val targets = listOf(den, bedroom, roku)
+        assertEquals(bedroom, targets.singleNamed("Bedroom", roku = false))
+        assertEquals(roku, targets.singleNamed("Bedroom", roku = true))
+        assertEquals(den, targets.singleNamed("Den", roku = false))
+        assertNull(targets.singleNamed("Office", roku = false))
+        assertNull((targets + tv("d", "Bedroom")).singleNamed("Bedroom", roku = false))
+    }
+
+    @Test
     fun theServiceTypeAloneDecidesTheTransport() {
         val txt = mapOf("v" to "2", "id" to "roku-1", "name" to "Den Roku", "sec" to "plain")
         val roku = assertNotNull(record(txt, SiloCastProtocol.rokuServiceType + "."))

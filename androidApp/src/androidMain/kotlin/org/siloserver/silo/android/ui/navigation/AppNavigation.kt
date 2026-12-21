@@ -854,6 +854,9 @@ fun AppNavigation(
             )
         }
     }
+    LaunchedEffect(remoteDevices, siloCastController) {
+        remoteDevices.moves.collect(siloCastController::follow)
+    }
     IncomingRemotePlayback(remoteDevices)
 
     ProvideCardOverlays(store = overlayPrefsStore, sessionKey = overlaySessionKey) {
