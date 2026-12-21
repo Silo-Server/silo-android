@@ -1357,10 +1357,10 @@ fun TvPlayerScreen(
                 }
                 return@handler true
             }
-            // Drop HDMI Pause before it can reveal controls on its way to the session.
+            // Drop a mode switch's Pause before it can reveal controls on its way to the session.
             if (DisplayModeSwitchGuard.shouldIgnorePauseKey(
                     event = event,
-                    isPlaying = activePlayerHolder.player.value?.isPlaying == true,
+                    playWhenReady = activePlayerHolder.player.value?.playWhenReady == true,
                 )
             ) {
                 return@handler true

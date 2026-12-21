@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player
 
 import android.view.InputDevice
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import org.junit.After
 import org.junit.Before
@@ -30,16 +31,16 @@ class DisplayModeSwitchGuardTest {
     }
 
     @Test
-    fun ignoresOnlyDedicatedHdmiPauseDuringActivePlayback() {
+    fun ignoresOnlyASystemPauseWhilePlaybackIsRequested() {
         DisplayModeSwitchGuard.markSwitched(nowMs = 10_000L)
 
         assertTrue(ignored(key()))
-        assertFalse(ignored(key(inputSource = InputDevice.SOURCE_DPAD)))
-        assertFalse(ignored(key(inputSource = InputDevice.SOURCE_KEYBOARD)))
-        assertFalse(ignored(key(inputSource = InputDevice.SOURCE_UNKNOWN)))
+        assertTrue(ignored(key(inputSource = InputDevice.SOURCE_HDMI)))
+        assertFalse(ignored(key(inputSource = InputDevice.SOURCE_KEYBOARD, device = 3)))
+        assertFalse(ignored(key(), controllerPackage = "com.android.bluetooth"))
         assertFalse(ignored(key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)))
         assertFalse(ignored(key(KeyEvent.KEYCODE_MEDIA_PLAY)))
-        assertFalse(DisplayModeSwitchGuard.shouldIgnorePauseKey(key(), isPlaying = false, nowMs = 10_500L))
+        assertFalse(DisplayModeSwitchGuard.shouldIgnorePauseKey(key(), false, nowMs = 10_500L))
     }
 
     @Test
@@ -53,9 +54,10 @@ class DisplayModeSwitchGuardTest {
 
     private fun key(
         code: Int = KeyEvent.KEYCODE_MEDIA_PAUSE,
-        inputSource: Int = InputDevice.SOURCE_HDMI,
-    ) = KeyEvent(KeyEvent.ACTION_DOWN, code).apply { source = inputSource }
+        inputSource: Int = InputDevice.SOURCE_UNKNOWN,
+        device: Int = KeyCharacterMap.VIRTUAL_KEYBOARD,
+    ) = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, code, 0, 0, device, 0, 0, inputSource)
 
-    private fun ignored(event: KeyEvent, nowMs: Long = 10_500L) =
-        DisplayModeSwitchGuard.shouldIgnorePauseKey(event, isPlaying = true, nowMs = nowMs)
+    private fun ignored(event: KeyEvent, controllerPackage: String = "android", nowMs: Long = 10_500L) =
+        DisplayModeSwitchGuard.shouldIgnorePauseKey(event, true, controllerPackage, nowMs)
 }
