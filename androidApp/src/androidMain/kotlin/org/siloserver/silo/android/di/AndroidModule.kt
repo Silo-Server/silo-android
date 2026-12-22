@@ -326,6 +326,10 @@ val androidModule = module {
             deviceIdProvider = { PairingDeviceId.stable(androidContext()) },
             authorities = get(),
             store = org.siloserver.silo.android.push.FilePushInstallationStore(androidContext()),
+            deploymentIdentityOf = { serverId ->
+                get<org.siloserver.silo.network.ServerRegistry>().entries.value.firstOrNull { it.id == serverId }
+                    ?.let { get<org.siloserver.silo.repository.ServerIdentityRepository>().identityOf(it) }
+            },
         )
     }
     single {

@@ -50,6 +50,9 @@ class AndroidPushRegistrarTest {
     private val keys=mutableListOf<String>()
     private var send: suspend () -> Unit = {}
     private var failCode: Int?=null
+    private var failError="refused"
+    private var removalRefusal: String?=null
+    private var receiptServerId: String?=null
     private var uncertain=false
     private var unreachableUrl: String?=null
     private var available=true
@@ -68,20 +71,21 @@ class AndroidPushRegistrarTest {
         override suspend fun capability(owner: AuthScopeSnapshot): ApiResult<PushRegistrationCapability> {
             capabilityChecks++; onAvailable(owner)
             if(owner.serverUrl==capabilitiesUnreachableUrl) return ApiResult.NetworkError(IllegalStateException("unreachable"))
-            return ApiResult.Success(PushRegistrationCapability(available,bindsSession))
+            return ApiResult.Success(PushRegistrationCapability(available,bindsSession,installationResetAvailable=true))
         }
         override suspend fun register(request: PushDeviceRegisterRequest,key:String,generation:Long,owner:AuthScopeSnapshot):ApiResult<PushDeviceRegisterResponse> {
             val record=store.entries.single { it.serverUrl==owner.serverUrl }
             assertEquals(generation,record.generation) // durable before dispatch
             assertEquals(request,record.intent.registration)
             generations+=generation; keys+=key; send()
-            failCode?.let { return ApiResult.Error(it,"refused","") }
+            failCode?.let { return ApiResult.Error(it,failError,"") }
             if(owner.serverUrl!=unreachableUrl) serverProfiles[owner.serverUrl]=owner.profileId
             if(uncertain || owner.serverUrl==unreachableUrl) return ApiResult.NetworkError(IllegalStateException("lost reply"))
-            return ApiResult.Success(PushDeviceRegisterResponse("r$generation",request.pushMode,generation.toString(),"d$generation"))
+            return ApiResult.Success(PushDeviceRegisterResponse("r$generation",request.pushMode,generation.toString(),"d$generation",receiptServerId))
         }
         override suspend fun delete(deviceId:String,key:String,generation:Long,owner:AuthScopeSnapshot):ApiResult<Unit> {
             generations+=generation; keys+=key; removedAs=owner; send()
+            removalRefusal?.let { return ApiResult.Error(403,it,"") }
             if(serverProfiles[owner.serverUrl].let { it!=null && it!=owner.profileId }) return ApiResult.Error(409,"conflict","")
             return if(uncertain) ApiResult.NetworkError(IllegalStateException("lost reply")) else ApiResult.Success(Unit)
         }
@@ -96,9 +100,18 @@ class AndroidPushRegistrarTest {
                 else -> ApiResult.Error(status,"","")
             }
         }
+        override suspend fun reset(deviceId:String,key:String,owner:AuthScopeSnapshot):ApiResult<Boolean> {
+            resets+=owner.serverUrl; return ApiResult.Success(true)
+        }
     }
+    /** The server URL of each installation reset sent. */
+    private val resets=mutableListOf<String>()
     private fun registrar(provider: AndroidPushTokenProvider=object:AndroidPushTokenProvider { override suspend fun token()=token }) =
-        AndroidPushRegistrar(provider,PushRegistrationRepository(api),{"device"},authorities,store,{proof},{clockMs})
+        AndroidPushRegistrar(provider,PushRegistrationRepository(api),{"device"},authorities,store,{proof},{clockMs},{ if(it in unanswered) awaitCancellation(); deployments[it] })
+    /** Saved servers that never say which deployment they are. */
+    private val unanswered=mutableSetOf<String>()
+    /** The deployment identity known for each saved server. */
+    private val deployments=mutableMapOf<String,String>()
     /** Makes the stored records look as an app version from before login-session binding left them. */
     private fun upgradedFromOlderApp() { store.entries=store.entries.map { it.copy(loginSessionBound=false) } }
     /** Registers with the saved server "cabin" as an older app would have, then makes another server active. */
@@ -729,6 +742,45 @@ class AndroidPushRegistrarTest {
         assertIs<ApiResult.Error>(registrar().registerToken(token))
         assertIs<ApiResult.Error>(registrar().registerToken("n".repeat(80)))
         assertEquals(listOf(1L),generations); assertEquals(1,store.entries.single().generation)
+    }
+    @Test fun aSecondAddressOfOneServerDoesNotTakeTheInstallationFromTheFirst()=runTest {
+        deployments+=mapOf("server" to "deployment","cabin" to "deployment")
+        val server=owner
+        val cabin=DurableLoginAuthority("login-cabin",AuthScopeSnapshot.savedLogin("cabin","https://cabin.invalid","cabin-profile","cabin-pin",5))
+        // An unrelated server that never answered its registration, nor which deployment it is.
+        owner=DurableLoginAuthority("login-attic",AuthScopeSnapshot.savedLogin("attic","https://attic.invalid","attic-profile","attic-pin",5))
+        unanswered+="attic"; uncertain=true; registrar().registerToken(token); uncertain=false
+        receiptServerId="deployment"; owner=cabin; registrar().registerToken(token)
+        owner=server; failCode=403; failError="push_installation_key_mismatch"
+        assertIs<ApiResult.Error>(registrar().registerToken(token))
+        assertTrue(resets.isEmpty())
+        store.entries=store.entries.filterNot { it.intent.serverId=="attic" }
+        // Nothing more is sent while the other address holds it, here or in the background.
+        val sent=generations.size; clockMs+=7*24*60*60*1000L
+        registrar().registerToken(token); owner=cabin; capabilityChecks=0
+        repeat(3) { registrar().registerOtherServersIfBehind() }
+        assertEquals(sent,generations.size); assertEquals(1,capabilityChecks)
+        // Once that address is signed out, this one recovers.
+        savedLogins.remove("cabin"); owner=server; failCode=null
+        assertIs<ApiResult.Success<*>>(registrar().registerToken(token))
+    }
+    @Test fun anotherServerIsNoReasonToSkipTheReset()=runTest {
+        deployments+=mapOf("server" to "deployment","cabin" to "another-deployment")
+        val server=owner
+        owner=DurableLoginAuthority("login-cabin",AuthScopeSnapshot.savedLogin("cabin","https://cabin.invalid","cabin-profile","cabin-pin",5))
+        registrar().registerToken(token)
+        owner=server; failCode=403; failError="push_installation_key_mismatch"
+        registrar().registerToken(token)
+        assertEquals(listOf("https://example.invalid"),resets)
+    }
+    @Test fun aRefusedRebindingOrRemovalNeverResets()=runTest {
+        registrar().registerToken(token); upgradedFromOlderApp()
+        failCode=403; failError="push_installation_key_mismatch"
+        assertIs<ApiResult.Error>(registrar().registerToken(token))
+        assertTrue(store.entries.single().deliversPushes); assertTrue(resets.isEmpty())
+        removalRefusal="push_installation_key_mismatch"
+        assertIs<ApiResult.Error>(registrar().unregisterDevice("server").result)
+        assertTrue(resets.isEmpty())
     }
     @Test fun replacementDuringTokenAwaitDoesNotAllocateOrSend()=runTest {
         val r=registrar(object:AndroidPushTokenProvider { override suspend fun token():String {

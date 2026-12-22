@@ -11,8 +11,20 @@ import kotlinx.serialization.Serializable
 import org.siloserver.silo.model.notifications.PushDeviceRegisterRequest
 import org.siloserver.silo.model.notifications.PushDeviceRegisterResponse
 import org.siloserver.silo.network.SiloJson
+import org.siloserver.silo.network.api.DefaultPushRegistrationApi.Companion.INSTALLATION_KEY_MISMATCH
 
 private const val BINDING_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000L
+/** How long a refusal that may pass is left alone: Apple's `heldGenerationRetryInterval`. */
+private const val RECOVERY_HOLD_MS = 6 * 60 * 60 * 1000L
+
+/**
+ * [PushInstallation.refusal] for a reason that is not known and may be the lost
+ * installation key this app can recover from: every refusal an older app version
+ * recorded, and a 403 from a server that predates the installation reset.
+ */
+internal const val REFUSED_UNKNOWN = "push_registration_refused"
+/** [PushInstallation.refusal] for a 401, which may only be a token that expired meanwhile. */
+internal const val REFUSED_UNAUTHORIZED = "http_401"
 
 @Serializable
 internal data class PushInstallation(
@@ -23,7 +35,13 @@ internal data class PushInstallation(
     val intent: PushInstallationIntent,
     val acknowledged: Boolean = false,
     val receipt: PushDeviceRegisterResponse? = null,
+    /**
+     * Why the server refused this intent: its problem code (`http_<status>` without
+     * one), [REFUSED_UNAUTHORIZED] or [REFUSED_UNKNOWN]. It stands unless [recoveryDue].
+     */
     val refusal: String? = null,
+    /** When a refusal that may pass was last given; it is not sent again for [RECOVERY_HOLD_MS]. 0 for no wait. */
+    val recoveryHeldAtMs: Long = 0,
     /**
      * This registration is uncertain and its login is being signed out (or its
      * server removed), so nobody will be left to replay it exactly: the next
@@ -45,7 +63,7 @@ internal data class PushInstallation(
      * session there, so it gets one newer generation once the server advertises it.
      */
     val loginSessionBound: Boolean = false,
-    /** When a saved server that is not active was last asked about binding. */
+    /** When a saved server that is not active was last asked about binding, or about recovering from a refusal. */
     val bindingCheckedAtMs: Long = 0,
     /**
      * The server refused this record's rebinding for good. A first rebinding went back
@@ -63,8 +81,25 @@ internal data class PushInstallation(
         get() = !loginSessionBound && !rebindRefused && acknowledged && refusal == null && !ownerLeaving && intent.registration != null
 
     /** At most daily, whatever the last answer was; a clock set back only asks sooner. */
-    fun bindingCheckDue(nowMs: Long): Boolean =
-        needsLoginSessionBinding && bindingCheckedAtMs !in (nowMs - BINDING_CHECK_INTERVAL_MS + 1)..nowMs
+    fun bindingCheckDue(nowMs: Long): Boolean = needsLoginSessionBinding && notCheckedToday(nowMs)
+
+    private fun notCheckedToday(nowMs: Long) = bindingCheckedAtMs !in (nowMs - BINDING_CHECK_INTERVAL_MS + 1)..nowMs
+
+    /**
+     * A refusal that a server offering the installation reset may lift: the
+     * installation is under a lost key, the login's token had expired, or the
+     * reason is not known. The answer to the next registration records
+     * the reason, so a refusal for anything else is asked about once, then stands.
+     */
+    fun recoveryDue(nowMs: Long): Boolean = when (refusal) {
+        REFUSED_UNKNOWN -> true
+        INSTALLATION_KEY_MISMATCH, REFUSED_UNAUTHORIZED -> recoveryHeldAtMs !in (nowMs - RECOVERY_HOLD_MS + 1)..nowMs
+        else -> false
+    }
+
+    /** [recoveryDue] for a saved server that is not active, at most daily: it may never offer the reset. */
+    fun recoveryCheckDue(nowMs: Long): Boolean =
+        recoveryDue(nowMs) && intent.registration != null && notCheckedToday(nowMs)
 
     /**
      * A rebinding not yet confirmed, the only pending intent that keeps a [receipt]:
