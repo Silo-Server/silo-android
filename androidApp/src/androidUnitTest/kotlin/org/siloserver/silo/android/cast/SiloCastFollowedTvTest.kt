@@ -18,7 +18,11 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -111,6 +115,7 @@ class SiloCastFollowedTvTest {
         }
         assertTrue(phone.approved.isEmpty())
         assertEquals(true, store.load()?.followed, "playing there is no pick")
+        assertEquals(2, bedroom.hellos, "a Play uses the connection there is")
         phone.controller.connect(bedroom.target)
         phone.eventually("the pick is remembered") { store.load()?.followed == false }
         phone.plays("third")
@@ -206,12 +211,40 @@ class SiloCastFollowedTvTest {
         val phone = Phone().follows(office, bedroom)
         phone.plays("next")
         phone.eventually("the TV is asked") { bedroom.offers.size == 1 }
+        // A TV that wants a sign-in says nothing of what it plays, which would end the message.
+        bedroom.reports = false
         phone.controller.connect(bedroom.target)
+        val text = SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart)
+        phone.eventually("the viewer hears of it") { phone.controller.state.value.let { it.launch == null && it.isConnected && it.error == text } }
         bedroom.thinks = false
-        phone.eventually("nothing is starting") { phone.controller.state.value.let { it.launch == null && it.isConnected } }
         assertTrue(phone.approved.isEmpty())
         phone.plays("next")
         phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+    }
+
+    @Test fun aPickSaysNothingOfAPlayTheTvHasTaken() {
+        bedroom.signedIn = true
+        val phone = Phone().follows(office, bedroom)
+        bedroom.reports = false
+        phone.plays("next")
+        phone.eventually("the TV has it") { bedroom.launches == listOf("next") }
+        phone.controller.connect(bedroom.target)
+        phone.eventually("it dials again") { bedroom.hellos == 3 && phone.controller.state.value.isConnected }
+        assertNull(phone.controller.state.value.error)
+    }
+
+    @Test fun aPickForAFilmDialsAnewWithoutAComplaint() {
+        val phone = Phone().follows(office, bedroom)
+        val heard = CopyOnWriteArrayList<SiloCastLaunchFeedback>()
+        val listening = CoroutineScope(Dispatchers.Default).launch(start = CoroutineStart.UNDISPATCHED) {
+            phone.controller.launchFeedback.collect(heard::add)
+        }
+        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.eventually("the remote says it started") { SiloCastLaunchFeedback.Started in heard }
+        listening.cancel()
+        assertEquals(listOf("next"), bedroom.launches)
+        assertEquals(3, bedroom.hellos)
+        assertFalse(SiloCastLaunchFeedback.Failed in heard, "$heard")
     }
 
     @Test fun aPlayAlsoEndsWhenTheViewersOtherChoiceCannotBeReached() {
@@ -238,6 +271,17 @@ class SiloCastFollowedTvTest {
         phone.follow(from = bedroom, to = office)
         phone.plays("next")
         phone.wasRefusedBy(office)
+    }
+
+    @Test fun aPickedTvStaysPickedAfterTheConnectionDropped() {
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        phone.eventually("it connects") { phone.controller.state.value.playbackState != null }
+        bedroom.drop()
+        phone.eventually("it connects again") { bedroom.hellos == 2 && phone.controller.state.value.isConnected }
+        phone.plays("next")
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertEquals(listOf("bedroom"), phone.approved)
     }
 
     @Test fun aRefusedResumeLeavesNothingBehind() {
@@ -441,6 +485,8 @@ class SiloCastFollowedTvTest {
         @Volatile var turnedAway = 0
         @Volatile var dialled = 0
         @Volatile var takesTokens = true
+        /** It says what it plays. */
+        @Volatile var reports = true
         /** It answers an offer only once this is over. */
         @Volatile var thinks = false
         @Volatile var approved = false
@@ -492,7 +538,7 @@ class SiloCastFollowedTvTest {
                 val read = input.read(chunk)
                 if (read < 0) return
                 for (frame in frames.append(chunk.copyOf(read))) when (val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())) {
-                    is SiloCastMessage.Hello -> { hellos++; say(SiloCastMessage.State(playing(film, session))) }
+                    is SiloCastMessage.Hello -> { hellos++; if (reports) say(SiloCastMessage.State(playing(film, session))) }
                     is SiloCastMessage.Ping -> say(SiloCastMessage.Pong())
                     is SiloCastMessage.HandoffOffer -> {
                         val offer = message.handoffOffer
@@ -515,7 +561,7 @@ class SiloCastFollowedTvTest {
                     is SiloCastMessage.Launch -> {
                         val film = message.launch.playback.contentId
                         launches += film
-                        say(SiloCastMessage.State(playing(film, "$session-$film")))
+                        if (reports) say(SiloCastMessage.State(playing(film, "$session-$film")))
                     }
                     else -> Unit
                 }

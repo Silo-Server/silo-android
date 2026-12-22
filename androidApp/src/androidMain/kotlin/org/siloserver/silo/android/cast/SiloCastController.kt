@@ -1233,6 +1233,9 @@ class SiloCastController(
             }
             return@withLock
         }
+        // A Play this TV has not answered yet goes with the connection.
+        val unanswered = _state.value.takeIf { isPick && it.connectedTarget?.deviceId == target.deviceId }
+            ?.launch?.takeIf { !it.isSent && it.id != launchId }
         reconnectJob?.cancel()
         reconnectJob = null
         if (goodbye) {
@@ -1254,6 +1257,12 @@ class SiloCastController(
         }
         openSessionLocked(target, passive, disconnectsAtStart)
         remember()
+        if (unanswered != null) {
+            _state.update {
+                if (it.launch == null) it.copy(error = SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart)) else it
+            }
+            _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
+        }
     }
 
     private fun SiloCastTarget.isAt(other: SiloCastTarget): Boolean =
