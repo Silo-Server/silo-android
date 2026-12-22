@@ -134,6 +134,7 @@ import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.QualityChoices
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
+import org.siloserver.silo.model.playback.PlaybackDelivery
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
@@ -222,6 +223,9 @@ internal fun TvPlayerHud(
     playbackDetail: TvPlaybackDetail?,
     onPlaybackDetailChange: (TvPlaybackDetail?) -> Unit,
     title: String,
+    seriesTitle: String?,
+    year: Int?,
+    overview: String?,
     positionSec: Double,
     durationSec: Double,
     seasonNumber: Int?,
@@ -432,8 +436,12 @@ internal fun TvPlayerHud(
             val activeVersion = fileVersions.firstOrNull { it.fileId == selectedFileId }
                 ?: fileVersions.firstOrNull()
             val infoPane: @Composable () -> Unit = {
+                val formatting = org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting
                 HudInfoPane(
                     title = title,
+                    seriesTitle = seriesTitle,
+                    year = year,
+                    overview = overview,
                     positionSec = positionSec,
                     durationSec = durationSec,
                     seasonNumber = seasonNumber,
@@ -442,6 +450,16 @@ internal fun TvPlayerHud(
                     airDate = airDate,
                     stats = stats,
                     playbackPlan = playbackPlan,
+                    // The track the Audio menu checks, by the name it has there.
+                    audioLabel = formatting.audioSummaryForOrdinal(
+                        version = activeVersion,
+                        ordinal = formatting.effectiveAudioOrdinal(
+                            tracks = activeVersion?.audioTracks.orEmpty(),
+                            planOrdinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex,
+                            version = activeVersion,
+                        ),
+                        text = org.siloserver.silo.tv.ui.screens.detail.rememberTvPlaybackText(),
+                    ),
                     subtitleLabel = subtitlePresentation.rows
                         .firstOrNull { row -> row.checked }
                         ?.let { row -> tvSubtitleRowParts(row.label).title }
@@ -776,13 +794,15 @@ private fun HudInfoPanel(content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = HudInfoTop),
+            .padding(vertical = HudInfoTop),
         contentAlignment = Alignment.TopCenter,
     ) {
         HudReadOnlyPanel(
             focusRequester = focus.requester,
             onFocusedChange = focus::onFocusedChange,
             modifier = Modifier.width(HudInfoWidth),
+            // A long synopsis runs past the screen; Up and Down page it.
+            scroll = rememberScrollState(),
             content = content,
         )
     }
@@ -958,7 +978,7 @@ private fun HudPlaybackMenu(
     val sleepTimerTitle = stringResource(CommonR.string.player_sleepTimer_title)
     val cancelTimerLabel = stringResource(CommonR.string.player_sleepTimer_cancel)
     val sleepOffLabel = stringResource(CommonR.string.player_sleepTimer_off)
-    val sleepPresetLabels = SLEEP_TIMER_PRESETS.map { sleepPresetLabel(it) }
+    val sleepPresetLabels = SLEEP_TIMER_PRESETS.map { hoursMinutesLabel(it) }
 
     HudMenuSection(header = null) {
         if (hasChapters) {
@@ -1805,54 +1825,31 @@ private fun HudChapterCard(
 }
 
 
-/**
- * The pane grid every two-column tab shares: 330 of 736dp on the left, a
- * 26dp gutter, the rest on the right. Each column scrolls on its own and
- * fades at the edge it scrolls past rather than cutting a row in half.
- */
+/** Info's two columns: 330 of 736dp on the left, a 26dp gutter, the rest on the right. The panel scrolls them together. */
 @Composable
 private fun HudColumns(
-    modifier: Modifier = Modifier,
-    /** Pinned above the left column's scroll, so a long list keeps its label. */
-    leftHeader: (@Composable () -> Unit)? = null,
     left: @Composable ColumnScope.() -> Unit,
     right: @Composable ColumnScope.() -> Unit,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(HudPaneColumnGap),
     ) {
-        val leftScroll = rememberScrollState()
-        val rightScroll = rememberScrollState()
-        Column(modifier = Modifier.weight(HudLeftColumnWeight)) {
-            leftHeader?.invoke()
-            Column(
-                modifier = Modifier
-                    .hudFadingEdges(leftScroll)
-                    .verticalScroll(leftScroll),
-                content = left,
-            )
-        }
-        Column(
-            modifier = Modifier
-                .weight(HudRightColumnWeight)
-                .hudFadingEdges(rightScroll)
-                .verticalScroll(rightScroll),
-            content = right,
-        )
+        Column(modifier = Modifier.weight(HudLeftColumnWeight), content = left)
+        Column(modifier = Modifier.weight(HudRightColumnWeight), content = right)
     }
 }
 
 /**
- * Info pane — two-column Title + Stream layout mirroring tvOS. The Android
- * player state exposes far less metadata than the Apple PlayerViewModel, so we
- * omit rows we don't have (series eyebrow, year, overview, audio layout) rather
- * than invent data: Title = title + episode tag + runtime; Stream = HDR/route/
- * codec badges, current subtitle, current chapter.
+ * Info pane, laid out as on Apple TV: what is playing on the left, what is
+ * reaching the screen on the right. The exact figures are in Stats.
  */
 @Composable
 private fun HudInfoPane(
     title: String,
+    seriesTitle: String?,
+    year: Int?,
+    overview: String?,
     positionSec: Double,
     durationSec: Double,
     seasonNumber: Int?,
@@ -1862,6 +1859,7 @@ private fun HudInfoPane(
     airDate: String? = null,
     stats: PlayerStatsSnapshot,
     playbackPlan: PlaybackExecutionPlan?,
+    audioLabel: String?,
     subtitleLabel: String,
     chapters: List<VersionChapter>,
 ) {
@@ -1870,16 +1868,21 @@ private fun HudInfoPane(
     } else {
         null
     }
-    val routeLabel = stringResource(CommonR.string.player_hud_route)
+    val runtimeMinutes = (durationSec / 60).toInt()
+    val facts = listOfNotNull(
+        year?.let { LocaleFormat.integer(it, currentNumberLocale()) },
+        if (runtimeMinutes > 0) hoursMinutesLabel(runtimeMinutes) else null,
+    ).joinToString(" · ")
     val sourceLabel = stringResource(CommonR.string.player_hud_source)
     val alternateVersion = stringResource(CommonR.string.player_hud_alternateVersion)
     val videoLabel = stringResource(CommonR.string.player_hud_video)
-    val audioLabel = stringResource(CommonR.string.player_hud_audio)
+    val audioRowLabel = stringResource(CommonR.string.player_hud_audio)
     val subtitlesLabel = stringResource(CommonR.string.player_hud_subtitles)
+    val playbackLabel = stringResource(CommonR.string.player_hud_playback)
+    val playMethod = playbackPlan?.delivery?.let { stringResource(playMethodLabel(it)) }
     val chapterLabel = stringResource(CommonR.string.player_hud_chapter)
     val currentChapter = currentChapterTitle(chapters, positionSec)
     val streamRows = buildList<Pair<String, String>> {
-        stats.backendRoute?.let { add(routeLabel to it) }
         playbackPlan?.takeIf {
             it.requestedMediaFileId != null &&
                 it.effectiveMediaFileId != null &&
@@ -1889,11 +1892,12 @@ private fun HudInfoPane(
         // "AVC1.640029", "DTS-HD" rather than "AUDIO/VND.DTS.HD". Stats keeps
         // the raw strings for anyone who needs them.
         videoCodecShortName(stats.videoCodec)?.let { add(videoLabel to it) }
-        audioFormatShortName(stats.audioCodec)?.let { add(audioLabel to it) }
+        (audioLabel ?: audioFormatShortName(stats.audioCodec))?.let { add(audioRowLabel to it) }
         // The adapter's COMMITTED identity, exactly as the Subtitles tab reads
         // it. This used to ask Media3 which text track was selected, which is a
         // different authority — so the two tabs could and did disagree.
         add(subtitlesLabel to subtitleLabel)
+        playMethod?.let { add(playbackLabel to it) }
         currentChapter?.let { add(chapterLabel to it) }
     }
     val badges = buildList {
@@ -1908,8 +1912,8 @@ private fun HudInfoPane(
                 modifier = Modifier.padding(horizontal = HudRowPadding),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (episodeTag != null) {
-                    Text(text = episodeTag.displayUppercase(), style = TvPlayerType.Eyebrow)
+                seriesTitle?.takeIf { it.isNotBlank() }?.let {
+                    Text(text = it.uppercase(), style = TvPlayerType.Eyebrow)
                 }
                 Text(
                     text = title.ifBlank { stringResource(CommonR.string.player_hud_nowPlaying) },
@@ -1917,8 +1921,9 @@ private fun HudInfoPane(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (durationSec > 0) {
-                    Text(text = formatTime(durationSec), style = TvPlayerType.Figures)
+                episodeTag?.let { Text(text = it, style = TvPlayerType.Row) }
+                if (facts.isNotEmpty()) {
+                    Text(text = facts, style = TvPlayerType.Figures)
                 }
                 if (badges.isNotEmpty()) {
                     Row(
@@ -1928,15 +1933,29 @@ private fun HudInfoPane(
                         badges.forEach { badge -> HudChip(badge) }
                     }
                 }
+                overview?.takeIf { it.isNotBlank() }?.let {
+                    Text(text = it, style = TvPlayerType.Body, modifier = Modifier.padding(top = 4.dp))
+                }
             }
         },
         right = {
-            HudEyebrow(stringResource(CommonR.string.player_hud_stream))
+            HudEyebrow(stringResource(CommonR.string.player_hud_nowPlayingHeading))
             streamRows.forEach { (label, value) ->
                 HudReadOnlyRow(label = label, value = value)
             }
         },
     )
+}
+
+/** How the file reaches the TV. The route by name is in Stats. */
+@StringRes
+private fun playMethodLabel(delivery: PlaybackDelivery): Int = when (delivery) {
+    PlaybackDelivery.ORIGINAL_HTTP -> CommonR.string.player_stats_playMethodDirectPlay
+    PlaybackDelivery.SERVER_REMUX_HLS,
+    PlaybackDelivery.SERVER_REMUX_PROGRESSIVE,
+    -> CommonR.string.player_stats_playMethodRemuxed
+    PlaybackDelivery.SERVER_TRANSCODE_HLS -> CommonR.string.player_stats_playMethodTranscoded
+    PlaybackDelivery.CLIENT_LOCAL_NORMALIZATION -> CommonR.string.player_hud_deliveryPreparedOnTv
 }
 
 /** Media3 video codec ids / mimes → the short names users know. */
@@ -2093,7 +2112,7 @@ private fun formatSleepRemaining(totalSeconds: Int): String {
 }
 
 @Composable
-private fun sleepPresetLabel(minutes: Int): String = when {
+private fun hoursMinutesLabel(minutes: Int): String = when {
     minutes >= 60 && minutes % 60 != 0 -> stringResource(
         CommonR.string.catalog_runtimeHoursMinutes,
         LocaleFormat.integer(minutes / 60),

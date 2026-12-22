@@ -553,6 +553,7 @@ class TvVideoPlaybackStarter(
                 episodeNumber = watchDetail.episodeNumber,
                 episodeLabels = watchDetail.episodeLabels,
                 airDate = watchDetail.airDate,
+                watchDetail = watchDetail,
                 resolvedEpisodeSelection = resolvedEpisodeSelection,
             )
             unpublishedSessionId = null

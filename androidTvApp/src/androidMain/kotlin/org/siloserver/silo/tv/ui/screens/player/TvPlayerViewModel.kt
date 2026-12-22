@@ -1393,6 +1393,7 @@ class TvPlayerViewModel(
         val title: String = "",
         val seriesTitle: String? = null,
         val year: Int? = null,
+        val overview: String? = null,
         val contentType: String? = null,
         /**
          * Artwork URL for Now Playing lock-screen / Bluetooth / Wear surfaces.
@@ -3594,6 +3595,7 @@ class TvPlayerViewModel(
                                 title = result.title,
                                 seriesTitle = result.seriesTitle,
                                 year = result.year,
+                                overview = result.watchDetail?.overview,
                                 contentType = result.contentType,
                                 artworkUrl = result.artworkUrl,
                                 sessionId = result.sessionId,
