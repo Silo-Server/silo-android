@@ -21,12 +21,14 @@ explicit caller action. Order snapshots with `has_more` cannot be submitted as a
 complete order. Moving to Ungrouped sends an explicit JSON null. PATCH no longer
 sends the create-only `collection_type` field.
 
-The phone and TV collection screens currently render browsing grids and do not
-wire up their ViewModels' deletion handlers. Those existing handlers now fetch a
-canonical snapshot before opening confirmation and retain confirmation on failure.
-The phone removal handler removes the displayed item only after success. No new
-management controls were added. Future controls must offer explicit reload after a
-conflict and gate optional management actions with collection capabilities.
+The phone collection page offers Rename and Delete when the active profile made
+the collection. Each dialog fetches a canonical snapshot before it can write. After
+a conflict or a lost response, it keeps the typed name and offers Retry, which
+fetches a new snapshot before another write. A collection that is already gone
+counts as deleted. Collections shared by another profile, server collections, and
+collections opened from a library's Collections tab have no management actions.
+The TV collection page stays browse-only: its deletion handler is not wired up.
+Future optional actions must be gated with collection capabilities.
 
 Hydrated personal collection browsing uses `/api/v2/catalog` with
 `source=user_collection`, the collection ID, a bounded limit, and opaque cursor

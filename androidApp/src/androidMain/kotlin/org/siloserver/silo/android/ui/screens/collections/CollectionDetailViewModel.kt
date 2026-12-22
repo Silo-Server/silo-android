@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.personal.Collection
+import org.siloserver.silo.model.personal.UpdateCollectionRequest
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.network.map
@@ -33,11 +34,18 @@ data class CollectionDetailUiState(
     val error: UiText? = null,
     val hasMore: Boolean = false,
     val total: Int = 0,
-    val showDeleteConfirm: Boolean = false,
-    val isDeleting: Boolean = false,
+    /** The active profile made this collection, so it can rename or delete it. */
+    val canManage: Boolean = false,
+    val dialog: CollectionDialog? = null,
+    val draftName: String = "",
+    /** The collection's current version is loaded, so the open dialog can write. */
+    val editorReady: Boolean = false,
+    val isSaving: Boolean = false,
+    val dialogError: UiText? = null,
     val deleted: Boolean = false,
-    val canManage: Boolean = true,
 )
+
+enum class CollectionDialog { Rename, Delete }
 
 class CollectionDetailViewModel(
     private val collectionRepository: CollectionRepository,
@@ -51,7 +59,8 @@ class CollectionDetailViewModel(
     private var pagingJob: kotlinx.coroutines.Job? = null
     private var libraryContinuation: CatalogContinuationV2? = null
     private var continuation: CollectionContinuation? = null
-    private var deleteEditor: CollectionEditor<Collection>? = null
+    private var dialogJob: kotlinx.coroutines.Job? = null
+    private var editor: CollectionEditor<Collection>? = null
     private var collectionId: String = ""
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
@@ -89,16 +98,18 @@ class CollectionDetailViewModel(
 
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, canManage = true) }
+            _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, canManage = false) }
 
             // Load collection metadata from the list
             when (val collectionsResult = collectionRepository.listCollections()) {
                 is ApiResult.Success -> {
                     val collection = collectionsResult.data.collections.find { it.id == collectionId }
+                    val canManage = collection != null && collectionRepository.isOwn(collection)
                     _uiState.update {
                         it.copy(
                             collection = collection,
                             title = collection?.name,
+                            canManage = canManage,
                         )
                     }
                 }
@@ -305,36 +316,103 @@ class CollectionDetailViewModel(
         }
     }
 
-    fun showDeleteConfirm() {
-        if (libraryId != null) return
-        viewModelScope.launch {
-            when (val result = collectionRepository.getCollection(collectionId)) {
-                is ApiResult.Success -> {
-                    deleteEditor = result.data
-                    _uiState.update { it.copy(showDeleteConfirm = true, error = null) }
+    fun openDialog(dialog: CollectionDialog) {
+        val state = _uiState.value
+        if (!state.canManage || state.dialog != null) return
+        _uiState.update { it.copy(dialog = dialog, draftName = it.title.orEmpty()) }
+        loadEditor()
+    }
+
+    fun closeDialog() {
+        // A write already sent must report its result here.
+        if (_uiState.value.isSaving) return
+        dialogJob?.cancel()
+        editor = null
+        _uiState.update { it.copy(dialog = null, editorReady = false, dialogError = null) }
+    }
+
+    fun setDraftName(name: String) = _uiState.update { it.copy(draftName = name) }
+
+    /** Reads the version a write must match. Keeps the typed name when retried after a conflict. */
+    fun loadEditor() {
+        val dialog = _uiState.value.dialog ?: return
+        if (_uiState.value.isSaving) return
+        dialogJob?.cancel()
+        editor = null
+        _uiState.update { it.copy(editorReady = false, dialogError = null) }
+        dialogJob = viewModelScope.launch {
+            val result = collectionRepository.getCollection(collectionId)
+            when {
+                result is ApiResult.Success -> {
+                    editor = result.data
+                    _uiState.update { it.copy(editorReady = true) }
                 }
-                else -> _uiState.update { it.copy(error = result.errorText(CommonR.string.collections_error_load)) }
+                dialog == CollectionDialog.Delete && result.isGone() -> finishDelete()
+                else -> _uiState.update { it.copy(dialogError = result.errorText(CommonR.string.collections_error_load)) }
             }
         }
     }
 
-    fun hideDeleteConfirm() {
-        _uiState.update { it.copy(showDeleteConfirm = false) }
+    fun rename() {
+        val current = editor ?: return
+        val name = _uiState.value.draftName.trim()
+        if (name.isEmpty() || _uiState.value.isSaving) return
+        if (name == current.value.name) {
+            finishRename(current.value)
+            return
+        }
+        write(CommonR.string.catalog_error_unknown) {
+            collectionRepository.updateCollection(collectionId, UpdateCollectionRequest(name = name), current)
+                .also { if (it is ApiResult.Success) finishRename(it.data) }
+        }
     }
 
     fun deleteCollection() {
-        if (libraryId != null) return
-        val editor = deleteEditor ?: return
-        viewModelScope.launch {
-            _uiState.update { it.copy(isDeleting = true) }
-            when (val result = collectionRepository.deleteCollection(collectionId, editor)) {
-                is ApiResult.Success -> {
-                    _uiState.update { it.copy(isDeleting = false, deleted = true, showDeleteConfirm = false) }
-                }
-                is ApiResult.Error, is ApiResult.NetworkError -> {
-                    _uiState.update { it.copy(isDeleting = false, error = result.errorText(CommonR.string.collections_error_delete)) }
-                }
+        val current = editor ?: return
+        if (_uiState.value.isSaving) return
+        write(CommonR.string.collections_error_delete) {
+            collectionRepository.deleteCollection(collectionId, current)
+                .also { if (it is ApiResult.Success || it.isGone()) finishDelete() }
+        }
+    }
+
+    private fun write(fallback: Int, send: suspend () -> ApiResult<*>) {
+        _uiState.update { it.copy(isSaving = true, dialogError = null) }
+        dialogJob = viewModelScope.launch {
+            val result = send()
+            if (_uiState.value.dialog == null) return@launch
+            val reload = result.needsFreshRead()
+            if (reload) editor = null
+            _uiState.update {
+                it.copy(isSaving = false, editorReady = !reload, dialogError = result.errorText(fallback))
             }
         }
     }
+
+    private fun finishRename(collection: Collection) {
+        editor = null
+        _uiState.update {
+            it.copy(
+                collection = collection,
+                title = collection.name,
+                dialog = null,
+                editorReady = false,
+                isSaving = false,
+                dialogError = null,
+            )
+        }
+    }
+
+    private fun finishDelete() {
+        editor = null
+        _uiState.update {
+            it.copy(dialog = null, editorReady = false, isSaving = false, dialogError = null, canManage = false, deleted = true)
+        }
+    }
 }
+
+/** After a conflict or a lost response, the collection must be read again before another write. */
+private fun ApiResult<*>.needsFreshRead() = this is ApiResult.NetworkError ||
+    (this is ApiResult.Error && (code == 412 || code == 408 || code >= 500 || error == "invalid_response"))
+
+private fun ApiResult<*>.isGone() = this is ApiResult.Error && code == 404

@@ -33,6 +33,10 @@ class CollectionRepository(
     suspend fun reorderItems(id: String, orderedIds: List<String>, editor: CollectionEditor<CollectionOrder>) =
         collectionApi.reorderItems(id, orderedIds, editor)
 
+    /** Whether the active profile made [row]. Only its creator can change a collection. */
+    suspend fun isOwn(row: Collection): Boolean =
+        collectionApi.captureProfile()?.let { row.isOwnedBy(it.profileId) } == true
+
     /** Keep the original profile through list, create and membership writes, including retries. */
     suspend fun picker(contentId: String): Picker? {
         if (contentId.isBlank()) return null
@@ -41,10 +45,7 @@ class CollectionRepository(
 
     inner class Picker internal constructor(private val owner: AuthScopeSnapshot, private val contentId: String) {
         private fun editable(row: Collection): Boolean {
-            val creator = row.creatorProfileId?.takeIf { it.isNotBlank() } ?: row.profileId
-            // Before shared collections, the list only contained the viewer's own rows.
-            return row.id.isNotBlank() && row.collectionType == "manual" &&
-                (creator == owner.profileId || (creator.isNullOrBlank() && !row.isShared))
+            return row.id.isNotBlank() && row.collectionType == "manual" && row.isOwnedBy(owner.profileId)
         }
 
         private var writable = false
@@ -158,4 +159,10 @@ class CollectionRepository(
         collectionApi.reorderCollections(
             ReorderCollectionsRequest(orderedIds = orderedIds, groupId = groupId), editor
         )
+}
+
+private fun Collection.isOwnedBy(viewerProfileId: String?): Boolean {
+    val creator = creatorProfileId?.takeIf { it.isNotBlank() } ?: profileId
+    // Before shared collections, the list only contained the viewer's own rows.
+    return creator == viewerProfileId || (creator.isNullOrBlank() && !isShared)
 }
