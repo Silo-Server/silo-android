@@ -190,6 +190,7 @@ fun EditProfileScreen(
                         onValueChange = viewModel::onPinChanged,
                         label = stringResource(CommonR.string.profiles_edit_pinLabel),
                         keyboardType = KeyboardType.NumberPassword,
+                        isSecure = true,
                     )
                 }
 
