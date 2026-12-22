@@ -6,11 +6,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.viewmodel.AllowancesEntry
+import org.siloserver.silo.viewmodel.ProfileAllowancesViewModel
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
 import org.koin.compose.viewmodel.koinViewModel
@@ -33,14 +38,30 @@ fun TvEditProfileScreen(
         key = "tv-edit-profile-$profileId",
         parameters = { parametersOf(profileId) },
     ),
+    allowances: ProfileAllowancesViewModel = koinViewModel(
+        key = "tv-allowances-$profileId",
+        parameters = { parametersOf(profileId) },
+    ),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val allowancesState by allowances.uiState.collectAsState()
+    var openedAllowances by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.saveSuccess) {
         if (state.saveSuccess) {
             viewModel.onSaveSuccessConsumed()
             onSaved()
         }
+    }
+
+    LaunchedEffect(state.canHaveAllowances) {
+        if (state.canHaveAllowances) allowances.checkSupport()
+    }
+
+    // Drawn in place of the form, whose view model keeps the unsaved changes.
+    if (allowancesState.isOpen) {
+        TvProfileAllowedTitlesScreen(allowancesState, allowances)
+        return
     }
 
     if (state.isLoading) {
@@ -79,6 +100,9 @@ fun TvEditProfileScreen(
             submitLabel = stringResource(CommonR.string.profiles_edit_save),
             isSubmitting = state.isSaving,
             error = state.error?.text(),
+            allowances = allowancesState.entry,
+            // The button is gone when the page closed because the session ended.
+            startsOnAllowances = openedAllowances && allowancesState.entry == AllowancesEntry.Available,
         ),
         callbacks = TvProfileFormCallbacks(
             onNameChanged = viewModel::onNameChanged,
@@ -91,6 +115,14 @@ fun TvEditProfileScreen(
             onLibraryRestrictionsToggled = viewModel::onLibraryRestrictionsToggled,
             onLibraryToggled = viewModel::onLibraryToggled,
             onRetryLibraries = viewModel::loadLibraries,
+            onOpenAllowances = {
+                // A save that succeeds leaves this screen, and would take the open page with it.
+                if (!viewModel.uiState.value.isSaving) {
+                    openedAllowances = true
+                    allowances.open()
+                }
+            },
+            onCheckAllowances = allowances::checkSupport,
             onPinToggled = viewModel::onPinToggled,
             onPinChanged = viewModel::onPinChanged,
             onQualitySelected = viewModel::onQualitySelected,

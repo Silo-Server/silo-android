@@ -11,6 +11,7 @@ import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.canonicalProfileQualityPreference
+import org.siloserver.silo.model.profile.canHaveAllowances
 import org.siloserver.silo.model.profile.hasProfileNamed
 import org.siloserver.silo.model.profile.needsProfileReload
 import org.siloserver.silo.model.profile.withAccessLimits
@@ -44,6 +45,8 @@ data class EditProfileUiState(
     val isReadingPhoto: Boolean = false,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
+    /** The stored profile has a limit that titles can be allowed above. */
+    val canHaveAllowances: Boolean = false,
     val pinEnabled: Boolean = false,
     val pin: String = "",
     val qualityPreference: String? = null,
@@ -118,6 +121,7 @@ class EditProfileViewModel(
                                 selectedAvatar = profile.avatar,
                                 selectedAvatarUrl = profile.avatarUrl,
                                 access = loadedAccess,
+                                canHaveAllowances = profile.canHaveAllowances,
                                 pinEnabled = profile.hasPin,
                                 pin = "",
                                 qualityPreference = profile.qualityPreference,

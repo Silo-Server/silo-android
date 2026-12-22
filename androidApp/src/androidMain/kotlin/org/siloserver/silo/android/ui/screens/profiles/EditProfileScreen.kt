@@ -53,8 +53,10 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
+import org.siloserver.silo.viewmodel.ProfileAllowancesViewModel
 import org.siloserver.silo.model.profile.displayProfileQualityPreference
 import org.koin.compose.viewmodel.koinViewModel
+import org.koin.core.parameter.parametersOf
 
 /**
  * Form for editing an existing profile.
@@ -68,12 +70,15 @@ fun EditProfileScreen(
     profileId: String,
     onNavigateBack: () -> Unit,
     viewModel: EditProfileViewModel = koinViewModel(),
+    allowances: ProfileAllowancesViewModel = koinViewModel(key = "allowances-$profileId") { parametersOf(profileId) },
 ) {
     val state by viewModel.uiState.collectAsState()
     val resolver = LocalContext.current.applicationContext.contentResolver
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) viewModel.onPhotoPicked { readProfilePhoto(resolver, uri) }
     }
+    val allowancesState by allowances.uiState.collectAsState()
+    val formScroll = rememberScrollState()
 
     // Load the profile data once.
     LaunchedEffect(profileId) {
@@ -89,6 +94,17 @@ fun EditProfileScreen(
             viewModel.onSaveSuccessConsumed()
             onNavigateBack()
         }
+    }
+
+    LaunchedEffect(state.canHaveAllowances) {
+        if (state.canHaveAllowances) allowances.checkSupport()
+    }
+
+    // Drawn in place of the form, whose view model and scroll position stay. A
+    // dialog window would cover the primary PIN prompt a change can bring up.
+    if (allowancesState.isOpen) {
+        ProfileAllowedTitlesScreen(allowancesState, allowances)
+        return
     }
 
     Column(
@@ -132,7 +148,7 @@ fun EditProfileScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(formScroll)
                     .imePadding()
                     .padding(horizontal = 24.dp),
             ) {
@@ -205,6 +221,11 @@ fun EditProfileScreen(
                     onLibraryRestrictionsToggled = viewModel::onLibraryRestrictionsToggled,
                     onLibraryToggled = viewModel::onLibraryToggled,
                     onRetryLibraries = viewModel::loadLibraries,
+                    allowances = allowancesState.entry,
+                    // A save that succeeds leaves this screen, and would take the open page with it.
+                    canOpenAllowances = !state.isSaving,
+                    onOpenAllowances = { if (!viewModel.uiState.value.isSaving) allowances.open() },
+                    onCheckAllowances = allowances::checkSupport,
                 )
 
                 if (state.requestsAllowedSupported == true) {

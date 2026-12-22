@@ -1,9 +1,15 @@
 package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.personal.UserLibrary
+import org.siloserver.silo.model.profile.AllowanceKind
+import org.siloserver.silo.model.profile.AllowedCollection
+import org.siloserver.silo.model.profile.AllowedTitle
+import org.siloserver.silo.model.profile.AllowedTitlesPage
 import org.siloserver.silo.model.profile.CreateProfileRequest
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.ProfilesResponse
+import org.siloserver.silo.model.profile.TitleAllowanceCapability
+import org.siloserver.silo.model.profile.TitleStanding
 import org.siloserver.silo.model.profile.UpdateProfileRequest
 import org.siloserver.silo.model.profile.VerifyPinResponse
 import org.siloserver.silo.network.ApiResult
@@ -111,6 +117,37 @@ open class ProfileRepository(
         householdManagement.run(householdManagement.generation) { manager ->
             if (manager == null) cancelledError() else profileApi.deleteProfile(id, manager)
         }
+
+    /** Whether the server lets the household manager allow titles above a profile's limit. */
+    open suspend fun titleAllowanceCapability(openedIn: Int): ApiResult<TitleAllowanceCapability> =
+        householdManagement.runAsManager(openedIn) { profileApi.titleAllowanceCapability(it) }
+
+    open suspend fun allowedTitles(profileId: String, cursor: String?, openedIn: Int): ApiResult<AllowedTitlesPage> =
+        householdManagement.runAsManager(openedIn) { profileApi.allowedTitles(profileId, cursor, it) }
+
+    open suspend fun allowedCollections(
+        profileId: String,
+        kind: AllowanceKind,
+        openedIn: Int,
+    ): ApiResult<List<AllowedCollection>> =
+        householdManagement.runAsManager(openedIn) { profileApi.allowedCollections(profileId, kind, it) }
+
+    open suspend fun setAllowance(
+        profileId: String,
+        kind: AllowanceKind,
+        id: String,
+        allow: Boolean,
+        openedIn: Int,
+    ): ApiResult<Unit> =
+        householdManagement.runAsManager(openedIn) { profileApi.setAllowance(profileId, kind, id, allow, it) }
+
+    /** What lets [profileId] watch a title. 404 when the household manager can't see the title. */
+    open suspend fun titleStanding(profileId: String, titleId: String, openedIn: Int): ApiResult<TitleStanding> =
+        householdManagement.runAsManager(openedIn) { profileApi.titleStanding(profileId, titleId, it) }
+
+    /** Movies and series the household manager can allow. */
+    open suspend fun searchTitlesToAllow(query: String, openedIn: Int): ApiResult<List<AllowedTitle>> =
+        householdManagement.runAsManager(openedIn) { profileApi.searchTitlesToAllow(query, it) }
 
     /**
      * Verifies a profile's PIN.
