@@ -36,6 +36,8 @@ data class LoginUiState(
     val username: String = "",
     val password: String = "",
     val serverHostLabel: String? = null,
+    /** The server ended this account's session: the screen says so, or sign-in seems to be back for no reason. */
+    val sessionExpired: Boolean = false,
     val isLoading: Boolean = false,
     val error: UiText? = null,
     val signupEnabled: Boolean = false,
@@ -127,8 +129,8 @@ class LoginViewModel(
     private var autoStartInFlight = false
 
     init {
-        expiredAccount?.username?.takeIf { it.isNotBlank() }?.let { name ->
-            _uiState.update { it.copy(username = name) }
+        expiredAccount?.let { expired ->
+            _uiState.update { it.copy(username = expired.username.orEmpty(), sessionExpired = true) }
         }
         loadOptions()
         viewModelScope.launch {
