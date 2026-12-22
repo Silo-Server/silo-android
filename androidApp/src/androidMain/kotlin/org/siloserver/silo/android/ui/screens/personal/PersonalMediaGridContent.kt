@@ -73,8 +73,6 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.navigation.LocalHeroSourceHandoff
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
-import org.siloserver.silo.common.i18n.LocaleFormat
-import org.siloserver.silo.common.i18n.currentNumberLocale
 
 private enum class PersonalMediaType(
     @StringRes val label: Int,
@@ -414,7 +412,7 @@ fun MediaGridItem(
             overflow = TextOverflow.Ellipsis,
         )
 
-        val line = caption.line ?: item.year.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }
+        val line = caption.episode ?: caption.years
         if (line != null) {
             androidx.compose.material3.Text(
                 text = line,

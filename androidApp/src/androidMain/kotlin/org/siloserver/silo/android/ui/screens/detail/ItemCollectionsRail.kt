@@ -21,8 +21,10 @@ import org.siloserver.silo.android.ui.components.rememberCollectionOwnerName
 import org.siloserver.silo.android.ui.components.sharedArtworkAspectRatio
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.model.catalog.cardYears
 import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.overlays.OverlayDataExtractor
 import org.siloserver.silo.viewmodel.DetailSeeds
@@ -60,7 +62,8 @@ internal fun ItemCollectionsRail(
                             posterThumbhash = item.posterThumbhash,
                             detailBackdropUrl = item.backdropUrl,
                             detailBackdropThumbhash = item.backdropThumbhash,
-                            year = item.year?.takeIf { it > 0 },
+                            subtitle = item.cardYears()?.text(),
+                            subtitleMaxLines = 1,
                             type = item.type,
                             userState = item.userState,
                             progress = null,

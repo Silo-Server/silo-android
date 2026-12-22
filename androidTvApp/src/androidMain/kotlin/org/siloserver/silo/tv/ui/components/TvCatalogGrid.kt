@@ -318,7 +318,6 @@ fun TvCatalogGrid(
                     title = caption.title,
                     posterUrl = item.posterUrl ?: boxSet?.posterUrl,
                     posterThumbhash = item.posterThumbhash ?: boxSet?.posterThumbhash,
-                    year = item.year.takeIf { it > 0 },
                     userState = userState.takeIf { boxSet == null },
                     progress = boxSet?.watchedFraction,
                     mediaType = if (boxSet != null) "movie" else item.type,
