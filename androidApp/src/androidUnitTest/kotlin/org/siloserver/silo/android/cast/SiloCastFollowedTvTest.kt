@@ -173,7 +173,7 @@ class SiloCastFollowedTvTest {
         phone.finds(real)
         phone.controller.launchOnTarget(real.target, SiloCastLaunchRequest("server", film("next")))
         phone.eventually("the film starts on the picked TV") { real.launches == listOf("first", "next") }
-        assertEquals(real.target, phone.controller.state.value.connectedTarget)
+        assertTrue(phone.isAt(real))
         assertEquals("token-bedroom", real.offers.last().resumeToken)
         assertTrue(bedroom.offers.isEmpty(), "the other one hears nothing")
         assertTrue(phone.looked.isEmpty())
@@ -185,7 +185,7 @@ class SiloCastFollowedTvTest {
         val moved = Tv("bedroom", "Bedroom", session = "after")
         phone.finds(moved)
         phone.controller.connect(moved.target)
-        phone.eventually("it is connected there") { phone.controller.state.value.connectedTarget == moved.target }
+        phone.eventually("it is connected there") { phone.isAt(moved) }
         phone.plays("next")
         phone.eventually("the film starts") { moved.launches == listOf("next") }
         assertTrue(bedroom.offers.isEmpty())
@@ -194,11 +194,11 @@ class SiloCastFollowedTvTest {
     @Test fun aPickedTvIsPickedAgainAtItsNewAddress() {
         val phone = Phone()
         phone.controller.connect(bedroom.target)
-        phone.eventually("it connects") { phone.controller.state.value.connectedTarget == bedroom.target }
+        phone.eventually("it connects") { phone.isAt(bedroom) }
         val moved = Tv("bedroom", "Bedroom", session = "after")
         phone.finds(moved)
         phone.controller.connect(moved.target)
-        phone.eventually("it is connected there") { phone.controller.state.value.connectedTarget == moved.target }
+        phone.eventually("it is connected there") { phone.isAt(moved) }
     }
 
     @Test fun aPlayEndsWhenTheViewerPicksThatTvBeforeItAnswers() {
@@ -233,18 +233,72 @@ class SiloCastFollowedTvTest {
         assertEquals(listOf("bedroom"), phone.approved)
     }
 
-    @Test fun aTvThatWasPickedBeforeKeepsThatWhenTheRemoteComesBack() {
+    @Test fun aTvThatWasPickedBeforeIsOnlyFollowedWhenTheRemoteComesBack() {
         val phone = Phone().follows(office, bedroom)
         phone.follow(from = bedroom, to = office)
         phone.plays("next")
-        phone.eventually("the film starts") { office.launches == listOf("next") }
-        assertEquals(listOf("office"), phone.approved)
+        phone.wasRefusedBy(office)
+    }
+
+    @Test fun aRefusedResumeLeavesNothingBehind() {
+        store.save(SiloCastPersistedTarget("bedroom", "Bedroom", "server"))
+        bedroom.refuses = true
+        val phone = Phone()
+        phone.controller.onAppForeground()
+        phone.eventually("the TV turns it away") { bedroom.turnedAway > 0 }
+        bedroom.refuses = false
+        phone.follows(office, bedroom)
+        phone.plays("next")
+        phone.wasRefusedBy(bedroom)
+    }
+
+    @Test fun norDoesAResumeThatTheViewerLeft() {
+        store.save(SiloCastPersistedTarget("bedroom", "Bedroom", "server"))
+        val phone = Phone().resumes(bedroom)
+        phone.follows(office, bedroom)
+        phone.plays("next")
+        phone.wasRefusedBy(bedroom)
+    }
+
+    @Test fun aPickedTvThatWasResumedCanBeSignedInLater() {
+        store.save(SiloCastPersistedTarget("bedroom", "Bedroom", "server"))
+        bedroom.signedIn = true
+        val phone = Phone().resumes(bedroom)
+        phone.plays("next")
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertTrue(phone.approved.isEmpty())
+        bedroom.signedIn = false
+        bedroom.takesTokens = false
+        phone.eventually("the remote shows it") { phone.controller.state.value.launch == null }
+        phone.plays("another")
+        phone.eventually("that one starts too") { bedroom.launches == listOf("next", "another") }
+        assertEquals(listOf("bedroom"), phone.approved)
+    }
+
+    @Test fun aPickRightAfterDisconnectingDialsAnew() {
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        repeat(20) { round ->
+            phone.eventually("it connects") { phone.controller.state.value.isConnected && phone.isAt(bedroom) }
+            phone.controller.disconnect()
+            phone.controller.connect(bedroom.target)
+            phone.eventually("round $round dials") { bedroom.dialled == round + 2 }
+        }
+    }
+
+    @Test fun aPickOfTheTvThatWasJustResumedKeepsTheConnection() {
+        store.save(SiloCastPersistedTarget("bedroom", "Bedroom", "server"))
+        val phone = Phone().resumes(bedroom)
+        phone.controller.connect(bedroom.target)
+        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertEquals(listOf("bedroom"), phone.approved)
+        assertEquals(1, bedroom.hellos)
     }
 
     @Test fun somethingElseUnderTheNameAndIdOfAPickedTvIsNotThatTv() {
-        val phone = Phone().follows(office, bedroom)
-        phone.follow(from = bedroom, to = office)
-        phone.plays("first")
+        val phone = Phone()
+        phone.controller.launchOnTarget(office.target, SiloCastLaunchRequest("server", film("first")))
         phone.eventually("the picked TV gets its sign-in") { phone.controller.state.value.playbackState?.sessionId == "before-first" }
         bedroom.film = "first"
         phone.follow(from = office, to = bedroom, session = "before-first")
@@ -328,6 +382,14 @@ class SiloCastFollowedTvTest {
             follow(from, to)
         }
 
+        fun isAt(tv: Tv) = controller.state.value.connectedTarget.let { it?.deviceId == tv.id && it.port == tv.target.port }
+
+        /** The app opens, and goes back to the saved TV by itself. */
+        fun resumes(at: Tv) = apply {
+            controller.onAppForeground()
+            eventually("it finds the TV again") { controller.state.value.destination != null && isAt(at) }
+        }
+
         /** The network shows [tv] now instead of the one with the same ID. */
         fun finds(tv: Tv) {
             browser.setDebugTargets(browser.targets.value.filterNot { it.deviceId == tv.id } + tv.target)
@@ -339,7 +401,7 @@ class SiloCastFollowedTvTest {
                 RemoteMove(session, RemoteDevice(to.id, to.name, "android_tv", to.session, "film", "1", groupId = null, leader = true)),
             )
             eventually("the Remote follows") {
-                controller.state.value.let { it.connectedTarget == to.target && it.playbackState?.sessionId == to.session && it.launch == null }
+                isAt(to) && controller.state.value.let { it.playbackState?.sessionId == to.session && it.launch == null }
             }
         }
 
@@ -374,6 +436,11 @@ class SiloCastFollowedTvTest {
         /** It has its own sign-in for the profile, so it needs none from the phone. */
         @Volatile var signedIn = false
         @Volatile var film = "film"
+        /** It closes every connection at once. */
+        @Volatile var refuses = false
+        @Volatile var turnedAway = 0
+        @Volatile var dialled = 0
+        @Volatile var takesTokens = true
         /** It answers an offer only once this is over. */
         @Volatile var thinks = false
         @Volatile var approved = false
@@ -393,6 +460,12 @@ class SiloCastFollowedTvTest {
             thread(isDaemon = true) {
                 while (!server.isClosed) {
                     val socket = runCatching { server.accept() }.getOrNull() ?: break
+                    dialled++
+                    if (refuses) {
+                        socket.close()
+                        turnedAway++
+                        continue
+                    }
                     thread(isDaemon = true) {
                         runCatching {
                             val session = SiloCastTls.accept(socket)
@@ -425,7 +498,7 @@ class SiloCastFollowedTvTest {
                         val offer = message.handoffOffer
                         cancelled = false
                         offers += offer
-                        if (signedIn || offer.resumeToken == "token-$id") ready(offer.requestId)
+                        if (signedIn || takesTokens && offer.resumeToken == "token-$id") ready(offer.requestId)
                         else {
                             thread(isDaemon = true) {
                                 while (thinks) Thread.sleep(10)

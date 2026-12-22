@@ -54,6 +54,12 @@ data class SiloCastTarget(
     val transport: SiloCastTransport = SiloCastTransport.TlsPsk,
     /** A sealed Roku's key ID (TXT `kid`): the first 8 hex digits of SHA-256 of its pairing key. */
     val keyId: String? = null,
+    /**
+     * The viewer picked this TV, so the phone may sign it in. All it knows of any other TV is what the
+     * network says. The Remote reaches one of those by itself when it follows a move, and may only
+     * control it. Discovery never sets this: it comes with a pick and stays with the connection.
+     */
+    val isPicked: Boolean = false,
 ) {
     /** Keep the Bonjour room name out of saved targets and connection logs. */
     val pickerTitle: String

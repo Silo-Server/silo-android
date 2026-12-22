@@ -4,7 +4,6 @@ import android.util.Log
 import androidx.annotation.StringRes
 import java.io.IOException
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -214,10 +213,10 @@ class SiloCastController(
      * Immutable identity for the socket that may receive queued controls.
      * Capturing its connection means an old command can never fall through
      * to a replacement TV, even if that replacement connects while the FIFO is
-     * draining. [target] is what was dialled, and [isPicked] whether the viewer
-     * had picked it by then.
+     * draining. [target] is what was dialled, and says whether the viewer
+     * had picked it.
      */
-    private class ControlTransport(val connection: SiloCastConnection, val target: SiloCastTarget, val isPicked: Boolean)
+    private class ControlTransport(val connection: SiloCastConnection, val target: SiloCastTarget)
 
     private data class QueuedControlCommand(
         val command: SiloCastControlCommand,
@@ -316,17 +315,6 @@ class SiloCastController(
     private var tvFeatures: Set<String> = emptySet()
 
     private val resumeTokens = SiloCastResumeTokens(AndroidServerRegistry::serverIdsMatch)
-
-    /**
-     * The TVs the viewer picked, each at the address it had then. The Remote also reaches a TV by itself
-     * when it follows a move, and all it knows of that one is what the network says. It may control such
-     * a TV, but never signs it in. Only a pick changes that.
-     */
-    private val picked: MutableSet<TvAddress> = ConcurrentHashMap.newKeySet()
-
-    private data class TvAddress(val deviceId: String, val host: String, val port: Int, val transport: SiloCastTransport)
-
-    private val SiloCastTarget.address get() = TvAddress(deviceId, host, port, transport)
 
     @Volatile
     private var remoteScreenVisible = false
@@ -450,14 +438,14 @@ class SiloCastController(
 
     /** The viewer picked [target] to play [request]. */
     fun launchOnTarget(target: SiloCastTarget, request: SiloCastLaunchRequest) {
-        picked += target.address
-        launch(target, request)
+        launch(target.copy(isPicked = true), request, isPick = true)
     }
 
     private fun launch(
         target: SiloCastTarget,
         request: SiloCastLaunchRequest,
         replaceConsent: SiloCastReplaceConsent? = null,
+        isPick: Boolean = false,
     ) {
         val generation = intentGeneration.incrementAndGet()
         cancelAutoResumeProbe()
@@ -485,7 +473,9 @@ class SiloCastController(
             try {
                 launchMutex.withLock {
                     val owner = scopeAtTap.await()
-                    ensureConnected(target, allowCrossServer = true, disconnectsAtStart = disconnectsAtTap, launchId = pending.id)
+                    ensureConnected(
+                        target, allowCrossServer = true, disconnectsAtStart = disconnectsAtTap, launchId = pending.id, isPick = isPick,
+                    )
                     markEngaged()
                     if (owner?.isSameIdentityAs(tokenManager.snapshotCurrentScope()) != true) {
                         throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
@@ -721,12 +711,11 @@ class SiloCastController(
 
     /** The viewer picked [target]. */
     fun connect(target: SiloCastTarget) {
-        picked += target.address
         intentGeneration.incrementAndGet()
         cancelAutoResumeProbe()
         val disconnectsAtTap = disconnectCount()
         scope.launch {
-            runCatching { ensureConnected(target, disconnectsAtStart = disconnectsAtTap) }
+            runCatching { ensureConnected(target.copy(isPicked = true), disconnectsAtStart = disconnectsAtTap, isPick = true) }
                 .onFailure { error ->
                     if (error !is CancellationException) {
                         _state.update {
@@ -769,7 +758,7 @@ class SiloCastController(
             if (taken.launch?.id != pending.id) return@launch
             try {
                 ensureConnected(
-                    target, disconnectsAtStart = disconnectsAtMove, launchId = pending.id, goodbye = true,
+                    target.copy(isPicked = false), disconnectsAtStart = disconnectsAtMove, launchId = pending.id, goodbye = true,
                     stillWanted = { generation == intentGeneration.get() },
                 )
                 markEngaged()
@@ -1113,9 +1102,8 @@ class SiloCastController(
                     }.first()
                 } ?: return@launch
                 if (session != null || !appInForeground) return@launch
-                if (!persisted.followed) picked += match.address
                 try {
-                    ensureConnected(match, passive = true)
+                    ensureConnected(match.copy(isPicked = !persisted.followed), passive = true)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -1198,6 +1186,8 @@ class SiloCastController(
         launchId: String? = null,
         /** Tell the TV this phone is leaving, so it does not wait for it to come back. */
         goodbye: Boolean = false,
+        /** The viewer chose [target] just now. Everything else is content with the connection there is. */
+        isPick: Boolean = false,
         /** Read under the lock: a Play that got there first keeps its TV. */
         stillWanted: () -> Boolean = { true },
     ) = connectionMutex.withLock {
@@ -1228,14 +1218,14 @@ class SiloCastController(
                     name = target.name,
                     serverId = activeServerId,
                     isRoku = target.isRoku,
-                    followed = controlTransport?.isPicked != true,
+                    followed = controlTransport?.target?.isPicked != true,
                 ),
             )
         }
         // A pick is for what answers at that address now. A connection to another address is not it, nor
-        // is one from before the pick, which the Remote made by itself.
-        val open = controlTransport?.takeIf { session?.isConnected == true && it.target.address == target.address }
-        if (open != null && open.isPicked == (target.address in picked)) {
+        // is one the Remote made by itself.
+        val open = _state.value.connectedTarget?.takeIf { session?.isConnected == true && it.isAt(target) }
+        if (open != null && (open.isPicked || !isPick)) {
             if (!passive) {
                 markEngaged()
                 _state.update { it.copy(isAutoResuming = false) }
@@ -1266,6 +1256,9 @@ class SiloCastController(
         remember()
     }
 
+    private fun SiloCastTarget.isAt(other: SiloCastTarget): Boolean =
+        deviceId == other.deviceId && host == other.host && port == other.port && transport == other.transport
+
     /** Opens the transport and starts the read/heartbeat loops. Caller must
      *  hold [connectionMutex] and have torn the previous transport down.
      *  State only flips to connected after the hello is on the wire, so a
@@ -1282,7 +1275,6 @@ class SiloCastController(
         var created: SiloCastConnection? = null
         try {
             val pairingKey = if (target.transport == SiloCastTransport.Sealed) sealedPairingKey(target) else null
-            val isPicked = target.address in picked
             withContext(Dispatchers.IO) {
                 created = dial(target, pairingKey)
             }
@@ -1303,7 +1295,7 @@ class SiloCastController(
                 if (suppressReconnect || disconnectsAtStart != disconnects) {
                     throw CancellationException("Disconnected during connect")
                 }
-                controlTransport = ControlTransport(newSession, target, isPicked)
+                controlTransport = ControlTransport(newSession, target)
                 _state.update {
                     it.copy(
                         connectedTarget = target,
@@ -1419,7 +1411,7 @@ class SiloCastController(
             // What this connection leads to counts, not what was asked for. Closing it ends the handoff.
             val tv = controlTransport ?: throw SiloCastFailure(CommonR.string.cast_remote_error_notConnected)
             // Without a pick the TV hears only what the offer cannot do without.
-            val isPicked = tv.isPicked
+            val isPicked = tv.target.isPicked
             send(
                 SiloCastMessage.HandoffOffer(
                     SiloCastHandoffOffer(
@@ -1604,7 +1596,7 @@ class SiloCastController(
                             val reconnected = connectionMutex.withLock {
                                 if (session != null) return@launch
                                 try {
-                                    // Still passive if the user never engaged.
+                                    // Still passive if the user never engaged, and picked or not as before.
                                     openSessionLocked(target, passive = sessionIsAutoResumed)
                                     true
                                 } catch (e: CancellationException) {
