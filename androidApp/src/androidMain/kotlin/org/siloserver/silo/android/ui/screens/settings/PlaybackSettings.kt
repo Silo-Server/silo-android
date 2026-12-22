@@ -16,7 +16,6 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.common.i18n.text
-import org.siloserver.silo.common.settings.ConnectionPathUiState
 import org.siloserver.silo.common.settings.ConnectionSpeedUiState
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.bufferingQualityModeLabel
@@ -54,9 +53,10 @@ private fun passOutThresholdLabel(count: Int) =
 /**
  * Playback → Video quality: Resolution, Max bitrate, Cellular quality,
  * Lower quality when buffering (inline pills), conditional Buffering limit + Reset,
- * the Silo Direct Connection path when [connectionPath] shows it, and conditional
- * Connection speed + Test with the Silo Direct connection speed under it while
- * the account has a Direct client.
+ * a note when the account has its most devices on Silo Direct
+ * ([directDeviceLimitReached]), and conditional Connection speed + Test with
+ * the Silo Direct connection speed under it while the account has a Direct
+ * client.
  */
 @Composable
 fun PlaybackVideoQualitySection(
@@ -69,7 +69,7 @@ fun PlaybackVideoQualitySection(
     learnedLimit: PlaybackLearnedLimitV2?,
     learnedLimitResetFailed: Boolean,
     connectionSpeed: ConnectionSpeedUiState?,
-    connectionPath: ConnectionPathUiState,
+    directDeviceLimitReached: Boolean,
     deviceOverrides: Set<String>,
     onResolutionSelected: (String) -> Unit,
     onMaxBitrateSelected: (Int?) -> Unit,
@@ -77,7 +77,6 @@ fun PlaybackVideoQualitySection(
     onBufferingQualityModeChanged: (BufferingQualityMode) -> Unit,
     onResetLearnedLimit: () -> Unit,
     onTestSpeed: () -> Unit,
-    onDirectOnlyChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     fun overridden(key: String) = PlaybackSettingsKeys.hasDeviceOverride(deviceOverrides, key)
@@ -160,23 +159,8 @@ fun PlaybackVideoQualitySection(
             }
         }
 
-        if (connectionPath.visible) {
-            val pathOptions = listOf(
-                stringResource(CommonR.string.settingsManifest_playback_connection_path_option_automatic),
-                stringResource(CommonR.string.settingsManifest_playback_connection_path_option_direct_only),
-            )
-            val selectedPath = if (connectionPath.directOnly) 1 else 0
-            SettingsIndexedDropdownRow(
-                label = stringResource(CommonR.string.settingsManifest_playback_connection_path_label),
-                description = stringResource(CommonR.string.settingsManifest_playback_connection_path_description),
-                value = pathOptions[selectedPath],
-                options = pathOptions,
-                selectedIndex = selectedPath,
-                onIndexSelected = { onDirectOnlyChanged(it == 1) },
-            )
-            if (connectionPath.deviceLimit) {
-                SettingsProse(body = stringResource(CommonR.string.error_direct_device_limit))
-            }
+        if (directDeviceLimitReached) {
+            SettingsProse(body = stringResource(CommonR.string.error_direct_device_limit))
         }
 
         if (connectionSpeed?.visible == true) {

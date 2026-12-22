@@ -36,7 +36,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.Intent
+import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.settings.DIRECT_DEVICE_LIMIT
 import org.siloserver.silo.common.settings.activeAccountIds
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
@@ -80,6 +82,9 @@ object SiloDirect {
             held?.let { DirectState(hasClient = false, reason = "no_coordinator", status = null, directOnly = it.directOnly) }
         }
     }
+
+    /** The server refused to enroll this device because the account has its most devices on Direct: Settings says so. */
+    val deviceLimitReached: Flow<Boolean> = states.map { it?.enrollRefusal == DIRECT_DEVICE_LIMIT }.distinctUntilChanged()
 
     /** Whether the active account has a client now: Settings shows its Direct connection speed only then. */
     val hasClient: Flow<Boolean> = states.map { it?.hasClient == true }.distinctUntilChanged()
@@ -193,7 +198,7 @@ internal fun <T> Flow<T>.readAgainWhenUnreadable(unreadable: suspend FlowCollect
 internal const val CONNECTION_PATH_RETRY_MAX_MS = 30_000L
 
 /**
- * `playback.connection_path` of each active saved account in turn, with the
+ * The connection path of each active saved account in turn, with the
  * account it was read for. The value belongs to the device and the account:
  * a profile switch or a new address changes nothing, and no account reads
  * `automatic`.
@@ -348,6 +353,8 @@ class SiloDirectStarter private constructor(
             api: DirectConnectionsV2Api,
             accessChanges: AccessChangeSignals,
             identityTransitions: IdentityTransitionBarrier,
+            network: PlaybackNetworkEvidenceProvider,
+            routeComparisons: DirectRouteComparisonStore,
         ): SiloDirectStarter {
             val coordinator = SiloDirectCoordinator(
                 // One coroutine at a time: the coordinator's state is confined to it.
@@ -362,6 +369,11 @@ class SiloDirectStarter private constructor(
                 now = SystemClock::elapsedRealtime,
                 // A start waits until this coordinator has the login's saved path.
                 awaitsConnectionPath = true,
+                regularIsMuchFaster = { accountId ->
+                    // Nothing is compared over the Local route, whose starts the client answers.
+                    LocalRoutes.state.active.value == null &&
+                        routeComparisons.current(accountId, comparisonNetworkKey(network.snapshot()))?.prefersRegular == true
+                },
             )
             return SiloDirectStarter(
                 context = context.applicationContext,

@@ -15,6 +15,7 @@ import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackSessionTracker
 import org.siloserver.silo.common.player.SleepTimerController
+import org.siloserver.silo.common.settings.AccountDeviceSettings
 import org.siloserver.silo.common.settings.AndroidPlayerSettingsStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.DefaultCardPresentationStore
@@ -113,6 +114,14 @@ val playerInfraModule = module {
         val summaries = get<org.siloserver.silo.common.player.PlanSummaryWrites>()
         org.siloserver.silo.repository.PlaybackConnectionRepository(get(), get()) { summaries.awaitWrites() }
     }
+    // How fast the regular and the direct path measured, per saved account and network:
+    // the speed test writes it and Silo Direct's starts go by it.
+    single {
+        val context = androidContext()
+        org.siloserver.silo.common.direct.DirectRouteComparisonStore(
+            prefs = { context.getSharedPreferences(AccountDeviceSettings.PREFS_NAME, android.content.Context.MODE_PRIVATE) },
+        )
+    }
     // The bandwidth probe: one schedule per process, which each app's
     // Application starts on the process lifecycle. Playback starts read its
     // estimate through PlaybackBandwidthEstimates.
@@ -148,6 +157,7 @@ val playerInfraModule = module {
             localRoute = org.siloserver.silo.network.localroute.LocalRoutes.state.active,
             direct = org.siloserver.silo.common.direct.SiloDirectSpeedTests(
                 coordinator = { org.siloserver.silo.common.direct.SiloDirect.coordinator },
+                comparisons = get(),
                 bearer = { scope -> tokens.getAccessTokenForScope(scope) },
             ),
             // A client of its own: the gateway sends the account's authorization, so nothing of the app's goes with it.

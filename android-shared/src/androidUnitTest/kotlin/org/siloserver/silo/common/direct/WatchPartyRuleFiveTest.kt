@@ -238,7 +238,7 @@ class WatchPartyRuleFiveTest {
             override suspend fun awaitRuleFive(scope: AuthScopeSnapshot) = record("awaitRuleFive") { playback.awaitRuleFive(scope) }
             override fun followsRuleFive(scope: AuthScopeSnapshot) = playback.followsRuleFive(scope).also { events += "followsRuleFive 0ms" }
             override suspend fun advise(scope: AuthScopeSnapshot) = record("advise") { onAdvice(); playback.advise(scope) }
-            override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot) = record("adviseWithoutWait") { onAdvice(); playback.adviseWithoutWait(scope) }
+            override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot, recovery: Boolean) = record("adviseWithoutWait") { onAdvice(); playback.adviseWithoutWait(scope, recovery) }
             override suspend fun adviseWithoutDirect(scope: AuthScopeSnapshot, decided: Boolean) =
                 record("adviseWithoutDirect") { onAdvice(); playback.adviseWithoutDirect(scope, decided) }
         }
