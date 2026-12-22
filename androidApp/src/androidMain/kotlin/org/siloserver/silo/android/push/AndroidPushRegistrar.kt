@@ -54,14 +54,19 @@ class AndroidPushRegistrar internal constructor(
     private fun beginRequest(serverId: String): Any = Any().also { latestRequests[serverId] = it }
     private fun isLatest(owner: DurableLoginAuthority, attempt: Any) = latestRequests[owner.scope.serverId] === attempt
     /**
-     * Per saved server, the login a sign-out is removing and that removal's
-     * operation. A refused registration leaves nothing to remove, so this is all
-     * that keeps a recovery from registering behind the sign-out, whatever starts
-     * it. Ends with [restoreRegistration], or with the login itself; in memory, so
-     * a sign-out the process did not survive holds nothing back.
+     * Per saved server, the logins a sign-out is removing: the one its record names,
+     * and the one saved there now, which may not have registered yet. A refused
+     * registration leaves nothing to remove, so this is all that keeps a recovery
+     * from registering behind the sign-out, whatever starts it. Ends with
+     * [restoreRegistration], or with the login itself; in memory, so a sign-out the
+     * process did not survive holds nothing back.
      */
-    private val departing = ConcurrentHashMap<String, Pair<String, Any>>()
-    private fun isDeparting(owner: DurableLoginAuthority) = departing[owner.scope.serverId]?.first == owner.loginId
+    private val departing = ConcurrentHashMap<String, Departure>()
+    private class Departure(val loginIds: Set<String>, val attempt: Any)
+    private fun isDeparting(owner: DurableLoginAuthority) = departing[owner.scope.serverId]?.loginIds.orEmpty().contains(owner.loginId)
+    private fun markDeparting(serverId: String, loginId: String, attempt: Any) = departing.compute(serverId) { _, leaving ->
+        Departure(leaving?.takeIf { it.attempt === attempt }?.loginIds.orEmpty() + loginId, attempt)
+    }
     private suspend fun capture() = authorities.snapshotDurableLoginAuthority()?.takeIf {
         it.loginId.isNotBlank() && !it.scope.profileId.isNullOrBlank() && it.scope.credentialGenerationId == null
     }
@@ -257,7 +262,7 @@ class AndroidPushRegistrar internal constructor(
         // Continues the removal's own operation instead of starting one, so anything
         // started on that server since supersedes this, here or under its lock.
         val attempt = removal.attempt
-        departing.computeIfPresent(serverId) { _, leaving -> leaving.takeUnless { it.second === attempt } }
+        departing.computeIfPresent(serverId) { _, leaving -> leaving.takeUnless { it.attempt === attempt } }
         if (latestRequests[serverId] !== attempt) return failure("push_request_superseded")
         val device = deviceIdProvider()
         val found = installations().firstOrNull { it.intent.serverId == serverId && it.deviceId == device && it.refusal == null }
@@ -292,14 +297,19 @@ class AndroidPushRegistrar internal constructor(
     private suspend fun removeAsRegisteredOwner(serverId: String, accountId: String?, attempt: Any): ApiResult<Unit> {
         val device = deviceIdProvider()
         val found = installations().firstOrNull { it.intent.serverId == serverId && it.deviceId == device }
-            ?: return failure("push_not_registered")
-        // Another account on that server holds it: it keeps its pushes.
-        if (!leavesWith(found, accountId)) return failure("push_not_registered")
-        departing[serverId] = found.intent.loginId to attempt
-        if (!found.removable) return failure("push_not_registered")
+            // Another account on that server holds it: it keeps its pushes.
+            ?.takeIf { leavesWith(it, accountId) }
+        found?.let { markDeparting(serverId, it.intent.loginId, attempt) }
         // Before waiting on anything: should the removal not finish, whatever this
         // record then holds belongs to a login about to be cleared.
-        markOwnerLeaving(found.serverUrl, device)
+        if (found?.removable == true) markOwnerLeaving(found.serverUrl, device)
+        // Only its login is used, so the profile does not matter. Not knowing it stops no removal.
+        tolerateFailure {
+            authorities.savedLoginAuthority(serverId, found?.intent?.profileId.orEmpty(), null)
+                ?.takeIf { accountId == null || it.scope.accountId == null || it.scope.accountId == accountId }
+                ?.let { markDeparting(serverId, it.loginId, attempt) }
+        }
+        if (found?.removable != true) return failure("push_not_registered")
         return serverLock(found.serverUrl).withLock {
             if (latestRequests[serverId] !== attempt) return@withLock failure("push_request_superseded")
             // A registration finishing first may have handed it to another account.
@@ -576,8 +586,10 @@ class AndroidPushRegistrar internal constructor(
      *
      * [refused] already stands refused for the mismatch, so whatever stops this
      * (a sign-out, a lost answer, the process ending) leaves a record the next
-     * registration picks up, whichever profile it is for. Only a server that
-     * refuses the reset is left alone for a while.
+     * registration picks up, whichever profile it is for. Once a reset may have
+     * been sent it says so ([REFUSED_BEFORE_RESET]), as another address's record is
+     * then no proof that the server still holds that one's installation. Only a
+     * server that refuses the reset is left alone for a while.
      */
     private suspend fun resetAndRegister(owner: DurableLoginAuthority, request: PushDeviceRegisterRequest, attempt: Any,
         refused: PushInstallation, refusal: ApiResult.Error): ApiResult<PushDeviceRegisterResponse?> = resetLock.withLock {
@@ -587,6 +599,10 @@ class AndroidPushRegistrar internal constructor(
         }
         if (!current(owner)) return@withLock failure("push_authority_changed")
         if (!isLatest(owner, attempt) || isDeparting(owner)) return@withLock failure("push_request_superseded")
+        suspend fun settle(outcome: (PushInstallation) -> PushInstallation) = updateRecord(refused.serverUrl, refused.deviceId) { stored ->
+            stored?.takeIf { it.generation == refused.generation && it.key == refused.key && it.refusal != null }?.let(outcome) ?: stored
+        }
+        settle { it.copy(refusal = REFUSED_BEFORE_RESET) }
         when (val reset = repository.resetInstallation(refused.deviceId, refused.key, owner.scope)) {
             is ApiResult.Success -> {
                 recordReset(if (reset.data) "reset" else "nothing_to_reset", null)
@@ -594,10 +610,7 @@ class AndroidPushRegistrar internal constructor(
             }
             is ApiResult.Error -> {
                 val definite = reset.error == "invalid_response" || (reset.code in 400..499 && reset.code !in RESET_UNANSWERED)
-                if (definite) updateRecord(refused.serverUrl, refused.deviceId) { stored ->
-                    stored?.takeIf { it.generation == refused.generation && it.key == refused.key && it.refusal != null }
-                        ?.copy(recoveryHeldAtMs = clock()) ?: stored
-                }
+                if (definite) settle { it.copy(refusal = INSTALLATION_KEY_MISMATCH, recoveryHeldAtMs = clock()) }
                 recordReset(if (definite) "refused" else "unanswered", if (reset.code == 0) reset.error else "http_${reset.code}")
                 reset
             }
@@ -671,10 +684,11 @@ class AndroidPushRegistrar internal constructor(
                 // A refusal answered the login that sent it; the next account there
                 // starts over at the next generation with the same key. So does the same
                 // login where the server may lift the refusal, unless another saved address
-                // of that server holds the installation.
-                if (it.refusal != null && !handsOver && !afterReset) {
+                // of that server holds the installation. Neither does while it is leaving.
+                if (it.refusal != null && !afterReset && (!handsOver || isDeparting(owner))) {
                     val recovers = request != null && capability.data.installationResetAvailable && it.recoveryDue(clock()) &&
-                        !isDeparting(owner) && !heldByAnotherAddress(owner.scope.serverId, serverUrl, device)
+                        !isDeparting(owner) &&
+                        (it.refusal == REFUSED_BEFORE_RESET || !heldByAnotherAddress(owner.scope.serverId, serverUrl, device))
                     if (!recovers) return failure(it.refusal)
                 }
                 if (reconciling && (!mayReconcile || it.intent.serverId != intent.serverId || it.intent.loginId != intent.loginId ||
@@ -733,6 +747,10 @@ class AndroidPushRegistrar internal constructor(
             val persistedRequest = entry.intent.registration
             val result: ApiResult<PushDeviceRegisterResponse?> = if (persistedRequest == null) {
                 repository.unregisterDevice(device, entry.key, entry.generation, owner.scope).map { null }
+            } else if (refusedBefore && !afterReset) {
+                // Another address resetting now looked before this record stood again, so
+                // its reset must not land behind this registration.
+                resetLock.withLock { repository.registerAndroidDevice(persistedRequest, entry.key, entry.generation, owner.scope) }
             } else repository.registerAndroidDevice(persistedRequest, entry.key, entry.generation, owner.scope)
             if (!current(owner)) return failure("push_authority_changed")
             suspend fun settle(outcome: (PushInstallation) -> PushInstallation) = updateRecord(serverUrl, device) { stored ->

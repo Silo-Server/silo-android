@@ -259,6 +259,21 @@ class AndroidPushInstallationResetTest {
         assertRegistered()
     }
 
+    @Test fun aLoginLeavingBeforeItRegisteredIsNotRecoveredBehindItsSignOut() = runTest {
+        for (stuckAsAnEarlierLogin in listOf(true, false)) {
+            store.records = emptyList(); sent.clear(); boundKey = lostKey; generation = 7
+            if (stuckAsAnEarlierLogin) stuckSinceAnOlderVersion()
+            owner = login("signed-in-again", "profile")
+            val app = app()
+            val removal = app.unregisterDevice("server")
+            app.registerIfAvailable()
+            assertEquals(false, "reset" in sent); assertEquals(lostKey, boundKey)
+            app.restoreRegistration(removal)
+            assertIs<ApiResult.Success<*>>(app.registerIfAvailable())
+            assertRegistered()
+        }
+    }
+
     @Test fun aSignOutUndoneWhileItsRegistrationIsRefusedStillRecovers() = runTest {
         val sending = CompletableDeferred<Unit>(); val hold = CompletableDeferred<Unit>()
         answer = { command -> if (command == "register") { sending.complete(Unit); hold.await() }; null }

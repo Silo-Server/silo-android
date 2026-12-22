@@ -101,11 +101,12 @@ class AndroidPushRegistrarTest {
             }
         }
         override suspend fun reset(deviceId:String,key:String,owner:AuthScopeSnapshot):ApiResult<Boolean> {
-            resets+=owner.serverUrl; return ApiResult.Success(true)
+            resets+=owner.serverUrl; onReset(); return ApiResult.Success(true)
         }
     }
     /** The server URL of each installation reset sent. */
     private val resets=mutableListOf<String>()
+    private var onReset: suspend () -> Unit = {}
     private fun registrar(provider: AndroidPushTokenProvider=object:AndroidPushTokenProvider { override suspend fun token()=token }) =
         AndroidPushRegistrar(provider,PushRegistrationRepository(api),{"device"},authorities,store,{proof},{clockMs},{ if(it in unanswered) awaitCancellation(); deployments[it] })
     /** Saved servers that never say which deployment they are. */
@@ -763,6 +764,37 @@ class AndroidPushRegistrarTest {
         // Once that address is signed out, this one recovers.
         savedLogins.remove("cabin"); owner=server; failCode=null
         assertIs<ApiResult.Success<*>>(registrar().registerToken(token))
+    }
+    @Test fun aResetCutShortIsNotLeftToTheAddressItTookTheInstallationFrom()=runTest {
+        val server=owner
+        receiptServerId="deployment"
+        owner=DurableLoginAuthority("login-cabin",AuthScopeSnapshot.savedLogin("cabin","https://cabin.invalid","cabin-profile","cabin-pin",5))
+        registrar().registerToken(token)
+        // Which deployment this address is can't be read yet, and the connection drops right after the reset.
+        owner=server; failCode=403; failError="push_installation_key_mismatch"
+        onReset={ capabilitiesUnreachableUrl="https://example.invalid" }
+        registrar().registerToken(token)
+        assertEquals(1,resets.size)
+        // The other address still shows its registration as standing, though the server holds none.
+        deployments["server"]="deployment"; capabilitiesUnreachableUrl=null; failCode=null
+        assertIs<ApiResult.Success<*>>(registrar().registerToken(token))
+        assertEquals(1,resets.size)
+    }
+    @Test fun aRefusedAddressDoesNotRegisterWhileAnotherOneResets()=runTest {
+        val server=owner; val r=registrar()
+        owner=DurableLoginAuthority("login-cabin",AuthScopeSnapshot.savedLogin("cabin","https://cabin.invalid","cabin-profile","cabin-pin",5))
+        failCode=401; r.registerToken(token); clockMs+=7*24*60*60*1000L
+        owner=server; failCode=403; failError="push_installation_key_mismatch"
+        var background: Job?=null; var before=0; var after=0
+        onReset={
+            failCode=null; before=generations.size
+            background=launch { r.registerOtherServersIfBehind() }
+            repeat(100) { yield() }
+            after=generations.size
+        }
+        assertIs<ApiResult.Success<*>>(r.registerToken(token)); background!!.join()
+        assertEquals(before,after)
+        assertEquals(before+2,generations.size)
     }
     @Test fun anotherServerIsNoReasonToSkipTheReset()=runTest {
         deployments+=mapOf("server" to "deployment","cabin" to "another-deployment")

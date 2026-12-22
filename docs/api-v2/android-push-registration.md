@@ -91,12 +91,14 @@ other commands, and only one reset runs at a time across saved servers.
 - One reset per registration attempt. A second mismatch, or a refused reset
   (including 401, and 404 from an older server behind the same address), is left alone for
   six hours, also across restarts.
-- The refusal is stored before the reset is sent. A reset without an answer, or a
-  process that ends before the registration, leaves a record the next registration
-  starts from, for whichever profile is then in use. The registration after a reset
+- The refusal is stored before the reset is sent, marked as one the reset may have
+  lifted. A reset without an answer, or a process that ends before the registration,
+  leaves a record the next registration starts from, for whichever profile is then in
+  use. That one asks the server, whatever another saved address's record says. The registration after a reset
   is persisted before it is sent and replayed exactly, like any other.
 - A sign-out that begins during a recovery stops it before anything more is
-  registered, and nothing recovers for that login while it is leaving. If that
+  registered, and nothing recovers for that login while it is leaving, even if it had
+  not registered yet. If that
   sign-out is undone, the next foreground recovers.
 - A removal and a rebinding never reset.
 - Another account's installation (`permission_denied`), 409 and 422 stay definite
@@ -114,7 +116,8 @@ saved address that reports the same deployment identity (`server_id`) holds a
 registration under a login still saved, this address does not reset it, and once
 refused does not register again, so the other one keeps its pushes. It recovers once that address is signed out of or
 removed. The reported identity is unproven, which is enough to skip a reset; no key
-is ever shared between addresses. If the identity is unknown, the reset goes ahead,
+is ever shared between addresses. A refused address waits for another one's reset to
+finish before it registers again. If the identity is unknown, the reset goes ahead,
 and an address whose sign-out is undone while another one is resetting can still
 register beside it. Until either registers again, both then claim the server's
 pushes, which are shown without their text.

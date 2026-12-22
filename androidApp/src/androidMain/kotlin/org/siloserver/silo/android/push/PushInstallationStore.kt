@@ -25,6 +25,8 @@ private const val RECOVERY_HOLD_MS = 6 * 60 * 60 * 1000L
 internal const val REFUSED_UNKNOWN = "push_registration_refused"
 /** [PushInstallation.refusal] for a 401, which may only be a token that expired meanwhile. */
 internal const val REFUSED_UNAUTHORIZED = "http_401"
+/** [PushInstallation.refusal] for a lost installation key once a reset may have been sent, so it may no longer stand. */
+internal const val REFUSED_BEFORE_RESET = "push_installation_reset_sent"
 
 @Serializable
 internal data class PushInstallation(
@@ -37,7 +39,7 @@ internal data class PushInstallation(
     val receipt: PushDeviceRegisterResponse? = null,
     /**
      * Why the server refused this intent: its problem code (`http_<status>` without
-     * one), [REFUSED_UNAUTHORIZED] or [REFUSED_UNKNOWN]. It stands unless [recoveryDue].
+     * one), [REFUSED_UNAUTHORIZED], [REFUSED_BEFORE_RESET] or [REFUSED_UNKNOWN]. It stands unless [recoveryDue].
      */
     val refusal: String? = null,
     /** When a refusal that may pass was last given; it is not sent again for [RECOVERY_HOLD_MS]. 0 for no wait. */
@@ -92,7 +94,7 @@ internal data class PushInstallation(
      * the reason, so a refusal for anything else is asked about once, then stands.
      */
     fun recoveryDue(nowMs: Long): Boolean = when (refusal) {
-        REFUSED_UNKNOWN -> true
+        REFUSED_UNKNOWN, REFUSED_BEFORE_RESET -> true
         INSTALLATION_KEY_MISMATCH, REFUSED_UNAUTHORIZED -> recoveryHeldAtMs !in (nowMs - RECOVERY_HOLD_MS + 1)..nowMs
         else -> false
     }
