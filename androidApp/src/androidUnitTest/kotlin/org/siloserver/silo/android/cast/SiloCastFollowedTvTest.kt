@@ -208,23 +208,57 @@ class SiloCastFollowedTvTest {
         phone.eventually("it is connected there") { phone.isAt(moved) }
     }
 
-    @Test fun aPlayEndsWhenTheViewerPicksThatTvBeforeItAnswers() {
+    @Test fun aPlayTheTvHasNotAnsweredGoesAlongWithThePick() {
         bedroom.thinks = true
         val phone = Phone().follows(office, bedroom)
         phone.plays("next")
         phone.eventually("the TV is asked") { bedroom.offers.size == 1 }
-        // A TV that wants a sign-in says nothing of what it plays, which would end the message.
-        bedroom.reports = false
         phone.controller.connect(bedroom.target)
-        val text = SiloCastText.Res(CommonR.string.cast_remote_error_didNotStart)
-        phone.eventually("the viewer hears of it") { phone.controller.state.value.let { it.launch == null && it.isConnected && it.error == text } }
+        phone.eventually("it is asked again") { bedroom.offers.size == 2 }
+        assertEquals("Anna", bedroom.offers.last().profileName, "it is the viewer's TV now")
         bedroom.thinks = false
-        assertTrue(phone.approved.isEmpty())
-        phone.plays("next")
-        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        phone.eventually("the film starts") { bedroom.launches.isNotEmpty() && phone.controller.state.value.launch == null }
+        assertEquals(listOf("next"), bedroom.launches)
+        assertEquals(listOf("bedroom"), phone.approved)
+        assertNull(phone.controller.state.value.error)
     }
 
-    @Test fun aPickSaysNothingOfAPlayTheTvHasTaken() {
+    @Test fun aPlayWaitsOnWhenThePickChangesNothing() {
+        bedroom.thinks = true
+        val phone = Phone()
+        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.eventually("the TV is asked") { bedroom.offers.size == 1 }
+        phone.controller.connect(bedroom.target)
+        Thread.sleep(300)
+        bedroom.thinks = false
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertEquals(1, bedroom.offers.size)
+        assertEquals(1, bedroom.hellos)
+    }
+
+    @Test fun aWaitingPlayGoesToNoOtherTv() {
+        bedroom.thinks = true
+        val phone = Phone().follows(office, bedroom)
+        phone.plays("next")
+        phone.eventually("the TV is asked") { bedroom.offers.size == 1 }
+        phone.controller.connect(office.target)
+        phone.eventually("the Remote is there") { phone.isAt(office) }
+        Thread.sleep(300)
+        assertTrue(office.offers.isEmpty())
+        assertNull(phone.controller.state.value.launch)
+    }
+
+    @Test fun aPlayThatFailedDoesNotStartWithALaterPick() {
+        val phone = Phone().follows(office, bedroom)
+        phone.plays("next")
+        phone.wasRefusedBy(bedroom)
+        phone.controller.connect(bedroom.target)
+        phone.eventually("the pick connects") { phone.isAt(bedroom) }
+        Thread.sleep(300)
+        assertEquals(1, bedroom.offers.size)
+    }
+
+    @Test fun aPlayTheTvHasTakenIsNotSentAgain() {
         bedroom.signedIn = true
         val phone = Phone().follows(office, bedroom)
         bedroom.reports = false
@@ -232,6 +266,8 @@ class SiloCastFollowedTvTest {
         phone.eventually("the TV has it") { bedroom.launches == listOf("next") }
         phone.controller.connect(bedroom.target)
         phone.eventually("it dials again") { bedroom.hellos == 3 && phone.controller.state.value.isConnected }
+        Thread.sleep(300)
+        assertEquals(listOf("next"), bedroom.launches)
         assertNull(phone.controller.state.value.error)
     }
 
@@ -402,6 +438,16 @@ class SiloCastFollowedTvTest {
         phone.controller.onAppForeground()
         phone.neverTalksOpenlyTo(other)
         assertFalse(phone.controller.launchOnConnectedTarget(film("next")), "a Play is for this phone")
+    }
+
+    @Test fun aTvUnderTheIdOfTheRokuIsNotResumed() {
+        val other = Tv("roku", "Den", session = "after")
+        store.save(SiloCastPersistedTarget("roku", "Den", "server", isRoku = true))
+        val phone = Phone(paired(other))
+        phone.finds(other)
+        phone.controller.onAppForeground()
+        Thread.sleep(500)
+        assertEquals(0, other.dialled)
     }
 
     @Test fun norDoesTheRemoteFollowToOneWithoutItsKey() {
