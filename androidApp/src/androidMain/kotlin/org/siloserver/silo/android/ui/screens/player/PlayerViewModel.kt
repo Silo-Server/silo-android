@@ -785,6 +785,11 @@ class PlayerViewModel(
         val preferredAudioLanguage: String? = null,
         val preferredTextLanguage: String? = null,
         /**
+         * The subtitle language a download lists first. Apart from
+         * [preferredTextLanguage], which also makes the player pick a track.
+         */
+        val offlineSubtitleLanguage: String? = null,
+        /**
          * Bumped whenever refreshSubtitles merges new downloaded tracks into
          * [subtitleTracks]. PlayerScreen watches this to rebuild the MediaItem
          * (subtitle configs are baked in at build time) and re-prepare at the
@@ -2861,6 +2866,7 @@ class PlayerViewModel(
                 subtitleRefreshNonce = 0,
                 preferredAudioLanguage = playbackState.preferredAudioLanguage,
                 preferredTextLanguage = playbackState.preferredTextLanguage,
+                offlineSubtitleLanguage = null,
                 offlineAudioByPosition = false,
                 )
             }
@@ -8460,6 +8466,7 @@ class PlayerViewModel(
                 upNextCountdownSeconds = null,
                 preferredAudioLanguage = null,
                 preferredTextLanguage = null,
+                offlineSubtitleLanguage = subtitlePreferences.preferredLanguage,
                 subtitleRefreshNonce = 0,
                 )
             }

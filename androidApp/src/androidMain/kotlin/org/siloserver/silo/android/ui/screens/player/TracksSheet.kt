@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -31,6 +33,8 @@ import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.playback.SubtitleTimingActions
 import org.siloserver.silo.player.formatSubtitleTrackDisplayLabel
+import org.siloserver.silo.player.orderTraits
+import org.siloserver.silo.player.subtitleDisplayOrder
 
 /** The two HUD buttons share track rows and actions, but open separate lists. */
 enum class TrackPicker { Subtitles, Audio }
@@ -42,6 +46,8 @@ fun TracksSheet(
     selectedAudioIndex: Int,
     subtitles: List<PlayerSubtitleInfo>,
     selectedSubtitleIndex: Int,
+    /** The subtitle language whose tracks lead the list; null when there is none. */
+    preferredSubtitleLanguage: String?,
     onSelectAudio: (Int) -> Unit,
     onSelectSubtitle: (Int) -> Unit,
     onDismiss: () -> Unit,
@@ -92,6 +98,15 @@ fun TracksSheet(
         )
         when (picker) {
             TrackPicker.Subtitles -> {
+                val languageLocale = LocaleFormat.interfaceLocale()
+                // Rows move, but each keeps its place in [subtitles]: that is what is selected.
+                val order = remember(subtitles, preferredSubtitleLanguage, languageLocale) {
+                    subtitleDisplayOrder(
+                        subtitles.map(PlayerSubtitleInfo::orderTraits),
+                        preferredSubtitleLanguage,
+                        languageLocale,
+                    )
+                }
                 PlayerMenuScrollColumn {
                     PlayerTrackRow(
                         title = stringResource(CommonR.string.player_tracks_subtitlesOff),
@@ -99,7 +114,8 @@ fun TracksSheet(
                         onClick = { choose { onSelectSubtitle(-1) } },
                     )
                     val unsupportedFormat = stringResource(CommonR.string.subtitle_trackUnsupportedFormat)
-                    subtitles.forEachIndexed { index, subtitle ->
+                    order.forEach { index ->
+                        val subtitle = subtitles[index]
                         // A track no route can show stays listed, disabled, so
                         // the rows keep their places and the viewer sees why.
                         val status = if (subtitle.unplayable) unsupportedFormat else subtitleStatus(subtitle)?.text()

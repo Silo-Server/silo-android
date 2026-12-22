@@ -10,6 +10,9 @@ import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SUBTITLE_DELIVERY_SIDECAR
 import org.siloserver.silo.model.playback.playsAs
+import org.siloserver.silo.player.SubtitleOrderTraits
+import org.siloserver.silo.player.orderTraits
+import org.siloserver.silo.player.subtitleDisplayOrder
 import org.siloserver.silo.playback.encodeSubtitleIdentityPreference
 import org.siloserver.silo.playback.isBitmapSubtitleCodecFamily
 import org.siloserver.silo.playback.subtitleMediaIdentityOrNull
@@ -184,9 +187,15 @@ internal fun buildTvSubtitleHudPresentation(
     )
 }
 
+/**
+ * The subtitle menu's rows: Off, then every track in the order all subtitle
+ * lists use ([subtitleDisplayOrder]), [preferredLanguage]'s first. Each row
+ * keeps the identity it is picked by, so its place never changes what plays.
+ */
 internal fun buildTvSubtitleHudOptions(
     subtitleUrls: List<PlayerSubtitleInfo>,
     subtitleTracks: List<PlayerTrackEntry>,
+    preferredLanguage: String?,
     resources: Resources,
 ): List<TvSubtitleHudOption> {
     val mountedTrackIndexes = resolvedMountedSubtitleTrackIndexes(subtitleTracks, subtitleUrls)
@@ -202,30 +211,42 @@ internal fun buildTvSubtitleHudOptions(
                 sourceTrackIds.any { trackIdDenotes(track.trackId, it) }
         }
     }
-    return buildList {
-        add(tvSubtitleHudOption(SubtitleIdentity.Off, resources.getString(CommonR.string.player_tracks_subtitlesOff)))
+    val tracks = buildList {
         subtitleUrls.forEachIndexed { position, row ->
-            add(
-                tvSubtitleHudOption(
-                    tvSubtitleIdentity(row),
-                    subtitleChoiceLabel(row, position, resources),
-                    unplayable = row.unplayable,
-                    sourceTrackId = row.menuSourceTrackId(),
-                ),
+            val option = tvSubtitleHudOption(
+                tvSubtitleIdentity(row),
+                subtitleChoiceLabel(row, position, resources),
+                unplayable = row.unplayable,
+                sourceTrackId = row.menuSourceTrackId(),
             )
+            add(option to row.orderTraits())
         }
         playerOnlyTracks.forEachIndexed { position, track ->
-            add(
-                tvSubtitleHudOption(
-                    tvSubtitleIdentity(track),
-                    track.displayLabel.ifBlank {
-                        resources.getString(CommonR.string.options_track, LocaleFormat.integer(position + 1))
-                    },
-                ),
+            val option = tvSubtitleHudOption(
+                tvSubtitleIdentity(track),
+                track.displayLabel.ifBlank {
+                    resources.getString(CommonR.string.options_track, LocaleFormat.integer(position + 1))
+                },
             )
+            add(option to track.orderTraits())
         }
-    }.distinctBy(TvSubtitleHudOption::stableId)
+    }.distinctBy { (option, _) -> option.stableId }
+    val order = subtitleDisplayOrder(
+        tracks.map { (_, traits) -> traits },
+        preferredLanguage,
+        LocaleFormat.interfaceLocale(),
+    )
+    val off = tvSubtitleHudOption(SubtitleIdentity.Off, resources.getString(CommonR.string.player_tracks_subtitlesOff))
+    return listOf(off) + order.map { tracks[it].first }
 }
+
+private fun PlayerTrackEntry.orderTraits(): SubtitleOrderTraits = SubtitleOrderTraits(
+    language = language,
+    codec = codecOrMime,
+    forced = isForced,
+    hearingImpaired = isHearingImpaired,
+    isDefault = false,
+)
 
 /**
  * The file's track this row stands for in the menu: only a sidecar row, which
