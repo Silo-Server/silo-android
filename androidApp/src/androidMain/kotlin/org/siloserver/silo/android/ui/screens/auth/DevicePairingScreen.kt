@@ -111,7 +111,8 @@ fun DevicePairingScreen(
      */
     lockServer: Boolean = false,
     /**
-     * "Not you?": approve with another saved account on [serverId]'s server
+     * "Not you?" with an account that can't approve where it is: open the
+     * saved account on [serverId]'s server that needs signing in again
      * (`accountId`), or add one (`accountId` null), keeping [code] for
      * afterwards; the phone's current account stays signed in. `startSignIn`
      * is true when adding one asks the provider to offer another account, so
@@ -133,7 +134,7 @@ fun DevicePairingScreen(
     val accounts by serverRegistry.accounts.collectAsState()
     val activeAccountId by serverRegistry.activeAccountId.collectAsState()
     val switchServerId = state.selectedServer?.id ?: activeEntry?.id
-    val approvingAccountId = if (switchServerId == activeEntry?.id) {
+    val approvingAccountId = state.approvingAccountId ?: if (switchServerId == activeEntry?.id) {
         activeAccountId
     } else {
         switchServerId?.let { serverRegistry.currentAccountOn(it)?.localAccountId }
@@ -169,13 +170,18 @@ fun DevicePairingScreen(
                     onRetryAccount = viewModel::retryAccount,
                     otherAccounts = otherAccounts,
                     onSwitchAccount = { accountId ->
-                        val (server, typed) = state.signInRequest()
-                        onSwitchAccount(
-                            server,
-                            typed,
-                            accountId,
-                            accountId == null && accountSwitch == ApprovalAccountSwitch.ChooseAccount,
-                        )
+                        val signedIn = otherAccounts.any { it.localAccountId == accountId && !it.needsSignIn }
+                        if (accountId != null && signedIn && state.canUseOtherAccount) {
+                            viewModel.useAccount(accountId)
+                        } else {
+                            val (server, typed) = state.signInRequest()
+                            onSwitchAccount(
+                                server,
+                                typed,
+                                accountId,
+                                accountId == null && accountSwitch == ApprovalAccountSwitch.ChooseAccount,
+                            )
+                        }
                     },
                 )
                 else -> CodeEntry(
@@ -197,7 +203,9 @@ fun DevicePairingScreen(
                     OutlinedButton(
                         onClick = {
                             val (server, typed) = state.signInRequest()
-                            onSignIn(server, typed)
+                            val chosen = state.approvingAccountId
+                            // The account chosen under "Not you?" is the one to sign in to.
+                            if (chosen != null) onSwitchAccount(server, typed, chosen, false) else onSignIn(server, typed)
                         },
                         modifier = Modifier.fillMaxWidth(),
                     ) {

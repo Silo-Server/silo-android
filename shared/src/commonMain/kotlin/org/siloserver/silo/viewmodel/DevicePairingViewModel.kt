@@ -38,18 +38,21 @@ interface DeviceApprovalServers {
     /** Signed-in servers, the active one first. */
     suspend fun list(): List<DeviceApprovalServer>
 
-    /** The profileless account scope approvals on [server] run in. */
-    fun scope(server: DeviceApprovalServer): AuthScopeSnapshot
+    /**
+     * The profileless account scope approvals on [server] run in: the saved
+     * account [accountId]'s, or [server]'s current account's when null.
+     */
+    fun scope(server: DeviceApprovalServer, accountId: String? = null): AuthScopeSnapshot
 
     /**
      * The account the approval would sign the TV in as, when known. Read
-     * before each lookup through [server]'s own scope, renewing its access
+     * before each lookup through that [scope], renewing its access
      * token first when it has expired or is about to: the approver refreshes
      * before looking up and approving (TV sign-in spec). Throws
      * [SiloAuthUnavailableException.PROVIDER_UNAVAILABLE] when that renewal
      * was refused because the sign-in provider couldn't re-check the session.
      */
-    suspend fun accountName(server: DeviceApprovalServer): String? = null
+    suspend fun accountName(server: DeviceApprovalServer, accountId: String? = null): String? = null
 }
 
 /** Production [DeviceApprovalServers] over the saved-server registry. */
@@ -66,10 +69,11 @@ class RegistryDeviceApprovalServers(
             .map { DeviceApprovalServer(it.id, it.url, it.displayName, isActive = it.id == activeId) }
     }
 
-    override fun scope(server: DeviceApprovalServer) =
-        AuthScopeSnapshot.profileless(server.id, server.url, identityTransitions.generation.value)
+    override fun scope(server: DeviceApprovalServer, accountId: String?) =
+        AuthScopeSnapshot.profileless(server.id, server.url, identityTransitions.generation.value, accountId)
 
-    override suspend fun accountName(server: DeviceApprovalServer): String? = accountNameOf(scope(server))
+    override suspend fun accountName(server: DeviceApprovalServer, accountId: String?): String? =
+        accountNameOf(scope(server, accountId))
 }
 
 /** Why "Sign in a TV" can't go on; each screen maps these to its own strings. */
@@ -126,6 +130,11 @@ data class DevicePairingUiState(
     /** Servers the code can be approved on; empty when only the active server is used. */
     val servers: List<DeviceApprovalServer> = emptyList(),
     val selectedServerId: String? = null,
+    /**
+     * The saved account "Not you?" chose to approve with, without opening it
+     * on this phone. Null is the selected server's current account.
+     */
+    val approvingAccountId: String? = null,
     /** Account the approval signs the TV in as, when known. */
     val accountName: String? = null,
     /** The selected server's account is being read. */
@@ -172,14 +181,13 @@ data class DevicePairingUiState(
 
     /**
      * Whether the card can say which account approving signs the TV in as.
-     * Required on a saved server other than the active one: the approver
+     * Required for any account but the one this phone is using: the approver
      * sees exactly which account they are approving for (TV sign-in spec).
-     * The active server's account is the one this phone is using.
      */
     val accountConfirmed: Boolean
-        get() = accountName != null || selectedServer?.isActive != false
+        get() = accountName != null || (approvingAccountId == null && selectedServer?.isActive != false)
 
-    /** Reading the account on a non-active server failed: say so and offer a retry. */
+    /** Reading an account other than this phone's own failed: say so and offer a retry. */
     val accountUnconfirmed: Boolean
         get() = !accountConfirmed && !checkingAccount
 
@@ -189,6 +197,13 @@ data class DevicePairingUiState(
 
     val selectedServer: DeviceApprovalServer?
         get() = servers.firstOrNull { it.id == selectedServerId }
+
+    /**
+     * Whether another signed-in account can approve where it is. A token link
+     * is looked up by the account in use, so that account has to change.
+     */
+    val canUseOtherAccount: Boolean
+        get() = token == null && selectedServer != null
 
     /** Other saved servers to try after [notFound]. */
     val otherServers: List<DeviceApprovalServer>
@@ -267,6 +282,9 @@ class DevicePairingViewModel(
         _uiState.update {
             it.copy(
                 code = DeviceCodeFormat.normalize(value).take(DeviceCodeFormat.LENGTH),
+                // Another code starts over with the account in use (silo-apple parity).
+                approvingAccountId = null,
+                accountName = if (it.approvingAccountId == null) it.accountName else null,
                 lookup = null,
                 completedStatus = null,
                 error = null,
@@ -283,6 +301,7 @@ class DevicePairingViewModel(
         _uiState.update {
             it.copy(
                 selectedServerId = serverId,
+                approvingAccountId = null,
                 accountName = null,
                 accountError = null,
                 lookup = null,
@@ -296,6 +315,19 @@ class DevicePairingViewModel(
         } else {
             viewModelScope.launch { loadAccountName() }
         }
+    }
+
+    /**
+     * "Not you?": approve with [accountId], another account signed in on the
+     * selected server, through its own credentials. This phone's account and
+     * profile stay open. Approving waits until the server has named the
+     * account; the request stays on the card meanwhile.
+     */
+    fun useAccount(accountId: String) {
+        val current = _uiState.value
+        if (!current.canUseOtherAccount || current.isSubmitting) return
+        _uiState.update { it.copy(approvingAccountId = accountId, accountName = null, accountError = null) }
+        lookup()
     }
 
     /**
@@ -330,6 +362,7 @@ class DevicePairingViewModel(
         loadingOwner = generation
         // The server chosen when the lookup started; choosing another retires it.
         val server = current.selectedServer
+        val account = current.approvingAccountId
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null, completedStatus = null, notFound = false) }
             // Read the account first: it renews the chosen server's token when
@@ -338,7 +371,7 @@ class DevicePairingViewModel(
             // Retired while the account was read (another server chosen, a
             // decision made): send nothing, since a lookup marks the request
             // opened on whichever server receives it.
-            val lookupResult = if (generation == lookupGeneration) requestLookup(token, code, server) else null
+            val lookupResult = if (generation == lookupGeneration) requestLookup(token, code, server, account) else null
             // Retired before or while in flight: a newer lookup or, more
             // importantly, a decision has superseded this answer. Clearing
             // isLoading is still this request's job, but nothing else it has
@@ -418,9 +451,10 @@ class DevicePairingViewModel(
         lookupGeneration++
         _uiState.update { it.copy(isLoading = false) }
         val server = current.selectedServer
+        val account = current.approvingAccountId
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, error = null, completedStatus = null, followOutcome = null) }
-            val result = requestDecision(approve, token, code, server)
+            val result = requestDecision(approve, token, code, server, account)
             when (result) {
                 is ApiResult.Success -> {
                     _uiState.update {
@@ -430,7 +464,7 @@ class DevicePairingViewModel(
                             error = null,
                         )
                     }
-                    if (approve) followTv(token, code, server)
+                    if (approve) followTv(token, code, server, account)
                 }
                 is ApiResult.Error -> {
                     _uiState.update {
@@ -455,12 +489,12 @@ class DevicePairingViewModel(
      * signing in" to what happened. Best effort and bounded; it never changes
      * the decision's outcome.
      */
-    private fun followTv(token: String?, code: String?, server: DeviceApprovalServer?) {
+    private fun followTv(token: String?, code: String?, server: DeviceApprovalServer?, account: String?) {
         followJob?.cancel()
         followJob = viewModelScope.launch {
             repeat(FOLLOW_ATTEMPTS) {
                 delay(FOLLOW_INTERVAL_MS)
-                val status = (requestLookup(token, code, server) as? ApiResult.Success)?.data?.status ?: return@repeat
+                val status = (requestLookup(token, code, server, account) as? ApiResult.Success)?.data?.status ?: return@repeat
                 val outcome = when (status) {
                     "consumed" -> DeviceFollowOutcome.SignedIn
                     "canceled" -> DeviceFollowOutcome.Canceled
@@ -481,9 +515,10 @@ class DevicePairingViewModel(
         token: String?,
         code: String?,
         server: DeviceApprovalServer?,
+        account: String?,
     ): ApiResult<DeviceLoginLookupResponse> {
         return if (token == null && code != null && server != null && servers != null) {
-            repository.lookup(servers.scope(server), code)
+            repository.lookup(servers.scope(server, account), code)
         } else {
             repository.lookup(token = token, code = code)
         }
@@ -494,9 +529,10 @@ class DevicePairingViewModel(
         token: String?,
         code: String?,
         server: DeviceApprovalServer?,
+        account: String?,
     ): ApiResult<org.siloserver.silo.model.auth.DeviceLoginDecisionResponse> {
         return if (token == null && code != null && server != null && servers != null) {
-            val scope = servers.scope(server)
+            val scope = servers.scope(server, account)
             if (approve) repository.approve(scope, code) else repository.deny(scope, code)
         } else if (approve) {
             repository.approve(token = token, code = code)
@@ -507,10 +543,11 @@ class DevicePairingViewModel(
 
     private suspend fun loadAccountName() {
         val server = _uiState.value.selectedServer ?: return
+        val account = _uiState.value.approvingAccountId
         _uiState.update { it.copy(checkingAccount = true) }
         var providerUnavailable = false
         val name = try {
-            servers?.accountName(server)
+            servers?.accountName(server, account)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (e: Exception) {
@@ -518,7 +555,8 @@ class DevicePairingViewModel(
             null
         }
         _uiState.update {
-            if (it.selectedServerId != server.id) return@update it.copy(checkingAccount = false)
+            // Another server or account was chosen meanwhile; its own read reports.
+            if (it.selectedServerId != server.id || it.approvingAccountId != account) return@update it
             it.copy(
                 checkingAccount = false,
                 accountName = name,
