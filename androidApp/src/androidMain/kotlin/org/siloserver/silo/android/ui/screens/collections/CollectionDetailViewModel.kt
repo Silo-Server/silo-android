@@ -53,7 +53,7 @@ class CollectionDetailViewModel(
     private var continuation: CollectionContinuation? = null
     private var deleteEditor: CollectionEditor<Collection>? = null
     private var collectionId: String = ""
-    private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
+    val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
     private val mediaScope = savedStateHandle.get<String>("mediaScope")?.takeIf { it in setOf("movie", "series") }
 
@@ -66,6 +66,9 @@ class CollectionDetailViewModel(
     private val isLibraryUserCollection: Boolean
         get() = libraryId != null && collectionSource == "user_collection"
 
+    /** Whether this is somebody's own collection rather than one of the server's. */
+    val isUserCollection: Boolean get() = libraryId == null || isLibraryUserCollection
+
     /**
      * The shuffle scope this collection is: a library's server collection or a
      * user collection. Null in a Movies- or Series-scoped view: a shuffle
@@ -74,10 +77,10 @@ class CollectionDetailViewModel(
     val shuffleScopeKind: org.siloserver.silo.model.shuffle.ShuffleScopeKind?
         get() = if (mediaScope != null) {
             null
-        } else if (libraryId != null && !isLibraryUserCollection) {
-            org.siloserver.silo.model.shuffle.ShuffleScopeKind.LIBRARY_COLLECTION
-        } else {
+        } else if (isUserCollection) {
             org.siloserver.silo.model.shuffle.ShuffleScopeKind.USER_COLLECTION
+        } else {
+            org.siloserver.silo.model.shuffle.ShuffleScopeKind.LIBRARY_COLLECTION
         }
 
     private val pageSize = 40
@@ -264,7 +267,8 @@ class CollectionDetailViewModel(
     }
 
     fun refresh() {
-        if (libraryId != null) {
+        // A missing title means the last read of the collection itself failed.
+        if (libraryId != null || _uiState.value.title == null) {
             loadCollectionDetails()
             return
         }

@@ -32,11 +32,13 @@ import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import org.siloserver.silo.repository.PinnableCollection
 import org.siloserver.silo.tv.ui.components.TvCatalogEmptyState
 import org.siloserver.silo.tv.ui.components.TvCatalogGrid
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.tvPresetGridColumns
+import org.siloserver.silo.viewmodel.CollectionPlacementArgs
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 
@@ -163,6 +165,10 @@ fun TvLibraryCollectionDetailScreen(
             header = {
                 CollectionHeader(
                     title = viewModel.title.ifBlank { title },
+                    placement = CollectionPlacementArgs(
+                        collection = PinnableCollection(collectionId, isUserCollection = collectionSource == "user_collection"),
+                        libraryId = libraryId,
+                    ),
                     state = state,
                     onSort = { openPanel = TvCollectionPanel.Sort },
                     onFilter = { openPanel = TvCollectionPanel.Filter },
@@ -218,6 +224,7 @@ fun TvLibraryCollectionDetailScreen(
 @Composable
 private fun CollectionHeader(
     title: String,
+    placement: CollectionPlacementArgs,
     state: TvLibraryCollectionDetailViewModel.UiState,
     onSort: () -> Unit,
     onFilter: () -> Unit,
@@ -225,11 +232,7 @@ private fun CollectionHeader(
     onShuffle: (() -> Unit)? = null,
 ) {
     Column(modifier = Modifier.fillMaxWidth()) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.displaySmall,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
+        TvCollectionTitleRow(title, placement)
         Row(
             modifier = Modifier
                 .fillMaxWidth()

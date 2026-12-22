@@ -51,6 +51,8 @@ internal val SharedString.resId: Int
         SharedString.CalendarSignedOut -> R.string.calendar_error_signedOut
         SharedString.BoxSetLoadFailed -> R.string.boxSets_error_loadFailed
         SharedString.CollectionsLoadFailed -> R.string.collections_error_loadCollections
+        SharedString.CollectionChangeUnconfirmed -> R.string.collections_error_unconfirmedChange
+        SharedString.CollectionPinUpdateFailed -> R.string.collections_pin_updateFailed
         SharedString.RecommendationsLoadFailed -> R.string.home_forYou_loadFailed
         SharedString.RecommendationsSignedOut -> R.string.home_forYou_signedOut
         SharedString.RowLoadFailed -> R.string.rowPage_loadFailed

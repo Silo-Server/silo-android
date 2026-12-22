@@ -776,6 +776,9 @@ val androidTvModule = module {
             initialTitle = params.get(),
         )
     }
+    viewModel { params ->
+        org.siloserver.silo.viewmodel.CollectionPlacementViewModel(params.get(), get(), get(), get(), get())
+    }
 
     // Settings.
     viewModel {

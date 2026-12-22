@@ -207,6 +207,8 @@ data class LibraryCollection(
     /** Creator profile id for user-collection-kind entries. Null for
      *  admin-curated library collections. */
     @SerialName("creator_profile_id") val creatorProfileId: String? = null,
+    /** Every library whose page lists this server collection. Empty when the server didn't say. */
+    @SerialName("library_ids") val libraryIds: List<Int> = emptyList(),
 )
 
 /**

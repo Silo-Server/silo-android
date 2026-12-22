@@ -10,6 +10,7 @@ import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.repository.port.NoOpHomeCachePort
 import org.siloserver.silo.model.section.ProfileSectionSetting
+import org.siloserver.silo.model.section.SectionOverride
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
@@ -23,6 +24,8 @@ import org.siloserver.silo.network.map
 internal class ConfirmedHomeLayout(
     val owner: AuthScopeSnapshot,
     rows: List<ProfileSectionSetting>,
+    /** Rows this change deleted. Other rows missing from [rows] are the server's own and stay. */
+    private val deletedIds: Set<String> = emptySet(),
     val isReset: Boolean = false,
 ) {
     private val hidden = rows.filter { it.hidden }.mapTo(mutableSetOf()) { it.id }
@@ -30,7 +33,7 @@ internal class ConfirmedHomeLayout(
     val hasHiddenRows get() = hidden.isNotEmpty()
 
     fun arrange(sections: List<ResolvedSection>): List<ResolvedSection> {
-        val visible = sections.filterNot { it.id in hidden }
+        val visible = sections.filterNot { it.id in hidden || it.id in deletedIds }
         val sorted = visible.filter { it.id in rank }.sortedBy { rank[it.id] }.iterator()
         // Keep server-injected rows that have no corresponding setting in place.
         return visible.map { if (it.id in rank) sorted.next() else it }
@@ -44,8 +47,12 @@ class HomeLayoutChanges(private val cache: HomeCachePort = NoOpHomeCachePort) {
         private set
     internal val cacheLock = Mutex()
 
-    internal suspend fun confirmed(owner: AuthScopeSnapshot, rows: List<ProfileSectionSetting>) {
-        val change = ConfirmedHomeLayout(owner, rows)
+    internal suspend fun confirmed(
+        owner: AuthScopeSnapshot,
+        rows: List<ProfileSectionSetting>,
+        deletedIds: Set<String> = emptySet(),
+    ) {
+        val change = ConfirmedHomeLayout(owner, rows, deletedIds)
         cacheLock.withLock {
             latest = change
             _revision.update { it + 1 }
@@ -89,6 +96,12 @@ internal data class HomeLayoutSave(
     val result: ApiResult<List<ProfileSectionSetting>>,
     val putAttempted: Boolean,
 )
+
+/**
+ * How a pin or unpin ended. [shown] is what the page has now, or null when a
+ * lost answer leaves that unknown. [failure] is set when it isn't what was asked for.
+ */
+data class CollectionPinSave(val shown: Boolean?, val failure: ApiResult<*>? = null)
 
 /** Saves the acting profile's row order and visibility for Home or one library. */
 class ProfileHomeLayoutRepository(
@@ -145,6 +158,9 @@ class ProfileHomeLayoutRepository(
 
     internal suspend fun capture() = api.capture()
 
+    /** The acting profile, for reads and saves that must stay with it. */
+    suspend fun captureProfile(): AuthScopeSnapshot? = api.capture()
+
     internal suspend fun load(owner: AuthScopeSnapshot, libraryId: Int?): ApiResult<ProfileHomeLayout> {
         if (libraryId == null) migrateLocked(owner)
         return read(owner, libraryId)
@@ -191,16 +207,7 @@ class ProfileHomeLayoutRepository(
         }
         val targets = edit.targetIds
         val rows = edit.applyTo(current, layout.rows) ?: return HomeLayoutSave(layoutChanged(), putAttempted = false)
-        // The two reads aren't atomic. Never resurrect a removed row or
-        // confirm a layout whose positions or visibility disagree with the overrides.
-        val byRow = saved.associateBy { it.rowKey() }
-        for (row in current) {
-            val override = byRow[row.rowKey()]
-            if (override?.removed == true || (override?.hidden ?: false) != row.hidden ||
-                (override?.position != null && override.position != row.position) ||
-                (row.isCustom && override == null)
-            ) return HomeLayoutSave(layoutChanged(), putAttempted = false)
-        }
+        if (!agree(current, saved)) return HomeLayoutSave(layoutChanged(), putAttempted = false)
         val overrides = buildHomeSectionOverrides(rows, saved, targets, edit.order != null, newId, layout.scopedReplace)
         val listedIds = if (layout.scopedReplace) targets.toList() else null
         val result = api.replace(owner, overrides, listedIds, libraryId).map {
@@ -218,7 +225,63 @@ class ProfileHomeLayoutRepository(
         return HomeLayoutSave(result, putAttempted = true)
     }
 
+    /**
+     * The two reads aren't atomic. Never resurrect a removed row or
+     * confirm a layout whose positions or visibility disagree with the overrides.
+     */
+    private fun agree(rows: List<ProfileSectionSetting>, saved: List<SectionOverride>): Boolean {
+        val byRow = saved.associateBy { it.rowKey() }
+        return rows.none { row ->
+            val override = byRow[row.rowKey()]
+            override?.removed == true || (override?.hidden ?: false) != row.hidden ||
+                (override?.position != null && override.position != row.position) ||
+                (row.isCustom && override == null)
+        }
+    }
+
     private fun layoutChanged() = ApiResult.Error(0, "layout_changed", "")
+
+    /** Whether Home, or [libraryId]'s page, shows a row of [collection]. */
+    suspend fun showsCollection(owner: AuthScopeSnapshot, libraryId: Int?, collection: PinnableCollection): ApiResult<Boolean> =
+        api.settings(owner, libraryId).map { it.show(collection) }
+
+    /**
+     * Add a row of [collection] to Home or [libraryId]'s page, or take it away.
+     * The page is read again first, so changes made elsewhere since are kept.
+     */
+    suspend fun pinCollection(
+        owner: AuthScopeSnapshot,
+        libraryId: Int?,
+        collection: PinnableCollection,
+        title: String,
+        pinned: Boolean,
+    ): CollectionPinSave = pageLock(libraryId).withLock {
+        if (libraryId == null) migrateLocked(owner)
+        val layout = read(owner, libraryId)
+        val saved = api.overrides(owner, libraryId)
+        if (layout !is ApiResult.Success) return@withLock CollectionPinSave(!pinned, layout)
+        if (saved !is ApiResult.Success) return@withLock CollectionPinSave(!pinned, saved)
+        val rows = layout.data.rows
+        if (!agree(rows, saved.data)) return@withLock CollectionPinSave(!pinned, layoutChanged())
+        val change = collectionPinChange(collection, title, pinned, rows, saved.data, newId, layout.data.scopedReplace)
+            ?: return@withLock CollectionPinSave(pinned)
+        val result = api.replace(owner, change.overrides, change.listedIds.takeIf { layout.data.scopedReplace }, libraryId)
+        // Read the page back either way: a save whose answer was lost may have landed.
+        val after = api.settings(owner, libraryId).getOrNull()
+        when {
+            libraryId != null -> sections?.libraryLayoutChanged(libraryId, owner)
+            after != null -> changes.confirmed(owner, after, deletedIds = rows.map { it.id }.toSet() - after.map { it.id }.toSet())
+            else -> changes.changed()
+        }
+        val shown = after?.show(collection)
+        when {
+            result is ApiResult.Success -> CollectionPinSave(shown ?: pinned)
+            shown == pinned -> CollectionPinSave(pinned)
+            // Refused outright, so nothing changed even if the page can't be read.
+            shown == null && result is ApiResult.Error && result.code in 400..499 -> CollectionPinSave(!pinned, result)
+            else -> CollectionPinSave(shown, result)
+        }
+    }
 
     /**
      * After a failed [save] for [layout]: the rows the server now has, or null

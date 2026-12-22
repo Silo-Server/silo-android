@@ -56,6 +56,8 @@ enum class SharedString(val key: String) {
     CalendarSignedOut("calendar.error.signedOut"),
     BoxSetLoadFailed("boxSets.error.loadFailed"),
     CollectionsLoadFailed("collections.error.loadCollections"),
+    CollectionChangeUnconfirmed("collections.error.unconfirmedChange"),
+    CollectionPinUpdateFailed("collections.pin.updateFailed"),
     RecommendationsLoadFailed("home.forYou.loadFailed"),
     RecommendationsSignedOut("home.forYou.signedOut"),
     RowLoadFailed("rowPage.loadFailed"),
