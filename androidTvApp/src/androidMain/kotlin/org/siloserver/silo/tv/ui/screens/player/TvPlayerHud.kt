@@ -131,6 +131,7 @@ import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
+import org.siloserver.silo.model.settings.PlaybackSpeedOptions
 import org.siloserver.silo.model.settings.QualityChoices
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
@@ -1096,10 +1097,11 @@ private fun HudPlaybackMenu(
                 value = formatTvPlaybackSpeed(playbackSpeed),
                 enabled = enabled,
                 onActivate = {
+                    val speeds = PlaybackSpeedOptions.choices(playbackSpeed)
                     onPresentPicker(
                         HudPickerPresentation(
                             title = playbackSpeedTitle,
-                            options = PLAYBACK_SPEED_OPTIONS.map {
+                            options = speeds.map {
                                 if (it == 1.0) {
                                     HudPickerOption(speedOptionId(it), normalSpeedLabel, trailing = formatTvPlaybackSpeed(it))
                                 } else {
@@ -1109,7 +1111,7 @@ private fun HudPlaybackMenu(
                             selectedId = speedOptionId(playbackSpeed),
                             dismissesHud = true,
                             onSelect = { id ->
-                                PLAYBACK_SPEED_OPTIONS.firstOrNull { speedOptionId(it) == id }?.let(onPlaybackSpeedChanged)
+                                speeds.firstOrNull { speedOptionId(it) == id }?.let(onPlaybackSpeedChanged)
                             },
                         ),
                     )
@@ -2054,11 +2056,6 @@ private fun HudStatsPane(stats: PlayerStatsSnapshot, modifier: Modifier = Modifi
         }
     }
 }
-
-/**
- * Playback-speed presets — aligned to tvOS (0.75 / 1.0 / 1.25 / 1.5 / 2.0).
- */
-private val PLAYBACK_SPEED_OPTIONS = listOf(0.75, 1.0, 1.25, 1.5, 2.0)
 
 /**
  * Locale-independent option id for a playback speed. `"%.2f".format(...)` uses
