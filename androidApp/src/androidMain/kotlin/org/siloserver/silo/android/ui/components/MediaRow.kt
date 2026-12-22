@@ -424,7 +424,8 @@ internal fun MediaRowHeader(
  * another card first. The cards are keyed, so by itself the row follows the
  * old first card and leaves the new one off screen. A row the viewer has
  * scrolled, or is scrolling, stays where it is (iOS
- * `HomeFeedRow.scrollAnchorId`).
+ * `HomeFeedRow.scrollAnchorId`). iOS rows settle on a whole card; these can
+ * rest anywhere, so a row counts as on its first card until half of it is gone.
  */
 @Composable
 internal fun KeepFirstCardInView(state: LazyListState, firstCardKey: Any?) {
@@ -434,10 +435,14 @@ internal fun KeepFirstCardInView(state: LazyListState, firstCardKey: Any?) {
     SideEffect {
         val changed = shownFirstCardKey[0] != firstCardKey
         shownFirstCardKey[0] = firstCardKey
-        if (changed && state.firstVisibleItemIndex == 0 && !state.isScrollInProgress) {
-            state.requestScrollToItem(0)
-        }
+        if (changed && !state.isScrollInProgress && state.isOnFirstCard()) state.requestScrollToItem(0)
     }
+}
+
+private fun LazyListState.isOnFirstCard(): Boolean {
+    if (firstVisibleItemIndex > 0) return false
+    val firstCard = layoutInfo.visibleItemsInfo.firstOrNull() ?: return true
+    return firstVisibleItemScrollOffset < firstCard.size / 2
 }
 
 private const val EXPLORE_ALL_KEY = "\u0000explore-all"
