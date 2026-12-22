@@ -3,6 +3,8 @@ package org.siloserver.silo.common.player.audio
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -135,17 +137,27 @@ internal object AppPackedStreams {
 internal class AppPackedAudioOutputProvider(
     private val delegate: AudioOutputProvider,
     /**
-     * Whether [kind] may be packed right now: app packing is on, HDMI owns
-     * the route and, for DTS, the sink decodes DTS. The same verdict decides
+     * Whether [kind] may be packed: app packing is on and, when the route last
+     * settled, HDMI owned it and, for DTS, the sink decoded DTS. The same verdict decides
      * what Silo advertises, so the output packs only what was claimed.
      */
     private val allows: (AppPackedStreams.Kind) -> Boolean,
     private val generateSessionId: () -> Int,
+    /** Calls [onRefusalsCleared]. Without it the player is not told to choose again. */
+    private val passthroughSwitch: AppPackedPassthroughSwitch? = null,
 ) : ForwardingAudioOutputProvider(delegate) {
     @Volatile private var clock: Clock = Clock.DEFAULT
 
     /** The sinks listening for format support changes, told when a kind falls back. */
     private val listeners = CopyOnWriteArrayList<AudioOutputProvider.Listener>()
+
+    /** The playback thread's looper. Sinks add their listener there and expect calls on it. */
+    @Volatile private var playbackLooper: Looper? = null
+    private val onRefusalsCleared: () -> Unit = {
+        val notify = Runnable { listeners.forEach { it.onFormatSupportChanged() } }
+        val looper = playbackLooper
+        if (looper == null || looper == Looper.myLooper()) notify.run() else Handler(looper).post(notify)
+    }
 
     // Media3 copies OutputConfig when retrying with a smaller buffer or
     // assigning a session. The copies keep the same AudioAttributes instance.
@@ -189,13 +201,23 @@ internal class AppPackedAudioOutputProvider(
         buildUpon().setFormatSupportLevel(level).build()
 
     override fun addListener(listener: AudioOutputProvider.Listener) {
+        playbackLooper = Looper.myLooper()
+        if (listeners.isEmpty()) passthroughSwitch?.addRetryListener(onRefusalsCleared)
         listeners += listener
         super.addListener(listener)
     }
 
     override fun removeListener(listener: AudioOutputProvider.Listener) {
         listeners -= listener
+        if (listeners.isEmpty()) passthroughSwitch?.removeRetryListener(onRefusalsCleared)
         super.removeListener(listener)
+    }
+
+    override fun release() {
+        // The switch outlives every player.
+        listeners.clear()
+        passthroughSwitch?.removeRetryListener(onRefusalsCleared)
+        super.release()
     }
 
     /**
@@ -206,7 +228,7 @@ internal class AppPackedAudioOutputProvider(
         if (allows(kind) && AppPackedFallback.decodeInstead(kind, openedOn)) {
             Log.w(
                 APP_PACKED_PASSTHROUGH_LOG_TAG,
-                "IEC 61937 track refused, decoding $kind until HDMI disconnects, the setting changes or Silo restarts",
+                "IEC 61937 track refused, decoding $kind until HDMI reconnects, the setting changes or Silo restarts",
             )
         }
         listeners.forEach { it.onFormatSupportChanged() }
@@ -623,8 +645,8 @@ internal class AppPackedAudioOutput(
     override fun getPlaybackParameters(): PlaybackParameters = PlaybackParameters.DEFAULT
 
     // DefaultAudioSink flushes a stalled output after an incomplete write.
-    // A route that returned with identical support may never trigger decoder
-    // reselection, so discard the obsolete output instead of timing out.
+    // Once the verdict or [AppPackedFallback.generation] has moved on, nothing
+    // else may trigger reselection, so discard the output instead of timing out.
     override fun isStalled(): Boolean = !canOpen() || inner?.isStalled == true
 
     override fun addListener(listener: AudioOutput.Listener) {
