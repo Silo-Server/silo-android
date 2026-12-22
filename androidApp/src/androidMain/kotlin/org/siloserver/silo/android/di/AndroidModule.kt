@@ -21,6 +21,7 @@ import org.siloserver.silo.common.pairing.CompanionDeviceLoginApprover
 import org.siloserver.silo.common.pairing.CompanionPairingCoordinator
 import org.siloserver.silo.common.discovery.LanServerDiscovery
 import org.siloserver.silo.common.discovery.LanServerProbe
+import org.siloserver.silo.common.network.SecureOriginResolver
 import org.siloserver.silo.common.discovery.NsdLanServiceBrowser
 import org.siloserver.silo.common.pairing.CompanionPairingNsdBrowser
 import org.siloserver.silo.common.pairing.CompanionPairingServerStore
@@ -649,7 +650,12 @@ val androidModule = module {
     viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }
     viewModel {
         val tokens = get<org.siloserver.silo.network.TokenManager>()
-        ServerSetupViewModel(get(), get(), hasSession = { !tokens.getAccessToken().isNullOrBlank() })
+        ServerSetupViewModel(
+            get(),
+            get(),
+            hasSession = { !tokens.getAccessToken().isNullOrBlank() },
+            secureOrigin = SecureOriginResolver()::secureOrigin,
+        )
     }
     viewModel {
         val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()

@@ -6,6 +6,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.discovery.DiscoveredServer
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.network.CleartextConsentStore
+import org.siloserver.silo.common.network.SecureOriginResolver
 import org.siloserver.silo.common.network.ServerSetupScheme
 import org.siloserver.silo.common.network.ServerSetupValidationException
 import org.siloserver.silo.common.network.buildServerSetupCandidateUrls
@@ -100,6 +101,8 @@ class TvServerSetupViewModel(
     },
     /** Whether the now-active server already has a signed-in session. */
     private val hasSession: suspend () -> Boolean = { false },
+    /** The HTTPS address a plain-HTTP one redirects to, if any ([SecureOriginResolver.secureOrigin]). */
+    private val secureOrigin: suspend (String) -> String? = { null },
     private val candidateUrls: (TvServerSetupUiState) -> List<String> = {
         buildServerSetupCandidateUrls(it.serverUrl, it.selectedScheme, it.port)
     },
@@ -179,12 +182,12 @@ class TvServerSetupViewModel(
                 )
             }
 
-            when (val result = probeTvServerSetupCandidates(
-                candidates = candidates,
-                getSetupStatus = getSetupStatus,
-                getSignupStatus = getSignupStatus,
-                probeContract = probeContract,
-            )) {
+            val answered = probe(candidates)
+            // Reads follow a proxy's redirect to HTTPS, but sign-in stops at
+            // it: the address the redirect leads to is the one to save, so it
+            // is probed itself.
+            val secure = (answered as? TvServerSetupProbeResult.Success)?.let { secureOrigin(it.serverUrl) }
+            when (val result = if (secure == null) answered else probe(listOf(secure))) {
                 is TvServerSetupProbeResult.Success -> {
                     handleSuccessfulConnection(result.serverUrl, result.destination, result.contract)
                 }
@@ -231,6 +234,13 @@ class TvServerSetupViewModel(
     fun onNavigationConsumed() {
         _uiState.update { it.copy(navigateTo = null) }
     }
+
+    private suspend fun probe(candidates: List<String>) = probeTvServerSetupCandidates(
+        candidates = candidates,
+        getSetupStatus = getSetupStatus,
+        getSignupStatus = getSignupStatus,
+        probeContract = probeContract,
+    )
 
     private suspend fun handleSuccessfulConnection(
         serverUrl: String,
