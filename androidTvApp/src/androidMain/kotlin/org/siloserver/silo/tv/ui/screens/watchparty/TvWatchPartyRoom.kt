@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -112,6 +113,7 @@ internal class TvPartyRoomActions(
     val onRestart: () -> Unit = {},
     val onReady: (Boolean) -> Unit = {},
     val onReturnToPlayback: () -> Unit = {},
+    val onReturnToLobby: () -> Unit = {},
     val onVote: (Suggestion) -> Unit = {},
     val onQueue: (Suggestion) -> Unit = {},
     /** "Start this one", "Remove suggestion": long-press, Menu, or Select on a card with no other action. */
@@ -134,8 +136,9 @@ internal fun tvPartyAnchorKey(
     features: WatchPartyFeatures?,
     suggestions: List<Suggestion>,
     selectionUnavailable: Boolean,
+    playbackEnded: Boolean = false,
 ): String {
-    val primary = watchPartyPrimaryAction(room, features, suggestions, selectionUnavailable)
+    val primary = watchPartyPrimaryAction(room, features, suggestions, selectionUnavailable, playbackEnded)
     return when {
         primary != WatchPartyPrimaryAction.None -> PARTY_KEY_PRIMARY
         watchPartySecondaryAction(room, primary) != null -> PARTY_KEY_SECONDARY
@@ -182,13 +185,15 @@ internal fun TvWatchPartyRoomView(
     memberStateLine: String? = null,
     /** Extra content under the banner (the suggestion retry row). */
     footer: (@Composable () -> Unit)? = null,
+    /** The player under this panel reached the end of the title. */
+    playbackEnded: Boolean = false,
 ) {
     val connected = connection.writable
     val reconnecting = !connected && connection.epoch != 0L
     val (tone, connectionLabel) = watchPartyConnectionLabel(room, connected, reconnecting)
     val connectionText = connectionLabel.text()
     val unavailable = staged?.unavailable == true
-    val primary = watchPartyPrimaryAction(room, features, suggestions, unavailable)
+    val primary = watchPartyPrimaryAction(room, features, suggestions, unavailable, playbackEnded)
     val secondary = watchPartySecondaryAction(room, primary)
     val hero = watchPartyLobbyHero(room, suggestions, unavailable)
     val hint = watchPartyLobbyHint(room, suggestions)?.text()
@@ -518,12 +523,17 @@ private fun PrimaryButton(
             state = TvControlState.transient(eligibility.canLobbyReady && connected),
             modifier = modifier,
         )
-        WatchPartyPrimaryAction.ReturnToPlayback -> TvPartyButton(
-            label = stringResource(CommonR.string.watchParty_button_returnToPlayback),
-            icon = Icons.Filled.PlayArrow,
-            onClick = actions.onReturnToPlayback,
-            modifier = modifier,
-        )
+        // One button for both, so it keeps focus when the title finishes under the open panel.
+        WatchPartyPrimaryAction.ReturnToPlayback, WatchPartyPrimaryAction.ReturnToLobby -> {
+            val finished = primary == WatchPartyPrimaryAction.ReturnToLobby
+            TvPartyButton(
+                label = stringResource(if (finished) CommonR.string.watchParty_button_returnToLobby else CommonR.string.watchParty_button_returnToPlayback),
+                icon = if (finished) Icons.AutoMirrored.Filled.Undo else Icons.Filled.PlayArrow,
+                onClick = if (finished) actions.onReturnToLobby else actions.onReturnToPlayback,
+                state = TvControlState.transient(!finished || eligibility.canStop),
+                modifier = modifier,
+            )
+        }
         WatchPartyPrimaryAction.None -> Unit
     }
 }
