@@ -781,7 +781,18 @@ fun TvMainShell(
     val navigateToRoute: (String) -> Unit = { route ->
         if (route != currentRoute) {
             val startRoute = nestedNav.graph.startDestinationRoute
-            if (route == startRoute && nestedNav.popBackStack(route, inclusive = false, saveState = true)) {
+            // A page opened over a tab (For You from its menu, History,
+            // Requests, Browse) goes before the switch. The switch saves
+            // whatever sits above Home as the tab's state, so the page would
+            // come back with the tab and hide it on every later visit. The tab
+            // itself sits directly above Home.
+            var below = nestedNav.previousBackStackEntry
+            while (below != null && below.destination.route != startRoute && nestedNav.popBackStack()) {
+                below = nestedNav.previousBackStackEntry
+            }
+            if (nestedNav.currentDestination?.route == route) {
+                // Closing the pages above it already brought the tab back.
+            } else if (route == startRoute && nestedNav.popBackStack(route, inclusive = false, saveState = true)) {
                 // Home is the graph root, so "go Home" is a pop, never a push.
                 // The bottom-nav idiom below (popUpTo(start){saveState} +
                 // restoreState) is unsafe for the root itself: NavController
@@ -1158,13 +1169,19 @@ fun TvMainShell(
             // Content on a tab root: onBack() already routed focus to the bar's
             // selected tab -- just consume.
             TvShellBackAction.MoveFocusToMenu -> true
-            // Bar focused: Home exits the app (fall through to the activity),
-            // any other section goes Home with the bar still focused.
+            // Bar focused: Home exits the app (fall through to the activity).
+            // A page opened over a tab goes back to that tab, and any other
+            // section goes Home. The bar stays focused.
             TvShellBackAction.MenuBack -> {
                 if (selectedRoot == TvRootDestination.Home) {
                     false
                 } else {
-                    navigateToRoute(firstTvRoute())
+                    val tabBelow = nestedNav.previousBackStackEntry?.destination?.route?.let(::mapRouteToRoot)
+                    if (tabBelow != null && tabBelow != TvRootDestination.Home) {
+                        nestedNav.popBackStack()
+                    } else {
+                        navigateToRoute(firstTvRoute())
+                    }
                     focusState.requestMenuFocus()
                     true
                 }
