@@ -204,6 +204,7 @@ fun TvSettingsScreen(
         TvSettingsCategory.entries.associateWith { FocusRequester() }
     }
     val detailFocusRequester = remember { FocusRequester() }
+    val detailPane = remember { TvSettingsPaneFocus() }
 
     var selectedCategory by rememberSaveable {
         mutableStateOf(
@@ -251,7 +252,9 @@ fun TvSettingsScreen(
     }
 
     LaunchedEffect(detailFocusRequest) {
-        if (detailFocusRequest > 0) {
+        if (detailFocusRequest > 0 && !detailPane.restore()) {
+            // Nothing to return to. The first row may have scrolled away.
+            detailPane.listState?.scrollToItem(0)
             requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },
@@ -263,6 +266,7 @@ fun TvSettingsScreen(
 
     BackHandler {
         if (detailHasFocus) {
+            detailPane.save()
             categoryFocusRequesters.getValue(selectedCategory)
                 .claimFocusOrReport(target = "settings_category", action = "back_from_detail")
         } else {
@@ -287,6 +291,7 @@ fun TvSettingsScreen(
         selectedCategory = selectedCategory,
         categoryFocusRequesters = categoryFocusRequesters,
         detailFocusRequester = detailFocusRequester,
+        detailPane = detailPane,
         onDetailFocusChanged = { detailHasFocus = it },
         onRailCategoryFocusChanged = { categoryColumnHasFocus = it },
         onCategorySelected = { selectedCategory = it },
@@ -442,6 +447,7 @@ private fun SettingsSplitLayout(
     selectedCategory: TvSettingsCategory,
     categoryFocusRequesters: Map<TvSettingsCategory, FocusRequester>,
     detailFocusRequester: FocusRequester,
+    detailPane: TvSettingsPaneFocus,
     onDetailFocusChanged: (Boolean) -> Unit,
     onRailCategoryFocusChanged: (Boolean) -> Unit,
     onCategorySelected: (TvSettingsCategory) -> Unit,
@@ -517,7 +523,6 @@ private fun SettingsSplitLayout(
             visibleCategories = tvSettingsVisibleCategories(diagnosticsState.profileEligible),
             selectedCategory = selectedCategory,
             categoryFocusRequesters = categoryFocusRequesters,
-            detailFocusRequester = detailFocusRequester,
             onCategorySelected = onCategorySelected,
             onEnterCategory = onEnterCategory,
             onRailCategoryFocused = {
@@ -534,6 +539,7 @@ private fun SettingsSplitLayout(
             diagnosticsViewModel = diagnosticsViewModel,
             selectedCategory = selectedCategory,
             detailFocusRequester = detailFocusRequester,
+            detailPane = detailPane,
             onDetailFocusChanged = onDetailFocusChanged,
             onShowAudiobooksTabChanged = onShowAudiobooksTabChanged,
             onProfileLaunchBehaviorChanged = onProfileLaunchBehaviorChanged,
@@ -593,7 +599,10 @@ private fun SettingsSplitLayout(
                     exit = { direction ->
                         when (direction) {
                             FocusDirection.Up -> FocusRequester.Cancel
-                            FocusDirection.Left -> categoryFocusRequesters.getValue(selectedCategory)
+                            FocusDirection.Left -> {
+                                detailPane.save()
+                                categoryFocusRequesters.getValue(selectedCategory)
+                            }
                             else -> FocusRequester.Default
                         }
                     }
@@ -608,7 +617,6 @@ private fun SettingsRail(
     visibleCategories: List<TvSettingsCategory>,
     selectedCategory: TvSettingsCategory,
     categoryFocusRequesters: Map<TvSettingsCategory, FocusRequester>,
-    detailFocusRequester: FocusRequester,
     onCategorySelected: (TvSettingsCategory) -> Unit,
     onEnterCategory: (TvSettingsCategory) -> Unit,
     onRailCategoryFocused: () -> Unit,
@@ -648,7 +656,6 @@ private fun SettingsRail(
                     onCategorySelected(category)
                 },
                 focusRequester = categoryFocusRequesters.getValue(category),
-                rightFocusRequester = detailFocusRequester,
             )
         }
         Spacer(modifier = Modifier.weight(1f))
@@ -676,7 +683,6 @@ private fun SettingsRailCategoryRow(
     onClick: () -> Unit,
     onFocused: () -> Unit = {},
     focusRequester: FocusRequester? = null,
-    rightFocusRequester: FocusRequester? = null,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -706,9 +712,7 @@ private fun SettingsRailCategoryRow(
         modifier = (focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .fillMaxWidth()
             .height(RailRowHeight)
-            .focusProperties {
-                right = rightFocusRequester ?: FocusRequester.Default
-            }
+            .entersSettingsPane(onClick)
             .onFocusChanged { if (it.isFocused) onFocused() },
     ) {
         Row(
@@ -810,6 +814,7 @@ private fun SettingsDetailPane(
     diagnosticsViewModel: TvDiagnosticsViewModel,
     selectedCategory: TvSettingsCategory,
     detailFocusRequester: FocusRequester,
+    detailPane: TvSettingsPaneFocus,
     onDetailFocusChanged: (Boolean) -> Unit,
     onShowAudiobooksTabChanged: (Boolean) -> Unit,
     onProfileLaunchBehaviorChanged: (ProfileLaunchBehavior) -> Unit,
@@ -866,6 +871,7 @@ private fun SettingsDetailPane(
     var focusedCaption by remember(selectedCategory) { mutableStateOf<String?>(null) }
 
     CompositionLocalProvider(
+        LocalTvSettingsPaneFocus provides detailPane,
         LocalSettingsDetailFocusReporter provides onDetailFocusChanged,
         LocalTvSettingsCaptionReporter provides { caption -> focusedCaption = caption },
     ) {
@@ -1090,11 +1096,7 @@ private fun TvGeneralSettingsPane(
         )
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xl),
-    ) {
+    TvSettingsPaneList {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_section_startup)) {
                 SettingsValueRow(
@@ -1252,11 +1254,7 @@ private fun TvAppearanceSettingsPane(
         ThemeMusicMode.Loop to stringResource(CommonR.string.settings_themeMusic_loop),
     )
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xl),
-    ) {
+    TvSettingsPaneList {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_section_home)) {
                 SettingsValueRow(
@@ -1473,12 +1471,7 @@ private fun TvPlaybackSettingsPane(
         mode to stringResource(introSkipModeLabel(mode))
     }
 
-    LazyColumn(
-        state = playbackList,
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xl),
-    ) {
+    TvSettingsPaneList(state = playbackList) {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_playback_videoQualitySection)) {
                 SettingsValueRow(
@@ -1763,11 +1756,7 @@ private fun TvPlaybackAdvancedPane(
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xl),
-    ) {
+    TvSettingsPaneList {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_playback_advanced)) {
                 SettingsActionRow(
@@ -2039,12 +2028,10 @@ private fun TvSubtitleSettingsPane(
         horizontalArrangement = Arrangement.spacedBy(18.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        LazyColumn(
+        TvSettingsPaneList(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight(),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = Spacing.xl),
         ) {
             item {
                 SettingsGroup(title = stringResource(CommonR.string.player_hud_tracks)) {
@@ -2474,11 +2461,7 @@ private fun TvAccountServerSettingsPane(
     firstFocusRequester: FocusRequester,
     onManageServers: () -> Unit,
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xl),
-    ) {
+    TvSettingsPaneList {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_activeServer_title)) {
                 SettingsInfoRow(
