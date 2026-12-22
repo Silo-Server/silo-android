@@ -582,6 +582,34 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun returningFromAFinishedSeasonSelectsTheNextSeasonsEpisode() = runItemDetailTest {
+        val returns = SeriesPlaybackReturns(org.siloserver.silo.network.DefaultIdentityTransitionBarrier())
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler)),
+            contentId = "series-1",
+            seriesPlaybackReturns = returns,
+        )
+        viewModel.seedSeriesDetail()
+        viewModel.selectSeriesEpisode("season-1-episode-1")
+
+        viewModel.onRoutePaused()
+        returns.record(
+            SeriesPlaybackReturn(
+                seriesId = "series-1",
+                episode = SeriesPlaybackReturn.Episode("season-1-episode-1", 1),
+                finished = true,
+                next = SeriesPlaybackReturn.Episode("season-2-episode-1", 2),
+            ),
+            returns.identityGeneration,
+        )
+        viewModel.onRouteResumed()
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals("season-2-episode-1", viewModel.uiState.value.selectedEpisodeContentId)
+    }
+
+    @Test
     fun episodePageHeroRepaintsAfterLongPressWatchedChange() = runItemDetailTest {
         val repository = RecordingPersonalDataRepository(
             mutableListOf({ ApiResult.Success(Unit) }),
@@ -1193,6 +1221,7 @@ class MobileDetailActionsTest {
         contentId: String? = null,
         downloads: List<DownloadRecord> = emptyList(),
         metadataApi: MetadataAiApi? = null,
+        seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     ): ItemDetailViewModel {
         val dispatcher = StandardTestDispatcher(testScheduler)
         return ItemDetailViewModel(
@@ -1206,6 +1235,7 @@ class MobileDetailActionsTest {
                 metadataApi ?: org.siloserver.silo.network.api.DefaultMetadataAiApi(dummyHttpClient(dispatcher), gate = org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted),
             ),
             savedStateHandle = SavedStateHandle(contentId?.let { mapOf("contentId" to it) } ?: emptyMap()),
+            seriesPlaybackReturns = seriesPlaybackReturns,
         ).also { viewModels += it }
     }
 

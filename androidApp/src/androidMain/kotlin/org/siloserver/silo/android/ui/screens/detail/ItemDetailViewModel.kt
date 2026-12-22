@@ -207,6 +207,8 @@ class ItemDetailViewModel(
         org.siloserver.silo.repository.port.NoOpUserItemStatePort,
     /** Remembers a manual subtitle choice for the whole series on the server. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    /** Where the player leaves the episode a series page lands on after playback. */
+    private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -339,6 +341,8 @@ class ItemDetailViewModel(
     val translatingSeasonContentId: StateFlow<String?> = episodeTranslation.translatingContentId
 
     init {
+        // A return from before this page opened is not its own playback.
+        seriesPlaybackReturns?.take(contentId)
         viewModelScope.launch {
             var previous = personalDataRepository.memberships.generation.value
             personalDataRepository.memberships.generation.collect { generation ->
@@ -1017,6 +1021,7 @@ class ItemDetailViewModel(
                     hasExplicitSubtitleSelection = false,
                 )
             }
+            applySeriesPlaybackReturn()
             // The selected episode's effective fields predate the playback;
             // the parent refresh below does not re-read them.
             refreshSelectedEpisodeDetail()
@@ -1035,6 +1040,29 @@ class ItemDetailViewModel(
                 )
             }
         }
+    }
+
+    /**
+     * Back from playing this series: selects the episode playback ended on, or
+     * the one after a finished one, loading its season first when autoplay
+     * moved on to another.
+     */
+    private fun applySeriesPlaybackReturn() {
+        val state = _uiState.value
+        if (state.detail?.type != "series") return
+        val playback = seriesPlaybackReturns?.take(contentId) ?: return
+        val playedSeason = playback.episode.seasonNumber ?: state.selectedSeasonNumber
+        val target = playback.target(state.episodesBySeason[playedSeason].orEmpty())
+        val season = target.seasonNumber ?: state.selectedSeasonNumber
+        if (season != state.selectedSeasonNumber) {
+            if (state.seasons.none { it.seasonNumber == season }) return
+            // Selected once the season's episodes are on the page.
+            pendingInitialEpisodeContentId = target.contentId
+            selectSeason(season)
+            return
+        }
+        val row = EpisodeRange.rowIdFor(state.episodes, target.contentId)
+        if (row != null && state.episodes.any { it.contentId == row }) selectSeriesEpisode(row)
     }
 
     /** Episode pages: seasons + this season's siblings, mirroring iOS's
@@ -1420,6 +1448,8 @@ class ItemDetailViewModel(
                             episodes = fallbackEpisodes,
                         )
                     }
+                    // The switch cleared the selection; the season it returns to needs one.
+                    ensureSeriesEpisodeSelection(_uiState.value.episodes)
                     seasonsForDownloadRollup?.let { loadAllEpisodeFileIds(seriesId, it) }
                 }
             }
