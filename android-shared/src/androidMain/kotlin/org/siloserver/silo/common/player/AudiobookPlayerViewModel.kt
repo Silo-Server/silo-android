@@ -35,6 +35,7 @@ import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.ProgressPersistenceV3
+import org.siloserver.silo.model.playback.audiobookResumePosition
 import org.siloserver.silo.model.playback.resolvePlaybackStartPosition
 import org.siloserver.silo.model.playback.resolvePlaybackStartRequestPosition
 import org.siloserver.silo.common.player.seek.PlaybackSeekDecision
@@ -629,7 +630,7 @@ class AudiobookPlayerViewModel(
                         startFromBeginning -> 0.0
                         else -> null
                     }
-                    val resumePosition = if (explicitStartOverride != null) {
+                    val savedPosition = if (explicitStartOverride != null) {
                         _resumePosition.value = explicitStartOverride.takeIf { it > 0.0 }
                         null
                     } else {
@@ -641,10 +642,6 @@ class AudiobookPlayerViewModel(
                             isCurrent = { generation == startGeneration },
                         ).also { if (generation != startGeneration) return@launch }
                     }
-                    val requestStartPosition = resolvePlaybackStartRequestPosition(
-                        overridePosition = explicitStartOverride,
-                        detailPosition = resumePosition,
-                    )
                     // Captured before the download lookup suspends, so a profile
                     // switch meanwhile can't move this book's progress to it.
                     val writeScope = finalPlaybackPositionWriter.captureScope()
@@ -671,6 +668,11 @@ class AudiobookPlayerViewModel(
                     val wholeBookDuration = builtTimeline?.totalSeconds
                         ?: d.audiobook?.totalDurationSeconds?.toDouble()
                         ?: selectedVersion.duration
+                    val resumePosition = audiobookResumePosition(savedPosition, wholeBookDuration)
+                    val requestStartPosition = resolvePlaybackStartRequestPosition(
+                        overridePosition = explicitStartOverride,
+                        detailPosition = resumePosition,
+                    )
                     // OFFLINE multi-part gating: offline playback streams exactly
                     // ONE downloaded part file with no cross-part engine, so the
                     // player must run entirely in PART-LOCAL space — whole-book
@@ -1212,10 +1214,25 @@ class AudiobookPlayerViewModel(
         // a bookmark, or the beginning), else resume from the local snapshot or
         // the server's position this device last saw.
         val explicitStart = requestedStartPosition ?: if (startFromBeginning) 0.0 else null
-        val resume = if (explicitStart != null) {
+        val start = if (explicitStart != null) {
             explicitStart.takeIf { it > 0.0 }.also { _resumePosition.value = it }
         } else {
             loadResumePositionSnapshot(cachedDetail?.userData?.positionSeconds, offline = true)
+        }
+        // Only the whole book's end means finished. When the cached detail doesn't
+        // show this file is the whole book, a place past the file's end has to
+        // reach the check below unchanged.
+        val bookTotal = cachedDetail?.audiobook?.totalDurationSeconds?.toDouble()
+        val isWholeBook = cachedDetail != null && isWholeBookFile(cachedDetail.versions, media.fileId, bookTotal)
+        val bookSeconds = when {
+            cachedTimeline != null -> cachedTimeline.totalSeconds
+            isWholeBook -> bookTotal ?: media.sidecar.durationSeconds
+            else -> null
+        }
+        val resume = if (explicitStart != null) {
+            start
+        } else {
+            audiobookResumePosition(start, bookSeconds).also { _resumePosition.value = it }
         }
         if (cachedTimeline != null && offlinePart != null) {
             suppressWholeBookPersistence = true
