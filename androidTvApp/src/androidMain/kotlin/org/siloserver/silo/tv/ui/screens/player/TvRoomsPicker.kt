@@ -67,6 +67,8 @@ import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.Room
 import org.siloserver.silo.common.remote.RoomsPicker
@@ -76,6 +78,7 @@ import org.siloserver.silo.common.remote.rememberPosition
 import org.siloserver.silo.common.remote.rememberRoomsPicker
 import org.siloserver.silo.common.remote.statusText
 import org.siloserver.silo.common.remote.stopText
+import org.siloserver.silo.common.remote.text
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
@@ -94,8 +97,8 @@ import org.siloserver.silo.tv.ui.components.rememberTvDialogInitialFocus
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
 
-/** What the picker names. Both lines are empty until the catalog answers. */
-internal data class TvRoomsTitle(val heading: String = "", val episode: String? = null)
+/** What the picker names. Everything is empty until the catalog answers. */
+internal data class TvRoomsTitle(val heading: String = "", val code: UiText? = null, val episode: String? = null)
 
 /** The rooms picker over the player. Select switches a room, holding Select offers the rest. */
 @Composable
@@ -123,9 +126,9 @@ private fun ItemDetail.roomsTitle(): TvRoomsTitle {
     val season = seasonNumber
     val episode = episodeNumber
     val code = if (season != null && episode != null) {
-        EpisodeLabel.englishText(season, episode, episodeLabels, airDate, EpisodeCodeStyle.Spaced)
+        EpisodeLabel.text(season, episode, episodeLabels, airDate, EpisodeCodeStyle.Spaced)
     } else null
-    return TvRoomsTitle(series, listOfNotNull(code, title.takeIf { it.isNotBlank() }).joinToString(" · "))
+    return TvRoomsTitle(series, code, title.takeIf { it.isNotBlank() })
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -234,7 +237,8 @@ private fun Header(
     val source = picker.source
     Column(modifier, Arrangement.spacedBy(6.dp)) {
         Text(title.heading, style = TvPlayerType.ConfirmTitle, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        title.episode?.let { Text(it, style = TvPlayerType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis) }
+        val episode = listOfNotNull(title.code?.text(), title.episode).joinToString(" · ")
+        if (episode.isNotEmpty()) Text(episode, style = TvPlayerType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis)
         val duration = devices.durationHere(source.contentId)
         if (duration != null) Progress(devices, picker, duration)
         Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -247,6 +251,16 @@ private fun Header(
             }
             SkipButton(forward = true, seek.forwardSeconds) { devices.jump(source, seek.forwardSeconds) }
         }
+        Failure(devices)
+    }
+}
+
+/** What went wrong with anything but a room, which says it on its own row. */
+@Composable
+private fun Failure(devices: RemoteDevices) {
+    val state by devices.state.collectAsState()
+    state.failure?.let {
+        Text(it.text(), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, TvPlayerChrome.StopText, style = TvPlayerType.RowDetail)
     }
 }
 

@@ -31,20 +31,28 @@ class RemoteEngine(
 
     fun speed(): Double = engine?.playbackParameters?.speed?.toDouble() ?: 1.0
 
-    /** Letting go of a picture that was never held must not resume a player that lost the sound to a call. */
+    /** The device stopped this player, for a call, another app or unplugged headphones. Its Play state does not show that. */
+    fun interrupted(): Boolean {
+        // A stream that is still being replaced is not playing either.
+        val player = engine?.takeIf { ready() && !paused() } ?: return false
+        return player.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE || !player.playWhenReady && !held
+    }
+
+    /** Only a picture that really was held is let go again. Anything else could play aloud after all. */
     fun hold(held: Boolean) {
-        if (this.held == held) return
+        if (this.held == held || held && interrupted()) return
         this.held = held
         setPlaying(!held && !paused())
     }
 
-    /** Plays this instant. The screen's own Play state follows, a frame or two later. */
-    fun start() = setPlaying(true)
+    /** Plays this instant. The screen's own Play state follows, a frame or two later. False when it was told to already. */
+    fun start(): Boolean = setPlaying(true)
 
     /** Straight to the player, because every hop on the way there takes a different time. */
-    private fun setPlaying(playing: Boolean) {
-        val player = engine ?: return
-        if (player.playWhenReady != playing && gate?.requestProgrammaticChange(playing) == true) player.playWhenReady = playing
+    private fun setPlaying(playing: Boolean): Boolean {
+        val player = engine?.takeIf { it.playWhenReady != playing } ?: return false
+        if (gate?.requestProgrammaticChange(playing) == true) player.playWhenReady = playing
+        return true
     }
 }
 

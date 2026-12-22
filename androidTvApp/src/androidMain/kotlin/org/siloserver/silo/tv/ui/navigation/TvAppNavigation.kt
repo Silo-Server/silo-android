@@ -967,7 +967,8 @@ fun TvAppNavigation(
     val remoteDevices: RemoteDevices = koinInject()
     val remoteContext = androidx.compose.ui.platform.LocalContext.current
     val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    // A dialog has a window of its own, and waits for somebody at this TV.
+    // A dialog has a window of its own, and waits for somebody at this TV. The rooms picker is where
+    // they ask for this TV to start.
     val remoteWindow = androidx.compose.ui.platform.LocalWindowInfo.current
     LaunchedEffect(remoteDevices, remoteLifecycle) {
         remoteLifecycle.whileRemoteAppVisible { canReceive ->
@@ -976,7 +977,7 @@ fun TvAppNavigation(
                 // Phones find this TV by the same name, and people know it by that one.
                 name = org.siloserver.silo.common.pairing.TvDeviceName.current(remoteContext),
                 canOpen = {
-                    canReceive() && remoteWindow.isWindowFocused && navController.currentDestination?.route?.let {
+                    canReceive() && (remoteWindow.isWindowFocused || remoteDevices.picker.value) && navController.currentDestination?.route?.let {
                         it !in preMainAuthRoutes && it !in TvProfilePromptPickerRoutes &&
                             it != TvRoute.Player.ROUTE && it != TvRoute.AudiobookPlayer.ROUTE &&
                             it != TvRoute.WatchPartyLobby.ROUTE && it != TvRoute.WatchPartyHub.ROUTE

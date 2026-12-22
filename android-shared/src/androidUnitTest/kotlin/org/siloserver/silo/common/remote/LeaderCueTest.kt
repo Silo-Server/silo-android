@@ -111,20 +111,40 @@ class LeaderCueTest {
     }
 
     @Test fun aSmallGapClosesBySpeedAloneAndEndsAtTheUsualSpeed() = runTest {
-        for (gap in listOf(0.4, -0.4)) {
+        for (gap in listOf(0.4, -0.4, 0.035)) {
             val leader = Screen(this, at = 100.0 + gap, moving = true)
             val screen = Screen(this, at = 100.0, moving = true)
-            assertTrue(cue(screen, leader, SyncTimings()).nudge())
-            assertBeside(leader, screen, within = 0.05)
+            assertTrue(cue(screen, leader, SyncTimings()).nudge(gap))
+            assertBeside(leader, screen, within = 0.015)
             assertEquals(1.0, screen.player.speed())
             assertTrue(screen.seeks.isEmpty())
+            assertEquals(2, screen.speeds.size, "one speed to close the gap, then the usual one")
             assertTrue(screen.speeds.all { it in 0.96..1.04 })
         }
     }
 
     @Test fun aSoundPathThatKeepsItsSpeedIsFoundOut() = runTest {
         val leader = Screen(this, at = 100.4, moving = true)
-        assertFalse(cue(Screen(this, at = 100.0, moving = true, obeysSpeed = false), leader, SyncTimings()).nudge())
+        assertFalse(cue(Screen(this, at = 100.0, moving = true, obeysSpeed = false), leader, SyncTimings()).nudge(0.4))
         assertTrue(currentTime < 2_000)
+    }
+
+    @Test fun aPlayerThatOnlySaysItChangedSpeedIsFoundOutByAGapThatStaysAndNotByNoise() = runTest {
+        fun nudge(gap: Double, speed: Double) = LeaderCue(
+            RemotePlayer(
+                // Readings of a real player wander by some 20 ms.
+                position = { 100.0 + currentTime / 1_000.0 * speed + currentTime / 100 % 3 * 0.01 },
+                speeds = {}, speed = { 1.01 }, play = { _, _ -> }, seek = { _, _ -> }, exit = {},
+            ),
+            SyncTimings(), { currentTime },
+        ) { LeaderSample(100.0 + gap + currentTime / 1_000.0, paused = false) }
+        var works = true
+        val stuck = launch { works = nudge(0.3, speed = 1.0).nudge(0.3) }
+        stuck.join()
+        assertFalse(works)
+        assertTrue(currentTime in 3_000..20_000, "judged after $currentTime ms")
+        val slowly = launch { works = nudge(0.05 + currentTime * 0.00001, speed = 1.01).nudge(0.05) }
+        slowly.join()
+        assertTrue(works, "a small gap that closes slowly is no proof")
     }
 }

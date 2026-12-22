@@ -728,6 +728,7 @@ fun TvPlayerScreen(
         RemotePlayer(
             position = remoteEngine::position,
             ready = remoteEngine::ready,
+            interrupted = remoteEngine::interrupted,
             start = remoteEngine::start,
             hold = remoteEngine::hold,
             play = viewModel::applyGroupPlaying,

@@ -3,7 +3,6 @@ package org.siloserver.silo.common.remote
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
-import org.siloserver.silo.watchtogether.RoomCatchup
 
 /** Where the leader is right now, on this device's clock. */
 internal data class LeaderSample(val position: Double, val paused: Boolean)
@@ -73,27 +72,37 @@ internal class LeaderCue(
         }
     }
 
-    /** Closes a small gap by speed alone. False when this player keeps its speed whatever is asked. */
-    suspend fun nudge(): Boolean {
+    /**
+     * Closes a small gap by speed alone. False when this player keeps its speed whatever is asked.
+     * It is one change of speed for as long as the gap needs. Each change shifts the position a player
+     * reports by some milliseconds, so the readings in between do not tell when the gap is closed.
+     */
+    suspend fun nudge(behind: Double): Boolean {
         val began = clock()
-        val first = gap() ?: return true
-        var expected = 0.0
+        val change = speedChange(behind)
+        val gaps = SteadyGap()
         try {
-            while (clock() - began < NUDGE_LIMIT_MS) {
-                val behind = gap() ?: return true
-                if (abs(behind) <= DriftCorrection.NUDGE_SETTLED_SECONDS || behind > 0 != first > 0) return true
-                val ran = clock() - began
-                if (ran >= SPEED_TAKEN_MS && player.speed() == 1.0) return false
-                if (ran >= SPEED_MEASURED_MS && abs(first - behind) < expected * SPEED_WORKS) return false
-                val speed = RoomCatchup.rateFor(behind)
-                player.setSpeed(speed)
+            player.setSpeed(1 + change)
+            while (true) {
                 delay(NUDGE_STEP_MS)
-                expected += abs(speed - 1) * NUDGE_STEP_MS / 1_000.0
+                val closed = change * (clock() - began) / 1_000.0
+                if (abs(closed) >= abs(behind)) return true
+                if (clock() - began >= SPEED_TAKEN_MS && player.speed() == 1.0) return false
+                val left = gaps.add(gap() ?: return true, clock()) ?: continue
+                // Some players report a speed they do not play at. A small change drowns in the noise.
+                if (abs(closed) >= SPEED_MEASURED_SECONDS && abs(behind - left) < abs(closed) * SPEED_WORKS) return false
+                // The leader's line moved to the other side of this screen.
+                if (abs(left) > DriftCorrection.NUDGE_SECONDS && left > 0 != behind > 0) return true
             }
-            return true
         } finally {
             player.setSpeed(null)
         }
+    }
+
+    /** Closes [behind] in about six seconds, and never faster than a listener would miss. */
+    private fun speedChange(behind: Double): Double {
+        val change = (abs(behind) / NUDGE_SECONDS).coerceIn(MIN_SPEED_CHANGE, MAX_SPEED_CHANGE)
+        return if (behind > 0) change else -change
     }
 
     private fun gap(): Double? {
@@ -118,21 +127,25 @@ internal class LeaderCue(
         /** Spare time on top of the expected start of a screen that joins. */
         const val START_MARGIN_SECONDS = 1.5
         const val START_SEEK_MARGIN_SECONDS = 1.0
-        private const val LATE_SECONDS = 0.1
+        /** A screen that lets go this late stays there. Beyond it a seek is needed. */
+        const val LATE_SECONDS = 0.1
         /** Beyond this a seek gets the screen playing sooner than waiting does. */
         private const val MAX_WAIT_SECONDS = 8.0
         private const val MAX_SEEKS = 2
         private const val STEP_MS = 200L
         private const val POLL_MS = 25L
         private const val EXACT_SECONDS = 0.2
-        private const val SEEK_ISSUED_MS = 500L
+        /** By now the player has begun a seek it was asked for. */
+        const val SEEK_ISSUED_MS = 500L
         private const val SEEK_TIMEOUT_MS = 15_000L
         private const val MOVED_SECONDS = 0.1
         private const val MOVING_TIMEOUT_MS = 5_000L
-        private const val NUDGE_LIMIT_MS = 40_000L
-        private const val NUDGE_STEP_MS = 250L
+        private const val NUDGE_SECONDS = 6.0
+        private const val MIN_SPEED_CHANGE = 0.005
+        private const val MAX_SPEED_CHANGE = 0.04
+        private const val NUDGE_STEP_MS = 100L
         private const val SPEED_TAKEN_MS = 1_000L
-        private const val SPEED_MEASURED_MS = 5_000L
+        private const val SPEED_MEASURED_SECONDS = 0.15
         private const val SPEED_WORKS = 0.3
     }
 }

@@ -521,6 +521,7 @@ fun PlayerScreen(
         RemotePlayer(
             position = remoteEngine::position,
             ready = remoteEngine::ready,
+            interrupted = remoteEngine::interrupted,
             start = remoteEngine::start,
             hold = remoteEngine::hold,
             speeds = viewModel::setRoomCorrectionRate,

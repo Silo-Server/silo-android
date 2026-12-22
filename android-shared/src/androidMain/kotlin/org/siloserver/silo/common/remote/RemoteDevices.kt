@@ -109,8 +109,10 @@ class RemotePlayer(
     val position: () -> Double? = { null },
     /** The player could move this instant. */
     val ready: () -> Boolean = { true },
-    /** Starts the picture this instant, ahead of [play], which also tells the screen. */
-    val start: () -> Unit = {},
+    /** The device took the sound away, for a call, another app or unplugged headphones. Nobody pressed Pause. */
+    val interrupted: () -> Boolean = { false },
+    /** Starts the picture this instant, ahead of [play], which also tells the screen. False when it was told to already. */
+    val start: () -> Boolean = { false },
     /** Stops or frees the picture for a moment. Play and Pause stay as the viewer left them. */
     val hold: (Boolean) -> Unit = {},
     /** Null when this player always corrects itself by standing still. A null speed is the usual one. */
@@ -293,9 +295,13 @@ class RemoteDevices(
     private val output = MutableStateFlow<RemoteOutput?>(null)
     private var player: RemotePlayer? = null
     private var playerGeneration = -1L
+    /** A player that was told to close and still fades out. */
+    private var closing: RemotePlayer? = null
     private val wake = MutableStateFlow(0L)
     private var connection: Connection? = null
     private var answer: CompletableDeferred<Boolean>? = null
+    /** Where the group jumped, while this player waits a little further on for its leader. */
+    private var parkedFor: Double? = null
     private var lastNotice = 0L
     private var retained: Pair<Long, RemoteStart>? = null
     /** A sleep timer paused this player although its group plays on. A restart on a new session stays asleep. */
@@ -324,6 +330,7 @@ class RemoteDevices(
         if (player !== owner) return
         connection?.forgetTransport()
         player = null
+        closing = null
         output.value = null
         asleep = false
         advancingSince = null
@@ -466,7 +473,7 @@ class RemoteDevices(
     fun stopEverywhere() {
         val active = connection ?: return
         active.forgetTransport()
-        active.change { forgetWishes() }
+        active.change { stop() }
         active.stop()
     }
 
@@ -496,7 +503,7 @@ class RemoteDevices(
         if (here != null) return here.unsettledSeek() ?: here.position() ?: output.value?.position ?: source.position
         val leader = current.roster?.leaderOf(source) ?: return source.position
         val asked = current.roster.self?.let {
-            connection?.transportQueue?.requestedSeek(it, leader, current.transport, player?.unsettledSeek?.invoke())
+            connection?.transportQueue?.requestedSeek(it, leader, current.transport, unsettledSeek())
         }
         return asked ?: leader.jumpPosition(0, SystemClock.elapsedRealtime() - current.observedAtMs)
     }
@@ -507,6 +514,8 @@ class RemoteDevices(
     /** The length of what plays here. The server does not name it for other screens. */
     fun durationHere(content: String?): Double? =
         output.value?.takeIf { it.content == content && it.duration > 0 }?.duration
+
+    private fun unsettledSeek(): Double? = parkedFor ?: player?.unsettledSeek?.invoke()
 
     /** This device's own player, when no other screen is involved. */
     private fun playsAlone(source: RemoteDevice): RemotePlayer? =
@@ -561,7 +570,7 @@ class RemoteDevices(
         val roster = current.roster ?: return live
         val self = roster.self?.takeIf { session != null && it.sessionId == session && it.groupId != null } ?: return live
         val source = roster.controlSources(session).singleOrNull() ?: return live
-        return connection?.transportQueue?.requestedSeek(self, source, current.transport, player?.unsettledSeek?.invoke()) ?: live
+        return connection?.transportQueue?.requestedSeek(self, source, current.transport, unsettledSeek()) ?: live
     }
 
     /** True when group ownership forbids executing this command on the local player alone. */
@@ -570,9 +579,15 @@ class RemoteDevices(
         return routeGroupCommand(session, action, position) != null
     }
 
-    /** A second press can arrive before the player applies the first group command. */
-    fun routeGroupToggle(session: String?, paused: Boolean): Boolean? =
-        routeGroupCommand(session, null) { self, source -> toggleAction(self, source, paused) }
+    /**
+     * A second press can arrive before the player applies the first group command. On a screen that
+     * lost its sound the press is for that screen: the others still play.
+     */
+    fun routeGroupToggle(session: String?, paused: Boolean): Boolean? {
+        // During a call it plays by itself once the call ends, so the press is for the group.
+        if (mutable.value.isGrouped(session) && player?.let { it.interrupted() && it.start() } == true) return true
+        return routeGroupCommand(session, null) { self, source -> toggleAction(self, source, paused) }
+    }
 
     /** Null means local control, true means submitted or queued for this same group. */
     fun routeGroupCommand(session: String?, action: String, position: Double? = null): Boolean? =
@@ -603,7 +618,9 @@ class RemoteDevices(
     ) {
         // Retire work for a former lease without cancelling the foreground sync loop.
         private val work = CoroutineScope(jobs.coroutineContext + Job(jobs.coroutineContext[Job]))
-        private var clock = RoomClockEstimator()
+        /** Server time against this device's uptime. Unlike the wall clock, nobody sets that one. */
+        private var clock = newClock()
+        private fun newClock() = RoomClockEstimator(maxSamples = CLOCK_SAMPLES)
         private val replies = linkedMapOf<String, RemoteResponse>()
         private val consent = linkedSetOf<String>()
         /**
@@ -621,7 +638,13 @@ class RemoteDevices(
         private val plan = RoomsPlan(SystemClock::elapsedRealtime) { UUID.randomUUID().toString() }
         private var retry: Job? = null
         private val drift = DriftCorrection(timings)
+        private val gap = SteadyGap()
         private var correction: Job? = null
+        /** Where this screen would be, had the device not taken its sound away. The others go by it, so nobody pauses. */
+        private var stood: Line? = null
+        private var heard: Line? = null
+        private var landing: Job? = null
+        private var askedAt = 0L
         /** True from the moment this player is told to stop until the server has its answer. */
         private val leaving = MutableStateFlow(false)
         private var loggedEvent = ""
@@ -649,7 +672,7 @@ class RemoteDevices(
             matching = null
             transportQueue.clear()
             plan.clear()
-            clock = RoomClockEstimator()
+            clock = newClock()
             val before = mutable.value
             mutable.value = RemoteState(move = before.move, group = before.group)
         }
@@ -714,7 +737,7 @@ class RemoteDevices(
                         it.copy(position = position).presence(base).copy(sampledAtMs = at)
                     } ?: base
                     val request = report.copy(revision = revision, waitMs = if (immediate) 0 else 10_000)
-                    val sent = System.currentTimeMillis()
+                    val sent = SystemClock.elapsedRealtime()
                     val result = api.remoteSync(scope, request)
                     if (!current()) return@collectLatest
                     if (result is ApiResult.Success) {
@@ -725,7 +748,8 @@ class RemoteDevices(
                         val renewed = former != null && next.selfId.isNotBlank() && former != next.selfId
                         if (renewed) renewLease()
                         if (prompt) {
-                            clock.record(sent, next.serverMs, next.serverMs, System.currentTimeMillis(), SystemClock.elapsedRealtime())
+                            val received = SystemClock.elapsedRealtime()
+                            clock.record(sent, next.serverMs, next.serverMs, received, received)
                         }
                         if (!receive(next) || renewed) {
                             // Repeated rejected revisions or lease changes can return immediately.
@@ -735,7 +759,7 @@ class RemoteDevices(
                             continue
                         }
                         if (next.commands.isNotEmpty()) delay(750)
-                        else if (!immediate && next.revision == revision && System.currentTimeMillis() - sent < 500) delay(500)
+                        else if (!immediate && next.revision == revision && SystemClock.elapsedRealtime() - sent < 500) delay(500)
                         immediate = false
                         backoff = 1_000
                     } else {
@@ -748,11 +772,34 @@ class RemoteDevices(
             }
         }
 
-        /** A follower compares itself every second. The next snapshot can be a long poll away. */
+        /** False while the device keeps this player silent. Then it is left alone, and its group plays on. */
+        private fun audible(): Boolean {
+            val now = SystemClock.elapsedRealtime()
+            val owner = player
+            if (owner?.interrupted?.invoke() == true) {
+                stopCorrecting()
+                // It stopped at some moment since the last look.
+                if (stood == null) stood = heard ?: position()?.let { Line(it, now) }
+                return false
+            }
+            heard = position()?.let { Line(it, now) }
+            val missed = stood ?: return true
+            stood = null
+            if (owner == null || output.value?.paused != false) return true
+            drift.joined(now)
+            // The others follow a leader, so it goes back to where they are.
+            val target = missed.at(now)
+            if (mutable.value.roster?.self?.leader == true && target - (owner.position() ?: target) > MISSED_SECONDS) {
+                owner.seek(target + timings.seek, false)
+            }
+            return true
+        }
+
+        /** A follower keeps comparing itself. The next snapshot can be a long poll away. */
         suspend fun keepUp() {
             while (current()) {
-                delay(FOLLOW_MS)
-                if (mutable.value.roster?.commands?.isEmpty() == true && running?.isActive != true) realign(catchUpOnly = true)
+                delay(if (followed() == null) IDLE_LOOK_MS else LOOK_MS)
+                if (audible() && mutable.value.roster?.commands?.isEmpty() == true && running?.isActive != true) realign(catchUpOnly = true)
             }
         }
 
@@ -761,11 +808,13 @@ class RemoteDevices(
          * handles the request. It gets the position this player will have by then, and no time.
          */
         private fun read(frame: RemoteOutput): Pair<Double, Long?> {
-            val here = position()
+            val now = SystemClock.elapsedRealtime()
             val offset = clock.estimate.offsetMs
+            stood?.let { return it.at(now) to offset?.takeIf { sampleTime }?.plus(now) }
+            val here = position()
             if (sampleTime && offset != null) {
-                val age = if (here == null) SystemClock.elapsedRealtime() - lastNotice else 0
-                return (here ?: frame.position) to System.currentTimeMillis() + offset - age
+                val age = if (here == null) now - lastNotice else 0
+                return (here ?: frame.position) to now + offset - age
             }
             val underWay = if (frame.paused || frame.buffering) 0.0 else (clock.estimate.rttMs ?: 0) / 2_000.0
             return (if (here == null) frame.position else here + underWay) to null
@@ -803,24 +852,33 @@ class RemoteDevices(
         /** Rows of an open picker say it themselves. Otherwise it has to reach the viewer wherever they are. */
         private fun report(failed: List<RoomsPlan.Failure>) {
             if (failed.isEmpty() || pickerOpen.value) return
-            val names = failed.mapNotNull { f -> mutable.value.roster?.devices?.find { it.id == f.room }?.name }
+            val names = failed.filter { !it.leaving }.mapNotNull { f -> mutable.value.roster?.devices?.find { it.id == f.room }?.name }
             val shown = mutable.value.failure?.takeIf { it.everywhere }?.skipped.orEmpty()
             fail(RemoteFailure(failed.first().reason, (shown + names).distinct(), everywhere = true))
         }
 
         fun submit(request: RemoteOperation) = send(request) { reason, _ -> fail(RemoteFailure(reason)) }
 
-        /** The server refuses to stop a group while a screen is leaving it, which takes a moment. */
-        fun stop(tries: Int = STOP_TRIES) {
+        /**
+         * The server refuses to stop a title while it moves. The stop then waits, and goes to the screen
+         * it arrives on.
+         */
+        fun stop(until: Long = SystemClock.elapsedRealtime() + STOP_PATIENCE_MS) {
             val source = mutable.value.rooms.source ?: return
             val request = operation("stop_all", source)
             mutable.value = mutable.value.copy(stopping = request, failure = null)
             send(request) { reason, conflict ->
                 if (mutable.value.stopping?.id != request.id) return@send
-                if (conflict && tries > 1) {
+                if ((conflict || plan.changing) && SystemClock.elapsedRealtime() < until) {
                     work.launch {
                         delay(STOP_RETRY_MS)
-                        if (mutable.value.stopping?.id == request.id) stop(tries - 1)
+                        // Between two screens there is nothing to stop yet.
+                        withTimeoutOrNull(until - SystemClock.elapsedRealtime()) {
+                            mutable.first { it.stopping?.id != request.id || it.rooms.playing.isNotEmpty() || !plan.changing }
+                        }
+                        val now = mutable.value
+                        if (now.stopping?.id != request.id) return@launch
+                        if (now.rooms.playing.isEmpty()) mutable.value = now.copy(stopping = null) else stop(until)
                     }
                 } else {
                     mutable.value = mutable.value.copy(stopping = null)
@@ -915,10 +973,10 @@ class RemoteDevices(
             }
             if (command == null) {
                 if (mutable.value.invite != null) answer?.complete(false)
-                realign()
+                if (audible()) realign()
                 return true
             }
-            stopCorrecting()
+            if (runningId != command.id) stopCorrecting()
             if (running?.isActive == true && runningId == command.id) return true
             // A response can deliver the next stage before the next long poll.
             val previous = running
@@ -983,7 +1041,7 @@ class RemoteDevices(
 
         /** Null when the server withdrew the command, or this player already did what it asks. */
         private suspend fun execute(cmd: RemoteCommand, snap: RemoteSnapshot, observedAt: Long): RemoteResponse? {
-            fun nowMs(): Long = clock.estimate.offsetMs?.let { offset -> System.currentTimeMillis() + offset }
+            fun nowMs(): Long = clock.estimate.offsetMs?.let { offset -> SystemClock.elapsedRealtime() + offset }
                 ?: (snap.serverMs + SystemClock.elapsedRealtime() - observedAt)
             fun live() = cmd.remainingMs(nowMs()) > 0 && offered(cmd)
             val failed = RemoteResponse(cmd.id, "failed")
@@ -1008,13 +1066,14 @@ class RemoteDevices(
                 val asked = consent.remove(cmd.operationId)
                 val allowed = base.platform != "android" || if (cmd.followsEpisode) cmd.operationId in following else asked
                 if (!allowed) return failed
+                // The last player here can still be on its way out: a room switched off and on again, or the
+                // source of a move that comes back.
+                if (player != null && (player === closing || cmd.action == "restore")) {
+                    withTimeoutOrNull(CLOSING_MS) { output.first { player == null } }
+                }
                 // Nobody asked this TV whether it is free, so it says so now.
                 if (cmd.action == "start" && cmd.operationAction == "add" && !asked && (player != null || !canOpen())) {
                     return RemoteResponse(cmd.id, "declined")
-                }
-                // The source can receive a restore while its navigation exit is still animating.
-                if (cmd.action == "restore" && player != null) {
-                    withTimeoutOrNull(2_000L) { output.first { it == null } }
                 }
                 val budget = cmd.startBudgetMs(nowMs()).coerceAtMost(START_BUDGET_MS)
                 if (!current() || !live() || player != null || !canOpen() || budget <= 0) return failed
@@ -1072,7 +1131,13 @@ class RemoteDevices(
             ) return failed
             when (cmd.action) {
                 "play", "pause" -> owner.play(cmd.action == "play", cmd.id != matching)
-                "seek" -> owner.seek(cmd.position?.takeIf { it.isFinite() && it >= 0 } ?: return failed, true)
+                "seek" -> {
+                    val target = cmd.position?.takeIf { it.isFinite() && it >= 0 } ?: return failed
+                    val roomLeft = target + PARK_SECONDS + timings.seek < source.duration
+                    stood = stood?.let { Line(target, SystemClock.elapsedRealtime()) }
+                    if (!source.paused && !owner.interrupted() && followed() != null && roomLeft) park(owner, target)
+                    else owner.seek(target, true)
+                }
                 "yield", "stop" -> {
                     val session = source.session ?: return failed
                     val (here, at) = read(source)
@@ -1081,7 +1146,10 @@ class RemoteDevices(
                     leaving.value = true
                     owner.play(false, false)
                     val stopped = lifecycle.stopForRemote(session)
-                    if (owner === player && output.value?.session == session) owner.exit()
+                    if (owner === player && output.value?.session == session) {
+                        closing = owner
+                        owner.exit()
+                    }
                     if (!stopped) {
                         if (cmd.action == "yield") fail(RemoteFailure("failed", everywhere = true))
                         return failed
@@ -1098,7 +1166,81 @@ class RemoteDevices(
                 else -> return failed
             }
             drift.commandApplied(SystemClock.elapsedRealtime())
+            landing?.cancel()
+            landing = work.launch {
+                if (snap.self?.leader == true) sayWhere(owner, cmd.position.takeIf { cmd.action == "seek" }, cmd.paused) else askWhere()
+            }
             return RemoteResponse(cmd.id, "applied", sessionId = source.session)
+        }
+
+        /**
+         * The others follow the line this leader was meant to take, until it says where it really is.
+         * That is known once its picture stands still, or moves as fast as the clock.
+         */
+        private suspend fun sayWhere(owner: RemotePlayer, target: Double?, paused: Boolean) {
+            withTimeoutOrNull(CORRECTION_MS) {
+                while (true) {
+                    val from = owner.position()
+                    val began = SystemClock.elapsedRealtime()
+                    delay(SETTLED_MS)
+                    val here = owner.position() ?: continue
+                    val expected = if (paused) 0.0 else (SystemClock.elapsedRealtime() - began) / 1_000.0
+                    val landed = target == null || abs(here - target) < LANDING_SECONDS
+                    if (from != null && landed && owner.ready() && !owner.seeking() && abs(here - from - expected) < SETTLED_SECONDS) break
+                }
+            }
+            wake.value++
+        }
+
+        /** The server does not wake a follower when its leader lands less than a second off. */
+        private suspend fun askWhere() {
+            for (wait in ASK_AGAIN_MS) {
+                delay(wait)
+                wake.value++
+            }
+        }
+
+        /**
+         * The others jump at the same moment and land at different ones. This follower stands still a
+         * little further on, until its leader arrives there.
+         */
+        private fun park(owner: RemotePlayer, target: Double) {
+            val jumped = SystemClock.elapsedRealtime()
+            val instant = Line(target, jumped)
+            val expected = Line(target, jumped + (timings.seek * 1_000).toLong())
+            // Until the leader says where it landed, the server shows it where it was before, or where it
+            // would be had it lost no time. Both are wrong, so this screen reckons with its own time to land.
+            fun lead() = followed()?.second?.let { leader ->
+                val now = SystemClock.elapsedRealtime()
+                val shown = sample(leader)
+                val off = abs(shown.position - instant.at(now))
+                if (shown.paused || off > UNCONFIRMED_SECONDS && off < LANDING_SECONDS) shown
+                else LeaderSample(expected.at(now).coerceAtLeast(target), paused = false)
+            }
+            owner.hold(true)
+            owner.seek(target + PARK_SECONDS, true)
+            correction = work.launch {
+                parkedFor = target
+                val asking = launch {
+                    while (true) {
+                        delay(PARK_ASK_MS)
+                        awaitNextSnapshot()
+                    }
+                }
+                try {
+                    withTimeoutOrNull(CORRECTION_MS) {
+                        delay(LeaderCue.SEEK_ISSUED_MS)
+                        while (owner.seeking() || !owner.ready()) delay(LOOK_MS)
+                        LeaderCue(owner, timings, SystemClock::elapsedRealtime, ::lead)
+                            .release(DriftCorrection.SEEK_MARGIN_SECONDS) { owner.hold(false) }
+                    }
+                } finally {
+                    asking.cancel()
+                    owner.hold(false)
+                    parkedFor = null
+                    gap.clear()
+                }
+            }
         }
 
         /** Waits for the first picture, or for a player that is ready but shows none until it plays. */
@@ -1163,9 +1305,7 @@ class RemoteDevices(
          */
         private fun stampedAt(snapshot: RemoteSnapshot): Long {
             val now = SystemClock.elapsedRealtime()
-            val wallNow = System.currentTimeMillis()
-            clock.checkContinuity(wallNow, now)
-            val transit = clock.estimate.offsetMs?.let { wallNow + it - snapshot.serverMs } ?: 0
+            val transit = clock.estimate.offsetMs?.let { now + it - snapshot.serverMs } ?: 0
             return now - transit.coerceIn(0, MAX_TRANSIT_MS)
         }
 
@@ -1194,34 +1334,45 @@ class RemoteDevices(
             val local = output.value ?: return
             // The follower can acknowledge its scheduled pause before the leader reports it.
             if (transportQueue.requestedPlayback(here, leader) != null) return
-            if (drift.commandSettling(SystemClock.elapsedRealtime())) return
+            val now = SystemClock.elapsedRealtime()
             if (local.paused != leader.paused) {
-                if (catchUpOnly) return
+                gap.clear()
+                if (catchUpOnly || drift.commandSettling(now)) return
                 stopCorrecting()
                 player?.play?.invoke(!leader.paused, false)
             }
             // Another seek would discard the stream the server is preparing for the last one.
-            if (correction?.isActive == true || local.buffering || player?.seeking?.invoke() == true) return
-            if (transportQueue.requestedSeek(here, leader, mutable.value.transport, player?.unsettledSeek?.invoke()) != null) return
+            if (correction?.isActive == true || local.buffering || player?.seeking?.invoke() == true) return gap.clear()
+            if (transportQueue.requestedSeek(here, leader, mutable.value.transport, unsettledSeek()) != null) return
             val owner = player ?: return
             val lead = sample(leader)
+            val behind = gap.add(lead.position - (owner.position() ?: local.position), now) ?: return
             val step = drift.step(
-                local.session, SystemClock.elapsedRealtime(), owner.position() ?: local.position, lead.position, lead.paused,
+                local.session, now, behind, lead.position, lead.paused,
                 local.duration, canNudge = owner.speeds != null && fixedSpeed != local.session,
             )
             logSync(step?.let { "correcting_${it.name.lowercase()}" } ?: "follows", lead)
             if (step == null) return
-            correction = work.launch { correct(owner, step, local.session) }
+            // The leader's line can be ten seconds old. Nothing moves before a new one confirms it.
+            if (now - mutable.value.observedAtMs > RECENT_MS) {
+                if (now - askedAt > RECENT_MS) {
+                    askedAt = now
+                    gap.clear()
+                    wake.value++
+                }
+                return
+            }
+            correction = work.launch { correct(owner, step, behind, local.session) }
         }
 
-        private suspend fun correct(owner: RemotePlayer, step: DriftCorrection.Step, session: String?) {
+        private suspend fun correct(owner: RemotePlayer, step: DriftCorrection.Step, behind: Double, session: String?) {
             fun lead() = followed()?.let { sample(it.second) }
             val cue = LeaderCue(owner, timings, SystemClock::elapsedRealtime, ::lead)
             var measured = true
             try {
                 when (step) {
                     DriftCorrection.Step.Meet -> lead()?.let { cue.seekTo(it.position) }
-                    DriftCorrection.Step.Nudge -> if (!cue.nudge()) {
+                    DriftCorrection.Step.Nudge -> if (!cue.nudge(behind)) {
                         // Nothing was corrected. The next look uses pauses and seeks.
                         fixedSpeed = session
                         measured = false
@@ -1230,14 +1381,18 @@ class RemoteDevices(
                         owner.hold(true)
                         if (step == DriftCorrection.Step.SeekAhead) {
                             lead()?.let { cue.seekAhead(it.position, DriftCorrection.SEEK_MARGIN_SECONDS) }
+                        } else {
+                            // The player stops a little later than it is told to. Only then it shows where.
+                            delay(STOPPED_MS)
                         }
                         cue.release(DriftCorrection.SEEK_MARGIN_SECONDS) { owner.hold(false) }
                     }
                 }
             } finally {
                 owner.hold(false)
+                gap.clear()
                 if (measured) {
-                    drift.corrected(SystemClock.elapsedRealtime())
+                    drift.corrected(SystemClock.elapsedRealtime(), step)
                     // The server lets a TV lead once it reports that it has caught up.
                     wake.value++
                 }
@@ -1269,10 +1424,17 @@ class RemoteDevices(
         }
     }
 
+    /** A picture that was at [position] at [since] and played on. */
+    private class Line(private val position: Double, private val since: Long) {
+        fun at(now: Long) = position + (now - since) / 1_000.0
+    }
+
     private companion object {
         const val TAG = "RemoteDevices"
         const val START_BUDGET_MS = 85_000L
-        const val FOLLOW_MS = 1_000L
+        const val CLOCK_SAMPLES = 40
+        const val LOOK_MS = 100L
+        const val IDLE_LOOK_MS = 1_000L
         const val LOG_MS = 5_000L
         const val FAILURE_SHOWN_MS = 8_000L
         /** As long as the server remembers a group between two episodes. */
@@ -1280,14 +1442,28 @@ class RemoteDevices(
         const val SLEEP_ATTEMPTS = 3
         const val SLEEP_ATTEMPT_MS = 2_500L
         const val SLEEP_RETRY_MS = 500L
-        const val STOP_TRIES = 6
+        /** As long as a screen has to start. */
+        const val STOP_PATIENCE_MS = 100_000L
         const val STOP_RETRY_MS = 500L
         /** Some sound paths show no picture until they play. A ready player waits this long for one. */
         const val NO_PICTURE_MS = 1_000L
         const val MEET_SECONDS = 0.1
+        const val MISSED_SECONDS = 0.5
+        /** Long enough for most leaders to land and say so. */
+        const val PARK_SECONDS = 0.9
+        const val PARK_ASK_MS = 300L
+        const val UNCONFIRMED_SECONDS = 0.05
+        const val LANDING_SECONDS = 2.0
+        /** After each other: for a leader that lands at once, soon, and late. */
+        val ASK_AGAIN_MS = listOf(700L, 1_300L, 3_000L)
+        const val RECENT_MS = 1_000L
+        const val STOPPED_MS = 100L
+        const val SETTLED_MS = 200L
+        const val SETTLED_SECONDS = 0.05
         const val MAX_TRANSIT_MS = 2_000L
         const val SNAPSHOT_MS = 5_000L
         const val DEPARTURE_MS = 5_000L
+        const val CLOSING_MS = 2_000L
         const val CORRECTION_MS = 20_000L
     }
 }

@@ -137,7 +137,9 @@ import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.android.ui.util.averageTintFromThumbhash
 import org.siloserver.silo.android.ui.util.formatClockTime
 import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.RemoteFailurePill
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.remote.Room
 import org.siloserver.silo.common.remote.RoomsPicker
 import org.siloserver.silo.common.remote.name
@@ -291,6 +293,7 @@ internal fun RoomsPickerSheet(
                     RoomList(playing, volume, list, scroll, Margin, Modifier.weight(1f))
                 }
             }
+            RemoteFailurePill(devices, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp))
         }
     }
     saving?.let { group ->
@@ -425,7 +428,7 @@ private fun Titles(artwork: SiloCastArtwork, large: Boolean, centered: Boolean, 
             artwork.heading.orEmpty(), Modifier.fillMaxWidth(), Paper, fontWeight = FontWeight.SemiBold, textAlign = align,
             maxLines = lines, overflow = TextOverflow.Ellipsis, style = if (large) type.titleLarge else type.titleMedium,
         )
-        artwork.episodeLine?.let {
+        listOfNotNull(artwork.episodeCode?.text(), artwork.episodeTitle).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
             Text(
                 it, Modifier.fillMaxWidth(), Quiet, textAlign = align, maxLines = lines, overflow = TextOverflow.Ellipsis,
                 style = type.bodyMedium,

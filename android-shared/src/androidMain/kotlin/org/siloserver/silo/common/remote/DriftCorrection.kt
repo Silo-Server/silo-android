@@ -3,6 +3,37 @@ package org.siloserver.silo.common.remote
 import kotlin.math.abs
 
 /**
+ * How far a follower is from its leader. One reading is off by some milliseconds, and the leader's
+ * line jumps whenever it reports again, so only readings that agree count.
+ */
+internal class SteadyGap {
+    private val readings = ArrayDeque<Double>()
+    private var waitingSince: Long? = null
+
+    fun clear() {
+        readings.clear()
+        waitingSince = null
+    }
+
+    /** Null until enough readings agree. A player whose clock never settles gets its median in the end. */
+    fun add(gap: Double, now: Long): Double? {
+        val since = waitingSince ?: now.also { waitingSince = it }
+        if (now - since < PATIENCE_MS && readings.isNotEmpty() && abs(gap - readings.last()) > JUMP_SECONDS) readings.clear()
+        readings.addLast(gap)
+        if (readings.size > READINGS) readings.removeFirst()
+        if (readings.size < READINGS) return null
+        waitingSince = now
+        return readings.sorted()[READINGS / 2]
+    }
+
+    private companion object {
+        const val READINGS = 5
+        const val JUMP_SECONDS = 0.05
+        const val PATIENCE_MS = 3_000L
+    }
+}
+
+/**
  * Decides when a follower moves back beside its leader, and how. Times are elapsed realtime,
  * positions are seconds. A person hears two rooms apart well before they see it, so the limits are
  * small. They are looser behind than ahead: a short pause costs nothing, a seek freezes the picture.
@@ -24,34 +55,46 @@ internal class DriftCorrection(private val timings: SyncTimings) {
     private var commandSettlesAt = 0L
     private var nextAt = 0L
     private var correctedAt: Long? = null
+    private var interval = INTERVAL_MS
+    /** This screen just started, resumed or jumped. A short stop now goes unnoticed. Later it would not. */
+    private var freshUntil = 0L
 
-    /** Screens carry out a group command one by one. Let them all land before comparing them. */
+    /**
+     * Screens carry out a group command one by one. Until they all have, the leader can still be shown
+     * where it was before, which is far away. A small gap is already the real one.
+     */
     fun commandApplied(now: Long) {
         commandSettlesAt = now + SETTLE_MS
-        nextAt = 0L
+        nextAt = now + FIRST_LOOK_MS
         correctedAt = null
         misses = 0
+        freshUntil = now + FRESH_MS
     }
 
     /** This screen just came in. Whatever its start missed is put right at once, so that it can lead. */
     fun joined(now: Long) {
         commandApplied(now)
-        commandSettlesAt = now + JOIN_SETTLE_MS
+        commandSettlesAt = now
+        nextAt = now
     }
 
     fun commandSettling(now: Long): Boolean = now < commandSettlesAt
 
-    /** The last correction ended. Measure again after a while, and wait longer after each miss. */
-    fun corrected(now: Long) {
+    /** A correction by [step] ended. Measure again after a while, and wait longer after each miss. */
+    fun corrected(now: Long, step: Step) {
         correctedAt = now
-        nextAt = now + INTERVAL_MS
+        // Nobody hears a change of speed, so it may follow up sooner.
+        interval = if (step == Step.Nudge) NUDGE_INTERVAL_MS else INTERVAL_MS
+        nextAt = now + interval
+        freshUntil = 0L
     }
 
     /** Null while the player should be left alone. Call only once its last seek has landed. */
     fun step(
         session: String?,
         now: Long,
-        local: Double,
+        /** Seconds this screen is behind its leader, from [SteadyGap]. */
+        behind: Double,
         leader: Double,
         paused: Boolean,
         duration: Double,
@@ -63,20 +106,22 @@ internal class DriftCorrection(private val timings: SyncTimings) {
             nextAt = 0L
             correctedAt = null
         }
-        if (commandSettling(now) || now < nextAt) return null
-        val behind = leader - local
+        if (now < nextAt || commandSettling(now) && abs(behind) > SETTLING_SECONDS) return null
+        val ahead = -behind
         val step = when {
-            paused -> Step.Meet.takeIf { abs(behind) > BEHIND_SECONDS }
+            paused -> Step.Meet.takeIf { abs(behind) > MEET_SECONDS }
             canNudge && abs(behind) <= NUDGE_LIMIT_SECONDS -> Step.Nudge.takeIf { abs(behind) > NUDGE_SECONDS }
-            behind >= BEHIND_SECONDS || behind <= -HOLD_LIMIT_SECONDS -> Step.SeekAhead
-            // A player that needs longer to start again than it is ahead would end up as far behind.
-            behind <= -AHEAD_SECONDS && timings.release < -2 * behind -> Step.Hold
+            behind >= BEHIND_SECONDS || ahead >= HOLD_LIMIT_SECONDS -> Step.SeekAhead
+            // A player that needs longer to start again than it is ahead ends up behind. A little is
+            // better than before. More would have to be made up by a seek.
+            now < freshUntil && ahead >= FRESH_SECONDS && timings.release < FRESH_GAIN * ahead -> Step.Hold
+            ahead >= AHEAD_SECONDS && timings.release <= ahead + LeaderCue.LATE_SECONDS -> Step.Hold
             else -> null
         }
         correctedAt?.let { last ->
             correctedAt = null
-            misses = if (step == null) 0 else misses + 1
-            if (misses > 0) nextAt = last + (INTERVAL_MS shl misses.coerceAtMost(8)).coerceAtMost(MAX_INTERVAL_MS)
+            misses = if (step == null || step == Step.Nudge) 0 else misses + 1
+            if (misses > 0) nextAt = last + (interval shl misses.coerceAtMost(8)).coerceAtMost(MAX_INTERVAL_MS)
         }
         if (step == null || now < nextAt) return null
         // Seeking past the end would finish the title here before the leader does.
@@ -89,12 +134,19 @@ internal class DriftCorrection(private val timings: SyncTimings) {
         const val HOLD_LIMIT_SECONDS = 1.5
         const val BEHIND_SECONDS = 0.25
         const val SEEK_MARGIN_SECONDS = 0.5
-        const val NUDGE_SECONDS = 0.12
-        const val NUDGE_SETTLED_SECONDS = 0.04
-        const val NUDGE_LIMIT_SECONDS = 1.0
+        /** A stop shorter than this cannot be timed. */
+        const val FRESH_SECONDS = 0.06
+        const val FRESH_GAIN = 1.5
+        /** A few frames. A player that had to seek starts about as much later when the group goes on. */
+        const val MEET_SECONDS = 0.15
+        const val NUDGE_SECONDS = 0.03
+        const val NUDGE_LIMIT_SECONDS = 0.4
+        private const val SETTLING_SECONDS = 1.0
         private const val SETTLE_MS = 4_000L
-        private const val JOIN_SETTLE_MS = 1_000L
+        private const val FRESH_MS = 10_000L
+        private const val FIRST_LOOK_MS = 700L
         private const val INTERVAL_MS = 10_000L
+        private const val NUDGE_INTERVAL_MS = 4_000L
         private const val MAX_INTERVAL_MS = 60_000L
         private const val END_MARGIN_SECONDS = 2.0
     }

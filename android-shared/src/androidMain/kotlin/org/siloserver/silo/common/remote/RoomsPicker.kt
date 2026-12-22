@@ -22,7 +22,7 @@ data class Room(
     val device: RemoteDevice,
     val here: Boolean,
     val status: Status,
-    val failure: String? = null,
+    val failure: RoomFailure? = null,
     /** Tells two rooms of the same name apart. */
     val suffix: String? = null,
 ) {
@@ -150,7 +150,7 @@ fun Room.name(): String = if (here) stringResource(R.string.remote_devices_thisD
 /** The quiet line under a room's name. */
 @Composable
 fun Room.statusText(picker: RoomsPicker): String? = when {
-    failure != null -> RemoteFailure(failure, listOf(name())).text()
+    failure != null -> RemoteFailure(failure.reason, if (failure.leaving) emptyList() else listOf(name())).text()
     status == Room.Status.Joining ->
         stringResource(if (picker.moving) R.string.remote_devices_moving else R.string.remote_devices_joining)
     status == Room.Status.Elsewhere -> stringResource(R.string.cast_picker_playingNow)

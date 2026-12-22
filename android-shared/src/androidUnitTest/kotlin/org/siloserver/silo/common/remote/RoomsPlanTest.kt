@@ -50,7 +50,7 @@ class RoomsPlanTest {
     }
     private fun playing() = devices.filter { it.sessionId != null }.map { it.id }.toSet()
     private fun play(rooms: Set<String>) {
-        val lead = rooms.filter { it != "phone" }.minOrNull() ?: rooms.first()
+        val lead = rooms.filter { it != "phone" }.minOrNull() ?: rooms.firstOrNull()
         devices = devices.map {
             if (it.id !in rooms) RemoteDevice(it.id, it.name, it.platform)
             else it.copy(
@@ -110,10 +110,10 @@ class RoomsPlanTest {
         val (bed, den) = send()
         assertEquals(listOf(RoomsPlan.Failure("bed", "timeout")), finish(bed, "timeout"))
         assertEquals(setOf("phone", "den"), plan.state.on)
-        assertEquals(mapOf("bed" to "timeout"), plan.state.failures)
+        assertEquals("timeout", plan.state.failures["bed"]?.reason)
         finish(den)
         assertEquals(setOf("phone", "den"), plan.state.playing)
-        assertEquals(mapOf("bed" to "timeout"), plan.state.failures, "the row keeps its reason")
+        assertEquals("timeout", plan.state.failures["bed"]?.reason, "the row keeps its reason")
         plan.turn("bed", true)
         assertTrue(plan.state.failures.isEmpty())
     }
@@ -138,7 +138,7 @@ class RoomsPlanTest {
             now = plan.nextRetryAt ?: return@repeat
             last = send().single()
         }
-        assertEquals(mapOf("den" to "conflict"), plan.state.failures, "it does not ask for ever")
+        assertEquals("conflict", plan.state.failures["den"]?.reason, "it does not ask for ever")
         assertNull(plan.nextRetryAt)
     }
 
@@ -244,6 +244,63 @@ class RoomsPlanTest {
         finish(send().single(), "declined")
         assertEquals(setOf("phone"), plan.state.on)
         assertEquals(emptyList(), send())
+    }
+
+    @Test fun aJoinSomebodyElseCancelledIsNotAskedForAgain() {
+        start()
+        plan.turn("bed", true)
+        assertEquals(emptyList(), finish(send().single(), "cancelled"), "Stop everywhere was pressed on another device")
+        assertEquals(setOf("phone"), plan.state.on)
+        assertEquals(emptyList(), send())
+
+        plan.turn("bed", true)
+        plan.turn("den", true)
+        val (bed, den) = send()
+        // Everything ended while the rooms were on their way. The next title is a new choice.
+        play(emptySet())
+        receipts[bed.id] = RemoteReceipt(bed.id, "add", "failed", "cancelled")
+        receipts[den.id] = RemoteReceipt(den.id, "add", "failed", "source_changed")
+        plan.observe(roster())
+        assertTrue(plan.state.on.isEmpty())
+        play(setOf("phone"))
+        plan.observe(roster())
+        assertEquals(setOf("phone"), plan.state.on)
+        assertEquals(emptyList(), send())
+    }
+
+    @Test fun onlyARoomThatStillWaitsAsksToBeTriedAgain() {
+        start()
+        plan.turn("bed", true)
+        plan.rejected(send().single().id, conflict = true, reason = "conflict")
+        now = checkNotNull(plan.nextRetryAt)
+        send()
+        assertNull(plan.nextRetryAt, "its request is under way")
+        now += 60_000
+        assertNull(plan.nextRetryAt)
+    }
+
+    @Test fun stoppingEverythingStillFollowsATitleThatIsOnItsWay() {
+        start()
+        plan.set(setOf("bed"))
+        val move = send().single()
+        plan.stop()
+        assertTrue(plan.state.joining.isEmpty(), "nothing is wanted any more")
+        play(emptySet())
+        plan.observe(roster())
+        assertTrue(plan.changing, "it has not arrived yet")
+        assertEquals(emptyList(), finish(move))
+        assertFalse(plan.changing)
+        assertEquals("bed", plan.state.source?.id, "this is what has to stop now")
+        assertEquals(emptyList(), send())
+    }
+
+    @Test fun aRoomThatWouldNotStopIsNotSaidToHaveNotStarted() {
+        start("phone", "bed")
+        plan.turn("bed", false)
+        val failure = finish(send().single(), "timeout").single()
+        assertEquals(RoomsPlan.Failure("bed", "timeout", leaving = true), failure)
+        assertEquals(setOf("phone", "bed"), plan.state.on)
+        assertTrue(plan.state.failures.getValue("bed").leaving)
     }
 
     @Test fun everywhereGoesBackToTheRoomsFromBefore() {

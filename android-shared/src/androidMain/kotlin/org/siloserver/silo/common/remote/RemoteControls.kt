@@ -170,7 +170,7 @@ internal sealed interface RemoteStatus {
 
 /** A TV player that opens for another screen covers the TV with its own progress. */
 internal fun RemoteState.status(startCoversScreen: Boolean): RemoteStatus? = when {
-    starting != null && startCoversScreen -> null
+    starting != null && startCoversScreen || stopping != null -> null
     rooms.moving -> RemoteStatus.Moving
     rooms.joining.isNotEmpty() || starting?.joining == true -> RemoteStatus.Joining
     else -> failure?.takeIf { it.everywhere }?.let(RemoteStatus::Failed)
@@ -201,6 +201,14 @@ fun RemotePlaybackStatus(
     ) { shown ->
         if (shown != null) StatusPill(shown, tv, devices::dismissFailure)
     }
+}
+
+/** Says inside the phone's picker what went wrong with anything but a room, which says it on its own row. */
+@Composable
+fun RemoteFailurePill(devices: RemoteDevices, modifier: Modifier = Modifier) {
+    val state by devices.state.collectAsState()
+    val failure = state.failure ?: return
+    Box(modifier) { StatusPill(RemoteStatus.Failed(failure), tv = false, devices::dismissFailure) }
 }
 
 @Composable

@@ -13,11 +13,14 @@ data class RoomsState(
     /** Screens that should play, as the viewer last asked. */
     val on: Set<String> = emptySet(),
     /** Why a screen did not do what was asked of it. */
-    val failures: Map<String, String> = emptyMap(),
+    val failures: Map<String, RoomFailure> = emptyMap(),
     val moving: Boolean = false,
 ) {
     val joining: Set<String> get() = on - playing
 }
+
+/** [leaving] when the screen would not stop, as opposed to one that did not start. */
+data class RoomFailure(val reason: String, val leaving: Boolean = false)
 
 /**
  * The rooms a viewer wants to play together, and the requests that get there.
@@ -27,7 +30,7 @@ data class RoomsState(
  * back before its request settled is undone by the opposite request. Main thread only.
  */
 internal class RoomsPlan(private val clock: () -> Long, private val newId: () -> String) {
-    data class Failure(val room: String, val reason: String)
+    data class Failure(val room: String, val reason: String, val leaving: Boolean = false)
 
     /** [session] is what the room played when it was asked to stop. */
     private class Change(val operation: RemoteOperation, val on: Boolean, val session: String? = null) {
@@ -43,7 +46,7 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     private val wishes = linkedMapOf<String, Boolean>()
     private val changes = mutableMapOf<String, Change>()
     private val busy = mutableMapOf<String, Busy>()
-    private val failures = linkedMapOf<String, String>()
+    private val failures = linkedMapOf<String, RoomFailure>()
     /** Rooms the account had no stream left for, while the viewer switches another one off. */
     private val waiting = linkedSetOf<String>()
     private var beforeEverywhere: Set<String>? = null
@@ -55,7 +58,9 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     /** Play, Pause and Seek name the leader. While it leaves they wait for the next one. */
     val leaderLeaves get() = source?.let { changes[it.id]?.operation?.action } == "remove"
 
-    val nextRetryAt get() = busy.filterKeys { it in wishes }.values.minOfOrNull { it.retryAt }
+    /** When a busy room can be asked again. One whose request is out, or that waits for another room, has no time of its own. */
+    val nextRetryAt: Long?
+        get() = busy.filterKeys { it in wishes && it !in changes }.values.map { it.retryAt }.filter { it > clock() }.minOrNull()
 
     fun asked(operationId: String, room: String) = changes[room]?.operation?.id == operationId
 
@@ -64,18 +69,24 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
         playing = emptySet()
         sessions = emptyMap()
         departed.clear()
-        forgetWishes()
+        changes.clear()
+        stop()
     }
 
-    /** Everything stops. Nothing that was asked for before is wanted any more. */
-    fun forgetWishes() {
+    /**
+     * Everything stops, and nothing that was asked for before is wanted any more. Requests that are
+     * under way stay known, because a title that still moves has to be found where it arrives.
+     */
+    fun stop() {
         wishes.clear()
-        changes.clear()
         busy.clear()
         failures.clear()
         waiting.clear()
         beforeEverywhere = null
     }
+
+    /** A request is still under way. */
+    val changing get() = changes.isNotEmpty()
 
     /** Control the playback [source] belongs to. Wishes about another one are dropped. */
     fun control(source: RemoteDevice, roster: RemoteSnapshot) {
@@ -138,16 +149,23 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
             settled = true
             val done = if (change.on) arrived else room !in playing
             if (done && !change.on && change.session != null) departed[room] = change.session
-            if (done || receipt == null || receipt.reason == "cancelled" || wishes[room] != change.on) continue
+            if (done || receipt == null || wishes[room] != change.on) continue
+            if (receipt.reason == "cancelled") {
+                // Somebody else took it back.
+                wishes.remove(room)
+                continue
+            }
             if (waitsForStream(room, change, receipt.reason)) continue
             // A move that failed leaves its source playing. Only the destination is to blame.
             if (change.operation.action == "move" && !change.on) wishes.remove(room)
-            else failed += fail(room, receipt.reason ?: "failed")
+            else failed += fail(room, receipt.reason ?: "failed", leaving = !change.on)
         }
         // A screen that settled is free again, and so is the server's lock on the group.
         if (settled) busy.replaceAll { _, wait -> wait.copy(retryAt = clock()) }
         val known = roster.devices.mapTo(hashSetOf()) { it.id }
         wishes.entries.removeAll { (room, on) -> room !in changes && (on == room in playing || room !in known) }
+        // Playback ended. The next title is a new choice.
+        if (playing.isEmpty() && changes.isEmpty()) wishes.clear()
         waiting.retainAll { wishes[it] == true }
         keepOnePlaying()
         failures.keys.retainAll(known)
@@ -179,7 +197,7 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
                 waitsForStream(room, change, reason) -> Unit
                 conflict && tries <= MAX_TRIES -> busy[room] = Busy(tries, clock() + (RETRY_MS shl (tries - 1)).coerceAtMost(MAX_RETRY_MS))
                 change.operation.action == "move" && !change.on -> wishes.remove(room)
-                else -> failed += fail(room, reason)
+                else -> failed += fail(room, reason, leaving = !change.on)
             }
         }
         keepOnePlaying()
@@ -192,12 +210,12 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
         return waiting.add(room)
     }
 
-    private fun fail(room: String, reason: String): Failure {
+    private fun fail(room: String, reason: String, leaving: Boolean): Failure {
         wishes.remove(room)
         busy.remove(room)
         waiting.remove(room)
-        failures[room] = reason
-        return Failure(room, reason)
+        failures[room] = RoomFailure(reason, leaving)
+        return Failure(room, reason, leaving)
     }
 
     /** The rooms that were to take over did not. The ones that play stay on. */
@@ -248,7 +266,7 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     /** The playback can change its leader, its screens and its episode between two snapshots. */
     private fun follow(roster: RemoteSnapshot) {
         val before = source ?: return
-        val expected = wishes.filterValues { it }.keys
+        val expected = wishes.filterValues { it }.keys + changes.filterValues { it.on }.keys
         val candidates = roster.devices.filter {
             it.sessionId != null &&
                 (it.id in playing || it.id == before.id || it.id in expected && it.contentId == before.contentId)
