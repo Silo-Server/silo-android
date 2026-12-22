@@ -6,12 +6,14 @@ import androidx.compose.runtime.produceState
 import androidx.compose.ui.res.stringResource
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.ui.rememberViewerAccessKey
 import org.siloserver.silo.common.watchparty.watchPartyEpisodeCode
 import org.siloserver.silo.common.watchparty.watchPartyRuntimeText
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.watchtogether.Suggestion
+import org.siloserver.silo.network.AccessChangeSignals
 import org.siloserver.silo.network.ApiResult
-import org.siloserver.silo.network.PROFILE_VERIFICATION_REQUIRED
+import org.siloserver.silo.network.isAccessRefusal
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.viewmodel.WatchPartyItem
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
@@ -61,10 +63,6 @@ private data class TvStagedRead(
     val unavailable: Boolean = false,
 )
 
-/** A locked profile is refused with a 403 too, but unlocking it brings the title back. */
-private fun ApiResult.Error.refusesTitle(): Boolean =
-    code == 404 || code == 403 && error != PROFILE_VERIFICATION_REQUIRED
-
 /**
  * The staged item's hero content: a handed-over preview or a suggestion first,
  * then the catalog detail (cached, else fetched) for the full title, artwork,
@@ -81,18 +79,21 @@ internal fun rememberTvStagedPreview(
     refreshKey: Any? = null,
     catalog: CatalogRepository = koinInject(),
 ): TvStagedPreview? {
-    val read by produceState<TvStagedRead?>(initialValue = null, contentId, libraryId, refreshKey) {
+    // A manager can allow or take away the title while the lobby stays open.
+    val accessKey = rememberViewerAccessKey(koinInject<AccessChangeSignals>())
+    val read by produceState<TvStagedRead?>(initialValue = null, contentId, libraryId, refreshKey, accessKey) {
         val id = contentId?.takeIf { it.isNotBlank() }
         value = value?.takeIf { it.contentId == id }
         id ?: return@produceState
         if (value == null) value = catalog.getCachedItemDetail(id, libraryId)?.let { TvStagedRead(id, it) }
         // Read it even when cached: only the server knows whether this profile
         // may still see the title, and after the party plays it a fresh read
-        // carries the watch state spoiler protection needs.
-        when (val result = catalog.getItemDetail(id, libraryId)) {
-            is ApiResult.Success -> value = TvStagedRead(id, result.data)
-            is ApiResult.Error -> if (result.refusesTitle()) value = TvStagedRead(id, unavailable = true)
-            is ApiResult.NetworkError -> Unit
+        // carries the watch state spoiler protection needs. The cached copy
+        // must not stand in for a failed read: it would undo a refusal.
+        val result = catalog.getItemDetail(id, libraryId, fresh = true)
+        when {
+            result is ApiResult.Success -> value = TvStagedRead(id, result.data)
+            result.isAccessRefusal() -> value = TvStagedRead(id, unavailable = true)
         }
     }
     val id = contentId?.takeIf { it.isNotBlank() } ?: return null
