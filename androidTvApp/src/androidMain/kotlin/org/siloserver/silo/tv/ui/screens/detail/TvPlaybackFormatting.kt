@@ -14,6 +14,7 @@ import org.siloserver.silo.model.playback.AutoSubtitleContext
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
+import org.siloserver.silo.model.playback.isHearingImpaired
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
 import org.siloserver.silo.model.playback.resolveAutoSubtitle
 import org.siloserver.silo.model.playback.selectedCandidate
@@ -592,7 +593,7 @@ object TvPlaybackFormatting {
             }.thenBy { subtitleFormatRank(tracks[it].codec) }
                 .thenBy {
                     when {
-                        isHearingImpairedSubtitle(tracks[it]) -> 2
+                        tracks[it].isHearingImpaired() -> 2
                         tracks[it].forced -> 1
                         else -> 0
                     }
@@ -774,11 +775,6 @@ object TvPlaybackFormatting {
         )
     }
 
-    /** Title-based CC/SDH detection shared with player identity and auto-selection. */
-    private fun isHearingImpairedSubtitle(track: SubtitleTrack): Boolean {
-        return subtitleLabelIndicatesHearingImpaired(track.title)
-    }
-
     /** Menu-row title. Mirrors tvOS `subtitleTitle`: language → meaningful
      *  custom title → "Track N". */
     private fun subtitleTitle(track: SubtitleTrack, ordinal: Int, text: TvPlaybackText): String =
@@ -792,7 +788,7 @@ object TvPlaybackFormatting {
      */
     private fun subtitlePillSummary(track: SubtitleTrack, ordinal: Int, text: TvPlaybackText): String {
         var name = subtitleTitle(track, ordinal, text)
-        if (isHearingImpairedSubtitle(track) && !containsAccessibilityMarker(name)) {
+        if (track.isHearingImpaired() && !containsAccessibilityMarker(name)) {
             name = text.trackWithFlag(name, text.sdh)
         }
         if (isForcedSubtitle(track) && !name.contains("forced", ignoreCase = true)) {
@@ -809,7 +805,7 @@ object TvPlaybackFormatting {
             meaningfulSubtitleTitle(track)?.let { add(it) }
             normalizedSubtitleCodec(track.codec)?.let { add(it) }
             if (isForcedSubtitle(track)) add(text.forced)
-            if (isHearingImpairedSubtitle(track)) add(text.sdh)
+            if (track.isHearingImpaired()) add(text.sdh)
             if (track.isDefault) add(text.default)
             if (track.external) add(text.external)
         }

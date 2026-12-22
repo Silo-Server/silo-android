@@ -93,6 +93,7 @@ internal fun subtitleTrackPresentation(
         codecOrMime = sub.codec,
         isForced = sub.forced == true,
         languageLocale = strings.languageLocale,
+        isHearingImpaired = sub.hearingImpaired == true,
     )
     val title = parts.languageName ?: parts.descriptor ?: strings.subtitleNumbered(index + 1)
     val chips = buildList {

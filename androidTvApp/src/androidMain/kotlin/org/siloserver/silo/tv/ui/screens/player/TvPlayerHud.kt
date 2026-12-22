@@ -2202,10 +2202,14 @@ internal data class TvSubtitleRowParts(
 
 /**
  * Splits a [subtitleChoiceLabel] into its title, chips and detail. The label
- * writes "Forced" in the app language, so the caller passes that word
- * ([forcedLabel]) to find the chip in any language.
+ * writes "Forced" and "SDH" in the app language, so the caller passes those
+ * words ([forcedLabel], [sdhLabel]) to find the chips in any language.
  */
-internal fun tvSubtitleRowParts(label: String, forcedLabel: String = "Forced"): TvSubtitleRowParts {
+internal fun tvSubtitleRowParts(
+    label: String,
+    forcedLabel: String = "Forced",
+    sdhLabel: String = "SDH",
+): TvSubtitleRowParts {
     val separator = listOf(" — ", " • ").firstOrNull { it in label }
     val title = separator?.let { label.substringBefore(it) } ?: label
     val facts = separator
@@ -2215,7 +2219,11 @@ internal fun tvSubtitleRowParts(label: String, forcedLabel: String = "Forced"): 
         ?.filter(String::isNotEmpty)
         .orEmpty()
     fun chipName(fact: String): String? =
-        TvSubtitleChipNames[fact.lowercase(java.util.Locale.US)] ?: "Forced".takeIf { fact == forcedLabel }
+        TvSubtitleChipNames[fact.lowercase(java.util.Locale.US)] ?: when (fact) {
+            forcedLabel -> "Forced"
+            sdhLabel -> "SDH"
+            else -> null
+        }
     val chips = facts.mapNotNull(::chipName)
     val aiKind = facts.firstNotNullOfOrNull { fact -> TvSubtitleAiKinds[fact.lowercase(java.util.Locale.US)] }
     val detail = facts
@@ -2272,7 +2280,8 @@ private fun HudSubtitleTrackRow(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val colors = hudRowColors(focused = isFocused, current = row.checked)
     val forcedLabel = stringResource(CommonR.string.detail_trackForced)
-    val parts = remember(row.label, forcedLabel) { tvSubtitleRowParts(row.label, forcedLabel) }
+    val sdhLabel = stringResource(CommonR.string.detail_trackSdh)
+    val parts = remember(row.label, forcedLabel, sdhLabel) { tvSubtitleRowParts(row.label, forcedLabel, sdhLabel) }
     val unsupportedFormat = stringResource(CommonR.string.subtitle_trackUnsupportedFormat)
     val aiKind = parts.aiKind?.let { kind -> TvSubtitleAiKindLabels[kind]?.let { stringResource(it) } ?: kind }
     // The AI kind leads so it survives the detail's ellipsis.

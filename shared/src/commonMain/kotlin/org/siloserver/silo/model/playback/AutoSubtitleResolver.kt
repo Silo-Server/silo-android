@@ -253,6 +253,10 @@ private fun bestForcedAutoSubtitleCandidate(
 fun AutoSubtitleCandidate.isHearingImpaired(): Boolean =
     hearingImpaired || subtitleLabelIndicatesHearingImpaired(title)
 
+/** [AutoSubtitleCandidate.isHearingImpaired] for a catalog track. */
+fun SubtitleTrack.isHearingImpaired(): Boolean =
+    hearingImpaired || subtitleLabelIndicatesHearingImpaired(title)
+
 /** A commentary track by its title or listed label. */
 fun AutoSubtitleCandidate.isCommentary(): Boolean =
     subtitleLabelIndicatesCommentary(title) || subtitleLabelIndicatesCommentary(label)
