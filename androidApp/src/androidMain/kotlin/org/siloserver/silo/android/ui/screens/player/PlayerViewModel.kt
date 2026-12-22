@@ -4307,6 +4307,22 @@ class PlayerViewModel(
         }
     }
 
+    /**
+     * Playback was paused or resumed outside this screen: the notification, a
+     * headset, picture-in-picture, lost audio focus, unplugged headphones.
+     * [byViewer] is a deliberate press, which counts as one here too.
+     */
+    fun onOutsidePlayPause(paused: Boolean, byViewer: Boolean) {
+        if (_uiState.value.isPaused == paused) return
+        if (byViewer) {
+            autoPlayGuard.recordUserAction()
+            if (paused) cancelUpNextCountdown()
+        }
+        playIntentRevision++
+        _uiState.update { it.copy(isPaused = paused) }
+        if (!paused && _uiState.value.showControls) scheduleControlsHide()
+    }
+
     /** Seek to a specific position (in seconds). */
     /**
      * Settings-sheet "Chapters" row picked a chapter. Returns the seek target

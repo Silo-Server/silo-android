@@ -5070,6 +5070,18 @@ class TvPlayerViewModel(
     }
 
     /**
+     * Playback was paused or resumed outside this screen: an assistant, the
+     * system's media controls, lost audio focus. [byViewer] is a deliberate
+     * press, which counts as one here too.
+     */
+    fun onOutsidePlayPause(paused: Boolean, byViewer: Boolean) {
+        if (_uiState.value.isPaused == paused) return
+        if (byViewer) resetPassOutStreak()
+        playIntentRevision++
+        setPaused(paused)
+    }
+
+    /**
      * Idempotent pause setter. Unlike [onPlayPause] (a toggle), this sets the
      * absolute desired state, so a duplicate command can't flip the player the
      * wrong way. The screen's `state.isPaused` mirror drives

@@ -88,6 +88,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
+import org.siloserver.silo.common.player.reportsOwnPlayWhenReady
 import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
 import org.siloserver.silo.android.cast.GOOGLE_CAST_LEGACY_SEEK_INTERVALS
 import androidx.media3.common.VideoSize
@@ -1474,7 +1475,29 @@ fun PlayerScreen(
                         ) controller.playWhenReady = committed
                         return
                     }
-                    val party = watchParty ?: return
+                    val party = watchParty
+                    if (party == null) {
+                        // Play must act on what the player is really doing with
+                        // this screen's stream. A screen being replaced stops
+                        // its own, and that says nothing about this one.
+                        // A group plays on when this device loses its sound:
+                        // the remote engine keeps that, and it is no pause.
+                        val lostSoundInGroup = !provenance.shouldReconcile &&
+                            devices.state.value.isGroupedOn(viewModel.uiState.value.contentId)
+                        if (provenance.isOutside && !lostSoundInGroup && !exitRequested && reportsOwnPlayWhenReady(
+                                player = activePlayerHolder.player.value,
+                                playWhenReady = playWhenReady,
+                                hasMounted = viewModel.mountedSubtitleMount.value != null,
+                                activeMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                            )
+                        ) {
+                            viewModel.onOutsidePlayPause(
+                                paused = !playWhenReady,
+                                byViewer = provenance.shouldReconcile,
+                            )
+                        }
+                        return
+                    }
                     // Audio focus loss and a noisy route pause this device
                     // only. The room hears nothing until the viewer resumes.
                     if (!playWhenReady &&

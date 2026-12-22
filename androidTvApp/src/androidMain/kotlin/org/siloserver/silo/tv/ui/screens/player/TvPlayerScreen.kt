@@ -166,6 +166,7 @@ import org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy
 import org.siloserver.silo.common.player.DecodedAudioRemountEffect
 import org.siloserver.silo.common.player.TrackSelectionSettle
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
+import org.siloserver.silo.common.player.reportsOwnPlayWhenReady
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackPreflightListener
 import org.siloserver.silo.common.player.PlayerErrorMountAttribution
@@ -2128,7 +2129,29 @@ fun TvPlayerScreen(
                         ) controller.playWhenReady = committed
                         return
                     }
-                    val party = watchParty ?: return
+                    val party = watchParty
+                    if (party == null) {
+                        // Play must act on what the player is really doing with
+                        // this screen's stream. A screen being replaced stops
+                        // its own, and that says nothing about this one.
+                        // A group plays on when this device loses its sound:
+                        // the remote engine keeps that, and it is no pause.
+                        val lostSoundInGroup = !provenance.shouldReconcile &&
+                            devices.state.value.isGroupedOn(viewModel.uiState.value.contentId)
+                        if (provenance.isOutside && !lostSoundInGroup && !exitRequested && reportsOwnPlayWhenReady(
+                                player = activePlayerHolder.player.value,
+                                playWhenReady = playWhenReady,
+                                hasMounted = mountedTransportNonce != null,
+                                activeMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                            )
+                        ) {
+                            viewModel.onOutsidePlayPause(
+                                paused = !playWhenReady,
+                                byViewer = provenance.shouldReconcile,
+                            )
+                        }
+                        return
+                    }
                     // Audio focus loss and a noisy route are local holds:
                     // nothing is sent to the room.
                     if (!playWhenReady &&
