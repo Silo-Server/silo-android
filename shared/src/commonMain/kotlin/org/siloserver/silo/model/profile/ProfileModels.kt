@@ -110,6 +110,8 @@ data class ProfilesResponse(
      */
     @SerialName("max_profiles") val maxProfiles: Int? = null,
     @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
+    /** The server has somewhere to keep uploaded profile pictures. */
+    @SerialName("avatar_upload_enabled") val avatarUploadEnabled: Boolean = false,
     /**
      * The server stores a per-profile requests switch and accepts
      * `requests_allowed` on create and update. Older servers reject the member.
