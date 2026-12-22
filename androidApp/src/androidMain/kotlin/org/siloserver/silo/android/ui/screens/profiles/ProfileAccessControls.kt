@@ -45,13 +45,15 @@ import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.contentRatingLabel
 import org.siloserver.silo.model.profile.contentRatingOptions
+import org.siloserver.silo.model.profile.labelOf
+import org.siloserver.silo.model.profile.playbackQualityOptions
 import org.siloserver.silo.model.profile.ratingCeilingCaption
 
 private val PanelShape = RoundedCornerShape(16.dp)
 
 /**
  * A profile's limits, in one panel under the Child switch: the rating ceiling,
- * then which libraries the profile sees. Shown for every profile,
+ * the playback quality, then which libraries the profile sees. Shown for every profile,
  * as in the web editor; Child only fills in kid-safe defaults.
  */
 @Composable
@@ -59,6 +61,7 @@ internal fun ProfileAccessControls(
     access: ProfileAccessLimits,
     libraries: AssignableLibraries,
     onContentRatingSelected: (String?) -> Unit,
+    onMaxPlaybackQualitySelected: (String?) -> Unit,
     onLibraryRestrictionsToggled: (Boolean) -> Unit,
     onLibraryToggled: (Int, Boolean) -> Unit,
     onRetryLibraries: () -> Unit,
@@ -80,6 +83,16 @@ internal fun ProfileAccessControls(
         )
         Spacer(modifier = Modifier.height(10.dp))
         HintText(ratingCeilingCaption(access.maxContentRating).text())
+
+        Spacer(modifier = Modifier.height(16.dp))
+        val qualities = playbackQualityOptions(access.maxPlaybackQuality)
+        DropdownField(
+            label = stringResource(CommonR.string.profiles_edit_quality),
+            selected = qualities.labelOf(access.maxPlaybackQuality).text(),
+            options = qualities,
+            optionLabel = { it.label.text() },
+            onSelected = { onMaxPlaybackQualitySelected(it.value) },
+        )
 
         HorizontalDivider(
             color = AuthColors.FieldBorder,

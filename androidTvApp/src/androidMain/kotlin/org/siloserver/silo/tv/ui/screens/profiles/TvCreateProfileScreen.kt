@@ -57,6 +57,7 @@ fun TvCreateProfileScreen(
             onAvatarSelected = viewModel::onAvatarSelected,
             onChildToggled = viewModel::onChildToggled,
             onContentRatingSelected = viewModel::onContentRatingSelected,
+            onMaxPlaybackQualitySelected = viewModel::onMaxPlaybackQualitySelected,
             onLibraryRestrictionsToggled = viewModel::onLibraryRestrictionsToggled,
             onLibraryToggled = viewModel::onLibraryToggled,
             onRetryLibraries = viewModel::loadLibraries,

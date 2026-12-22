@@ -168,6 +168,7 @@ fun CreateProfileScreen(
                 access = state.access,
                 libraries = state.libraries,
                 onContentRatingSelected = viewModel::onContentRatingSelected,
+                onMaxPlaybackQualitySelected = viewModel::onMaxPlaybackQualitySelected,
                 onLibraryRestrictionsToggled = viewModel::onLibraryRestrictionsToggled,
                 onLibraryToggled = viewModel::onLibraryToggled,
                 onRetryLibraries = viewModel::loadLibraries,

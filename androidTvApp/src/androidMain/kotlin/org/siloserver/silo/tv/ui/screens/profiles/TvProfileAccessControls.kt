@@ -55,6 +55,7 @@ import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
 import org.siloserver.silo.model.profile.contentRatingOptions
+import org.siloserver.silo.model.profile.playbackQualityOptions
 import org.siloserver.silo.model.profile.ratingCeilingCaption
 import org.siloserver.silo.tv.ui.components.TvDialogOption
 import org.siloserver.silo.tv.ui.components.TvHeroActionPill
@@ -74,6 +75,7 @@ internal class TvProfileAccessFocus(
     val child: FocusRequester,
     val submit: FocusRequester,
     val rating: FocusRequester,
+    val quality: FocusRequester,
     val restrict: FocusRequester,
     val rows: List<FocusRequester>,
 ) {
@@ -92,6 +94,7 @@ internal fun rememberTvProfileAccessFocus(
     submitFocusRequester: FocusRequester,
 ): TvProfileAccessFocus {
     val rating = remember { FocusRequester() }
+    val quality = remember { FocusRequester() }
     val restrict = remember { FocusRequester() }
     val rowCount = when {
         !access.libraryRestrictionsEnabled -> 0
@@ -99,15 +102,16 @@ internal fun rememberTvProfileAccessFocus(
         else -> libraries.shownOnTv().size
     }
     val rows = remember(rowCount) { List(rowCount) { FocusRequester() } }
-    return TvProfileAccessFocus(childFocusRequester, submitFocusRequester, rating, restrict, rows)
+    return TvProfileAccessFocus(childFocusRequester, submitFocusRequester, rating, quality, restrict, rows)
 }
 
 private val PanelShape = RoundedCornerShape(16.dp)
 
 /**
  * A profile's limits on TV, in one panel under the Child switch: the rating
- * ceiling, then which libraries the profile sees. Shown for every profile, as on
- * the phone and the web; Child only fills in kid-safe defaults.
+ * ceiling, the playback quality, then which libraries the profile sees. Shown for
+ * every profile, as on the phone and the web; Child only fills in kid-safe
+ * defaults.
  */
 @Composable
 internal fun TvProfileAccessControls(
@@ -148,10 +152,26 @@ internal fun TvProfileAccessControls(
                 .focusRequester(focus.rating)
                 .focusProperties {
                     up = focus.child
-                    down = focus.restrict
+                    down = focus.quality
                 },
         )
         TvPanelHint(ratingCeilingCaption(access.maxContentRating).text(), Modifier.padding(top = 10.dp))
+
+        val qualities = playbackQualityOptions(access.maxPlaybackQuality)
+        TvProfileChoiceRow(
+            title = stringResource(CommonR.string.profiles_edit_quality),
+            options = qualities,
+            selected = qualities.first { it.value == access.maxPlaybackQuality },
+            optionLabel = { it.label.text() },
+            onSelected = { callbacks.onMaxPlaybackQualitySelected(it.value) },
+            modifier = Modifier
+                .padding(top = 14.dp)
+                .focusRequester(focus.quality)
+                .focusProperties {
+                    up = focus.rating
+                    down = focus.restrict
+                },
+        )
 
         Box(
             modifier = Modifier
@@ -332,7 +352,7 @@ private fun TvLibraryModeSwitch(
                     .weight(1f)
                     .then(if (selected) Modifier.focusRequester(focus.restrict) else Modifier)
                     .focusProperties {
-                        up = focus.rating
+                        up = focus.quality
                         down = focus.rows.firstOrNull() ?: focus.submit
                     },
             )
