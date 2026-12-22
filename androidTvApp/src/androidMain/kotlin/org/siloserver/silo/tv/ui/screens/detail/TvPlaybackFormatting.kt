@@ -17,7 +17,8 @@ import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
 import org.siloserver.silo.model.playback.resolveAutoSubtitle
 import org.siloserver.silo.model.playback.selectedCandidate
-import org.siloserver.silo.player.DolbyVisionDetection
+import org.siloserver.silo.player.isDolbyVision
+import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
 import org.siloserver.silo.tv.ui.navigation.TvSubtitleLaunchSelection
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
@@ -197,8 +198,8 @@ object TvPlaybackFormatting {
             resolvedResolution(version)?.let { add(it) }
             resolvedVideoCodec(version)?.let { add(it) }
             when {
-                isDolbyVision(version) -> add("DV")
-                isHdr(version) -> add("HDR")
+                version.isDolbyVision() -> add("DV")
+                version.isHdr() -> add("HDR")
             }
             resolvedAudioCodec(version)?.let { add(it) }
         }
@@ -218,8 +219,8 @@ object TvPlaybackFormatting {
             displayResolution(version.resolution)?.let { add(it) }
             resolvedVideoCodec(version)?.let { add(it) }
             when {
-                isDolbyVision(version) -> add("DV")
-                isHdr(version) -> add("HDR")
+                version.isDolbyVision() -> add("DV")
+                version.isHdr() -> add("HDR")
             }
             resolvedAudioCodec(version)?.let { add(it) }
         }
@@ -232,8 +233,8 @@ object TvPlaybackFormatting {
         val tokens = buildList {
             resolvedResolution(version)?.let(::displayResolution)?.let { add(it) }
             when {
-                isDolbyVision(version) -> add("DV")
-                isHdr(version) -> add("HDR")
+                version.isDolbyVision() -> add("DV")
+                version.isHdr() -> add("HDR")
             }
         }
         return if (tokens.isEmpty()) text.auto else tokens.joinToString(" · ")
@@ -298,22 +299,6 @@ object TvPlaybackFormatting {
         { v -> formatFileSize(v.fileSize, text) },
         { v -> v.container?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT) },
     )
-
-    fun isDolbyVision(version: FileVersion): Boolean =
-        DolbyVisionDetection.isDolbyVision(videoCodec = version.codecVideo) ||
-            version.videoTracks.orEmpty().any { track ->
-                !track.dolbyVision.isNullOrBlank() ||
-                    DolbyVisionDetection.isDolbyVision(
-                        dolbyVisionProfile = track.dolbyVisionProfile,
-                        hdrFormat = track.hdrFormat,
-                        videoCodec = track.codec,
-                    )
-            }
-
-    fun isHdr(version: FileVersion): Boolean =
-        version.hdr || version.videoTracks.orEmpty().any { track ->
-            track.hdr || !track.hdrFormat.isNullOrBlank()
-        }
 
     private fun resolvedResolution(version: FileVersion): String? {
         val raw = nonEmpty(version.resolution)

@@ -60,7 +60,8 @@ import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
-import org.siloserver.silo.player.DolbyVisionDetection
+import org.siloserver.silo.player.isDolbyVision
+import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.trackLanguageEnglishName
@@ -637,23 +638,11 @@ private fun formatAudioCodecLabel(raw: String?): String? {
     }
 }
 
-private fun formatHdrLabel(version: FileVersion): String? {
-    if (!version.hdr) return null
-
-    val hdrFormat = version.videoTracks
-        ?.asSequence()
-        ?.mapNotNull { it.hdrFormat?.trim() }
-        ?.firstOrNull { it.isNotEmpty() }
-        ?.lowercase()
-
-    return when {
-        hdrFormat == null -> "HDR"
-        DolbyVisionDetection.hdrFormatIndicatesDolbyVision(hdrFormat) -> "HDR"
-        "hdr10+" in hdrFormat || "hdr10plus" in hdrFormat -> "HDR10+"
-        "hdr10" in hdrFormat || "pq" in hdrFormat -> "HDR10"
-        "hlg" in hdrFormat -> "HLG"
-        else -> "HDR"
-    }
+/** "DV" or "HDR", as on TV and Apple. */
+private fun formatHdrLabel(version: FileVersion): String? = when {
+    version.isDolbyVision() -> "DV"
+    version.isHdr() -> "HDR"
+    else -> null
 }
 
 private fun formatPrimaryAudioSummary(resources: Resources, version: FileVersion): String? {
