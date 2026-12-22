@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
@@ -322,7 +323,7 @@ private fun LibraryCollectionCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(2f / 3.3f)
+                .aspectRatio(PosterArtworkAspectRatio)
                 .clip(MaterialTheme.shapes.small),
             contentAlignment = Alignment.BottomEnd,
         ) {

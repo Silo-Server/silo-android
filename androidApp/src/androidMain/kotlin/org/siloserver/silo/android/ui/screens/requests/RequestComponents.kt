@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
+import org.siloserver.silo.android.ui.components.posterRowCardWidth
 import org.siloserver.silo.android.ui.components.skeleton
 import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
@@ -72,7 +74,6 @@ import org.siloserver.silo.android.ui.theme.SiloPageBackground
 import org.siloserver.silo.android.ui.theme.SiloSecondaryText
 import org.siloserver.silo.android.ui.theme.SiloSurfaceContainer
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.requests.color
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.ui.components.ThumbhashImage
@@ -86,10 +87,10 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
 
 /** Card geometry shared with the library rows ([org.siloserver.silo.android.ui.components.MediaCard]). */
-internal const val RequestPosterAspect = 2f / 3.3f
+internal const val RequestPosterAspect = PosterArtworkAspectRatio
 
 @Composable
-internal fun requestCardWidth(): Dp = 120.dp * LocalCardPresentation.current.posterSize.posterScale
+internal fun requestCardWidth(): Dp = posterRowCardWidth()
 
 /** Chrome fills shared by the summary cards and quiet buttons (Apple's resting/selected chrome). */
 internal val RequestChromeRestingFill = Color.White.copy(alpha = 0.07f)
