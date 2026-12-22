@@ -33,8 +33,6 @@ import org.siloserver.silo.android.ui.theme.SiloForeground
 import org.siloserver.silo.common.i18n.*
 import org.siloserver.silo.common.R.string as S
 
-internal val LocalPart = compositionLocalOf<org.siloserver.silo.model.catalog.EpisodeRange.Part?> { null }
-
 @Composable
 internal fun ManageRow(target: MetadataTarget?, children: List<MetadataTarget> = emptyList(), dismiss: () -> Unit) {
     val management = LocalManagement.current ?: return
