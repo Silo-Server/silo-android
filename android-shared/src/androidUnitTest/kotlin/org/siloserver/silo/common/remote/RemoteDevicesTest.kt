@@ -128,7 +128,55 @@ class RemoteDevicesTest {
             advanceTimeBy(200)
             assertEquals(listOf("seek", "play"), player.byViewer.map { it.first })
             assertTrue(player.position() in 400.0..401.0)
+            player.byViewer.clear()
+            assertTrue(devices.transport("mine", "pause"))
+            assertTrue(devices.transport("mine", "play"))
+            advanceTimeBy(3_000)
+            assertEquals(listOf("play"), player.byViewer.map { it.first }, "Pause would stop the player, and Play comes too soon to start it again")
         }
+    }
+
+    @Test fun aButtonWorksWhenTheServerIsGoneAfterItTookTheLastOne() = remote {
+        server.holdOperations = true
+        assertTrue(devices.transport("mine", "seek", 300.0))
+        settle()
+        server.hangs = true
+        assertTrue(devices.transport("mine", "pause"))
+        advanceTimeBy(3_000)
+        assertTrue(player.frame.value.paused, "Pause only waits in line")
+        assertTrue(player.seeks.isEmpty(), "the server has that one")
+        // One that is only slow to finish the last control is still there.
+        server.hangs = false
+        advanceTimeBy(90_000)
+        player.byViewer.clear()
+        assertTrue(devices.transport("mine", "seek", 500.0))
+        settle()
+        assertTrue(devices.transport("mine", "play"))
+        advanceTimeBy(3_000)
+        assertTrue(player.byViewer.isEmpty(), "${player.byViewer}")
+    }
+
+    @Test fun aControlThatFailsAfterThisScreenLeftItsGroupBlocksNoLaterOne() = remote {
+        server.operationsHang = true
+        assertTrue(devices.transport("mine", "pause"))
+        advanceTimeBy(500)
+        server.publish(devices = listOf(self.copy(groupId = null), leader))
+        advanceTimeBy(3_000)
+        assertFalse(player.frame.value.paused, "it was for the group")
+        assertNull(devices.state.value.transport)
+        assertNull(devices.state.value.intent)
+    }
+
+    @Test fun aPlayPressedHereAsksForTheSoundOfThisScreen() = remote {
+        val here = self.copy(paused = true)
+        player.play(false)
+        server.publish(devices = listOf(here, leader.copy(paused = true), idle.copy(sessionId = "k", contentId = "x", fileId = "3", paused = true)))
+        settle()
+        server.holdOperations = true
+        devices.toggle(devices.state.value.roster!!.devices.first { it.id == "idle" })
+        assertEquals(0, player.regains, "that is another film")
+        devices.toggle(leader.copy(paused = true))
+        assertEquals(1, player.regains)
     }
 
     @Test fun aRefusedControlChangesNothingOnThisScreen() = remote {
@@ -402,8 +450,32 @@ class RemoteDevicesTest {
             server.publish(devices = listOf(self.idleCopy(), other.copy(position = 100.9), phone.idleCopy(), tv.copy(position = 500.0)))
             leaderPlaysOn()
         }
+        // The group is gone for a moment. The other one is no substitute.
+        joinsLast { phone, tv ->
+            val other = RemoteDevice("den", "Den", "tvos", "d", "e1", "7", 130.0)
+            server.publish(devices = listOf(self.idleCopy(), other, phone, tv))
+            advanceTimeBy(500)
+            server.publish(devices = listOf(self.idleCopy(), other, phone.idleCopy(), tv.idleCopy()))
+            player.show { it.copy(presented = true) }
+            advanceTimeBy(500)
+            server.publish(devices = listOf(self.idleCopy(), other, phone.idleCopy(), tv.copy(position = 101.5)))
+            leaderPlaysOn()
+        }
         // The command took its time to get here.
         joinsLast(late = 8.0) { phone, tv -> server.publish(devices = listOf(self.idleCopy(), phone, tv)); advanceTimeBy(1_000) }
+    }
+
+    @Test fun aJoiningScreenFollowsTheCommandWhenItsSourceIsGone() {
+        val other = RemoteDevice("den", "Den", "android_tv", "d", "e1", "7", 100.0)
+        for (unrelated in listOf(other.copy(position = 130.0, paused = true), other.copy(position = 700.0))) remote {
+            server.publish(devices = listOf(self.idleCopy(), unrelated))
+            player.close()
+            settle()
+            server.publish(devices = listOf(self.idleCopy(), unrelated), commands = listOf(command("start", operationAction = "add")))
+            advanceTimeBy(200)
+            assertTrue(opened.single().position in 100.5..115.0, "opened at ${opened.single().position} because of $unrelated")
+            assertTrue(opened.single().paused, "it still stands ahead first")
+        }
     }
 
     @Test fun aJoiningScreenComesInBesideTheGroupThatPlaysOrStandsStillLikeTheCommand() {
@@ -822,6 +894,22 @@ class RemoteDevicesTest {
         assertTrue(abs(player.position() - leaderNow()) < 0.15)
     }
 
+    @Test fun aPauseTakenBackBeforeItsTurnLeavesNobodyStanding() = remote {
+        server.repliesTakeMs = 3_000
+        server.publish(
+            devices = listOf(self, leader.copy(position = 500.0)),
+            commands = listOf(command("seek", session = "mine").copy(position = 500.0, executeAtMs = serverNow())),
+        )
+        advanceTimeBy(1_000)
+        assertTrue(player.held)
+        server.publish(commands = listOf(command("pause", session = "mine", paused = true).copy(executeAtMs = serverNow() + 5_000)))
+        advanceTimeBy(300)
+        server.publish(commands = emptyList())
+        advanceTimeBy(8_000)
+        assertFalse(player.held)
+        assertFalse(player.frame.value.paused)
+    }
+
     @Test fun aFollowerDoesNotTakeWhereItsLeaderShouldBeForWhereItIs() = remote {
         // As soon as the leader answers, the server shows it where it would be with no time lost.
         server.publish(
@@ -840,12 +928,12 @@ class RemoteDevicesTest {
 
     /** The leader needs three seconds for a seek to 500. [reports] are when it looked, and when the server heard. */
     private fun followsALeaderThatLoads(
-        reports: List<Pair<Long, Long>>, networkMs: Long = 0, dated: Boolean = true, playsOn: Boolean = false,
+        reports: List<Pair<Long, Long>>, networkMs: Long = 0, dated: Boolean = true, playsOn: Boolean = false, loadsMs: Long = 3_000,
     ) = remote {
         player.landsAfterMs = 400
         server.networkMs = networkMs
         val at = currentTime + 500
-        fun leaderAt(ms: Long) = if (playsOn && ms < 3_000) 100 + ms / 1_000.0 else 500 + (ms - 3_000).coerceAtLeast(0) / 1_000.0
+        fun leaderAt(ms: Long) = if (playsOn && ms < loadsMs) 100 + ms / 1_000.0 else 500 + (ms - loadsMs).coerceAtLeast(0) / 1_000.0
         // Until it says something the server shows it where it should be.
         server.publish(
             devices = listOf(self, leader.copy(position = 499.5)),
@@ -859,13 +947,14 @@ class RemoteDevicesTest {
             }
         }
         advanceTimeBy(500 + 450)
-        while (currentTime < at + 3_000) {
-            assertEquals(500.9, player.position(), "it started ${at + 3_000 - currentTime} ms before its leader")
+        while (currentTime < at + loadsMs) {
+            assertEquals(500.9, player.position(), "it started ${at + loadsMs - currentTime} ms before its leader")
             advanceTimeBy(20)
         }
         advanceTimeBy(6_000)
         val there = leaderAt(currentTime - at)
-        assertTrue(abs(player.position() - there) < 0.06, "${player.position()} beside $there")
+        // The finest corrections are for the first ten seconds after a seek.
+        assertTrue(abs(player.position() - there) < if (loadsMs > 9_000) 0.15 else 0.06, "${player.position()} beside $there")
         assertFalse(player.held)
     }
 
@@ -879,6 +968,8 @@ class RemoteDevicesTest {
         followsALeaderThatLoads((60L..7_000L step 300).map { it to it + 40 }, dated = false)
         // It plays on at its old place while the server prepares another stream.
         followsALeaderThatLoads((60L..7_000L step 250).map { it to it + 20 }, playsOn = true)
+        // A very slow one is waited for as long as it says that it loads.
+        followsALeaderThatLoads((60L..23_000L step 950).map { it to it + 20 }, loadsMs = 17_000)
     }
 
     @Test fun aLeaderThatLoadsNeverLooksLikeOneThatPlaysAndNeverGoesQuiet() {
@@ -925,7 +1016,7 @@ class RemoteDevicesTest {
         player.mounting = true
         advanceTimeBy(6_000)
         assertTrue(server.synced.all { it.sessionId == "mine" }, "it is still in its group")
-        assertTrue(server.heard.all { it.position == at }, "${server.heard.map { it.position }}")
+        assertTrue(server.heard.all { abs(it.position - at) < 0.001 }, "${server.heard.map { it.position }}")
         assertTrue(server.heard.zipWithNext { a, b -> b.atMs - a.atMs }.all { it <= 500 } && serverNow() - server.heard.last().atMs <= 500, "it never goes quiet")
         val line = LeaderLine()
         for (now in server.heard.first().atMs..serverNow() step 200) {
@@ -1108,6 +1199,77 @@ class RemoteDevicesTest {
         assertTrue(abs(player.position() - there) < 0.15, "${player.position()} beside $there")
     }
 
+    /** Requests in five minutes, once [then] has settled. The usual poll makes 30, and 60 for a follower. */
+    private fun requestsWhile(name: String, devices: List<RemoteDevice>, usual: Int, extra: Int = 25, then: Fixture.() -> Unit) = remote {
+        server.publish(devices = devices)
+        advanceTimeBy(5_000)
+        server.synced.clear()
+        then()
+        repeat(270) {
+            advanceTimeBy(1_110)
+            // A countdown or a clock on the screen, with nothing new about the picture.
+            player.show { it }
+        }
+        assertTrue(server.synced.size <= usual + extra, "$name: ${server.synced.size} requests in five minutes")
+        assertTrue(server.synced.size >= usual - 5, "$name: ${server.synced.size} requests in five minutes")
+    }
+
+    @Test fun aPlayerThatStandsStillHardlyAsksTheServerAnything() {
+        val alone = listOf(self.copy(groupId = null), idle)
+        val leads = listOf(self.copy(leader = true), leader.copy(leader = false), idle)
+        val follows = listOf(self, leader, idle)
+        requestsWhile("end screen alone", alone, 30) { player.ended = true }
+        requestsWhile("end screen as leader", leads, 30) { player.ended = true }
+        requestsWhile("end screen as follower", follows, 60) { player.ended = true }
+        requestsWhile("no sound, alone", alone, 30) { player.interrupted = true }
+        requestsWhile("no sound, as leader", leads, 30) { player.interrupted = true }
+        requestsWhile("no sound, as follower", follows, 60) { player.interrupted = true }
+        // Whatever the reason is, and also when the player says that it loads.
+        requestsWhile("stands still for no reason", leads, 30) { player.speed = 0.0 }
+        requestsWhile("loads for ever", leads, 30, extra = 100) { player.landsAfterMs = 600_000; player.show { it }; player.seekHere() }
+        requestsWhile("an unsteady clock", leads, 30) { player.jitter = 0.04 }
+    }
+
+    @Test fun aFollowerDoesNotAskForEverAboutALeaderThatNeverPlaysOn() = remote {
+        advanceTimeBy(5_000)
+        server.synced.clear()
+        // It stands still and says so again and again, as an older app does.
+        repeat(600) {
+            server.publish(devices = listOf(self, leader.copy(position = 200.0)), quietly = true)
+            advanceTimeBy(500)
+        }
+        assertTrue(server.synced.size < 60 + 150, "${server.synced.size} requests in five minutes")
+    }
+
+    @Test fun aFilmThatIsOverStandsStillAndNobodyIsPausedShortOfItsEnd() = remote {
+        server.publish(devices = listOf(self.copy(leader = true), leader.copy(leader = false)))
+        settle()
+        player.ended = true
+        advanceTimeBy(500)
+        assertEquals(true, server.synced.last().paused)
+        assertFalse(player.frame.value.paused)
+        // Watching it again is news at once.
+        player.ended = false
+        advanceTimeBy(500)
+        assertEquals(false, server.synced.last().paused)
+
+        // Without its sound it stands still for the others only when it is alone.
+        player.interrupted = true
+        advanceTimeBy(12_000)
+        assertEquals(false, server.synced.last().paused)
+        server.publish(devices = listOf(self.copy(groupId = null), idle))
+        advanceTimeBy(1_000)
+        assertEquals(true, server.synced.last().paused)
+        player.interrupted = false
+
+        // The other way round this screen is a little behind, and still plays its last moments.
+        player.show { it.copy(position = 3_599.0) }
+        server.publish(devices = listOf(self.copy(position = 3_599.0), leader.copy(position = 3_599.9, paused = true)))
+        advanceTimeBy(900)
+        assertFalse(player.frame.value.paused)
+        assertTrue(player.seeks.isEmpty())
+    }
+
     @Test fun aLeaderThatStallsForLessThanASecondIsStillFollowedSoon() = remote {
         advanceTimeBy(20_000)
         server.synced.clear()
@@ -1263,6 +1425,52 @@ class RemoteDevicesTest {
         settle()
         assertNull(devices.state.value.stopping)
         assertEquals("den", devices.state.value.rooms.source?.id, "the picker stays with the new title")
+    }
+
+    @Test fun aStopThatWaitsEndsOnlyWhatPlayedWhenItWasPressed() {
+        val source = RemoteDevice("tv", "Office", "tvos", "office", "m", "1", 5.0)
+        val arrived = idle.copy(sessionId = "kitchen", contentId = "m", fileId = "1")
+        fun Fixture.stops() = server.operations.filter { it.action == "stop_all" }.map { it.sessionId }.distinct()
+        // Somebody starts the same film there once more.
+        remote {
+            stopWhileItMoves(source)
+            server.refusesStops = false
+            server.operations.removeAll { it.action == "stop_all" }
+            server.publish(devices = listOf(self.idleCopy(), source.copy(sessionId = "again", position = 0.0), idle))
+            server.finish("move", "failed", "source_changed")
+            advanceTimeBy(5_000)
+            assertEquals(emptyList(), stops())
+            assertNull(devices.state.value.stopping)
+        }
+        // The move came to nothing, and the server started the source again.
+        remote {
+            stopWhileItMoves(source)
+            server.refusesStops = false
+            server.operations.removeAll { it.action == "stop_all" }
+            server.publish(devices = listOf(self.idleCopy(), source.copy(sessionId = "restored"), idle))
+            server.finish("move", "failed", "restored")
+            advanceTimeBy(2_000)
+            assertEquals(listOf<String?>("restored"), stops())
+        }
+        // It plays on both.
+        remote {
+            stopWhileItMoves(source)
+            server.refusesStops = false
+            server.operations.removeAll { it.action == "stop_all" }
+            server.publish(devices = listOf(self.idleCopy(), source, arrived))
+            server.finish("move", "completed")
+            advanceTimeBy(2_000)
+            assertEquals(1, stops().size)
+            val left = if (stops().single() == "office") listOf(source.idleCopy(), arrived) else listOf(source, idle)
+            server.publish(devices = listOf(self.idleCopy()) + left)
+            server.finish("stop_all", "completed")
+            advanceTimeBy(2_000)
+            assertEquals(setOf<String?>("office", "kitchen"), stops().toSet())
+            server.publish(devices = listOf(self.idleCopy(), source.idleCopy(), idle))
+            server.finish("stop_all", "completed")
+            settle()
+            assertNull(devices.state.value.stopping)
+        }
     }
 
     @Test fun aRoomSwitchedOnAfterStopEverywhereTakesTheStopBack() = remote {
@@ -1500,6 +1708,11 @@ class RemoteDevicesTest {
         private val landing get() = SystemClock.elapsedRealtime() < landsAt
         /** Play shows this much later. */
         var startsAfterMs = 0L
+        /** The film is over. The screen still says that it plays. */
+        var ended = false
+            set(value) { frame.value = frame.value.copy(position = position()); field = value; since = SystemClock.elapsedRealtime() }
+        /** Presses of Play on this device that asked for the sound. */
+        var regains = 0
         var interrupted = false
             set(value) { frame.value = frame.value.copy(position = position()); field = value; since = SystemClock.elapsedRealtime() }
         var speed = 1.0
@@ -1507,7 +1720,7 @@ class RemoteDevicesTest {
         /** Its clock reads this much too early and too late in turns. */
         var jitter = 0.0
         private var since = 0L
-        private val moving get() = !frame.value.paused && frame.value.presented && !held && !interrupted
+        private val moving get() = !frame.value.paused && frame.value.presented && !held && !interrupted && !ended && !landing
         fun position() = if (landing && changesStream) before else frame.value.position + if (moving) (SystemClock.elapsedRealtime() - since).coerceAtLeast(0) / 1_000.0 * speed else 0.0
         private val owner = RemotePlayer(
             position = { if (mounting) null else position() + if (SystemClock.elapsedRealtime() / 100 % 2 == 0L) jitter else -jitter },
@@ -1523,7 +1736,9 @@ class RemoteDevicesTest {
             interrupted = { interrupted },
             visible = { visible },
             start = { started = true },
-            ready = { !landing },
+            ready = { !landing && !ended },
+            ended = { ended },
+            regain = { regains++; false },
             seeking = { landing },
             unsettledSeek = { frame.value.position.takeIf { landing } },
             hold = { if (it) holds++; if (it != held) { frame.value = frame.value.copy(position = position()); held = it; since = SystemClock.elapsedRealtime() } },
@@ -1542,6 +1757,7 @@ class RemoteDevicesTest {
         /** Falls out of step without anything the player would report. */
         fun drift(seconds: Double) { frame.value = frame.value.copy(position = position() + seconds); since = SystemClock.elapsedRealtime() }
         fun play(playing: Boolean) { show { it.copy(paused = !playing) } }
+        fun seekHere() = jump(position())
         private fun jump(at: Double) {
             before = position()
             landsAt = 0
@@ -1577,6 +1793,9 @@ class RemoteDevicesTest {
         /** There and back. */
         var networkMs = 0L
         var offline = false
+        var operationsHang = false
+        /** Answers to a command take this long. */
+        var repliesTakeMs = 0L
         var hangs = false
         /** What a screen said of itself, and when the server heard it. */
         val heard = mutableListOf<Heard>()
@@ -1651,6 +1870,7 @@ class RemoteDevicesTest {
                         syncError?.let { problem(it) } ?: json(answer())
                     }
                     "operations" -> {
+                        if (operationsHang) delay(60_000)
                         val operation = SiloJson.decodeFromString<RemoteOperation>(body).also(operations::add)
                         if (refusesStops && operation.action == "stop_all") return@addHandler problem("conflict")
                         operationError?.let { problem(it) } ?: run {
@@ -1663,6 +1883,7 @@ class RemoteDevicesTest {
                     }
                     else -> {
                         val reply = SiloJson.decodeFromString<RemoteResponse>(body).also(replies::add)
+                        delay(repliesTakeMs)
                         if (reply.result == refuses) return@addHandler problem("conflict")
                         if (reply.position != null) heard += Heard(serverNow(), reply.position!!, reply.sampledAtMs ?: serverNow())
                         publish(commands = roster.value.commands.filter { it.id != reply.commandId } + afterReply)

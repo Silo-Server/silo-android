@@ -81,6 +81,15 @@ class RemoteEngineTest {
         assertTrue(engine.plays())
     }
 
+    @Test fun onePressBringsTheSoundBackAlsoWhenTheOthersHavePausedMeanwhile() {
+        unplugHeadphones()
+        paused = true
+        assertFalse(engine.regain(), "the press is for the group, which plays it a moment later")
+        paused = false
+        assertTrue(engine.plays(), "somebody pressed Play here")
+        assertFalse(engine.interrupted())
+    }
+
     @Test fun aCallThatComesWhileThePictureIsHeldEndsWithSound() {
         engine.hold(true)
         call(true)

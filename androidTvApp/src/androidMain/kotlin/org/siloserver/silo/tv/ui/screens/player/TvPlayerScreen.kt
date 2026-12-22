@@ -732,6 +732,7 @@ fun TvPlayerScreen(
         RemotePlayer(
             position = remoteEngine::position,
             ready = remoteEngine::ready,
+            ended = remoteEngine::ended,
             interrupted = remoteEngine::interrupted,
             start = remoteEngine::start,
             regain = remoteEngine::regain,

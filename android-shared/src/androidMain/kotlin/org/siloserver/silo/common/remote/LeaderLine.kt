@@ -26,8 +26,11 @@ internal class LeaderLine {
     private var latest = 0L
     private var confirmed = false
     private var promised = false
+    private var doubtedSince: Long? = null
 
     val steady get() = offset != null && !promised && (confirmed || latest - since >= SILENCE_MS)
+    /** How long nobody has known whether it plays. */
+    val doubtMs get() = doubtedSince?.let { latest - it } ?: 0
 
     /**
      * True when playback moved, so that the next report matters. [promised] is where the last command
@@ -37,25 +40,30 @@ internal class LeaderLine {
         val last = this.offset
         val different = last == null || abs(offset - last) > SAME_SECONDS
         val moved = last == null || abs(offset - reference) > JUMP_SECONDS || this.promised && different
+        // One that loads only falls further behind. A little ahead of its last report, it plays, and its clock is unsteady.
+        val ahead = last != null && !this.promised && offset - reference in 0.0..UNSTEADY_SECONDS && atMs - since >= APART_MS
         this.offset = offset
         this.promised = promised
         latest = atMs
         if (moved) {
+            confirmed = ahead
             reference = offset
             since = atMs
-            confirmed = false
         } else if (different && atMs - since >= APART_MS) {
             confirmed = true
         }
+        doubtedSince = if (steady) null else doubtedSince ?: atMs
         return moved
     }
 
     fun reset() {
         offset = null
         promised = false
+        doubtedSince = null
     }
 
     private companion object {
+        const val UNSTEADY_SECONDS = 0.2
         const val SILENCE_MS = 1_000L
     }
 }
@@ -81,6 +89,10 @@ internal class Reports {
     private var seenAt = 0.0
     private var movedAt = 0L
     private var strays = 0
+    private var loaded = false
+    /** Since when it owes one report after the other, and when it last did. */
+    private var busySince = 0L
+    private var owedAt = 0L
 
     /** What to send now. Moments after the last report, a screen that has not jumped since repeats that one. */
     fun next(report: Report): Report {
@@ -101,19 +113,29 @@ internal class Reports {
      * Whether the others need a new report. It takes two looks in a row to say that the last one is off
      * by more than [tolerance], because a single reading can be. After a jump a few more follow, so that
      * the others can tell whether this screen plays. [busy] while an earlier one is still on its way.
+     *
+     * None of this may go on for ever. The usual poll is enough for whoever is still off after a few
+     * seconds, or after a long time while the player [loads].
      */
-    fun due(now: Report, tolerance: Double, busy: Boolean): Boolean {
+    fun due(now: Report, tolerance: Double, busy: Boolean, loads: Boolean): Boolean {
         val before = last ?: return false
-        val stood = seenAt == before.position
-        seenAt = now.position
         // It loaded, and now it moves. That is news at once, and settles nothing for the others yet.
-        if (now.playing && stood && now.position != before.position && now.offBy(before) > JUMP_SECONDS) return true
+        val starts = now.playing && seenAt == before.position && now.position != before.position && now.offBy(before) > JUMP_SECONDS
+        seenAt = now.position
         strays = if (now.offBy(before) > tolerance) strays + 1 else 0
-        if (now.uptimeMs - before.uptimeMs < if (busy) BUSY_MS else APART_MS) return false
-        return strays > 1 || now.playing && now.uptimeMs - movedAt < CONFIRM_MS
+        val owed = starts || strays > 1 || now.playing && now.uptimeMs - movedAt < CONFIRM_MS
+        if (starts || loads != loaded || now.uptimeMs - owedAt > CALM_MS) busySince = now.uptimeMs
+        loaded = loads
+        if (owed) owedAt = now.uptimeMs
+        if (!owed || now.uptimeMs - busySince > if (loads) LOADING_MS else BRISK_MS) return false
+        return starts || now.uptimeMs - before.uptimeMs >= if (busy) BUSY_MS else APART_MS
     }
 
     private companion object {
+        const val BRISK_MS = 5_000L
+        /** A little longer than the others wait for a leader that loads. */
+        const val LOADING_MS = 25_000L
+        const val CALM_MS = 5_000L
         /** With a look every tenth of a second, two reports are never more than half a second apart. */
         const val BUSY_MS = 400L
         const val CONFIRM_MS = 700L

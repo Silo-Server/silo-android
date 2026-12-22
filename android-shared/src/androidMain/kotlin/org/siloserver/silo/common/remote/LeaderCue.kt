@@ -127,7 +127,7 @@ internal class LeaderCue(
         /** Beyond this a seek gets the screen playing sooner than waiting does. */
         private const val MAX_WAIT_SECONDS = 8.0
         private const val MAX_SEEKS = 2
-        private const val UNSTEADY_MS = 12_000L
+        private const val UNSTEADY_MS = 20_000L
         private const val STEP_MS = 200L
         const val POLL_MS = 25L
         private const val EXACT_SECONDS = 0.2

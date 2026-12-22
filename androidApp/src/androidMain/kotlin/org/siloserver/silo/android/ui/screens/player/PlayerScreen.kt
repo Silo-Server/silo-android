@@ -528,6 +528,7 @@ fun PlayerScreen(
         RemotePlayer(
             position = remoteEngine::position,
             ready = remoteEngine::ready,
+            ended = remoteEngine::ended,
             interrupted = remoteEngine::interrupted,
             visible = { (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false },
             start = remoteEngine::start,

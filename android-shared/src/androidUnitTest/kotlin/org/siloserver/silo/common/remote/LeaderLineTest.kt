@@ -46,6 +46,13 @@ class LeaderLineTest {
         assertFalse(line.steady)
         line.add(499.961, 5_400)
         assertTrue(line.steady)
+        // Nor does a clock that runs a little ahead make the first report count.
+        line.reset()
+        for (at in 6_000L..7_000L step 200) line.add(700.0, at, promised = true)
+        line.add(700.02, 7_200)
+        assertFalse(line.steady)
+        line.add(699.7, 7_500)
+        assertFalse(line.steady)
     }
 
     @Test fun aLoadingScreenCannotLookLikeOneThatPlaysByReportingTwiceInARow() {
@@ -67,6 +74,15 @@ class LeaderLineTest {
         assertTrue(line.steady)
     }
 
+    @Test fun aLeaderWithAnUnsteadyClockStillPlays() {
+        // Nobody who loads gets ahead of an earlier report.
+        for (i in 0L..9L) line.add(if (i % 2 == 0L) 10.0 else 9.92, i * 250)
+        line.add(10.0, 2_500)
+        assertTrue(line.steady)
+        for (i in 0L..9L) line.add(10 - i * 0.25, 3_000 + i * 250)
+        assertFalse(line.steady)
+    }
+
     @Test fun aReportThatSaysTheSameStillCountsAsNew() {
         val reports = Reports()
         for (read in listOf(1_000L, 1_200L)) {
@@ -81,7 +97,7 @@ class LeaderLineTest {
         /** Looks every tenth of a second, and says when it had to report. */
         fun reported(from: Long, until: Long, busy: Boolean = false, position: (Long) -> Double) = (from until until step 100).filter { now ->
             val here = Report(position(now), now, now, playing = true)
-            reports.due(here, 0.05, busy).also { if (it) reports.next(here) }
+            reports.due(here, 0.05, busy, loads = position(now) == 500.0).also { if (it) reports.next(here) }
         }
         fun List<Long>.gaps() = zipWithNext { a, b -> b - a }
         reports.next(Report(500.0, 0, 0, playing = true))

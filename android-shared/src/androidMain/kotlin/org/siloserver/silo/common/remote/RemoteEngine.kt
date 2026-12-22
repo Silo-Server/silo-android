@@ -60,6 +60,8 @@ class RemoteEngine(
 
     fun ready(): Boolean = engine?.playbackState == Player.STATE_READY
 
+    fun ended(): Boolean = engine?.playbackState == Player.STATE_ENDED
+
     fun speed(): Double = engine?.playbackParameters?.speed?.toDouble() ?: 1.0
 
     /** The device took the sound away. The player's own Play state does not show that. */
@@ -95,8 +97,14 @@ class RemoteEngine(
     /** Plays this instant. The screen's own Play state follows, a frame or two later. */
     fun start() { if (!soundLost) setPlaying(true) }
 
-    /** Somebody pressed Play here after the sound was lost. False when it was not, or comes back by itself. */
-    fun regain(): Boolean = interrupted() && setPlaying(true)
+    /**
+     * Somebody pressed Play here after the sound was lost. False when it was not, or comes back by
+     * itself, or when the others have paused meanwhile: then it plays again together with them.
+     */
+    fun regain(): Boolean {
+        if (paused()) soundLost = false
+        return interrupted() && setPlaying(true)
+    }
 
     /** Stops this instant. The screen's own Play state does not reach the player while the screen is off. */
     fun pause() { setPlaying(false) }
