@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import androidx.annotation.StringRes
+import org.siloserver.silo.common.player.isDirectUnavailable
 import org.siloserver.silo.common.settings.reconcileStart
 import org.siloserver.silo.common.settings.audioResetToAutoPending
 import android.util.Log
@@ -35,6 +36,7 @@ import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.applyResumeRewind
+import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.buildPlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.isExplicitStartOver
@@ -59,6 +61,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.common.player.launchMediaPrewarm
+import org.siloserver.silo.common.player.video.SERVER_TERMINAL_FALLBACK_MESSAGE
 
 @UnstableApi
 class TvVideoPlaybackStarter(
@@ -94,6 +97,8 @@ class TvVideoPlaybackStarter(
         if (!shouldReachServerForPlayback(reachabilityMonitor, request.force)) {
             return VideoPlaybackStartResult.ServerUnreachable(request.contentId)
         }
+        // A committed play from the server: Silo Direct starts its engine.
+        if (request.sendsPlayIntent()) org.siloserver.silo.common.direct.SiloDirect.playCommitted()
         val expectedMetadataOwner = catalogRepository.captureWatchAuthority()
             ?: return failure(request.contentId, TvPlayerErrors.METADATA_NEEDS_PROFILE, diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED)
         suspend fun ownerCurrent(): Boolean {
@@ -101,7 +106,6 @@ class TvVideoPlaybackStarter(
             currentCoroutineContext().ensureActive()
             return valid
         }
-        val ownershipEpoch = sessionLifecycle.acquireOwnershipEpoch()
         var unpublishedSessionId: String? = null
         var lifecycleAdopted = false
         return try {
@@ -116,8 +120,13 @@ class TvVideoPlaybackStarter(
             val cachedProfile = activeProfileIdHint?.let { id ->
                 activeProfileStore?.activeProfile?.value?.takeIf { it.id == id }
             }
-            val (watchResult, activeProfile, dolbyVision, precomputedCapabilities) = coroutineScope {
+            // A different title can load its metadata while the old session saves progress.
+            // Admission still waits for teardown. A restart needs the freshly saved position.
+            val (ownershipEpoch, inputs) = coroutineScope {
+                val restarting = sessionLifecycle.isCurrentTitle(request.contentId)
+                val ownership = async { sessionLifecycle.acquireOwnershipEpoch() }
                 val watchDeferred = async {
+                    if (restarting) ownership.await()
                     catalogRepository.getWatchDetail(request.contentId, expectedMetadataOwner, request.libraryId)
                 }
                 // Fresh every start: the profile's language and subtitle
@@ -134,8 +143,9 @@ class TvVideoPlaybackStarter(
                     dv to caps
                 }
                 val (dv, caps) = capsDeferred.await()
-                TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
+                ownership.await() to TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
             }
+            val (watchResult, activeProfile, dolbyVision, precomputedCapabilities) = inputs
             val watchDetail = when (val r = watchResult) {
                 is ApiResult.Success -> {
                     // An Auto set here and not landed: checked before and after
@@ -184,6 +194,17 @@ class TvVideoPlaybackStarter(
                 return failure(
                     request.contentId,
                     TvPlayerErrors.WATCH_PARTY_VERSION_UNAVAILABLE,
+                    diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
+                )
+            }
+            // A file selected on the phone can disappear while the TV picker is open.
+            // Its resume point and track indices cannot be applied to a substitute.
+            if (room == null && request.versionChosen && request.preferredFileId != null &&
+                watchDetail.versions.none { it.fileId == request.preferredFileId }
+            ) {
+                return failure(
+                    request.contentId,
+                    TvPlayerErrors.NO_VERSIONS,
                     diagnosticsCode = PlaybackDiagnosticsCode.NO_VERSIONS,
                 )
             }
@@ -326,21 +347,35 @@ class TvVideoPlaybackStarter(
                     deferPublication = true,
                     expectedMetadataOwner = expectedMetadataOwner,
                     allowAlternateVersions = allowAlternateVersions,
-                    // Watch Party playback stays on the saved address, admission included.
+                    // Watch Party playback stays on the saved address, admission included, unless its attempt
+                    // asks Silo Direct: the shared start decides that, for the request as for the stream.
                     allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
                     pausedTimeout = true,
+                    headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
+                    // A room member's start has no preparation without an up-next
+                    // transition; it is a Watch Party start all the same.
+                    watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
                 )
             ) {
                 is ApiResult.Success -> r.data
                 is ApiResult.Error -> return failure(
                     request.contentId,
-                    TvPlayerErrors.START_FAILED_PREFIX + r.message,
+                    // direct_unavailable keeps the English it was answered with for the logs;
+                    // the screen shows the Direct-unavailable stop.
+                    if (r.isDirectUnavailable()) r.message else TvPlayerErrors.START_FAILED_PREFIX + r.message,
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
+                    directUnavailable = r.isDirectUnavailable(),
                 )
                 is ApiResult.NetworkError -> return failure(
                     request.contentId,
-                    TvPlayerErrors.NETWORK_PREFIX + r.exception.message,
+                    // A Direct plan that could not be opened carries no message: the catalog's
+                    // "Playback is unavailable right now." stands in, translated, never "null".
+                    if (r.exception is org.siloserver.silo.common.player.DirectPlanNotOpenedException) {
+                        SERVER_TERMINAL_FALLBACK_MESSAGE
+                    } else {
+                        TvPlayerErrors.NETWORK_PREFIX + r.exception.message
+                    },
                     r.exception,
                     PlaybackDiagnosticsCode.NETWORK,
                 )
@@ -471,6 +506,7 @@ class TvVideoPlaybackStarter(
                 playbackPlan = resolved.playbackPlan,
                 playbackPlanV3 = readyV3.plan,
                 requestHeaders = readyV3.plan.stream.effectiveRequestHeaders,
+                authorizedMediaOriginSessionId = readyV3.plan.authorizedMediaOriginSessionId,
                 delivery = resolvedDelivery,
                 container = readyV3.plan.stream.container ?: effectiveVersion?.container,
                 title = watchDetail.title,
@@ -557,6 +593,7 @@ class TvVideoPlaybackStarter(
         diagnosticsCode: PlaybackDiagnosticsCode? = null,
         terminalReason: String? = null,
         @StringRes messageRes: Int? = null,
+        directUnavailable: Boolean = false,
     ): VideoPlaybackStartResult.Error {
         // Log the throwable here instead of stashing it on the (unread) result —
         // the message already carries the human-facing detail.
@@ -567,6 +604,7 @@ class TvVideoPlaybackStarter(
             diagnosticsCode = diagnosticsCode,
             terminalReason = terminalReason,
             messageRes = messageRes,
+            directUnavailable = directUnavailable,
         )
     }
 

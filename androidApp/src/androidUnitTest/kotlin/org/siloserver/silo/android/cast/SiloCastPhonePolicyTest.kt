@@ -8,6 +8,7 @@ import org.junit.Test
 import org.siloserver.silo.cast.SiloCastCloseReason
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastNowPlayingSummary
+import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.common.cast.SiloCastTarget
 
@@ -108,5 +109,53 @@ class SiloCastPhonePolicyTest {
         tokens.store(null, tvId = "tv-1", serverId = "srv-1", profileId = "alex")
         tokens.store("", tvId = "tv-1", serverId = "srv-1", profileId = "alex")
         assertEquals("tok-1", tokens.token("tv-1", "srv-1", "alex"))
+    }
+
+    private val ready = SiloCastPlaybackState(
+        contentId = "previous", sessionId = "one", title = "Previous",
+        isPlaying = false, isLoading = false, isBuffering = false, currentTime = 0.0, duration = 100.0,
+        audioTracks = emptyList(), subtitleTracks = emptyList(), qualityOptions = emptyList(),
+        activeQualityId = "auto", isQualitySwitching = false, playbackSpeed = 1.0, videoGravity = "fit",
+        hdrEnabled = false, supportsVideoGravity = false, supportsHDRToggle = false,
+        volume = 1.0, isMuted = false, hasNextEpisode = true,
+    )
+
+    @Test
+    fun restartRejectsStaleFramesAndCanSettlePaused() {
+        val restart = SiloCastPendingLaunch("previous", isSent = true, replacingContentId = "previous", replacingSessionId = "one")
+        assertEquals(restart, restart.reconcile(ready))
+        val loading = requireNotNull(restart.reconcile(ready.copy(isLoading = true)))
+        assertTrue(loading.sawLoading)
+        assertNull(loading.reconcile(ready))
+        assertNull(restart.reconcile(ready.copy(sessionId = "two")))
+    }
+
+    @Test
+    fun retryIgnoresAnEchoOfTheOutgoingFailure() {
+        val failed = ready.copy(error = "Failed")
+        val retry = SiloCastPendingLaunch(
+            "previous", isSent = true, replacingContentId = "previous",
+            replacingSessionId = failed.sessionId, replacingError = failed.error,
+        )
+        for (launch in listOf(retry, retry.copy(contentId = "", isNextEpisode = true))) {
+            assertEquals(launch, launch.reconcile(failed))
+            assertNull(launch.reconcile(failed.copy(error = "New failure")))
+            assertNull(launch.reconcile(failed.copy(sessionId = "new")))
+        }
+    }
+
+    @Test
+    fun nextEpisodeLocksOntoIncomingTitleThroughBuffering() {
+        val next = SiloCastPendingLaunch("", isSent = true, replacingContentId = "previous", isNextEpisode = true)
+        assertEquals(next, next.reconcile(ready))
+        assertNull(next.reconcile(ready.copy(error = "Unable to start next episode")))
+        val incoming = ready.copy(contentId = "incoming", title = "Incoming")
+        val loading = requireNotNull(next.reconcile(incoming.copy(isBuffering = true)))
+        assertEquals("incoming", loading.contentId)
+        assertEquals(loading, loading.reconcile(ready))
+        assertNull(loading.reconcile(incoming))
+        assertNull(loading.reconcile(incoming.copy(isLoading = true, error = "Failed")))
+        val unsent = next.copy(isSent = false)
+        assertEquals(unsent, unsent.reconcile(incoming))
     }
 }

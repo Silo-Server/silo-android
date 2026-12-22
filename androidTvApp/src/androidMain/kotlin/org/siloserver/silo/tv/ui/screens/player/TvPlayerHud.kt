@@ -1626,11 +1626,17 @@ private fun HudSubtitlesMenu(
                     }
                 }
                 HudFocusedSettingRow(
-                    label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
+                    label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
                     value = onOffLabel(brightness.deviceOverride),
                     enabled = brightnessEnabled,
                     showsChevron = false,
                     onActivate = { brightness.onDeviceOverrideChanged(!brightness.deviceOverride) },
+                )
+                HudNote(
+                    stringResource(
+                        if (brightness.deviceOverride) CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
+                        else CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption,
+                    ),
                 )
                 HudNote(stringResource(CommonR.string.player_subtitles_brightnessNote))
             }
@@ -2758,6 +2764,7 @@ private data class HudStatRow(@StringRes val label: Int, val value: String, @Str
 private fun PlayerStatsSnapshot.hudRows(): List<HudStatRow> = buildList {
     backendDisplayName?.let { add(HudStatRow(CommonR.string.player_stats_backend, it)) }
     backendRoute?.let { add(HudStatRow(CommonR.string.player_hud_route, it)) }
+    connectionPath?.let { add(HudStatRow(CommonR.string.settingsManifest_playback_connection_path_label, it.name, it.label)) }
     subtitleRendering?.let { add(HudStatRow(CommonR.string.player_stats_subtitles, it)) }
     // The ViewModel records "Yes"/"No"; shown in the interface language.
     hardContainers?.let {

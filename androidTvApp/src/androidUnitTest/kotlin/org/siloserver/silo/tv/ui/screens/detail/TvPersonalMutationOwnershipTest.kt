@@ -64,7 +64,12 @@ class TvPersonalMutationOwnershipTest {
         }
         suspend fun request() = withContext(Dispatchers.IO) { withTimeout(5_000) { requests.receive() } }
         suspend fun state(predicate: (TvItemDetailUiState) -> Boolean) = withContext(Dispatchers.IO) { withTimeout(5_000) { vm.uiState.first(predicate) } }
-        fun close() { vm.viewModelScope.cancel(); client.close(); requests.close() }
+        suspend fun close() {
+            // Let IO children finish on Main before resetMain(), even if the test timed out.
+            withContext(NonCancellable) { vm.viewModelScope.coroutineContext.job.cancelAndJoin() }
+            client.close()
+            requests.close()
+        }
     }
 
     @Test fun invalidationReleasesWatchedBusyButLateReplyCannotReleaseNewOwnersBusy() = runTest {

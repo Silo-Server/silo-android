@@ -57,6 +57,30 @@ class RoomCatalogCacheRepositoryTest {
     }
 
     @Test
+    fun editingALibraryDropsAllItsArtworkWidthsOnlyForThatOwner() = runTest {
+        val owner = scope!!
+        val rows = listOf(org.siloserver.silo.model.section.ResolvedSection("row", "custom", "Row"))
+        var widths = ArtworkWidths(poster = 300)
+        val sized = RoomCatalogCacheRepository(db, snapshotProvider = { scope }, now = { 1000L },
+            artwork = ArtworkSizing({ _, _ -> widths }, null))
+        sized.cacheLibrarySectionsV2(7, rows, owner)
+        widths = ArtworkWidths(poster = 600)
+        sized.cacheLibrarySectionsV2(7, rows, owner)
+        sized.cacheLibrarySectionsV2(70, rows, owner)
+        repo.cacheLibrarySectionsV2(7, rows, owner)
+        scope = owner.copy(profileToken = "other")
+        sized.cacheLibrarySectionsV2(7, rows, scope!!)
+        sized.invalidateLibrarySectionsV2(7, owner)
+        assertEquals(rows, sized.getCachedLibrarySectionsV2(7, scope!!))
+        scope = owner
+        assertEquals(rows, sized.getCachedLibrarySectionsV2(70, owner))
+        assertNull(sized.getCachedLibrarySectionsV2(7, owner))
+        widths = ArtworkWidths(poster = 300)
+        assertNull(sized.getCachedLibrarySectionsV2(7, owner))
+        assertNull(repo.getCachedLibrarySectionsV2(7, owner))
+    }
+
+    @Test
     fun artworkReadsAreKeyedByTheWidthsTheyAreDrawnAt() = runTest {
         var widths = ArtworkWidths(backdrop = 1344, still = 360)
         val layout = ArtworkLayout { surface, _ ->

@@ -212,6 +212,15 @@ jobs:
             --max-workers=2
           test -s "${MODULE}/build/outputs/bundle/release/${MODULE}-release.aab"
 
+      # Debug-only hooks are kept out of release builds by BuildConfig.DEBUG and
+      # R8; this looks in the bundle that was built.
+      - name: Check the release bundle holds no debug-only switch
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          ./scripts/check-release-debug-switch.sh --self-test
+          ./scripts/check-release-debug-switch.sh "${MODULE}/build/outputs/bundle/release/${MODULE}-release.aab"
+
   unit-tests:
     name: Unit tests
     env:
@@ -275,8 +284,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          # CI exercises debug variants; release.yml runs the release variant's
-          # host tests (release behavior and BuildConfig values) before Play.
+          # The debug variant of every module with unit tests. The release
+          # variant's host tests (release behavior and BuildConfig values) run in
+          # the next step.
           ./gradlew \
             -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
             testDebugUnitTest \
@@ -308,6 +318,51 @@ jobs:
           if totals['tests'] == 0 or totals['failures'] or totals['errors']:
               raise SystemExit(f'JUnit validation failed: {totals}')
           print('SILO_CI_TEST_TOTALS ' + json.dumps({**totals, 'reports': len(reports)}, sort_keys=True))
+          PY
+
+      # release.yml runs every unit-test variant (`./gradlew test`) before it
+      # builds the bundles. The only difference from the step above is the
+      # release variant of the library modules (the apps switch release unit
+      # tests off). A test that passes in debug and fails in release (code under
+      # test that reads BuildConfig.DEBUG) would otherwise stay green here and
+      # on main and first fail at a release. Its own step, so its cost shows in
+      # the job's timings.
+      - name: Run release-variant unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ./gradlew \
+            -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
+            testReleaseUnitTest \
+            "${SILO_CI_CACHE_FLAG}" "${SILO_CI_PARALLEL_FLAG}" "${SILO_CI_CONFIGURATION_FLAG}" \
+            --max-workers=2
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          reports = sorted(Path('.').glob('*/build/test-results/testReleaseUnitTest/TEST-*.xml'))
+          totals = dict.fromkeys(('tests', 'failures', 'errors', 'skipped'), 0)
+          if not reports:
+              raise SystemExit('No JUnit reports were produced')
+          for report in reports:
+              suite = ET.parse(report).getroot()
+              if suite.tag != 'testsuite':
+                  raise SystemExit(f'Invalid JUnit suite: {report}')
+              cases = suite.findall('testcase')
+              actual = {'tests': len(cases), **{
+                  key: sum(case.find(tag) is not None for case in cases)
+                  for key, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped'))
+              }}
+              for key in totals:
+                  count = int(suite.attrib[key])
+                  if count != actual[key]:
+                      raise SystemExit(f'Inconsistent JUnit {key}: {report}')
+                  totals[key] += count
+          if totals['tests'] == 0 or totals['failures'] or totals['errors']:
+              raise SystemExit(f'JUnit validation failed: {totals}')
+          print('SILO_CI_RELEASE_TEST_TOTALS ' + json.dumps({**totals, 'reports': len(reports)}, sort_keys=True))
           PY
 
       - name: Upload test reports

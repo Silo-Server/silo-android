@@ -5,6 +5,10 @@ import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.*
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import org.siloserver.silo.network.*
@@ -13,11 +17,55 @@ import kotlin.test.*
 
 class MetadataCurationApiTest {
     private var owner = AuthScopeSnapshot("server", "p", "https://example.invalid", "proof", identityGeneration = 1)
+    private var temporary = false
     private val tokens = object : TokenManager by TokenManagerImpl() {
         override suspend fun snapshotCurrentScope() = owner
+        override suspend fun hasTemporaryScope() = temporary
     }
     private val gate = ApiV2Gate.Unrestricted
     private fun api(client: HttpClient) = MetadataCurationApi(client, tokens, gate, ProfileApi(client, gate, tokens))
+
+    @Test fun accessChecksOverlapAndOnlyAuthorizedAdminsReadCapabilities() = runTest {
+        val requests = mutableListOf<String>()
+        val account = CompletableDeferred<Unit>()
+        val profile = CompletableDeferred<Unit>()
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            dispatcher = StandardTestDispatcher(testScheduler)
+            addHandler { request ->
+                assertEquals(owner, request.attributes[AuthScopeAttributeKey])
+                requests += request.url.encodedPath
+                when (request.url.encodedPath) {
+                    "/api/v2/account/me" -> {
+                        account.await()
+                        respond("""{"id":"1","username":"demo","email":"","role":"admin"}""")
+                    }
+                    "/api/v2/profiles" -> {
+                        profile.await()
+                        respond("""{"items":[{"id":"p","name":"A","created_at":"2026-01-01T00:00:00Z","updated_at":"2026-01-01T00:00:00Z","is_primary":true}]}""")
+                    }
+                    "/api/v2/admin/catalog/capabilities" -> respond("""{"episode_stills":true}""")
+                    else -> error("Unexpected request")
+                }
+            }
+        }))
+        try {
+            val api = api(client)
+            val connecting = async { api.connect(owner) }
+            runCurrent()
+            assertEquals(setOf("/api/v2/account/me", "/api/v2/profiles"), requests.toSet())
+            account.complete(Unit)
+            runCurrent()
+            assertFalse(connecting.isCompleted)
+            profile.complete(Unit)
+            val session = assertNotNull(connecting.await())
+            assertEquals(2, requests.size)
+            assertTrue(assertNotNull(session.capabilities()).stills)
+            temporary = true
+            assertNull(session.capabilities())
+            assertNull(api.connect(owner))
+            assertEquals(3, requests.size)
+        } finally { client.close() }
+    }
 
     @Test fun authorityRequiresTheCurrentAccountsProfileAndDistinguishesArtwork() = runTest {
         var role = "admin"
@@ -45,6 +93,7 @@ class MetadataCurationApiTest {
             grants = """["metadata_curation"]"""
             val delegated = assertNotNull(api.connect(owner))
             assertFalse(delegated.admin)
+            assertNull(delegated.capabilities())
             assertFailsWith<IllegalStateException> { delegated.images("a") }
             profile = "wrong"
             assertNull(api.connect(owner))
@@ -57,9 +106,9 @@ class MetadataCurationApiTest {
         val client = HttpClient(MockEngine { request ->
             when (request.url.encodedPath) {
                 "/api/v2/account/me" -> when (++accounts) {
-                    1 -> respond("", HttpStatusCode.ServiceUnavailable)
-                    4 -> respond("", HttpStatusCode.Forbidden)
-                    5 -> {
+                    3 -> respond("", HttpStatusCode.ServiceUnavailable)
+                    5 -> respond("", HttpStatusCode.Forbidden)
+                    6 -> {
                         owner = owner.copy(profileId = "other")
                         respond("", HttpStatusCode.ServiceUnavailable)
                     }
@@ -75,10 +124,11 @@ class MetadataCurationApiTest {
         try {
             val api = api(client)
             assertFalse(assertNotNull(api.connect(owner)).admin)
-            assertNull(api.connect(owner))
-            assertNull(api.connect(owner))
-            assertEquals(5, accounts)
             assertEquals(2, profiles)
+            assertFalse(assertNotNull(api.connect(owner)).admin)
+            assertNull(api.connect(owner))
+            assertNull(api.connect(owner))
+            assertEquals(6, accounts)
         } finally { client.close() }
     }
 
@@ -96,7 +146,7 @@ class MetadataCurationApiTest {
             respond("""{"id":"123","state":"queued","terminal":false}""", HttpStatusCode.Accepted)
         }) { install(ContentNegotiation) { json(SiloJson) } }
         try {
-            val session = api(client).Session(owner, true, null)
+            val session = api(client).Session(owner, true)
             assertFailsWith<CurationException> { session.refresh("a", "12", "reset") }
             assertFailsWith<CurationException> { session.job("123") }
             assertFailsWith<CurationException> { session.upload("a", "poster", byteArrayOf(1), "image/png") }
@@ -112,7 +162,7 @@ class MetadataCurationApiTest {
             respond("""{"current":{},"items":[],"provider_errors":$errors,"page":{"has_more":$more,"next_cursor":"next"}}""", HttpStatusCode.OK)
         })
         try {
-            val session = api(client).Session(owner, true, null)
+            val session = api(client).Session(owner, true)
             assertFailsWith<IllegalArgumentException> { session.images("a") }
             loop = false
             assertEquals(setOf("one"), session.images("a").errors.keys)
@@ -127,7 +177,7 @@ class MetadataCurationApiTest {
             respond("""{"content_id":"new","updated":$updated}""", HttpStatusCode.OK)
         }) { install(ContentNegotiation) { json(SiloJson) } }
         try {
-            val session = api(client).Session(owner, false, null)
+            val session = api(client).Session(owner, false)
             val candidate = MatchCandidate("Example", 2020, mapOf("tmdb" to "42"))
             assertFailsWith<IllegalArgumentException> { session.apply("old", "9", candidate) }
             updated = true
@@ -153,7 +203,7 @@ class MetadataCurationApiTest {
             }
         }) { install(ContentNegotiation) { json(SiloJson) } }
         try {
-            val session = api(client).Session(owner, false, null)
+            val session = api(client).Session(owner, false)
             val accepted = session.translate("series", "de", children = true, force = false)
             assertEquals("completed", session.translation(accepted)?.status)
         } finally { client.close() }

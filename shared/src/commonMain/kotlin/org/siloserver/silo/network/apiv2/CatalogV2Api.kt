@@ -5,6 +5,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.http.encodeURLPathPart
 import io.ktor.client.request.*
 import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -21,6 +22,7 @@ import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.EpisodesResponse
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.catalog.UnavailableSeason
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.*
@@ -30,6 +32,7 @@ class CatalogV2Api(
     private val client: HttpClient,
     private val gate: ApiV2Gate,
     private val tokenManager: TokenManager? = null,
+    private val nonReplayingClient: HttpClient = client,
 ) {
     suspend fun browse(
         query: CatalogQueryV2,
@@ -184,14 +187,51 @@ class CatalogV2Api(
         client.get("/api/v2/library/$libraryId/collections") { scope?.let { authScope(it) } }
     }) { it }
 
-    suspend fun itemDetail(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<ItemDetail> =
-        read<ItemDetailReadV2, ItemDetail>({ scope ->
+    suspend fun itemDetail(
+        id: String, libraryId: Int? = null, widths: ArtworkWidths? = null, owner: AuthScopeSnapshot? = null,
+    ): ApiResult<ItemDetail> = ownedV2Call<ItemDetailReadV2, ItemDetail>(
+        gate, tokenManager, owner ?: tokenManager?.snapshotCurrentScope(),
+        if (owner == null) OwnerPolicy.IDENTITY else OwnerPolicy.FULL,
+        expected = if (owner == null) null else HttpStatusCode.OK,
+        block = { scope ->
             client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}") {
                 scope?.let { authScope(it) }
+                if (owner != null) requireSiloAuth()
                 libraryId?.let { parameter("library_id", it) }
                 artworkWidths(widths, scope)
             }
-        }) { it.toDomain() }
+        },
+    ) {
+        if (owner != null) require(it.contentId == id)
+        it.toDomain()
+    }
+
+    suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot): ApiResult<Boolean> =
+        ownedV2Call<TrailersCapabilityV2, Boolean>(gate, tokenManager, owner, OwnerPolicy.FULL, HttpStatusCode.OK, {
+            client.get("/api/v2/capabilities/trailers") {
+                authScope(owner)
+                requireSiloAuth()
+            }
+        }) { it.state == "available" && it.allowed && type in it.supportedTypes }
+
+    suspend fun refreshTrailers(id: String, owner: AuthScopeSnapshot): ApiResult<TrailerRefresh> {
+        if (owner.profileId.isNullOrBlank()) return identityChanged()
+        var status: HttpStatusCode? = null
+        return ownedV2Call<JsonObject, TrailerRefresh>(gate, tokenManager, owner, OwnerPolicy.FULL, block = {
+            nonReplayingClient.post("/api/v2/catalog/items/${id.encodeURLPathPart()}/trailers/refresh") {
+                authScope(owner)
+                requireSiloAuth()
+                singleAttempt()
+            }.also { status = it.status }
+        }) { body ->
+            when (status to body["status"]) {
+                HttpStatusCode.Accepted to JsonPrimitive("queued") -> TrailerRefresh.Queued
+                HttpStatusCode.OK to JsonPrimitive("cooldown") -> TrailerRefresh.Cooldown
+                HttpStatusCode.OK to JsonPrimitive("disabled") -> TrailerRefresh.Disabled
+                else -> error("Invalid trailer refresh receipt")
+            }
+        }
+    }
 
     suspend fun seriesSeasons(id: String, libraryId: Int? = null): ApiResult<SeasonsResponse> =
         read<DetailCollectionReadV2<Season>, SeasonsResponse>({ scope ->
@@ -228,12 +268,37 @@ class CatalogV2Api(
 
     /**
      * Whether the server lists a season's fileless episodes
-     * (`GET /api/v2/capabilities/unavailable-episodes` answers `available`).
+     * (`GET /api/v2/capabilities/unavailable-episodes` answers `available`),
+     * and a series' fileless seasons (`unavailable_seasons`).
      */
-    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> =
-        read<UnavailableEpisodesCapabilityV2, Boolean>({ scope ->
+    suspend fun unavailableEpisodesSupport(): ApiResult<UnavailableEpisodesSupport> =
+        read<UnavailableEpisodesCapabilityV2, UnavailableEpisodesSupport>({ scope ->
             client.get("/api/v2/capabilities/unavailable-episodes") { scope?.let { authScope(it) } }
-        }) { it.state == "available" && it.allowed != false }
+        }) {
+            val episodes = it.state == "available" && it.allowed != false
+            UnavailableEpisodesSupport(episodes = episodes, seasons = episodes && it.unavailableSeasons == true)
+        }
+
+    /**
+     * Series [id]'s seasons no library has a file for, missing or upcoming as
+     * of the viewer's local date [today] (`YYYY-MM-DD`), in season order
+     * (`listCatalogItemUnavailableSeasons`). Only a server whose capability
+     * reports `unavailable_seasons` has it.
+     */
+    suspend fun itemUnavailableSeasons(
+        id: String,
+        today: String,
+        libraryId: Int? = null,
+        widths: ArtworkWidths? = null,
+    ): ApiResult<List<UnavailableSeason>> =
+        read<DetailCollectionReadV2<UnavailableSeason>, List<UnavailableSeason>>({ scope ->
+            client.get("/api/v2/catalog/items/${id.encodeURLPathPart()}/unavailable-seasons") {
+                scope?.let { authScope(it) }
+                parameter("today", today)
+                libraryId?.let { parameter("library_id", it) }
+                artworkWidths(widths, scope)
+            }
+        }) { it.requireComplete(); it.items }
 
     /**
      * Every listed, dated episode of season [id] the library has no file for,
@@ -357,8 +422,25 @@ class CatalogV2Api(
         copy(message = "This result expired or changed. Reload from the first page.") else this
 }
 
+enum class TrailerRefresh { Queued, Cooldown, Disabled }
+
 @kotlinx.serialization.Serializable
-internal data class UnavailableEpisodesCapabilityV2(val state: String = "", val allowed: Boolean? = null)
+private data class TrailersCapabilityV2(
+    val state: String,
+    val allowed: Boolean,
+    @kotlinx.serialization.SerialName("supported_types") val supportedTypes: List<String>,
+)
+
+@kotlinx.serialization.Serializable
+internal data class UnavailableEpisodesCapabilityV2(
+    val state: String = "",
+    val allowed: Boolean? = null,
+    /** Absent on servers before the unavailable-seasons list. */
+    @kotlinx.serialization.SerialName("unavailable_seasons") val unavailableSeasons: Boolean? = null,
+)
+
+/** What the unavailable-episodes capability offers: season gaps, and a series' fileless seasons. */
+data class UnavailableEpisodesSupport(val episodes: Boolean, val seasons: Boolean)
 
 @kotlinx.serialization.Serializable
 internal data class CatalogItemRequestStateV2(

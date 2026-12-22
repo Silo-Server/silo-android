@@ -2,10 +2,10 @@
 
 ## Current Android behavior
 
-Watch Party runs on phones, tablets and Android TV behind Settings →
-Experimental → Watch Party. Debug builds enable it by default. Release builds
-require the viewer to turn it on. The September design below records the
-original contract. The following changes take precedence on servers that
+Watch Party is on by default on phones, tablets and Android TV in both debug
+and release builds. Change it in Settings → General → Features → Watch Party.
+The server must support rooms and playback. This replaces the Experimental
+default in the September design below. The following changes take precedence on servers that
 advertise `party_upgrades`.
 
 - The picker offers an exact episode with **See all episodes** alongside the

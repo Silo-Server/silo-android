@@ -259,8 +259,6 @@ private fun TvHomeContent(
     sectionsFullyResolved: Boolean = true,
     onMarqueeTranslated: () -> Unit = {},
 ) {
-    val resumeText = stringResource(CommonR.string.cardMenu_resume)
-    val playText = stringResource(CommonR.string.cardMenu_play)
     TvSkylineSectionFeed(
         onMarqueeTranslated = onMarqueeTranslated,
         onCollectionClick = onCollectionClick,
@@ -316,31 +314,51 @@ private fun TvHomeContent(
                 null
             }
         },
-        cardActions = { section, item ->
-            val isContinueWatching = section.isTvContinueWatchingRow()
-            val dismissal = if (section.isTvProgressRow()) HomeDismissal.of(item) else null
-            TvMediaCardActions(
-                onPlay = if (isContinueWatching) {
-                    {
-                        onPlayItem(
-                            item.contentId,
-                            item.type,
-                            item.positionSeconds,
-                            section.libraryIdInt,
-                        )
-                    }
-                } else {
-                    null
-                },
-                playLabel = if (item.positionSeconds != null) resumeText else playText,
-                onSetWatched = { watched -> onSetWatched(item.contentId, watched) },
-                onToggleFavorite = { fav -> onToggleFavorite(item.contentId, fav) },
-                onToggleWatchlist = { wl -> onToggleWatchlist(item.contentId, wl) },
-                onRemoveFromHome = dismissal?.let { { onRemoveFromHome(item) } },
-                removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
-            )
-        },
+        cardActions = tvSectionCardActions(
+            onPlayItem = onPlayItem,
+            onSetWatched = onSetWatched,
+            onToggleFavorite = onToggleFavorite,
+            onToggleWatchlist = onToggleWatchlist,
+            onRemoveFromHome = onRemoveFromHome,
+        ),
     )
+}
+
+/** Home and a library's Recommended rows offer the same actions for the same card. */
+@Composable
+internal fun tvSectionCardActions(
+    onPlayItem: (String, String?, Double?, Int?) -> Unit,
+    onSetWatched: (String, Boolean) -> Unit,
+    onToggleFavorite: (String, Boolean) -> Unit,
+    onToggleWatchlist: (String, Boolean) -> Unit,
+    onRemoveFromHome: (SectionItem) -> Unit,
+): (ResolvedSection, SectionItem) -> TvMediaCardActions {
+    val resumeText = stringResource(CommonR.string.cardMenu_resume)
+    val playText = stringResource(CommonR.string.cardMenu_play)
+    return { section, item ->
+        val isContinueWatching = section.isTvContinueWatchingRow()
+        val dismissal = if (section.isTvProgressRow()) HomeDismissal.of(item) else null
+        TvMediaCardActions(
+            onPlay = if (isContinueWatching) {
+                {
+                    onPlayItem(
+                        item.contentId,
+                        item.type,
+                        item.positionSeconds,
+                        section.libraryIdInt,
+                    )
+                }
+            } else {
+                null
+            },
+            playLabel = if (item.positionSeconds != null) resumeText else playText,
+            onSetWatched = { watched -> onSetWatched(item.contentId, watched) },
+            onToggleFavorite = { fav -> onToggleFavorite(item.contentId, fav) },
+            onToggleWatchlist = { wl -> onToggleWatchlist(item.contentId, wl) },
+            onRemoveFromHome = dismissal?.let { { onRemoveFromHome(item) } },
+            removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
+        )
+    }
 }
 
 internal data class TvContinueWatchingDetailTarget(

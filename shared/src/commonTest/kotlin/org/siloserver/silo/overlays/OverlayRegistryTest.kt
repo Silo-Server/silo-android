@@ -59,6 +59,16 @@ class OverlayRegistryTest {
     }
 
     @Test
+    fun formatLinesOnlySplitKnownFieldsAndKeepAudioIntact() {
+        val data = OverlayData(resolution = "2160p", hdr = "HDR10+", audio = "DTS HD MA")
+        val combined = OverlayId.ResolutionHdrAudio
+        assertEquals(listOf("4K HDR10+", "DTS HD MA"), OverlayRegistry.formatLines(combined, data))
+        assertEquals(listOf("4K", "HDR10+"), OverlayRegistry.formatLines(combined, data.copy(audio = null)))
+        assertEquals(listOf("4K", "HDR10+"), OverlayRegistry.formatLines(OverlayId.ResolutionHdr, data))
+        assertEquals(emptyList(), OverlayRegistry.formatLines(OverlayId.Audio, data))
+    }
+
+    @Test
     fun resolutionHdrAudio_getValue_joinsThePartsTheFileHas() {
         val def = OverlayRegistry.all.single { it.id.raw == "resolution_hdr_audio" }
         assertEquals(UiText.Raw("1080p TrueHD"), def.getValue(OverlayData(resolution = "1080p", audio = "TrueHD")))

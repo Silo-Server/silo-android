@@ -167,6 +167,62 @@ including on a seek. Parallel reads signal playback activity without raising
 the single connection estimate used by Auto. Automatic speed tests still use one
 connection. Manual tests can also measure four connections.
 
+A range request copies the headers of the request that opened the stream. When
+that request carried the session's own `Authorization` header, each later range
+takes the session's current one instead, so an access token refreshed during a
+long read does not fail the next range. A credential the plan supplied is copied
+unchanged.
+
+#### Media request authorization
+
+Phone and TV video starts list `header_authenticated_media_v1` and
+`authorized_media_origins_v1` in `client_features`. `SequencedPlayback` sends
+the first only to a server whose playback capabilities advertise it, and the
+second only when the server advertises both. The plan's media URLs then carry
+no credential:
+
+| Served by | Progressive | HLS |
+| --- | --- | --- |
+| The server | `/api/v2/stream/{session_id}` | `/api/v2/playback/transcode/{session_id}/master.m3u8` |
+| A proxy origin the plan names, under `authorized_media_origins_v1` | `{proxy}/stream/v3/{session_id}` | `{proxy}/stream/v3/{session_id}/master.m3u8`, with `segment/{name}` children |
+
+The start's choice holds for the attempt. Every replan lists each of the two
+features exactly when the journaled start did, whatever the replan request
+itself lists. A server that advertises neither is not asked, and the attempt
+plays signed URLs.
+
+Cast and audiobook starts list neither feature and stay on signed URLs. A Cast
+receiver gets a URL and can send no header. The audiobook player builds its own
+media items, without the per-stream scope described below.
+
+The video data source decides the session headers of each request by its origin:
+
+- **The server's origin:** `Authorization`, `X-Profile-Id` and
+  `X-Profile-Token` from the current session, on every open, HLS playlists and
+  segments included.
+- **The proxy origin of the stream on screen:** `Authorization` alone. This
+  applies when the attempt negotiated `authorized_media_origins_v1`, the
+  request is on the issued origin, and its path is `/stream/v3/{session_id}`,
+  `/stream/v3/{session_id}/master.m3u8` or
+  `/stream/v3/{session_id}/segment/{name}` for the plan's own session
+  (`AuthorizedMediaOrigin`). The origin must be `https` unless the server
+  itself is `http`. The scope is replaced or cleared by the next mounted
+  stream. It stops applying when the signed-in server changes, and when the
+  identity changes from the one that first read the stream: another account or
+  profile, or the TV's own login once a phone's borrowed identity ends.
+- **Any other origin:** no session header.
+
+A `401` from the first two refreshes the access token once and retries with the
+new one. A proxy that answers `401` to the token the server just issued is not
+refreshed for again while its stream is mounted, so a proxy that rejects valid
+tokens costs one refresh, not one per request. A proxy's `403`, `404`, `410` and
+`503` answers are load errors like any other. Plan-supplied request headers keep
+precedence over session headers. Per-origin cleartext consent and the removal of
+credentials on a cross-origin redirect apply to proxy requests as to every
+other. A redirect from a `/stream/v3/` route also drops them when it stays on
+the proxy, because no plan issued the URL it names. Sidecar subtitle requests
+do not use the proxy scope.
+
 ### 3.4 Direct eligibility
 
 Original HTTP is allowed only when all of these pass:
@@ -381,6 +437,26 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   test due again; without a target any current reading proves it. A check that
   fails or is refused waits for the next one. **Test speed** runs even with a
   current reading. Leaving the foreground stops it.
+- **Regular against Silo Direct.** A start takes Direct when there is a path,
+  except where Direct measured under 100 Mbps, in a result that is not a lower
+  bound, and the regular path at least twice as fast. Then a
+  start, or a replan the viewer asked for, names regular at once, without
+  asking the Direct client or waiting for a path. **Test speed** measures both
+  paths. So does an automatic test where the account has a direct path up, is
+  off the Local route and holds no current comparison for the network, even
+  with a reading that proves the link: the regular path and then the direct
+  one, each a quick test with no target, where a leg whose bytes run out
+  before its time is a lower bound. A path still coming up is waited for only
+  after the ordinary test had its turn. The server's `retest_after` holds a
+  comparison as it does any automatic test. One that ran to its end, whatever
+  it measured, is not repeated on that network for an hour. One that
+  playback held off or cut short runs after the playback and its quiet
+  period. `DirectRouteComparisonStore` keeps the result on the device, per
+  saved account and network, for the 16 newest networks: 24 hours when regular
+  won, 7 days otherwise. A network is named by its transport, interface and
+  router addresses, which stay the same after a reconnect. Two networks whose
+  routers share an address read as one. Whether the connection changed under a
+  test is told by Android's network handle instead, which is new each time.
 - **When not.** Never on a metered or cellular network, by the rule that picks
   the phone's cellular pair (`usesCellularQuality`, which ignores a VPN's own
   metered flag), and never while local media plays or loads. The process's one Media3 player
@@ -394,7 +470,8 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   is never kept, the server's or this device's, and one dated ahead of the
   device's clock counts as now. A start sends the highest current one only to
   that server, and only when its media takes that route (a Watch Party start
-  stays on the saved address). A network change (lost, or another network
+  stays on the saved address, except on a Direct-only device, whose regular
+  plan plays only on its Local route). A network change (lost, or another network
   handle, transport, metering, VPN state, or this server's local route coming
   or going) or a server change discards the readings in hand, and the next
   check looks for the new connection's.

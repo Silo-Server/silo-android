@@ -97,7 +97,7 @@ internal fun rememberForYouMenuState(
         mutableStateOf(ForYouMedia.entries.firstOrNull { it.catalogType == saved } ?: ForYouMedia.All)
     }
     val settings: PlayerSettingsStore = koinInject()
-    val showAudiobooks by settings.showAudiobooksFlow.collectAsState(initial = false)
+    val showAudiobooks by settings.showAudiobooksFlow.collectAsState(initial = true)
     val media = if (!showAudiobooks && preferred == ForYouMedia.Audiobooks) ForYouMedia.All else preferred
     val feed = rememberLazyListState()
     val watchlist = rememberCatalogGridState()

@@ -86,6 +86,7 @@ import kotlinx.coroutines.sync.withPermit
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.android.ui.components.TabContentGap
 import org.siloserver.silo.android.ui.components.TabHeaderPillGap
 import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
 import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
@@ -144,6 +145,7 @@ import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.android.ui.screens.home.HomeSectionRow
 import org.siloserver.silo.android.ui.util.formatCardDate
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.viewmodel.RecommendationMembershipRead
 import org.siloserver.silo.viewmodel.withLocalContentState
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.profile.Profile
@@ -200,6 +202,7 @@ data class LibrariesUiState(
     val selectedTab: LibrariesSubtab = LibrariesSubtab.Recommended,
     val isLoadingSections: Boolean = false,
     val sections: List<ResolvedSection> = emptyList(),
+    val membershipRead: RecommendationMembershipRead? = null,
     val sectionsError: UiText? = null,
     val isLoadingCatalog: Boolean = false,
     val isLoadingMoreCatalog: Boolean = false,
@@ -275,10 +278,12 @@ class LibrariesViewModel(
 
     private val _uiState = MutableStateFlow(LibrariesUiState())
     val uiState: StateFlow<LibrariesUiState> = _uiState.asStateFlow()
-    // iOS AppNavPreferences.showAudiobooks parity: audiobook libraries are
-    // hidden from the picker unless the user opts in under Settings > Library.
-    private var showAudiobooks = false
+    internal val memberships = personalDataRepository.memberships
+    // Manifest rev 37: audiobook libraries are shown by default when present,
+    // controlled via Settings > General > Features > Audiobooks.
+    private var showAudiobooks = true
     private var recommendedLoadedLibraryId: Int? = null
+    private var recommendedLayoutRevision: Long? = null
     private var browseLoadedLibraryId: Int? = null
     private var collectionsLoadedLibraryId: Int? = null
     private var recommendedJob: Job? = null
@@ -312,6 +317,13 @@ class LibrariesViewModel(
     /** Bumps when the profile hides or shows a library on another device. */
     val hiddenLibrariesRevision: StateFlow<Int> = personalDataRepository.hiddenLibrariesRevision
     private var seenHiddenLibrariesRevision = hiddenLibrariesRevision.value
+
+    val libraryLayoutRevisions = sectionRepository.libraryLayoutRevisions
+
+    fun refreshEditedLibrary() {
+        val id = recommendedLoadedLibraryId ?: return
+        if (_uiState.value.selectedTab == LibrariesSubtab.Recommended) loadRecommended(id, force = false)
+    }
 
     init {
         playerSettingsStore?.showAudiobooksFlow
@@ -718,8 +730,10 @@ class LibrariesViewModel(
     }
 
     private fun loadRecommended(libraryId: Int, force: Boolean) {
-        if (!force && recommendedLoadedLibraryId == libraryId) return
+        val revision = libraryLayoutRevisions.value[libraryId]
+        if (!force && recommendedLoadedLibraryId == libraryId && recommendedLayoutRevision == revision) return
         recommendedLoadedLibraryId = libraryId
+        recommendedLayoutRevision = revision
         val mediaScope = _uiState.value.mediaScope
         val requestGeneration = ++recommendedRequestGeneration
         recommendedJob?.cancel()
@@ -744,7 +758,11 @@ class LibrariesViewModel(
                 _uiState.update { it.copy(isLoadingSections = false, sections = emptyList(), sectionsError = UiText.Res(CommonR.string.library_error_signInForSections)) }
                 return@launch
             }
-            val result = sectionRepository.getLibrarySections(libraryId, owner)
+            var read = RecommendationMembershipRead(owner.identityGeneration, memberships.readWitnesses())
+            val result = sectionRepository.getLibrarySections(libraryId, owner) {
+                // Offline rows may predate every confirmation in this session.
+                read = read.copy(witnesses = emptySet())
+            }
             val valid = sectionRepository.isLibrarySectionAuthorityCurrent(owner)
             if (!isRecommendedRequestCurrent(requestGeneration, libraryId) || !kotlinx.coroutines.currentCoroutineContext().isActive) return@launch
             if (!valid) {
@@ -766,7 +784,9 @@ class LibrariesViewModel(
                         }
                     }.awaitAll()
                     if (!isRecommendedRequestCurrent(requestGeneration, libraryId)) return@launch
-                    if (!sectionRepository.isLibrarySectionAuthorityCurrent(owner)) {
+                    val stillAuthorized = sectionRepository.isLibrarySectionAuthorityCurrent(owner)
+                    if (!isRecommendedRequestCurrent(requestGeneration, libraryId) || !currentCoroutineContext().isActive) return@launch
+                    if (!stillAuthorized) {
                         recommendedLoadedLibraryId = null
                         _uiState.update { it.copy(isLoadingSections = false, sections = emptyList()) }
                         return@launch
@@ -776,6 +796,7 @@ class LibrariesViewModel(
                             it.copy(
                                 isLoadingSections = false,
                                 sections = scoped.map { it.section }.filter { it.hasCards },
+                                membershipRead = read,
                                 sectionsError = if (scoped.any { it.incomplete }) {
                                     UiText.Res(CommonR.string.library_error_someShelves)
                                 } else {
@@ -1167,6 +1188,10 @@ fun LibrariesScreen(
         viewModel.onHiddenLibrariesRevision(hiddenLibrariesRevision)
     }
 
+    // Settings may have edited the retained page while Libraries was off screen.
+    val layouts by viewModel.libraryLayoutRevisions.collectAsState()
+    LaunchedEffect(viewModel, layouts[state.selectedLibraryId]) { viewModel.refreshEditedLibrary() }
+
     // Recommended tab scroll state — drives the chrome scrim opacity so the
     // header fades in its scrim once the user scrolls the rows underneath it.
     val recommendedListState = rememberLazyListState()
@@ -1282,8 +1307,13 @@ fun LibrariesScreen(
                             )
                         }
                         state.selectedTab == LibrariesSubtab.Recommended -> {
+                            val actions by viewModel.memberships.actions.collectAsState()
+                            val generation by viewModel.memberships.generation.collectAsState()
+                            val sections = remember(state.sections, state.membershipRead, actions, generation) {
+                                state.membershipRead?.project(state.sections, actions, generation, discover = false).orEmpty()
+                            }
                             RecommendedTabContent(
-                                state = state,
+                                state = state.copy(sections = sections),
                                 listState = recommendedListState,
                                 topInset = topInset,
                                 onItemClick = { onItemClick(it, state.selectedLibraryId) },
@@ -1442,8 +1472,6 @@ private fun RecommendedTabContent(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
                 // Rows start below the floating chrome and scroll up under it.
-                // The chrome already ends at TabContentTop, where Home's first
-                // row sits.
                 contentPadding = PaddingValues(top = topInset),
                 verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
@@ -1848,7 +1876,7 @@ private fun LibrariesFloatingChrome(
                     modifier = Modifier.padding(horizontal = TopBarEdgeMargin),
                 )
             }
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(TabContentGap))
         }
     }
 }

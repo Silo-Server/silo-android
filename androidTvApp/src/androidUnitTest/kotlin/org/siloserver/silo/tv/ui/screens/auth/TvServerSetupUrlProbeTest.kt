@@ -107,4 +107,37 @@ class TvServerSetupUrlProbeTest {
         assertEquals(ServerContract.UPDATE_REQUIRED_MESSAGE, failure.message.inEnglish())
         assertEquals(0, setupCalls)
     }
+
+    @Test
+    fun jellyfinCompatProbeShortCircuitsWithDedicatedError() = runTest {
+        var setupCalls = 0
+        val result = probeTvServerSetupCandidates(
+            candidates = listOf("https://jellyfin.media.local", "http://jellyfin.media.local"),
+            getSetupStatus = { setupCalls += 1; ApiResult.Success(SetupStatusResponse(needsSetup = false)) },
+            getSignupStatus = { ApiResult.Success(SignupStatusResponse(enabled = false)) },
+            probeContract = { ApiV2ProbeResult.JellyfinCompatEndpoint },
+        )
+
+        val failure = assertIs<TvServerSetupProbeResult.Failure>(result)
+        assertEquals(
+            "This address is for Jellyfin-compatible apps. Use your main Silo server address instead.",
+            failure.message.inEnglish(),
+        )
+        assertEquals(0, setupCalls)
+    }
+
+    @Test
+    fun jellyfinCompatSetupErrorShortCircuitsWithDedicatedError() = runTest {
+        val result = probeTvServerSetupCandidates(
+            candidates = listOf("https://jellyfin.media.local", "http://jellyfin.media.local"),
+            getSetupStatus = { ApiResult.Error(404, "jellyfin_compat_endpoint", "server detail") },
+            getSignupStatus = { ApiResult.Success(SignupStatusResponse(enabled = false)) },
+        )
+
+        val failure = assertIs<TvServerSetupProbeResult.Failure>(result)
+        assertEquals(
+            "This address is for Jellyfin-compatible apps. Use your main Silo server address instead.",
+            failure.message.inEnglish(),
+        )
+    }
 }

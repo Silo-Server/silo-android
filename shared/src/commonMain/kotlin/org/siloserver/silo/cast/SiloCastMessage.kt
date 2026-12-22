@@ -56,6 +56,13 @@ sealed class SiloCastMessage {
     ) : SiloCastMessage()
 
     @Serializable
+    @SerialName("handoff_approved")
+    data class HandoffApproved(
+        val handoffApproved: SiloCastHandoffApproved,
+        @EncodeDefault(EncodeDefault.Mode.ALWAYS) override val v: Int = SiloCastProtocol.version,
+    ) : SiloCastMessage()
+
+    @Serializable
     @SerialName("handoff_ready")
     data class HandoffReady(
         val handoffReady: SiloCastHandoffReady,
@@ -268,6 +275,10 @@ data class SiloCastHandoffChallenge(
     val matchCode: String,
     val expiresAt: String,
 )
+
+/** A hint to poll now. Only the server can approve the handoff. */
+@Serializable
+data class SiloCastHandoffApproved(val requestId: String)
 
 @Serializable
 data class SiloCastHandoffReady(

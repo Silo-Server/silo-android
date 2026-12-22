@@ -4,7 +4,9 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -14,16 +16,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.ExperimentalComposeUiApi
-import androidx.compose.ui.focus.FocusDirection
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -33,73 +32,64 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Dns
-import androidx.compose.material.icons.outlined.MonitorHeart
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartDisplay
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
-import org.siloserver.silo.common.i18n.AppLanguageStore
-import org.siloserver.silo.common.i18n.appLanguageOptions
-import org.siloserver.silo.common.i18n.displayUppercase
-import org.siloserver.silo.common.player.ArabicSubtitleTypeface
-import org.siloserver.silo.common.ui.withSubtitleBrightness
-import org.siloserver.silo.common.settings.profileLaunchDescription
-import org.siloserver.silo.common.settings.profileLaunchTitle
-import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
-import org.siloserver.silo.common.settings.SeekIntervalSettingsUiState
-import org.siloserver.silo.model.settings.SubtitleBrightness
-import org.siloserver.silo.model.settings.SubtitleDynamicRange
-import org.siloserver.silo.model.settings.SeekDirection
-import org.siloserver.silo.model.settings.SeekIntervalSupport
-import org.siloserver.silo.model.settings.SeekIntervals
-import org.siloserver.silo.model.settings.SeekMedia
-import org.siloserver.silo.tv.ui.components.TvDialog
-import org.siloserver.silo.tv.ui.components.TvDialogAction
-import org.siloserver.silo.tv.ui.components.TvDialogActionStyle
-import org.siloserver.silo.tv.ui.components.TvSignOutDialog
-import org.siloserver.silo.tv.ui.components.tvDialogSurface
-import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
-import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
-import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
-import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,63 +102,86 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import org.koin.compose.koinInject
+import org.koin.compose.viewmodel.koinViewModel
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.AppLanguageStore
+import org.siloserver.silo.common.i18n.appLanguageOptions
+import org.siloserver.silo.common.i18n.displayUppercase
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.network.clientVersionLabel
-import org.siloserver.silo.common.settings.CardPresentationSource
+import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.settings.CardPresentationSupport
 import org.siloserver.silo.common.settings.ConnectionSpeedSettingsModel
-import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
+import org.siloserver.silo.common.settings.SeekIntervalSettingsUiState
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.bufferingQualityModeLabel
 import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
 import org.siloserver.silo.common.settings.learnedLimitLabel
+import org.siloserver.silo.common.settings.profileLaunchDescription
+import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.shownIn
-import org.siloserver.silo.model.settings.PlaybackSettingsKeys
-import org.siloserver.silo.model.settings.CardPosterSize
-import org.siloserver.silo.model.settings.CardPresentation
-import org.siloserver.silo.model.settings.LanguageOptions
-import org.siloserver.silo.domain.player.BufferingQualityMode
-import org.siloserver.silo.domain.player.IntroSkipMode
-import org.siloserver.silo.domain.settings.ProfileSettingsController
-import org.siloserver.silo.model.settings.QualityChoices
-import org.siloserver.silo.model.settings.QualityPresets
-import org.siloserver.silo.model.settings.SettingKeys
-import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
-import org.siloserver.silo.model.settings.SubtitleAppearance
-import org.siloserver.silo.model.settings.SubtitleFontSizePreset
-import org.siloserver.silo.model.settings.SubtitlePositionPreset
-import org.siloserver.silo.model.settings.pointSize
-import org.siloserver.silo.tv.BuildConfig
-import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvPrivacyPolicyDialog
+import org.siloserver.silo.common.settings.text
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.profileAvatarDisplayText
 import org.siloserver.silo.common.ui.components.rememberProfileAvatarImage
-import androidx.compose.ui.layout.ContentScale
-import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
+import org.siloserver.silo.common.ui.settings.TheatreGlassColors
+import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
+import org.siloserver.silo.common.ui.withSubtitleBrightness
+import org.siloserver.silo.common.watchparty.WatchPartyExperiment
+import org.siloserver.silo.domain.player.BufferingQualityMode
+import org.siloserver.silo.domain.player.IntroSkipMode
+import org.siloserver.silo.domain.settings.ProfileSettingsController
+import org.siloserver.silo.model.settings.CardPosterSize
+import org.siloserver.silo.model.settings.CardPresentation
+import org.siloserver.silo.model.settings.LanguageOptions
+import org.siloserver.silo.model.settings.NextEpisodeMode
+import org.siloserver.silo.model.settings.PlaybackSettingsKeys
+import org.siloserver.silo.model.settings.QualityChoices
+import org.siloserver.silo.model.settings.QualityPresets
+import org.siloserver.silo.model.settings.SeekDirection
+import org.siloserver.silo.model.settings.SeekIntervalSupport
+import org.siloserver.silo.model.settings.SeekIntervals
+import org.siloserver.silo.model.settings.SeekMedia
+import org.siloserver.silo.model.settings.SettingKeys
+import org.siloserver.silo.model.settings.SubtitleAppearance
+import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
+import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
+import org.siloserver.silo.model.settings.SubtitleFontSizePreset
+import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import org.siloserver.silo.model.settings.ThemeMusicMode
+import org.siloserver.silo.model.settings.pointSize
+import org.siloserver.silo.tv.BuildConfig
 import org.siloserver.silo.tv.data.preferences.SubtitleMode
+import org.siloserver.silo.tv.ui.components.TvDialog
+import org.siloserver.silo.tv.ui.components.TvDialogAction
+import org.siloserver.silo.tv.ui.components.TvDialogActionStyle
+import org.siloserver.silo.tv.ui.components.TvSignOutDialog
+import org.siloserver.silo.tv.ui.components.tvDialogSurface
+import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
+import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
+import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
+import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.screens.player.TvSubtitleAppearanceOptions
 import org.siloserver.silo.tv.ui.screens.player.tvLabelResources
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsSettingsPane
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsViewModel
-import org.siloserver.silo.tv.ui.theme.FocusedContainer
-import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.tv.ui.theme.Spacing
-import org.koin.compose.koinInject
-import org.koin.compose.viewmodel.koinViewModel
-import org.siloserver.silo.common.watchparty.WatchPartyExperiment
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import org.siloserver.silo.common.settings.text
-import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.watchtogether.RoomSession
 
 /**
- * TV Settings — a tvOS-style split rail/detail surface modeled on
- * `iosApp/.../tvOS/Screens/Settings/TVSettingsView.swift`.
+ * TV Settings — Theatre Glass & Inline Controls split rail/detail surface.
  *
- * Requests/watch-together routes stay compiled elsewhere without normal menu
- * rows.
+ * Six unified rail categories (`General`, `Appearance`, `Playback`,
+ * `Subtitles`, `Account & Server`, `Support & About`), single-layer glass
+ * rows, `#30D158` green switches, D-pad-friendly inline segmented pills and
+ * color swatches, a docked live Subtitle preview on the right, and a fixed
+ * 1-line bottom contextual caption bar.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -186,20 +199,15 @@ fun TvSettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val diagnosticsState by diagnosticsViewModel.state.collectAsState()
-    val metadataAiStore: org.siloserver.silo.model.feature.MetadataAiFeatureStore =
-        org.koin.compose.koinInject()
-    val metadataAiStatus by metadataAiStore.status.collectAsState()
     val context = LocalContext.current
     val categoryFocusRequesters = remember {
         TvSettingsCategory.entries.associateWith { FocusRequester() }
     }
     val detailFocusRequester = remember { FocusRequester() }
 
-    // Saveable so a drill-out to the pending-report route and back returns to
-    // the category the viewer was reading, not to General.
     var selectedCategory by rememberSaveable {
         mutableStateOf(
-            if (initialManageServersFocus) TvSettingsCategory.Server else TvSettingsCategory.General,
+            if (initialManageServersFocus) TvSettingsCategory.AccountServer else TvSettingsCategory.General,
         )
     }
     var detailHasFocus by remember { mutableStateOf(false) }
@@ -207,9 +215,6 @@ fun TvSettingsScreen(
     var detailFocusRequest by remember { mutableStateOf(0) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
 
-    // This ViewModel outlives a visit to Settings, so each visit re-reads the
-    // learned limit and connection speed a playback may have changed, and
-    // reads them again after a network change while it is open.
     LaunchedEffect(viewModel) { viewModel.connectionSpeed?.follow() }
     LaunchedEffect(state.playbackOverridesReset) {
         val landed = state.playbackOverridesReset ?: return@LaunchedEffect
@@ -218,18 +223,9 @@ fun TvSettingsScreen(
     }
 
     LaunchedEffect(Unit) {
-        // Was four attempts judged on requestFocus() returning true — that is
-        // acceptance, not arrival. onInitialContentFocus() hands content focus
-        // to the shell, so firing it regardless told the shell focus had landed
-        // even when the loop had just failed four times.
         val focusRestored = requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
-            // Resolved per attempt rather than captured up front: rememberSaveable
-            // may have restored a category other than General, and the eligibility
-            // fallback below can retarget it on the same frame. Claiming General
-            // unconditionally undid the restore, because that row's onFocused
-            // resets the selection on the way in.
             requestFocus = {
                 if (initialManageServersFocus) {
                     detailFocusRequester.requestFocus()
@@ -237,15 +233,12 @@ fun TvSettingsScreen(
                     categoryFocusRequesters.getValue(selectedCategory).requestFocus()
                 }
             },
-            isFocused = { categoryColumnHasFocus },
+            isFocused = { categoryColumnHasFocus || (initialManageServersFocus && detailHasFocus) },
         ) == TvObservedFocusResult.Focused
         if (initialManageServersFocus && focusRestored) onManageServersReturnFocusConsumed()
         if (focusRestored) onInitialContentFocus()
     }
 
-    // tvOS parity: eligibility can flip while Settings is open (profile switch,
-    // server capability refresh). Falling back keeps the pane and the rail in
-    // agreement instead of stranding focus in a category that just vanished.
     LaunchedEffect(diagnosticsState.profileEligible) {
         val fallback = tvSettingsCategoryForEligibility(
             selectedCategory,
@@ -253,10 +246,6 @@ fun TvSettingsScreen(
         )
         if (fallback == selectedCategory) return@LaunchedEffect
         selectedCategory = fallback
-        // Swapping the model is not enough: the row (or detail control) holding
-        // focus is the one that just left the rail, and Compose clears focus
-        // rather than re-homing it, which leaves the remote with nothing to
-        // move from. The fallback's row is always composed, so claim it here.
         categoryFocusRequesters.getValue(fallback)
             .claimFocusOrReport(target = "settings_category", action = "eligibility_fallback")
     }
@@ -312,34 +301,36 @@ fun TvSettingsScreen(
         onResolutionSelected = viewModel::onResolutionSelected,
         onMaxBitrateSelected = viewModel::onMaxBitrateSelected,
         onAudioLanguageChanged = viewModel::onAudioLanguageChanged,
-        onAutoPlayNextChanged = viewModel::onAutoPlayNextChanged,
+        onNextEpisodeModeChanged = viewModel::onNextEpisodeModeChanged,
         onIntroSkipModeChanged = viewModel::onIntroSkipModeChanged,
+        onAutoSkipRecapChanged = viewModel::onAutoSkipRecapChanged,
         onBufferingQualityModeChanged = viewModel::onBufferingQualityModeChanged,
         onResetLearnedLimit = viewModel::onResetLearnedLimit,
         onAutoSkipCreditsChanged = viewModel::onAutoSkipCreditsChanged,
         onHideUnwatchedEpisodeImagesChanged = viewModel::setHideUnwatchedEpisodeImages,
         onHideUnwatchedEpisodeOverviewsChanged = viewModel::setHideUnwatchedEpisodeOverviews,
+        onShowAdvisoryAgeChanged = viewModel::setShowAdvisoryAge,
+        onThemeMusicModeChanged = viewModel::onThemeMusicModeChanged,
+        onHdrEnabledChanged = viewModel::onHdrEnabledChanged,
         onMatchContentFrameRateChanged = viewModel::onMatchContentFrameRateChanged,
         onDolbyVisionEnabledChanged = viewModel::onDolbyVisionEnabledChanged,
         onDvProfile7HDR10FallbackChanged = viewModel::onDvProfile7HDR10FallbackChanged,
         onForceHdrPassthroughChanged = viewModel::onForceHdrPassthroughChanged,
         onTrueBlackBarsChanged = viewModel::onTrueBlackBarsChanged,
         onAppPackedAudioPassthroughChanged = viewModel::onAppPackedAudioPassthroughChanged,
-        onResumeRewindSecondsChanged = viewModel::onResumeRewindSecondsChanged,
         onPassOutThresholdChanged = viewModel::onPassOutThresholdChanged,
-        onNextUpPromptSecondsChanged = viewModel::onNextUpPromptSecondsChanged,
         onResetPlaybackOverrides = viewModel::resetPlaybackOverrides,
         onUseProfileSetting = viewModel::onUseProfileSetting,
         seekIntervals = viewModel.seekIntervals,
         connectionSpeed = viewModel.connectionSpeed,
+        directDeviceLimitReached = viewModel.directDeviceLimitReached.collectAsState().value,
         onSubtitleModeChanged = viewModel::onSubtitleModeChanged,
         onSubtitleLanguageChanged = viewModel::onSubtitleLanguageChanged,
         onMetadataLanguageChanged = viewModel::onMetadataLanguageChanged,
-        metadataLanguageEnabled = metadataAiStatus.enabled && metadataAiStatus.onView != org.siloserver.silo.model.metadata.MetadataAiOnView.Off,
+        // Metadata language is gated on localization availability, NOT AI-only.
+        metadataLanguageEnabled = state.settingsAvailability != ProfileSettingsController.Availability.UNAVAILABLE,
         onShowForcedSubtitlesChanged = viewModel::onShowForcedSubtitlesChanged,
         onCardPresentationChanged = viewModel::onCardPresentationSelected,
-        onCardPresentationDeviceOnlyChanged = viewModel::onCardPresentationDeviceOnlyChanged,
-        onUseProfileCardDefault = viewModel::onUseProfileCardDefault,
         onSubtitleFontSizeChanged = viewModel::setSubtitleFontSize,
         onSubtitleFontFamilyChanged = viewModel::setSubtitleFontFamily,
         onSubtitleFontColorChanged = viewModel::setSubtitleFontColor,
@@ -350,14 +341,10 @@ fun TvSettingsScreen(
         onSubtitleBackgroundOpacityChanged = viewModel::setSubtitleBackgroundOpacity,
         onSubtitleBackgroundColorChanged = viewModel::setSubtitleBackgroundColor,
         onSubtitlePositionChanged = viewModel::setSubtitlePosition,
-        onResetSubtitleAppearance = viewModel::resetSubtitleAppearance,
+        onResetSubtitleStyle = viewModel::resetSubtitleStyle,
         onSubtitleDeviceOverrideEnabledChanged = viewModel::setSubtitleDeviceOverrideEnabled,
         onSubtitleMatchesDeviceChanged = viewModel::onSubtitleMatchesDeviceChanged,
-        subtitleBrightnessActions = TvSubtitleBrightnessActions(
-            onBrightnessChanged = viewModel::setSubtitleBrightness,
-            onDeviceOverrideChanged = viewModel::setSubtitleBrightnessDeviceOverrideEnabled,
-            onReset = viewModel::resetSubtitleBrightness,
-        ),
+        onBrightnessChanged = viewModel::setSubtitleBrightness,
         onShowAudiobooksTabChanged = viewModel::onShowAudiobooksTabChanged,
         onProfileLaunchBehaviorChanged = viewModel::onProfileLaunchBehaviorChanged,
     )
@@ -374,9 +361,7 @@ fun TvSettingsScreen(
 }
 
 /**
- * The rail categories, in tvOS `TVSettingsCategory` order, with its rail
- * descriptions, pane blurbs, and outlined glyphs. `stethoscope` has no Material
- * twin; MonitorHeart is the nearest "check the patient" glyph.
+ * The six unified TV Settings rail categories across Phone, Tablet, and TV.
  */
 internal enum class TvSettingsCategory(
     @StringRes val title: Int,
@@ -385,48 +370,52 @@ internal enum class TvSettingsCategory(
     val icon: ImageVector,
 ) {
     General(
-        title = CommonR.string.settings_general,
-        railDescription = CommonR.string.settings_rail_general,
-        blurb = CommonR.string.settings_blurb_general,
+        title = CommonR.string.settings_category_general,
+        railDescription = CommonR.string.settings_category_generalSubtitle,
+        blurb = CommonR.string.settings_category_generalSubtitle,
         icon = Icons.Outlined.Settings,
     ),
+    Appearance(
+        title = CommonR.string.settings_category_appearance,
+        railDescription = CommonR.string.settings_category_appearanceSubtitle,
+        blurb = CommonR.string.settings_category_appearanceSubtitle,
+        icon = Icons.Outlined.Palette,
+    ),
     Playback(
-        title = CommonR.string.settings_playback,
-        railDescription = CommonR.string.settings_railDescription_playback,
-        blurb = CommonR.string.settings_blurb_playback,
+        title = CommonR.string.settings_category_playback,
+        railDescription = CommonR.string.settings_category_playbackSubtitle,
+        blurb = CommonR.string.settings_category_playbackSubtitle,
         icon = Icons.Outlined.SmartDisplay,
     ),
     Subtitles(
-        title = CommonR.string.settings_subtitles,
-        railDescription = CommonR.string.settings_rail_subtitles,
-        blurb = CommonR.string.settings_blurb_subtitles,
+        title = CommonR.string.settings_category_subtitles,
+        railDescription = CommonR.string.settings_category_subtitlesSubtitle,
+        blurb = CommonR.string.settings_category_subtitlesSubtitle,
         icon = Icons.Outlined.ClosedCaption,
     ),
-    Diagnostics(
-        title = CommonR.string.settings_diagnostics,
-        railDescription = CommonR.string.settings_rail_diagnostics,
-        blurb = CommonR.string.settings_blurb_diagnostics,
-        icon = Icons.Outlined.MonitorHeart,
-    ),
-    Server(
-        title = CommonR.string.settings_category_server,
-        railDescription = CommonR.string.settings_rail_server,
-        blurb = CommonR.string.settings_blurb_server,
+    AccountServer(
+        title = CommonR.string.settings_category_accountServer,
+        railDescription = CommonR.string.settings_category_accountServerSubtitle,
+        blurb = CommonR.string.settings_category_accountServerSubtitle,
         icon = Icons.Outlined.Dns,
+    ),
+    SupportAbout(
+        title = CommonR.string.settings_category_supportAbout,
+        railDescription = CommonR.string.settings_category_supportAboutSubtitle,
+        blurb = CommonR.string.settings_category_supportAboutSubtitle,
+        icon = Icons.Outlined.Info,
     ),
 }
 
-/** Children see the reduced pane only when reporting to their server is enabled. */
-internal fun tvSettingsVisibleCategories(diagnosticsEligible: Boolean): List<TvSettingsCategory> =
-    TvSettingsCategory.entries.filter {
-        it != TvSettingsCategory.Diagnostics || diagnosticsEligible
-    }
-
 /**
- * tvOS `.onChange(of: shouldShowSettings)`: if the category being shown stops
- * being visible, fall back to General rather than leaving the pane rendering a
- * category the rail no longer offers.
+ * All six categories remain visible on the rail for every profile because
+ * `Support & About` always hosts `About` (Version, Acknowledgements, Legal)
+ * even when Diagnostics reporting is hidden for an ineligible profile.
  */
+internal fun tvSettingsVisibleCategories(
+    @Suppress("UNUSED_PARAMETER") diagnosticsEligible: Boolean,
+): List<TvSettingsCategory> = TvSettingsCategory.entries
+
 internal fun tvSettingsCategoryForEligibility(
     current: TvSettingsCategory,
     diagnosticsEligible: Boolean,
@@ -438,9 +427,10 @@ internal fun tvSettingsCategoryForEligibility(
     }
 
 private val LocalSettingsDetailFocusReporter = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+internal val LocalTvSettingsCaptionReporter = staticCompositionLocalOf<(String?) -> Unit> { {} }
 
 // ---------------------------------------------------------------------------
-// Split settings layout (tvOS parity)
+// Split settings layout (Theatre Glass)
 // ---------------------------------------------------------------------------
 
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalComposeUiApi::class)
@@ -453,8 +443,6 @@ private fun SettingsSplitLayout(
     categoryFocusRequesters: Map<TvSettingsCategory, FocusRequester>,
     detailFocusRequester: FocusRequester,
     onDetailFocusChanged: (Boolean) -> Unit,
-    // Observed arrival of the entry claim, so the shell handover below only
-    // fires when a category actually took focus.
     onRailCategoryFocusChanged: (Boolean) -> Unit,
     onCategorySelected: (TvSettingsCategory) -> Unit,
     onEnterCategory: (TvSettingsCategory) -> Unit,
@@ -464,39 +452,38 @@ private fun SettingsSplitLayout(
     onManageServers: () -> Unit,
     onOpenDiagnosticsReport: (reportId: String) -> Unit,
     onRequestSignOut: () -> Unit,
-    /** Receives a [QualityChoices.RESOLUTIONS] value. */
     onResolutionSelected: (String) -> Unit,
-    /** Receives a [QualityChoices.bitrateChoices] value; null is no limit. */
     onMaxBitrateSelected: (Int?) -> Unit,
     onAudioLanguageChanged: (String) -> Unit,
-    onAutoPlayNextChanged: (Boolean) -> Unit,
+    onNextEpisodeModeChanged: (NextEpisodeMode) -> Unit,
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
+    onAutoSkipRecapChanged: (Boolean) -> Unit,
     onBufferingQualityModeChanged: (BufferingQualityMode) -> Unit,
     onResetLearnedLimit: () -> Unit,
     onAutoSkipCreditsChanged: (Boolean) -> Unit,
     onHideUnwatchedEpisodeImagesChanged: (Boolean) -> Unit,
     onHideUnwatchedEpisodeOverviewsChanged: (Boolean) -> Unit,
+    onShowAdvisoryAgeChanged: (Boolean) -> Unit,
+    onThemeMusicModeChanged: (ThemeMusicMode) -> Unit,
+    onHdrEnabledChanged: (Boolean) -> Unit,
     onMatchContentFrameRateChanged: (Boolean) -> Unit,
     onDolbyVisionEnabledChanged: (Boolean) -> Unit,
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
-    onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
-    onNextUpPromptSecondsChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    directDeviceLimitReached: Boolean = false,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onMetadataLanguageChanged: (String) -> Unit,
     metadataLanguageEnabled: Boolean,
     onShowForcedSubtitlesChanged: (Boolean) -> Unit,
     onCardPresentationChanged: (CardPresentation) -> Unit,
-    onCardPresentationDeviceOnlyChanged: (Boolean) -> Unit,
-    onUseProfileCardDefault: () -> Unit,
     onSubtitleFontSizeChanged: (SubtitleFontSizePreset) -> Unit,
     onSubtitleFontFamilyChanged: (String) -> Unit,
     onSubtitleFontColorChanged: (String) -> Unit,
@@ -507,23 +494,20 @@ private fun SettingsSplitLayout(
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
     onSubtitlePositionChanged: (SubtitlePositionPreset) -> Unit,
-    onResetSubtitleAppearance: () -> Unit,
+    onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
-    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
 ) {
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .background(SettingsBackground)
-            // tvOS TVSettingsView: safeAreaX 88pt + HStack spacing 52pt, with a
-            // 490pt rail — halved to Android dp. Full-screen surface (the shell
-            // hides the top bar on this route), so only the safe-area inset.
+            .theatreGlassCanvas()
             .padding(
-                start = 44.dp,
+                start = 40.dp,
                 top = Spacing.safeArea,
-                end = 44.dp,
-                bottom = Spacing.xxxl,
+                end = 40.dp,
+                bottom = 20.dp,
             ),
         horizontalArrangement = Arrangement.spacedBy(26.dp),
         verticalAlignment = Alignment.Top,
@@ -542,7 +526,7 @@ private fun SettingsSplitLayout(
             },
             onSwitchProfile = onSwitchProfile,
             onRequestSignOut = onRequestSignOut,
-            modifier = Modifier.width(245.dp),
+            modifier = Modifier.width(244.dp),
         )
         SettingsDetailPane(
             state = state,
@@ -558,34 +542,35 @@ private fun SettingsSplitLayout(
             onResolutionSelected = onResolutionSelected,
             onMaxBitrateSelected = onMaxBitrateSelected,
             onAudioLanguageChanged = onAudioLanguageChanged,
-            onAutoPlayNextChanged = onAutoPlayNextChanged,
+            onNextEpisodeModeChanged = onNextEpisodeModeChanged,
             onIntroSkipModeChanged = onIntroSkipModeChanged,
+            onAutoSkipRecapChanged = onAutoSkipRecapChanged,
             onBufferingQualityModeChanged = onBufferingQualityModeChanged,
             onResetLearnedLimit = onResetLearnedLimit,
             onAutoSkipCreditsChanged = onAutoSkipCreditsChanged,
             onHideUnwatchedEpisodeImagesChanged = onHideUnwatchedEpisodeImagesChanged,
             onHideUnwatchedEpisodeOverviewsChanged = onHideUnwatchedEpisodeOverviewsChanged,
+            onShowAdvisoryAgeChanged = onShowAdvisoryAgeChanged,
+            onThemeMusicModeChanged = onThemeMusicModeChanged,
+            onHdrEnabledChanged = onHdrEnabledChanged,
             onMatchContentFrameRateChanged = onMatchContentFrameRateChanged,
             onDolbyVisionEnabledChanged = onDolbyVisionEnabledChanged,
             onDvProfile7HDR10FallbackChanged = onDvProfile7HDR10FallbackChanged,
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
             onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
-            onResumeRewindSecondsChanged = onResumeRewindSecondsChanged,
             onPassOutThresholdChanged = onPassOutThresholdChanged,
-            onNextUpPromptSecondsChanged = onNextUpPromptSecondsChanged,
             onResetPlaybackOverrides = onResetPlaybackOverrides,
             onUseProfileSetting = onUseProfileSetting,
             seekIntervals = seekIntervals,
             connectionSpeed = connectionSpeed,
+            directDeviceLimitReached = directDeviceLimitReached,
             onSubtitleModeChanged = onSubtitleModeChanged,
             onSubtitleLanguageChanged = onSubtitleLanguageChanged,
             onMetadataLanguageChanged = onMetadataLanguageChanged,
             metadataLanguageEnabled = metadataLanguageEnabled,
             onShowForcedSubtitlesChanged = onShowForcedSubtitlesChanged,
             onCardPresentationChanged = onCardPresentationChanged,
-            onCardPresentationDeviceOnlyChanged = onCardPresentationDeviceOnlyChanged,
-            onUseProfileCardDefault = onUseProfileCardDefault,
             onSubtitleFontSizeChanged = onSubtitleFontSizeChanged,
             onSubtitleFontFamilyChanged = onSubtitleFontFamilyChanged,
             onSubtitleFontColorChanged = onSubtitleFontColorChanged,
@@ -596,13 +581,10 @@ private fun SettingsSplitLayout(
             onSubtitleBackgroundOpacityChanged = onSubtitleBackgroundOpacityChanged,
             onSubtitleBackgroundColorChanged = onSubtitleBackgroundColorChanged,
             onSubtitlePositionChanged = onSubtitlePositionChanged,
-            onResetSubtitleAppearance = onResetSubtitleAppearance,
+            onResetSubtitleStyle = onResetSubtitleStyle,
             onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
             onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
-            subtitleBrightnessActions = subtitleBrightnessActions,
-            // Contain Up at the pane's top row: escaping to the top menu from
-            // inside a category was disorienting (QA 2026-07-08). Left still
-            // exits to the category rail.
+            onBrightnessChanged = onBrightnessChanged,
             modifier = Modifier
                 .weight(1f)
                 .onFocusChanged { onDetailFocusChanged(it.hasFocus) }
@@ -643,10 +625,10 @@ private fun SettingsRail(
     ) {
         Text(
             text = stringResource(CommonR.string.settings_title),
-            style = MaterialTheme.typography.displayMedium.copy(fontSize = 24.sp, lineHeight = 29.sp),
+            style = MaterialTheme.typography.displayMedium.copy(fontSize = 23.sp, lineHeight = 28.sp),
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(start = 12.dp, bottom = 10.dp),
+            color = TheatreGlassColors.PrimaryText,
+            modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
         )
         SettingsAccountRow(
             name = state.profileName ?: state.user?.username ?: "Silo",
@@ -654,19 +636,17 @@ private fun SettingsRail(
             avatar = state.profileAvatar,
             onClick = onSwitchProfile,
         )
-        Spacer(modifier = Modifier.height(9.dp))
+        Spacer(modifier = Modifier.height(6.dp))
         visibleCategories.forEach { category ->
             SettingsRailCategoryRow(
                 category = category,
                 selected = category == selectedCategory && !railActionHasFocus,
                 onClick = { onEnterCategory(category) },
-                // tvOS parity: focusing a category live-swaps the detail pane.
                 onFocused = {
                     railActionHasFocus = false
                     onRailCategoryFocused()
                     onCategorySelected(category)
                 },
-                // Entry focus lands on General, not the profile row.
                 focusRequester = categoryFocusRequesters.getValue(category),
                 rightFocusRequester = detailFocusRequester,
             )
@@ -682,18 +662,12 @@ private fun SettingsRail(
         Text(
             text = "Silo ${clientVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.BUILD_NUMBER)}", // i18n-ignore
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            modifier = Modifier.padding(start = 12.dp, top = 6.dp),
+            color = TheatreGlassColors.TertiaryText,
+            modifier = Modifier.padding(start = 12.dp, top = 4.dp),
         )
     }
 }
 
-/**
- * tvOS `TVSettingsRailRowStyle` parity: a glyph beside the category title and
- * its rail description. Rows rest transparent, the selected category keeps a
- * soft white fill + hairline border while unfocused, and the focused row
- * inverts to the white platter.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun SettingsRailCategoryRow(
@@ -706,22 +680,22 @@ private fun SettingsRailCategoryRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val foreground = if (isFocused) FocusedContent else Color.White
+    val foreground = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = ClickableSurfaceDefaults.shape(shape = RowShape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) Color.White.copy(alpha = 0.14f) else Color.Transparent,
-            contentColor = Color.White,
-            focusedContainerColor = FocusedContainer,
-            focusedContentColor = FocusedContent,
-            pressedContainerColor = FocusedContainer,
-            pressedContentColor = FocusedContent,
+            containerColor = if (selected) TheatreGlassColors.RailSelected else Color.Transparent,
+            contentColor = TheatreGlassColors.PrimaryText,
+            focusedContainerColor = TheatreGlassColors.TvRowFocused,
+            focusedContentColor = TheatreGlassColors.TvRowFocusedContent,
+            pressedContainerColor = TheatreGlassColors.TvRowFocused,
+            pressedContentColor = TheatreGlassColors.TvRowFocusedContent,
         ),
         border = ClickableSurfaceDefaults.border(
             border = if (selected) {
-                Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), shape = RowShape)
+                Border(BorderStroke(1.dp, TheatreGlassColors.TopSpecular), shape = RowShape)
             } else {
                 Border.None
             },
@@ -751,17 +725,14 @@ private fun SettingsRailCategoryRow(
                 modifier = Modifier.size(17.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                // One line each: the row is a fixed height, so a wrapped
-                // description at a large font scale would be cut off mid-line.
                 Text(
                     text = stringResource(category.title),
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp, lineHeight = 18.sp),
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (selected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
                     color = foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                // TV text keeps its 14sp floor, a little above tvOS's 16pt.
                 Text(
                     text = stringResource(category.railDescription),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 17.sp),
@@ -774,7 +745,6 @@ private fun SettingsRailCategoryRow(
     }
 }
 
-/** Rail action row (Sign Out) — same transparent rest chrome as categories. */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun SettingsRailActionRow(
@@ -788,9 +758,9 @@ private fun SettingsRailActionRow(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val foreground = when {
         isFocused && destructive -> DestructiveRedOnPlatter
-        isFocused -> FocusedContent
-        destructive -> DestructiveRed
-        else -> Color.White
+        isFocused -> TheatreGlassColors.TvRowFocusedContent
+        destructive -> TheatreGlassColors.Danger
+        else -> TheatreGlassColors.PrimaryText
     }
     Surface(
         onClick = onClick,
@@ -798,16 +768,16 @@ private fun SettingsRailActionRow(
         shape = ClickableSurfaceDefaults.shape(shape = RowShape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = Color.Transparent,
-            contentColor = Color.White,
-            focusedContainerColor = FocusedContainer,
-            focusedContentColor = FocusedContent,
-            pressedContainerColor = FocusedContainer,
-            pressedContentColor = FocusedContent,
+            contentColor = TheatreGlassColors.PrimaryText,
+            focusedContainerColor = TheatreGlassColors.TvRowFocused,
+            focusedContentColor = TheatreGlassColors.TvRowFocusedContent,
+            pressedContainerColor = TheatreGlassColors.TvRowFocused,
+            pressedContentColor = TheatreGlassColors.TvRowFocusedContent,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         modifier = Modifier
             .fillMaxWidth()
-            .height(40.dp)
+            .height(38.dp)
             .onFocusChanged { if (it.isFocused) onFocused() },
     ) {
         Row(
@@ -845,39 +815,38 @@ private fun SettingsDetailPane(
     onProfileLaunchBehaviorChanged: (ProfileLaunchBehavior) -> Unit,
     onManageServers: () -> Unit,
     onOpenDiagnosticsReport: (reportId: String) -> Unit,
-    /** Receives a [QualityChoices.RESOLUTIONS] value. */
     onResolutionSelected: (String) -> Unit,
-    /** Receives a [QualityChoices.bitrateChoices] value; null is no limit. */
     onMaxBitrateSelected: (Int?) -> Unit,
     onAudioLanguageChanged: (String) -> Unit,
-    onAutoPlayNextChanged: (Boolean) -> Unit,
+    onNextEpisodeModeChanged: (NextEpisodeMode) -> Unit,
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
+    onAutoSkipRecapChanged: (Boolean) -> Unit,
     onBufferingQualityModeChanged: (BufferingQualityMode) -> Unit,
     onResetLearnedLimit: () -> Unit,
     onAutoSkipCreditsChanged: (Boolean) -> Unit,
     onHideUnwatchedEpisodeImagesChanged: (Boolean) -> Unit,
     onHideUnwatchedEpisodeOverviewsChanged: (Boolean) -> Unit,
+    onShowAdvisoryAgeChanged: (Boolean) -> Unit,
+    onThemeMusicModeChanged: (ThemeMusicMode) -> Unit,
+    onHdrEnabledChanged: (Boolean) -> Unit,
     onMatchContentFrameRateChanged: (Boolean) -> Unit,
     onDolbyVisionEnabledChanged: (Boolean) -> Unit,
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
-    onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
-    onNextUpPromptSecondsChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    directDeviceLimitReached: Boolean = false,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
     onMetadataLanguageChanged: (String) -> Unit,
     metadataLanguageEnabled: Boolean,
     onShowForcedSubtitlesChanged: (Boolean) -> Unit,
     onCardPresentationChanged: (CardPresentation) -> Unit,
-    onCardPresentationDeviceOnlyChanged: (Boolean) -> Unit,
-    onUseProfileCardDefault: () -> Unit,
     onSubtitleFontSizeChanged: (SubtitleFontSizePreset) -> Unit,
     onSubtitleFontFamilyChanged: (String) -> Unit,
     onSubtitleFontColorChanged: (String) -> Unit,
@@ -888,105 +857,145 @@ private fun SettingsDetailPane(
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
     onSubtitlePositionChanged: (SubtitlePositionPreset) -> Unit,
-    onResetSubtitleAppearance: () -> Unit,
+    onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
-    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    CompositionLocalProvider(LocalSettingsDetailFocusReporter provides onDetailFocusChanged) {
-      Column(modifier = modifier.fillMaxSize()) {
-        SettingsPaneHeader(selectedCategory)
+    var focusedCaption by remember(selectedCategory) { mutableStateOf<String?>(null) }
 
-        when (selectedCategory) {
-            TvSettingsCategory.General -> TvGeneralSettingsPane(
-                state = state,
-                firstFocusRequester = detailFocusRequester,
-                onShowAudiobooksTabChanged = onShowAudiobooksTabChanged,
-                onProfileLaunchBehaviorChanged = onProfileLaunchBehaviorChanged,
-                onCardPresentationChanged = onCardPresentationChanged,
-                onCardPresentationDeviceOnlyChanged = onCardPresentationDeviceOnlyChanged,
-                onUseProfileCardDefault = onUseProfileCardDefault,
-            )
-            TvSettingsCategory.Playback -> TvPlaybackSettingsPane(
-                state = state,
-                firstFocusRequester = detailFocusRequester,
-                onResolutionSelected = onResolutionSelected,
-                onMaxBitrateSelected = onMaxBitrateSelected,
-                onAudioLanguageChanged = onAudioLanguageChanged,
-                onAutoPlayNextChanged = onAutoPlayNextChanged,
-                onIntroSkipModeChanged = onIntroSkipModeChanged,
-                onBufferingQualityModeChanged = onBufferingQualityModeChanged,
-                onResetLearnedLimit = onResetLearnedLimit,
-                onAutoSkipCreditsChanged = onAutoSkipCreditsChanged,
-                onHideUnwatchedEpisodeImagesChanged = onHideUnwatchedEpisodeImagesChanged,
-                onHideUnwatchedEpisodeOverviewsChanged = onHideUnwatchedEpisodeOverviewsChanged,
-            onMatchContentFrameRateChanged = onMatchContentFrameRateChanged,
-            onDolbyVisionEnabledChanged = onDolbyVisionEnabledChanged,
-            onDvProfile7HDR10FallbackChanged = onDvProfile7HDR10FallbackChanged,
-            onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
-            onTrueBlackBarsChanged = onTrueBlackBarsChanged,
-            onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
-                onResumeRewindSecondsChanged = onResumeRewindSecondsChanged,
-                onPassOutThresholdChanged = onPassOutThresholdChanged,
-                onNextUpPromptSecondsChanged = onNextUpPromptSecondsChanged,
-                onResetPlaybackOverrides = onResetPlaybackOverrides,
-                onUseProfileSetting = onUseProfileSetting,
-                seekIntervals = seekIntervals,
-                connectionSpeed = connectionSpeed,
-            )
-            TvSettingsCategory.Subtitles -> TvSubtitleSettingsPane(
-                state = state,
-                firstFocusRequester = detailFocusRequester,
-                onSubtitleModeChanged = onSubtitleModeChanged,
-                onSubtitleLanguageChanged = onSubtitleLanguageChanged,
-                onMetadataLanguageChanged = onMetadataLanguageChanged,
-                metadataLanguageEnabled = metadataLanguageEnabled,
-                onShowForcedSubtitlesChanged = onShowForcedSubtitlesChanged,
-                onSubtitleFontSizeChanged = onSubtitleFontSizeChanged,
-                onSubtitleFontFamilyChanged = onSubtitleFontFamilyChanged,
-                onSubtitleFontColorChanged = onSubtitleFontColorChanged,
-                onSubtitleTextOpacityChanged = onSubtitleTextOpacityChanged,
-                onSubtitleTextOutlineChanged = onSubtitleTextOutlineChanged,
-                onSubtitleTextOutlineColorChanged = onSubtitleTextOutlineColorChanged,
-                onSubtitleBackgroundStyleChanged = onSubtitleBackgroundStyleChanged,
-                onSubtitleBackgroundOpacityChanged = onSubtitleBackgroundOpacityChanged,
-                onSubtitleBackgroundColorChanged = onSubtitleBackgroundColorChanged,
-                onSubtitlePositionChanged = onSubtitlePositionChanged,
-                onResetSubtitleAppearance = onResetSubtitleAppearance,
-                onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
-            onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
-            subtitleBrightnessActions = subtitleBrightnessActions,
-            )
-            TvSettingsCategory.Diagnostics -> TvDiagnosticsSettingsPane(
-                state = diagnosticsState,
-                serverName = state.serverName,
-                firstFocusRequester = detailFocusRequester,
-                onSetDestination = diagnosticsViewModel::setDestination,
-                onSetConsent = diagnosticsViewModel::setConsent,
-                onSetDebugLogging = diagnosticsViewModel::setDebugLogging,
-                onCaptureNow = { diagnosticsViewModel.captureNow(onOpenDiagnosticsReport) },
-                onStartTimedCapture = diagnosticsViewModel::startTimedCapture,
-                onStopTimedCapture = {
-                    diagnosticsViewModel.stopTimedCapture(onOpenDiagnosticsReport)
-                },
-                onCancelTimedCapture = diagnosticsViewModel::cancelTimedCapture,
-                onReportSelected = onOpenDiagnosticsReport,
-            )
-            TvSettingsCategory.Server -> TvServerSettingsPane(
-                state = state,
-                firstFocusRequester = detailFocusRequester,
-                onManageServers = onManageServers,
+    CompositionLocalProvider(
+        LocalSettingsDetailFocusReporter provides onDetailFocusChanged,
+        LocalTvSettingsCaptionReporter provides { caption -> focusedCaption = caption },
+    ) {
+        Column(modifier = modifier.fillMaxSize()) {
+            SettingsPaneHeader(selectedCategory)
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (selectedCategory) {
+                    TvSettingsCategory.General -> TvGeneralSettingsPane(
+                        state = state,
+                        firstFocusRequester = detailFocusRequester,
+                        onShowAudiobooksTabChanged = onShowAudiobooksTabChanged,
+                        onProfileLaunchBehaviorChanged = onProfileLaunchBehaviorChanged,
+                        onMetadataLanguageChanged = onMetadataLanguageChanged,
+                        metadataLanguageEnabled = metadataLanguageEnabled,
+                    )
+                    TvSettingsCategory.Appearance -> TvAppearanceSettingsPane(
+                        state = state,
+                        firstFocusRequester = detailFocusRequester,
+                        onUseProfileSetting = onUseProfileSetting,
+                        onCardPresentationChanged = onCardPresentationChanged,
+                        onThemeMusicModeChanged = onThemeMusicModeChanged,
+                        onShowAdvisoryAgeChanged = onShowAdvisoryAgeChanged,
+                        onHideUnwatchedEpisodeImagesChanged = onHideUnwatchedEpisodeImagesChanged,
+                        onHideUnwatchedEpisodeOverviewsChanged = onHideUnwatchedEpisodeOverviewsChanged,
+                    )
+                    TvSettingsCategory.Playback -> TvPlaybackSettingsPane(
+                        state = state,
+                        firstFocusRequester = detailFocusRequester,
+                        onResolutionSelected = onResolutionSelected,
+                        onMaxBitrateSelected = onMaxBitrateSelected,
+                        onAudioLanguageChanged = onAudioLanguageChanged,
+                        onNextEpisodeModeChanged = onNextEpisodeModeChanged,
+                        onIntroSkipModeChanged = onIntroSkipModeChanged,
+                        onAutoSkipRecapChanged = onAutoSkipRecapChanged,
+                        onBufferingQualityModeChanged = onBufferingQualityModeChanged,
+                        onResetLearnedLimit = onResetLearnedLimit,
+                        onAutoSkipCreditsChanged = onAutoSkipCreditsChanged,
+                        onHdrEnabledChanged = onHdrEnabledChanged,
+                        onMatchContentFrameRateChanged = onMatchContentFrameRateChanged,
+                        onDolbyVisionEnabledChanged = onDolbyVisionEnabledChanged,
+                        onDvProfile7HDR10FallbackChanged = onDvProfile7HDR10FallbackChanged,
+                        onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
+                        onTrueBlackBarsChanged = onTrueBlackBarsChanged,
+                        onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
+                        onPassOutThresholdChanged = onPassOutThresholdChanged,
+                        onResetPlaybackOverrides = onResetPlaybackOverrides,
+                        onUseProfileSetting = onUseProfileSetting,
+                        seekIntervals = seekIntervals,
+                        connectionSpeed = connectionSpeed,
+                        directDeviceLimitReached = directDeviceLimitReached,
+                    )
+                    TvSettingsCategory.Subtitles -> TvSubtitleSettingsPane(
+                        state = state,
+                        firstFocusRequester = detailFocusRequester,
+                        onSubtitleModeChanged = onSubtitleModeChanged,
+                        onSubtitleLanguageChanged = onSubtitleLanguageChanged,
+                        onShowForcedSubtitlesChanged = onShowForcedSubtitlesChanged,
+                        onSubtitleFontSizeChanged = onSubtitleFontSizeChanged,
+                        onSubtitleFontFamilyChanged = onSubtitleFontFamilyChanged,
+                        onSubtitleFontColorChanged = onSubtitleFontColorChanged,
+                        onSubtitleTextOpacityChanged = onSubtitleTextOpacityChanged,
+                        onSubtitleTextOutlineChanged = onSubtitleTextOutlineChanged,
+                        onSubtitleTextOutlineColorChanged = onSubtitleTextOutlineColorChanged,
+                        onSubtitleBackgroundStyleChanged = onSubtitleBackgroundStyleChanged,
+                        onSubtitleBackgroundOpacityChanged = onSubtitleBackgroundOpacityChanged,
+                        onSubtitleBackgroundColorChanged = onSubtitleBackgroundColorChanged,
+                        onSubtitlePositionChanged = onSubtitlePositionChanged,
+                        onResetSubtitleStyle = onResetSubtitleStyle,
+                        onSubtitleDeviceOverrideEnabledChanged = onSubtitleDeviceOverrideEnabledChanged,
+                        onSubtitleMatchesDeviceChanged = onSubtitleMatchesDeviceChanged,
+                        onBrightnessChanged = onBrightnessChanged,
+                    )
+                    TvSettingsCategory.AccountServer -> TvAccountServerSettingsPane(
+                        state = state,
+                        firstFocusRequester = detailFocusRequester,
+                        onManageServers = onManageServers,
+                    )
+                    TvSettingsCategory.SupportAbout -> TvDiagnosticsSettingsPane(
+                        state = diagnosticsState,
+                        serverName = state.serverName,
+                        firstFocusRequester = detailFocusRequester,
+                        onSetDestination = diagnosticsViewModel::setDestination,
+                        onSetConsent = diagnosticsViewModel::setConsent,
+                        onSetDebugLogging = diagnosticsViewModel::setDebugLogging,
+                        onCaptureNow = { diagnosticsViewModel.captureNow(onOpenDiagnosticsReport) },
+                        onStartTimedCapture = diagnosticsViewModel::startTimedCapture,
+                        onStopTimedCapture = {
+                            diagnosticsViewModel.stopTimedCapture(onOpenDiagnosticsReport)
+                        },
+                        onCancelTimedCapture = diagnosticsViewModel::cancelTimedCapture,
+                        onReportSelected = onOpenDiagnosticsReport,
+                    )
+                }
+            }
+
+            // Reserve two lines so common hints fit without moving focus between rows.
+            TvSettingsBottomCaptionBar(
+                text = focusedCaption?.takeIf { it.isNotBlank() } ?: stringResource(selectedCategory.blurb),
             )
         }
-      }
     }
 }
 
-/**
- * tvOS pane header (`TVSettingsView` detail header): the category glyph on a
- * graphite tile beside the category title and its blurb.
- */
+@Composable
+private fun TvSettingsBottomCaptionBar(text: String) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .drawBehind {
+                drawLine(
+                    color = TheatreGlassColors.Divider,
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+            .padding(top = 8.dp, start = 4.dp, end = 4.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 16.sp, lineHeight = 20.sp),
+            color = TheatreGlassColors.SecondaryText,
+            minLines = 2,
+        )
+    }
+}
+
 @Composable
 private fun SettingsPaneHeader(category: TvSettingsCategory) {
     SettingsPaneHeader(
@@ -1000,39 +1009,44 @@ private fun SettingsPaneHeader(category: TvSettingsCategory) {
 @Composable
 internal fun SettingsPaneHeader(icon: ImageVector, title: String, blurb: String) {
     Row(
-        modifier = Modifier.padding(bottom = 14.dp),
+        modifier = Modifier.padding(bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
+                .size(34.dp)
                 .clip(RoundedCornerShape(9.dp))
-                .background(PaneHeaderTile),
+                .background(TheatreGlassColors.Glass)
+                .border(1.dp, TheatreGlassColors.TopSpecular, RoundedCornerShape(9.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = Color.White,
+                tint = TheatreGlassColors.PrimaryText,
                 modifier = Modifier.size(18.dp),
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.displaySmall.copy(fontSize = 21.sp, lineHeight = 25.sp),
+                style = MaterialTheme.typography.displaySmall.copy(fontSize = 20.sp, lineHeight = 24.sp),
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = TheatreGlassColors.PrimaryText,
             )
             Text(
                 text = blurb,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = TheatreGlassColors.SecondaryText,
             )
         }
     }
 }
+
+// =============================================================================
+// 1. General
+// =============================================================================
 
 @Composable
 private fun TvGeneralSettingsPane(
@@ -1040,136 +1054,112 @@ private fun TvGeneralSettingsPane(
     firstFocusRequester: FocusRequester,
     onShowAudiobooksTabChanged: (Boolean) -> Unit,
     onProfileLaunchBehaviorChanged: (ProfileLaunchBehavior) -> Unit,
-    onCardPresentationChanged: (CardPresentation) -> Unit,
-    onCardPresentationDeviceOnlyChanged: (Boolean) -> Unit,
-    onUseProfileCardDefault: () -> Unit,
+    onMetadataLanguageChanged: (String) -> Unit,
+    metadataLanguageEnabled: Boolean,
 ) {
-    var showPosterSizePicker by remember { mutableStateOf(false) }
     var showProfileLaunchPicker by remember { mutableStateOf(false) }
-    var showHomeSectionsEditor by remember { mutableStateOf(false) }
-    val titleArtStore: TitleArtStore = koinInject()
-    // Opening General is a refresh edge for a title art choice made on another
-    // device. Kept out of the LazyColumn item, which re-enters composition on
-    // scroll.
-    LaunchedEffect(titleArtStore) { titleArtStore.refresh() }
+    var showAppLanguagePicker by remember { mutableStateOf(false) }
+    var showMetadataLanguagePicker by remember { mutableStateOf(false) }
+    var confirmDisableWatchParty by remember { mutableStateOf(false) }
+
     val appLanguageStore: AppLanguageStore = koinInject()
+    val appLanguageState by appLanguageStore.state.collectAsState()
     LaunchedEffect(appLanguageStore) { appLanguageStore.refresh() }
+
+    val watchPartyExperiment: WatchPartyExperiment = koinInject()
+    val watchPartyEnabled by watchPartyExperiment.enabled.collectAsState()
+    val roomSession: RoomSession = koinInject()
+    val settingsScope = rememberCoroutineScope()
+
+    val activity = LocalActivity.current
+    val appLanguageOptionsList = appLanguageOptions(
+        stringResource(CommonR.string.settings_appLanguage_matchDevice),
+        appLanguageState,
+        appLanguageStore.offeredPseudoLocales(appLanguageState),
+    )
+    val appliedPseudo = remember(appLanguageState, LocalConfiguration.current) {
+        appLanguageStore.appliedPseudoLocale()
+    }
+    val selectedAppLanguageId = appliedPseudo ?: appLanguageState.choice.orEmpty()
+
+    val metadataLanguages = remember(state.metadataLanguage, state.metadataLanguageSuggestions) {
+        LanguageOptions.options(
+            key = SettingKeys.CATALOG_METADATA_LANGUAGE,
+            currentValue = state.metadataLanguage,
+            runtimeValues = state.metadataLanguageSuggestions,
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xxxl),
+        contentPadding = PaddingValues(bottom = Spacing.xl),
     ) {
         item {
-            // tvOS General → PROFILE AT LAUNCH. Device-wide and never synced,
-            // so it reads the same whichever profile is active.
-            SettingsGroup(title = stringResource(CommonR.string.settings_section_profileLaunch)) {
+            SettingsGroup(title = stringResource(CommonR.string.settings_section_startup)) {
                 SettingsValueRow(
                     label = stringResource(CommonR.string.settings_control_profileSelection),
                     value = stringResource(profileLaunchTitle(state.profileLaunchBehavior)),
                     onClick = { showProfileLaunchPicker = true },
+                    caption = stringResource(
+                        profileLaunchDescription(
+                            state.profileLaunchBehavior,
+                            CommonR.string.settings_profileLaunch_automatic_detailAndroidTv,
+                        ),
+                    ),
                     focusRequester = firstFocusRequester,
                 )
-                SettingsFooterText(text = stringResource(profileLaunchDescription(state.profileLaunchBehavior, CommonR.string.settings_profileLaunch_automatic_detailAndroidTv)))
             }
         }
-        item {
-            TvAppLanguageSettingsGroup(store = appLanguageStore)
-        }
-        item {
-            // The active profile's Home row order and visibility, saved on the
-            // server so they follow the profile to every device.
-            SettingsGroup(title = stringResource(CommonR.string.settings_homeSections_title)) {
-                SettingsValueRow(
-                    label = stringResource(CommonR.string.settings_homeSections_title),
-                    value = "",
-                    onClick = { showHomeSectionsEditor = true },
-                )
-                SettingsFooterText(
-                    text = stringResource(CommonR.string.settings_homeSections_profileDescription),
-                )
-            }
-        }
-        item {
-            // tvOS General → CARDS & POSTERS parity, backed by the
-            // server-driven `ui.card_presentation` setting. Unknown support
-            // (offline probe) keeps the controls up over the cached value;
-            // only a confirmed too-old server hides them.
-            SettingsGroup(title = stringResource(CommonR.string.settings_cards_title)) {
-                if (state.cardPresentationSupport == CardPresentationSupport.Unsupported) {
-                    SettingsFooterText(
-                        text = stringResource(CommonR.string.settings_cards_unsupported),
-                    )
-                } else {
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_cards_posterSize),
-                        value = state.cardPresentation.posterSize.displayName.text(),
-                        onClick = { showPosterSizePicker = true },
-                    )
-                    SettingsToggleRow(
-                        label = stringResource(CommonR.string.settings_cards_onlyThisDevice),
-                        checked = state.cardPresentationSource ==
-                            CardPresentationSource.DeviceOverride,
-                        onCheckedChange = onCardPresentationDeviceOnlyChanged,
-                    )
-                    if (state.cardPresentationSource == CardPresentationSource.ClientFamily) {
-                        SettingsActionRow(
-                            label = stringResource(CommonR.string.settings_cards_useProfileDefault),
-                            onClick = onUseProfileCardDefault,
+        if (appLanguageState.supported || metadataLanguageEnabled) {
+            item {
+                SettingsGroup(title = stringResource(CommonR.string.settings_section_languages)) {
+                    if (appLanguageState.supported) {
+                        SettingsValueRow(
+                            label = stringResource(CommonR.string.settings_control_appLanguage),
+                            value = appLanguageOptionsList.firstOrNull { it.id == selectedAppLanguageId }?.label.orEmpty(),
+                            onClick = { showAppLanguagePicker = true },
+                            caption = stringResource(CommonR.string.settings_general_appLanguageFooter),
                         )
                     }
-                    SettingsFooterText(
-                        text = stringResource(CommonR.string.settings_cards_footer),
-                    )
+                    if (metadataLanguageEnabled) {
+                        SettingsValueRow(
+                            label = stringResource(CommonR.string.settings_control_metadataLanguage),
+                            value = LanguageOptions.label(
+                                state.metadataLanguage,
+                                SettingKeys.CATALOG_METADATA_LANGUAGE,
+                            ).text(),
+                            onClick = { showMetadataLanguagePicker = true },
+                            caption = stringResource(CommonR.string.settings_general_metadataLanguageFooter),
+                        )
+                    }
                 }
             }
         }
         item {
-            TvTitleArtSettingsGroup(store = titleArtStore)
-        }
-        item {
-            TvThemeMusicSettingsGroup(store = koinInject())
-        }
-        item {
-            // tvOS TVGeneralSettingsPane TOP MENU parity: the Audiobooks tab
-            // is opt-in (hidden by default) even when the server has an
-            // audiobook library.
-            SettingsGroup(title = stringResource(CommonR.string.settings_topMenu_title)) {
+            SettingsGroup(title = stringResource(CommonR.string.settings_section_features)) {
                 SettingsToggleRow(
-                    label = stringResource(CommonR.string.settings_experimental_showAudiobooks),
+                    label = stringResource(CommonR.string.settings_general_audiobooksTitle),
                     checked = state.showAudiobooksTab,
                     onCheckedChange = onShowAudiobooksTabChanged,
+                    caption = stringResource(CommonR.string.settings_general_audiobooksSubtitle),
                 )
-                SettingsFooterText(
-                    text = stringResource(CommonR.string.settings_topMenu_footer),
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settings_general_watchPartyTitle),
+                    checked = watchPartyEnabled,
+                    onCheckedChange = { enable ->
+                        settingsScope.launch {
+                            if (!enable && (roomSession.room.value != null || roomSession.isActive())) {
+                                confirmDisableWatchParty = true
+                            } else {
+                                watchPartyExperiment.setEnabled(enable)
+                            }
+                        }
+                    },
+                    caption = stringResource(CommonR.string.settings_general_watchPartySubtitle),
                 )
             }
         }
-        item {
-            // Settings → Experimental (D1): device-local, never synced. Turning
-            // Watch Party off hides every entry point and leaves any party.
-            TvExperimentalSettingsGroup()
-        }
-        // No Library group — tvOS parity: Apple's TVSettingsView has no such
-        // section (it is iOS-only). On TV these destinations live in the
-        // For You dropdown (Watchlist/Favorites), the profile menu
-        // (Watchlist/Favorites/History), Home (Browse), and each library's
-        // cascade (Collections). (QA 2026-07-08.)
-    }
-
-    if (showPosterSizePicker) {
-        TvSettingsPickerSheet(
-            title = stringResource(CommonR.string.settings_cards_posterSize),
-            options = CardPosterSize.entries.map { PickerOption(it.raw, it.displayName.text()) },
-            selectedId = state.cardPresentation.posterSize.raw,
-            onSelect = { id ->
-                CardPosterSize.fromRaw(id)?.let {
-                    onCardPresentationChanged(state.cardPresentation.copy(posterSize = it))
-                }
-                showPosterSizePicker = false
-            },
-            onDismiss = { showPosterSizePicker = false },
-        )
     }
 
     if (showProfileLaunchPicker) {
@@ -1179,7 +1169,9 @@ private fun TvGeneralSettingsPane(
                 PickerOption(
                     it.raw,
                     stringResource(profileLaunchTitle(it)),
-                    detail = stringResource(profileLaunchDescription(it, CommonR.string.settings_profileLaunch_automatic_detailAndroidTv)),
+                    detail = stringResource(
+                        profileLaunchDescription(it, CommonR.string.settings_profileLaunch_automatic_detailAndroidTv),
+                    ),
                 )
             },
             selectedId = state.profileLaunchBehavior.raw,
@@ -1191,12 +1183,173 @@ private fun TvGeneralSettingsPane(
         )
     }
 
-    if (showHomeSectionsEditor) {
-        TvHomeSectionsEditor(onDismiss = { showHomeSectionsEditor = false })
+    if (showAppLanguagePicker && activity != null) {
+        TvSettingsPickerSheet(
+            title = stringResource(CommonR.string.settings_control_appLanguage),
+            options = appLanguageOptionsList.map { PickerOption(it.id, it.label) },
+            selectedId = selectedAppLanguageId,
+            onSelect = { id ->
+                if (id != selectedAppLanguageId) appLanguageStore.choose(activity, id.ifEmpty { null })
+                showAppLanguagePicker = false
+            },
+            onDismiss = { showAppLanguagePicker = false },
+        )
+    }
+
+    if (showMetadataLanguagePicker) {
+        TvSettingsPickerSheet(
+            title = stringResource(CommonR.string.settings_control_metadataLanguage),
+            options = metadataLanguages.map { PickerOption(it.first, it.second.text()) },
+            selectedId = state.metadataLanguage,
+            onSelect = { id ->
+                onMetadataLanguageChanged(id)
+                showMetadataLanguagePicker = false
+            },
+            onDismiss = { showMetadataLanguagePicker = false },
+        )
+    }
+
+    if (confirmDisableWatchParty) {
+        TvSettingsConfirmDialog(
+            title = stringResource(CommonR.string.settings_general_watchPartyTitle),
+            message = stringResource(CommonR.string.settings_experimental_watchPartyFooter),
+            confirmLabel = stringResource(CommonR.string.settings_off),
+            destructive = true,
+            onConfirm = {
+                confirmDisableWatchParty = false
+                watchPartyExperiment.setEnabled(false)
+            },
+            onDismiss = { confirmDisableWatchParty = false },
+        )
     }
 }
 
-/** The subtitle behavior's name, the same words as the phone's. */
+// =============================================================================
+// 2. Appearance
+// =============================================================================
+
+@Composable
+private fun TvAppearanceSettingsPane(
+    state: TvSettingsViewModel.UiState,
+    firstFocusRequester: FocusRequester,
+    onUseProfileSetting: (String) -> Unit,
+    onCardPresentationChanged: (CardPresentation) -> Unit,
+    onThemeMusicModeChanged: (ThemeMusicMode) -> Unit,
+    onShowAdvisoryAgeChanged: (Boolean) -> Unit,
+    onHideUnwatchedEpisodeImagesChanged: (Boolean) -> Unit,
+    onHideUnwatchedEpisodeOverviewsChanged: (Boolean) -> Unit,
+) {
+    var showHomeSectionsEditor by remember { mutableStateOf(false) }
+    val titleArtStore: TitleArtStore = koinInject()
+    val titleArtState by titleArtStore.state.collectAsState()
+    val titleArtSaveError by titleArtStore.saveError.collectAsState()
+    LaunchedEffect(titleArtStore) { titleArtStore.refresh() }
+
+    val posterOptions = CardPosterSize.entries.map { it to it.displayName.text() }
+    val themeMusicOptions = listOf(
+        ThemeMusicMode.Off to stringResource(CommonR.string.settings_themeMusic_off),
+        ThemeMusicMode.Once to stringResource(CommonR.string.settings_themeMusic_once),
+        ThemeMusicMode.Loop to stringResource(CommonR.string.settings_themeMusic_loop),
+    )
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = Spacing.xl),
+    ) {
+        item {
+            SettingsGroup(title = stringResource(CommonR.string.settings_section_home)) {
+                SettingsValueRow(
+                    label = stringResource(CommonR.string.settings_homeSections_title),
+                    value = stringResource(CommonR.string.settings_appearance_customizeRows),
+                    onClick = { showHomeSectionsEditor = true },
+                    caption = stringResource(CommonR.string.settings_homeSections_profileDescription),
+                    focusRequester = firstFocusRequester,
+                )
+            }
+        }
+        if (state.cardPresentationSupport != CardPresentationSupport.Unsupported) {
+            item {
+                SettingsGroup(title = stringResource(CommonR.string.settings_section_cards)) {
+                    TvSettingsSegmentedRow(
+                        label = stringResource(CommonR.string.settings_cards_posterSize),
+                        options = posterOptions,
+                        selected = state.cardPresentation.posterSize,
+                        onSelect = { size ->
+                            onCardPresentationChanged(state.cardPresentation.copy(posterSize = size))
+                        },
+                    )
+                }
+            }
+        }
+        item {
+            SettingsGroup(title = stringResource(CommonR.string.settings_section_titlePages)) {
+                if (titleArtState.isSupported) {
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settingsManifest_ui_title_art_label),
+                        checked = titleArtState.showTitleArt,
+                        onCheckedChange = titleArtStore::setShowTitleArt,
+                        enabled = titleArtState.canEdit,
+                        caption = stringResource(CommonR.string.settings_titleArt_footer),
+                    )
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settings_titleArt_applyToAll),
+                        checked = titleArtState.appliesToAllDevices,
+                        onCheckedChange = titleArtStore::setAppliesToAllDevices,
+                        enabled = titleArtState.canEdit,
+                    )
+                    titleArtSaveError?.let { SettingsFooterText(text = it.text()) }
+                }
+                TvSettingsSegmentedRow(
+                    label = stringResource(CommonR.string.settings_themeMusic_title),
+                    options = themeMusicOptions,
+                    selected = state.themeMusicMode,
+                    onSelect = onThemeMusicModeChanged,
+                    caption = stringResource(CommonR.string.settings_themeMusic_caption),
+                )
+                if (PlaybackSettingsKeys.hasDeviceOverride(state.deviceOverrides, PlaybackSettingsKeys.ThemeMusicEnabled)) {
+                    SettingsActionRow(
+                        label = UseProfileSettingsCopy.rowDescription(stringResource(CommonR.string.settings_themeMusic_title)),
+                        onClick = { onUseProfileSetting(PlaybackSettingsKeys.ThemeMusicEnabled) },
+                    )
+                }
+                if (state.advisoryAge.isSupported) {
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settings_general_showAdvisoryAge),
+                        checked = state.advisoryAge.showAdvisoryAge,
+                        onCheckedChange = onShowAdvisoryAgeChanged,
+                        caption = stringResource(CommonR.string.settings_general_showAdvisoryAgeFooter),
+                    )
+                    state.advisoryAgeSaveError?.let { SettingsFooterText(text = it.text()) }
+                }
+                if (state.episodeSpoilers.isSupported) {
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settingsManifest_catalog_hide_unwatched_episode_images_label),
+                        checked = state.episodeSpoilers.hideImages,
+                        onCheckedChange = onHideUnwatchedEpisodeImagesChanged,
+                        caption = stringResource(CommonR.string.settings_spoilers_footer),
+                    )
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settingsManifest_catalog_hide_unwatched_episode_overviews_label),
+                        checked = state.episodeSpoilers.hideOverviews,
+                        onCheckedChange = onHideUnwatchedEpisodeOverviewsChanged,
+                        caption = stringResource(CommonR.string.settings_spoilers_footer),
+                    )
+                    state.episodeSpoilerSaveError?.let { SettingsFooterText(text = it.text()) }
+                }
+            }
+        }
+    }
+
+    if (showHomeSectionsEditor) {
+        TvHomeSectionsEditor(showAudiobooks = state.showAudiobooksTab, onDismiss = { showHomeSectionsEditor = false })
+    }
+}
+
+// =============================================================================
+// 3. Playback (+ Advanced sub-pane)
+// =============================================================================
+
 @StringRes
 private fun subtitleModeLabel(mode: SubtitleMode): Int = when (mode) {
     SubtitleMode.Off -> CommonR.string.settingsManifest_playback_subtitle_mode_option_off
@@ -1204,65 +1357,100 @@ private fun subtitleModeLabel(mode: SubtitleMode): Int = when (mode) {
     SubtitleMode.Always -> CommonR.string.settings_subtitles_mode_always
 }
 
-/** Picker id for the Maximum Bitrate sheet's "No limit" row (never on the wire). */
 private const val NoBitrateLimitId = "no_limit"
 
 @Composable
 private fun TvPlaybackSettingsPane(
     state: TvSettingsViewModel.UiState,
     firstFocusRequester: FocusRequester,
-    /** Receives a [QualityChoices.RESOLUTIONS] value. */
     onResolutionSelected: (String) -> Unit,
-    /** Receives a [QualityChoices.bitrateChoices] value; null is no limit. */
     onMaxBitrateSelected: (Int?) -> Unit,
     onAudioLanguageChanged: (String) -> Unit,
-    onAutoPlayNextChanged: (Boolean) -> Unit,
+    onNextEpisodeModeChanged: (NextEpisodeMode) -> Unit,
     onIntroSkipModeChanged: (IntroSkipMode) -> Unit,
+    onAutoSkipRecapChanged: (Boolean) -> Unit,
     onBufferingQualityModeChanged: (BufferingQualityMode) -> Unit,
     onResetLearnedLimit: () -> Unit,
     onAutoSkipCreditsChanged: (Boolean) -> Unit,
-    onHideUnwatchedEpisodeImagesChanged: (Boolean) -> Unit,
-    onHideUnwatchedEpisodeOverviewsChanged: (Boolean) -> Unit,
+    onHdrEnabledChanged: (Boolean) -> Unit,
     onMatchContentFrameRateChanged: (Boolean) -> Unit,
     onDolbyVisionEnabledChanged: (Boolean) -> Unit,
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
-    onResumeRewindSecondsChanged: (Int) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
-    onNextUpPromptSecondsChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
-    /** Receives the key of the control going back to the profile's value. */
     onUseProfileSetting: (String) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
+    directDeviceLimitReached: Boolean = false,
 ) {
     var activePicker by remember { mutableStateOf<PlaybackPicker?>(null) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var confirmingReset by remember { mutableStateOf(false) }
+    var seekPicker by remember { mutableStateOf<Pair<SeekMedia, SeekDirection>?>(null) }
+
+    val bufferingQualityFocus = remember { FocusRequester() }
+    val seekFallbackFocus = remember { FocusRequester() }
+    val advancedReturnFocus = remember { FocusRequester() }
+    val playbackList = rememberLazyListState()
+    var advancedRowFocused by remember { mutableStateOf(false) }
+    var returnToAdvancedRow by remember { mutableStateOf(false) }
+
+    if (showAdvanced) {
+        BackHandler {
+            showAdvanced = false
+            returnToAdvancedRow = true
+        }
+        LaunchedEffect(Unit) {
+            repeat(TvContentInitialFocusMaxAttempts) {
+                withFrameNanos { }
+                if (firstFocusRequester.claimFocusOrReport(target = "playback_advanced", action = "open")) {
+                    return@LaunchedEffect
+                }
+            }
+        }
+        TvPlaybackAdvancedPane(
+            state = state,
+            firstFocusRequester = firstFocusRequester,
+            onBack = {
+                showAdvanced = false
+                returnToAdvancedRow = true
+            },
+            onHdrEnabledChanged = onHdrEnabledChanged,
+            onDolbyVisionEnabledChanged = onDolbyVisionEnabledChanged,
+            onDvProfile7HDR10FallbackChanged = onDvProfile7HDR10FallbackChanged,
+            onMatchContentFrameRateChanged = onMatchContentFrameRateChanged,
+            onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
+            onTrueBlackBarsChanged = onTrueBlackBarsChanged,
+            onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
+        )
+        return
+    }
+
+    LaunchedEffect(returnToAdvancedRow) {
+        if (!returnToAdvancedRow) return@LaunchedEffect
+        requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = { advancedReturnFocus.requestFocus() },
+            isFocused = { advancedRowFocused },
+        )
+        returnToAdvancedRow = false
+    }
+
     fun overridden(key: String) = PlaybackSettingsKeys.hasDeviceOverride(state.deviceOverrides, key)
-    // "Use profile setting" leads every profile-layered picker and is the
-    // checked choice while the device has no value of its own.
+
     val useProfileOption = UseProfileSettingsCopy.option
     fun profileLayered(key: String, options: List<PickerOption>, selectedId: String) =
         Pair(
             listOf(PickerOption(UseProfileSettingId, useProfileOption)) + options,
             if (overridden(key)) selectedId else UseProfileSettingId,
         )
-    // A switch's "Use Profile Setting" row leaves once used, so focus is
-    // handed back to the switch above it rather than lost.
-    val autoPlayNextFocus = remember { FocusRequester() }
-    val skipCreditsFocus = remember { FocusRequester() }
-    val bufferingQualityFocus = remember { FocusRequester() }
+
     val seekState = seekIntervals?.state?.collectAsState()?.value
     val connectionState = connectionSpeed?.state?.collectAsState()?.value
-    var seekPicker by remember { mutableStateOf<Pair<SeekMedia, SeekDirection>?>(null) }
-    // Where focus goes when a skip-interval group drops the focused row and
-    // has no row of its own left to take it (the row just above the groups).
-    val seekFallbackFocus = remember { FocusRequester() }
-    // Original language leads (stored as x-silo-original, so a device can
-    // choose it over the profile's language). Going back to the profile's
-    // language is "Use profile setting".
     val audioLanguages = remember(state.audioLanguage, state.audioLanguageSuggestions) {
         LanguageOptions.namedOptions(
             key = SettingKeys.PLAYBACK_AUDIO_LANGUAGE,
@@ -1271,42 +1459,56 @@ private fun TvPlaybackSettingsPane(
         )
     }
 
+    val bufferingOptions = BufferingQualityMode.entries.map { mode ->
+        mode to stringResource(bufferingQualityModeLabel(mode))
+    }
+    val nextEpisodeOptions = buildList {
+        add(NextEpisodeMode.AutoPlay to stringResource(CommonR.string.settings_playback_nextEpisodeAutoPlay))
+        add(NextEpisodeMode.Ask to stringResource(CommonR.string.settings_playback_nextEpisodeAsk))
+        if (state.nextUpEnabledSupported) {
+            add(NextEpisodeMode.Off to stringResource(CommonR.string.settings_playback_nextEpisodeOff))
+        }
+    }
+    val introSkipOptions = IntroSkipMode.entries.map { mode ->
+        mode to stringResource(introSkipModeLabel(mode))
+    }
+
     LazyColumn(
+        state = playbackList,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xxxl),
+        contentPadding = PaddingValues(bottom = Spacing.xl),
     ) {
         item {
-            SettingsGroup(title = stringResource(CommonR.string.settings_section_streaming)) {
+            SettingsGroup(title = stringResource(CommonR.string.settings_playback_videoQualitySection)) {
                 SettingsValueRow(
                     label = stringResource(CommonR.string.settings_control_resolution),
                     value = QualityChoices.resolutionLabel(state.qualityResolution).text(),
                     onClick = { activePicker = PlaybackPicker.Resolution },
+                    overridden = overridden(PlaybackSettingsKeys.PreferredQuality),
+                    caption = QualityChoices.description(state.qualityResolution, state.maxBitrateKbps).text(),
                     focusRequester = firstFocusRequester,
                 )
                 SettingsValueRow(
                     label = stringResource(CommonR.string.settings_control_bitrate),
                     value = QualityChoices.bitrateLabel(state.maxBitrateKbps).text(),
                     onClick = { activePicker = PlaybackPicker.MaxBitrate },
-                    // Takes the learned-limit row's focus when the buffering row is hidden.
+                    overridden = overridden(PlaybackSettingsKeys.MaxBitrateKbps),
+                    caption = QualityChoices.description(state.qualityResolution, state.maxBitrateKbps).text(),
                     focusRequester = bufferingQualityFocus.takeIf { !state.bufferingQualityModeSupported },
                 )
-                // Next to Maximum Bitrate, the manual cap on Auto it
-                // complements; the same value row and picker sheet as Skip
-                // Intros. Hidden against a server without the setting.
                 if (state.bufferingQualityModeSupported) {
-                    SettingsValueRow(
+                    TvSettingsSegmentedRow(
                         label = stringResource(CommonR.string.settings_bufferingQuality_title),
-                        value = stringResource(bufferingQualityModeLabel(state.bufferingQualityMode)),
-                        onClick = { activePicker = PlaybackPicker.BufferingQualityMode },
+                        options = bufferingOptions,
+                        selected = state.bufferingQualityMode,
+                        onSelect = onBufferingQualityModeChanged,
+                        overridden = overridden(PlaybackSettingsKeys.BufferingQualityMode),
+                        caption = stringResource(CommonR.string.settings_bufferingQuality_description),
                         focusRequester = bufferingQualityFocus,
                     )
-                    SettingsFooterText(text = stringResource(CommonR.string.settings_bufferingQuality_description))
                 }
                 state.learnedLimit.shownIn(state.bufferingQualityMode)?.let { limit ->
-                    // Leaves once the reset lands, so, as with a switch's "Use
-                    // Profile Setting" row, focus is handed to the row above it
-                    // rather than lost.
                     SettingsValueRow(
                         label = learnedLimitLabel(limit),
                         value = stringResource(CommonR.string.settings_learnedLimit_reset),
@@ -1314,11 +1516,26 @@ private fun TvPlaybackSettingsPane(
                             bufferingQualityFocus.requestFocus()
                             onResetLearnedLimit()
                         },
+                        caption = if (state.learnedLimitResetFailed) {
+                            stringResource(CommonR.string.settings_learnedLimit_resetFailed)
+                        } else {
+                            stringResource(CommonR.string.settings_bufferingQuality_description)
+                        },
                     )
                     if (state.learnedLimitResetFailed) {
                         SettingsFooterText(text = stringResource(CommonR.string.settings_learnedLimit_resetFailed))
                     }
                 }
+                TvConnectionSettingsRows(
+                    speed = connectionState?.takeIf { it.visible }
+                        ?.shownIn(state.bufferingQualityMode, state.learnedLimit),
+                    directDeviceLimitReached = directDeviceLimitReached,
+                    onTestSpeed = { connectionSpeed?.testSpeed() },
+                )
+            }
+        }
+        item {
+            SettingsGroup(title = stringResource(CommonR.string.settings_playback_audioEpisodesSection)) {
                 SettingsValueRow(
                     label = stringResource(CommonR.string.settings_control_audioLanguage),
                     value = LanguageOptions.label(
@@ -1326,151 +1543,49 @@ private fun TvPlaybackSettingsPane(
                         SettingKeys.PLAYBACK_AUDIO_LANGUAGE,
                     ).text(),
                     onClick = { activePicker = PlaybackPicker.AudioLanguage },
+                    overridden = overridden(PlaybackSettingsKeys.AudioLanguage),
                 )
-                // tvOS TVPlaybackSettingsPane STREAMING parity: Dolby Vision
-                // (default on; off plays the HDR10 base layer) with the
-                // narrower Profile 7 fallback nested under it — the P7 row
-                // only shows while Dolby Vision is on, as on Apple TV.
-                SettingsToggleRow(
-                    label = stringResource(CommonR.string.settingsManifest_player_dolby_vision_enabled_label),
-                    checked = state.dolbyVisionEnabled,
-                    onCheckedChange = onDolbyVisionEnabledChanged,
+                TvSettingsSegmentedRow(
+                    label = stringResource(CommonR.string.settings_playback_nextEpisode),
+                    options = nextEpisodeOptions,
+                    selected = if (!state.nextUpEnabledSupported && state.nextEpisodeMode == NextEpisodeMode.Off) {
+                        NextEpisodeMode.Ask
+                    } else {
+                        state.nextEpisodeMode
+                    },
+                    onSelect = onNextEpisodeModeChanged,
+                    overridden = overridden(PlaybackSettingsKeys.AutoPlayNext) ||
+                        overridden(PlaybackSettingsKeys.NextUpEnabled),
+                    caption = stringResource(CommonR.string.settings_playback_nextEpisodeCaption),
                 )
-                if (state.dolbyVisionEnabled) {
-                    SettingsToggleRow(
-                        label = stringResource(CommonR.string.settings_video_dvProfile7Fallback),
-                        checked = state.dvProfile7HDR10Fallback,
-                        onCheckedChange = onDvProfile7HDR10FallbackChanged,
-                    )
-                }
-                SettingsToggleRow(
-                    label = stringResource(CommonR.string.settings_video_matchFrameRate),
-                    checked = state.matchContentFrameRate,
-                    onCheckedChange = onMatchContentFrameRateChanged,
-                )
-                SettingsToggleRow(
-                    label = stringResource(CommonR.string.settings_video_forceHdrPassthrough),
-                    checked = state.forceHdrPassthrough,
-                    onCheckedChange = onForceHdrPassthroughChanged,
-                )
-                // Android TV only: tvOS composites its own letterbox, so the
-                // Apple pane has no counterpart (silo-android#475).
-                SettingsToggleRow(
-                    label = stringResource(CommonR.string.settings_video_trueBlackBars),
-                    checked = state.trueBlackBars,
-                    onCheckedChange = onTrueBlackBarsChanged,
-                )
-                // tvOS footer: what the quality choices do, then the caveat
-                // for Force HDR Passthrough. The True Black Bars sentence is
-                // Android TV's own.
-                SettingsFooterText(
-                    text = stringResource(
-                        CommonR.string.settings_streaming_footer,
-                        QualityChoices.description(state.qualityResolution, state.maxBitrateKbps).text(),
-                    ),
-                )
-                // Android TV only (silo-android#823): Silo packs TrueHD, DTS
-                // and DTS-HD for the receiver itself, for platforms that
-                // convert them in the audio HAL. Off by default.
-                SettingsToggleRow(
-                    label = stringResource(CommonR.string.settings_audio_directHdAudio),
-                    checked = state.appPackedAudioPassthrough,
-                    onCheckedChange = onAppPackedAudioPassthroughChanged,
-                )
-                SettingsFooterText(text = stringResource(CommonR.string.settings_audio_directHdAudioFooter))
-            }
-        }
-        // Under Streaming, whose buffering and learned-limit rows it explains.
-        if (connectionState?.visible == true) {
-            item {
-                TvConnectionSettingsGroup(
-                    state = connectionState.shownIn(state.bufferingQualityMode, state.learnedLimit),
-                    onTestSpeed = { connectionSpeed?.testSpeed() },
-                )
-            }
-        }
-        item {
-            SettingsGroup(title = stringResource(CommonR.string.settings_section_episodes)) {
-                SettingsToggleRow(
-                    label = stringResource(CommonR.string.settings_control_autoplay),
-                    checked = state.autoPlayNext,
-                    onCheckedChange = onAutoPlayNextChanged,
-                    focusRequester = autoPlayNextFocus,
-                )
-                if (overridden(PlaybackSettingsKeys.AutoPlayNext)) {
-                    UseProfileSettingRow(
-                        setting = stringResource(CommonR.string.settings_control_autoplay),
-                        onClick = {
-                            autoPlayNextFocus.requestFocus()
-                            onUseProfileSetting(PlaybackSettingsKeys.AutoPlayNext)
-                        },
-                    )
-                }
-                SettingsValueRow(
-                    label = stringResource(CommonR.string.settings_nextUp_title),
-                    value = nextUpPromptLabel(state.nextUpPromptSeconds),
-                    onClick = { activePicker = PlaybackPicker.NextUpPrompt },
-                )
-                // Three-way, not a switch: the schema's recommended control
-                // is a select and TV has no segmented control, so this uses the
-                // same value row + picker sheet every other enum here does.
-                SettingsValueRow(
+                TvSettingsSegmentedRow(
                     label = stringResource(CommonR.string.settings_control_intros),
-                    value = stringResource(introSkipModeLabel(state.introSkipMode)),
-                    onClick = { activePicker = PlaybackPicker.IntroSkipMode },
+                    options = introSkipOptions,
+                    selected = state.introSkipMode,
+                    onSelect = onIntroSkipModeChanged,
+                    overridden = overridden(PlaybackSettingsKeys.IntroSkipMode),
+                )
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settingsManifest_playback_auto_skip_recap_label),
+                    checked = state.autoSkipRecap,
+                    onCheckedChange = onAutoSkipRecapChanged,
+                    overridden = overridden(PlaybackSettingsKeys.AutoSkipRecap),
+                    caption = stringResource(CommonR.string.settingsManifest_playback_auto_skip_recap_description),
                 )
                 SettingsToggleRow(
                     label = stringResource(CommonR.string.settings_control_credits),
                     checked = state.autoSkipCredits,
                     onCheckedChange = onAutoSkipCreditsChanged,
-                    focusRequester = skipCreditsFocus,
-                )
-                if (overridden(PlaybackSettingsKeys.AutoSkipCredits)) {
-                    UseProfileSettingRow(
-                        setting = stringResource(CommonR.string.settings_control_credits),
-                        onClick = {
-                            skipCreditsFocus.requestFocus()
-                            onUseProfileSetting(PlaybackSettingsKeys.AutoSkipCredits)
-                        },
-                    )
-                }
-                SettingsValueRow(
-                    label = stringResource(CommonR.string.settings_resumeRewind_title),
-                    value = resumeRewindLabel(state.resumeRewindSeconds),
-                    onClick = { activePicker = PlaybackPicker.ResumeRewind },
+                    overridden = overridden(PlaybackSettingsKeys.AutoSkipCredits),
+                    caption = stringResource(CommonR.string.settings_episodes_footer),
                 )
                 SettingsValueRow(
                     label = stringResource(CommonR.string.settings_stillWatching_title),
                     value = passOutThresholdLabel(state.passOutThreshold),
                     onClick = { activePicker = PlaybackPicker.PassOutThreshold },
+                    caption = stringResource(CommonR.string.settings_episodes_footer),
                     focusRequester = seekFallbackFocus,
                 )
-                SettingsFooterText(
-                    text = stringResource(CommonR.string.settings_episodes_footer),
-                )
-            }
-        }
-        if (state.episodeSpoilers.isSupported) {
-            item {
-                // Spoiler protection (see EpisodeSpoilers.MIN_CONTRACT_REVISION). Profile-wide, so
-                // the footer says it follows the profile to other devices.
-                // Hidden on servers that do not know the keys.
-                SettingsGroup(title = stringResource(CommonR.string.settings_section_spoilers)) {
-                    SettingsToggleRow(
-                        label = stringResource(CommonR.string.settingsManifest_catalog_hide_unwatched_episode_images_label),
-                        checked = state.episodeSpoilers.hideImages,
-                        onCheckedChange = onHideUnwatchedEpisodeImagesChanged,
-                    )
-                    SettingsToggleRow(
-                        label = stringResource(CommonR.string.settingsManifest_catalog_hide_unwatched_episode_overviews_label),
-                        checked = state.episodeSpoilers.hideOverviews,
-                        onCheckedChange = onHideUnwatchedEpisodeOverviewsChanged,
-                    )
-                    SettingsFooterText(
-                        text = stringResource(CommonR.string.settings_spoilers_footer),
-                    )
-                    state.episodeSpoilerSaveError?.let { SettingsFooterText(text = it.text()) }
-                }
             }
         }
         if (seekState != null) {
@@ -1484,25 +1599,41 @@ private fun TvPlaybackSettingsPane(
                     fallbackFocus = seekFallbackFocus,
                 )
             }
-            item {
-                TvSeekIntervalGroup(
-                    media = SeekMedia.Audiobook,
-                    state = seekState,
-                    onOpenPicker = { direction -> seekPicker = SeekMedia.Audiobook to direction },
-                    onImportLegacyAudiobook = { seekIntervals?.importLegacyAudiobook() },
-                    onRetry = { seekIntervals?.refresh() },
-                    fallbackFocus = seekFallbackFocus,
-                )
+            if (state.showAudiobooksTab) {
+                item {
+                    TvSeekIntervalGroup(
+                        media = SeekMedia.Audiobook,
+                        state = seekState,
+                        onOpenPicker = { direction -> seekPicker = SeekMedia.Audiobook to direction },
+                        onImportLegacyAudiobook = { seekIntervals?.importLegacyAudiobook() },
+                        onRetry = { seekIntervals?.refresh() },
+                        fallbackFocus = seekFallbackFocus,
+                    )
+                }
             }
         }
         item {
-            SettingsGroup(title = stringResource(CommonR.string.settings_section_reset)) {
-                SettingsActionRow(
-                    label = UseProfileSettingsCopy.resetAllRow,
-                    onClick = { confirmingReset = true },
-                    destructive = true,
+            SettingsGroup(title = stringResource(CommonR.string.settings_playback_advanced)) {
+                SettingsValueRow(
+                    label = stringResource(CommonR.string.settings_playback_advanced),
+                    value = "",
+                    onClick = { showAdvanced = true },
+                    caption = stringResource(CommonR.string.settings_playback_advancedSubtitle),
+                    focusRequester = advancedReturnFocus,
+                    modifier = Modifier.onFocusChanged { advancedRowFocused = it.isFocused },
                 )
-                SettingsFooterText(text = UseProfileSettingsCopy.footer)
+            }
+        }
+        if (state.hasPlaybackOverrides) {
+            item {
+                SettingsGroup(title = stringResource(CommonR.string.settings_section_reset)) {
+                    SettingsActionRow(
+                        label = UseProfileSettingsCopy.resetAllRow,
+                        onClick = { confirmingReset = true },
+                        destructive = true,
+                        caption = UseProfileSettingsCopy.footer,
+                    )
+                }
             }
         }
     }
@@ -1529,8 +1660,6 @@ private fun TvPlaybackSettingsPane(
                 onDismiss = { activePicker = null },
             )
         }
-        // A stored cap that is not one of the choices is listed in its place,
-        // so it stays visible and selected.
         PlaybackPicker.MaxBitrate -> {
             val (options, selectedId) = profileLayered(
                 PlaybackSettingsKeys.MaxBitrateKbps,
@@ -1575,94 +1704,19 @@ private fun TvPlaybackSettingsPane(
                 onDismiss = { activePicker = null },
             )
         }
-        PlaybackPicker.NextUpPrompt -> {
-            val (options, selectedId) = profileLayered(
-                PlaybackSettingsKeys.NextUpPromptSeconds,
-                NextUpPromptOptions.map { PickerOption(it.toString(), nextUpPromptLabel(it)) },
-                state.nextUpPromptSeconds.toString(),
-            )
+        PlaybackPicker.PassOutThreshold -> {
+            val choices = (PassOutThresholdOptions + state.passOutThreshold).distinct().sorted()
             TvSettingsPickerSheet(
-                title = stringResource(CommonR.string.settings_nextUp_title),
-                options = options,
-                selectedId = selectedId,
+                title = stringResource(CommonR.string.settings_stillWatching_title),
+                options = choices.map { PickerOption(it.toString(), passOutThresholdLabel(it)) },
+                selectedId = state.passOutThreshold.toString(),
                 onSelect = { id ->
-                    if (id == UseProfileSettingId) {
-                        onUseProfileSetting(PlaybackSettingsKeys.NextUpPromptSeconds)
-                    } else {
-                        id.toIntOrNull()?.let(onNextUpPromptSecondsChanged)
-                    }
+                    id.toIntOrNull()?.let(onPassOutThresholdChanged)
                     activePicker = null
                 },
                 onDismiss = { activePicker = null },
             )
         }
-        PlaybackPicker.IntroSkipMode -> {
-            val (options, selectedId) = profileLayered(
-                PlaybackSettingsKeys.IntroSkipMode,
-                IntroSkipMode.entries.map { mode ->
-                    PickerOption(mode.wireValue, stringResource(introSkipModeLabel(mode)))
-                },
-                state.introSkipMode.wireValue,
-            )
-            TvSettingsPickerSheet(
-                title = stringResource(CommonR.string.settings_control_intros),
-                options = options,
-                selectedId = selectedId,
-                onSelect = { id ->
-                    if (id == UseProfileSettingId) {
-                        onUseProfileSetting(PlaybackSettingsKeys.IntroSkipMode)
-                    } else {
-                        IntroSkipMode.entries.firstOrNull { it.wireValue == id }?.let(onIntroSkipModeChanged)
-                    }
-                    activePicker = null
-                },
-                onDismiss = { activePicker = null },
-            )
-        }
-        PlaybackPicker.BufferingQualityMode -> {
-            val (options, selectedId) = profileLayered(
-                PlaybackSettingsKeys.BufferingQualityMode,
-                BufferingQualityMode.entries.map { mode ->
-                    PickerOption(mode.wireValue, stringResource(bufferingQualityModeLabel(mode)))
-                },
-                state.bufferingQualityMode.wireValue,
-            )
-            TvSettingsPickerSheet(
-                title = stringResource(CommonR.string.settings_bufferingQuality_title),
-                options = options,
-                selectedId = selectedId,
-                onSelect = { id ->
-                    if (id == UseProfileSettingId) {
-                        onUseProfileSetting(PlaybackSettingsKeys.BufferingQualityMode)
-                    } else {
-                        BufferingQualityMode.entries.firstOrNull { it.wireValue == id }
-                            ?.let(onBufferingQualityModeChanged)
-                    }
-                    activePicker = null
-                },
-                onDismiss = { activePicker = null },
-            )
-        }
-        PlaybackPicker.ResumeRewind -> TvSettingsPickerSheet(
-            title = stringResource(CommonR.string.settings_resumeRewind_title),
-            options = ResumeRewindOptions.map { PickerOption(it.toString(), resumeRewindLabel(it)) },
-            selectedId = state.resumeRewindSeconds.toString(),
-            onSelect = { id ->
-                id.toIntOrNull()?.let(onResumeRewindSecondsChanged)
-                activePicker = null
-            },
-            onDismiss = { activePicker = null },
-        )
-        PlaybackPicker.PassOutThreshold -> TvSettingsPickerSheet(
-            title = stringResource(CommonR.string.settings_stillWatching_title),
-            options = PassOutThresholdOptions.map { PickerOption(it.toString(), passOutThresholdLabel(it)) },
-            selectedId = state.passOutThreshold.toString(),
-            onSelect = { id ->
-                id.toIntOrNull()?.let(onPassOutThresholdChanged)
-                activePicker = null
-            },
-            onDismiss = { activePicker = null },
-        )
         null -> Unit
     }
 
@@ -1696,23 +1750,78 @@ private fun TvPlaybackSettingsPane(
     }
 }
 
-/** Picker id for the synthetic "Use profile setting" row (never on the wire). */
-private const val UseProfileSettingId = "use_profile_setting"
-
-/**
- * The action under a profile-layered switch while this device holds its own
- * value. A switch has no picker to lead with "Use profile setting", so it gets
- * a row of its own, as Cards & Posters' "Use Profile Default" does.
- */
 @Composable
-private fun UseProfileSettingRow(setting: String, onClick: () -> Unit) {
-    val description = UseProfileSettingsCopy.rowDescription(setting)
-    SettingsActionRow(
-        label = UseProfileSettingsCopy.row,
-        onClick = onClick,
-        modifier = Modifier.semantics { contentDescription = description },
-    )
+private fun TvPlaybackAdvancedPane(
+    state: TvSettingsViewModel.UiState,
+    firstFocusRequester: FocusRequester,
+    onBack: () -> Unit,
+    onHdrEnabledChanged: (Boolean) -> Unit,
+    onDolbyVisionEnabledChanged: (Boolean) -> Unit,
+    onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
+    onMatchContentFrameRateChanged: (Boolean) -> Unit,
+    onForceHdrPassthroughChanged: (Boolean) -> Unit,
+    onTrueBlackBarsChanged: (Boolean) -> Unit,
+    onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        contentPadding = PaddingValues(bottom = Spacing.xl),
+    ) {
+        item {
+            SettingsGroup(title = stringResource(CommonR.string.settings_playback_advanced)) {
+                SettingsActionRow(
+                    label = stringResource(CommonR.string.settings_category_playback),
+                    onClick = onBack,
+                    caption = stringResource(CommonR.string.settings_picker_backToClose),
+                    focusRequester = firstFocusRequester,
+                )
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settingsManifest_player_hdr_enabled_label),
+                    checked = state.hdrEnabled,
+                    onCheckedChange = onHdrEnabledChanged,
+                    caption = stringResource(CommonR.string.settingsManifest_player_hdr_enabled_description),
+                )
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settingsManifest_player_dolby_vision_enabled_label),
+                    checked = state.dolbyVisionEnabled,
+                    onCheckedChange = onDolbyVisionEnabledChanged,
+                )
+                if (state.dolbyVisionEnabled) {
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settings_video_dvProfile7Fallback),
+                        checked = state.dvProfile7HDR10Fallback,
+                        onCheckedChange = onDvProfile7HDR10FallbackChanged,
+                    )
+                }
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settings_video_matchFrameRate),
+                    checked = state.matchContentFrameRate,
+                    onCheckedChange = onMatchContentFrameRateChanged,
+                )
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settings_video_forceHdrPassthrough),
+                    checked = state.forceHdrPassthrough,
+                    onCheckedChange = onForceHdrPassthroughChanged,
+                    caption = stringResource(CommonR.string.settings_video_forceHdrWarning),
+                )
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settings_video_trueBlackBars),
+                    checked = state.trueBlackBars,
+                    onCheckedChange = onTrueBlackBarsChanged,
+                )
+                SettingsToggleRow(
+                    label = stringResource(CommonR.string.settings_audio_directHdAudio),
+                    checked = state.appPackedAudioPassthrough,
+                    onCheckedChange = onAppPackedAudioPassthroughChanged,
+                    caption = stringResource(CommonR.string.settings_audio_directHdAudioFooter),
+                )
+            }
+        }
+    }
 }
+
+private const val UseProfileSettingId = "use_profile_setting"
 
 @StringRes
 private fun seekIntervalGroupTitle(media: SeekMedia): Int = when (media) {
@@ -1726,7 +1835,6 @@ private fun seekDirectionLabel(direction: SeekDirection): Int = when (direction)
     SeekDirection.Forward -> CommonR.string.settings_control_skipForward
 }
 
-/** "Video Skip Back", "Audiobooks Skip Forward": the skip-interval picker's title. */
 @StringRes
 private fun seekIntervalPickerTitle(media: SeekMedia, direction: SeekDirection): Int = when (media) {
     SeekMedia.Video -> when (direction) {
@@ -1739,12 +1847,6 @@ private fun seekIntervalPickerTitle(media: SeekMedia, direction: SeekDirection):
     }
 }
 
-/**
- * "Video" or "Audiobooks" group of the profile-wide skip intervals (settings
- * revision 9). On an older server it explains the legacy behavior instead of
- * offering rows that could not be saved; while the first check is pending it
- * shows no values, and after a failed check it offers a retry.
- */
 @Composable
 private fun TvSeekIntervalGroup(
     media: SeekMedia,
@@ -1758,9 +1860,6 @@ private fun TvSeekIntervalGroup(
     val showImport = showRows && media == SeekMedia.Audiobook && state.showLegacyImport
     val showRetry = state.checkFailed
 
-    // The import and retry rows disappear once they succeed. If one of them
-    // held focus, hand it to this group's first row (or the row above the
-    // groups) instead of letting it fall to the root.
     val firstRowFocus = remember { FocusRequester() }
     var focusedAction by remember { mutableStateOf<SeekGroupAction?>(null) }
     var handoffLanded by remember { mutableStateOf(false) }
@@ -1787,8 +1886,6 @@ private fun TvSeekIntervalGroup(
             fallbackFocus.claimFocusOrReport(target = "settings_seek_interval", action = "action_row_removed")
         }
     }
-    // Ignores the callback a removed row fires on detach: by then the latest
-    // visibility is already false, and the handoff above needs the old value.
     fun trackActionFocus(action: SeekGroupAction, visible: () -> Boolean) = Modifier.onFocusChanged {
         if (!visible()) return@onFocusChanged
         if (it.isFocused) {
@@ -1798,6 +1895,10 @@ private fun TvSeekIntervalGroup(
         }
     }
     val trackHandoff = Modifier.onFocusChanged { if (it.isFocused) handoffLanded = true }
+    val mediaCaption = when (media) {
+        SeekMedia.Video -> stringResource(CommonR.string.settings_skipIntervals_footerVideo)
+        SeekMedia.Audiobook -> stringResource(CommonR.string.settings_skipIntervals_footerAudiobook)
+    }
 
     SettingsGroup(title = stringResource(seekIntervalGroupTitle(media))) {
         when (state.support) {
@@ -1811,15 +1912,13 @@ private fun TvSeekIntervalGroup(
                 text = stringResource(CommonR.string.settings_skipIntervals_checking),
             )
             SeekIntervalSupport.Unavailable -> {
-                SettingsFooterText(
-                    text = when (media) {
-                        SeekMedia.Video -> stringResource(CommonR.string.settings_skipIntervals_unavailableVideo)
-                        SeekMedia.Audiobook -> stringResource(CommonR.string.settings_skipIntervals_unavailableAudiobook)
-                    },
-                )
                 SettingsActionRow(
                     label = stringResource(CommonR.string.settings_skipIntervals_tryAgain),
                     onClick = onRetry,
+                    caption = when (media) {
+                        SeekMedia.Video -> stringResource(CommonR.string.settings_skipIntervals_unavailableVideo)
+                        SeekMedia.Audiobook -> stringResource(CommonR.string.settings_skipIntervals_unavailableAudiobook)
+                    },
                     modifier = trackActionFocus(SeekGroupAction.Retry) { latestShowRetry },
                 )
             }
@@ -1830,13 +1929,12 @@ private fun TvSeekIntervalGroup(
                         label = stringResource(seekDirectionLabel(direction)),
                         value = SeekIntervals.label(pair.seconds(direction)).text(),
                         onClick = { onOpenPicker(direction) },
+                        caption = mediaCaption,
                         focusRequester = if (direction == SeekDirection.Back) firstRowFocus else null,
                         modifier = if (direction == SeekDirection.Back) trackHandoff else Modifier,
                     )
                 }
                 if (showImport) {
-                    // Stays enabled while importing so it keeps focus; the model
-                    // ignores a second press until the first import finishes.
                     SettingsActionRow(
                         label = if (state.importInProgress) {
                             stringResource(CommonR.string.settings_skipIntervals_importing)
@@ -1844,18 +1942,13 @@ private fun TvSeekIntervalGroup(
                             stringResource(CommonR.string.settings_skipIntervals_importThisTv)
                         },
                         onClick = onImportLegacyAudiobook,
+                        caption = stringResource(
+                            CommonR.string.settings_skipIntervals_importFooter,
+                            state.legacyAudiobookSummary,
+                        ),
                         modifier = trackActionFocus(SeekGroupAction.Import) { latestShowImport },
                     )
-                    SettingsFooterText(
-                        text = stringResource(CommonR.string.settings_skipIntervals_importFooter, state.legacyAudiobookSummary),
-                    )
                 }
-                SettingsFooterText(
-                    text = when (media) {
-                        SeekMedia.Video -> stringResource(CommonR.string.settings_skipIntervals_footerVideo)
-                        SeekMedia.Audiobook -> stringResource(CommonR.string.settings_skipIntervals_footerAudiobook)
-                    },
-                )
                 state.saveErrorFor(media)?.let { SettingsFooterText(text = it) }
             }
         }
@@ -1867,14 +1960,16 @@ private fun TvSeekIntervalGroup(
 
 private enum class SeekGroupAction { Import, Retry }
 
+// =============================================================================
+// 4. Subtitles (Docked Right Live Preview + Collapsible Manual Controls)
+// =============================================================================
+
 @Composable
 private fun TvSubtitleSettingsPane(
     state: TvSettingsViewModel.UiState,
     firstFocusRequester: FocusRequester,
     onSubtitleModeChanged: (SubtitleMode) -> Unit,
     onSubtitleLanguageChanged: (String) -> Unit,
-    onMetadataLanguageChanged: (String) -> Unit,
-    metadataLanguageEnabled: Boolean,
     onShowForcedSubtitlesChanged: (Boolean) -> Unit,
     onSubtitleFontSizeChanged: (SubtitleFontSizePreset) -> Unit,
     onSubtitleFontFamilyChanged: (String) -> Unit,
@@ -1886,16 +1981,15 @@ private fun TvSubtitleSettingsPane(
     onSubtitleBackgroundOpacityChanged: (Int) -> Unit,
     onSubtitleBackgroundColorChanged: (String) -> Unit,
     onSubtitlePositionChanged: (SubtitlePositionPreset) -> Unit,
-    onResetSubtitleAppearance: () -> Unit,
+    onResetSubtitleStyle: () -> Unit,
     onSubtitleDeviceOverrideEnabledChanged: (Boolean) -> Unit,
     onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
-    subtitleBrightnessActions: TvSubtitleBrightnessActions = TvSubtitleBrightnessActions(),
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
 ) {
     var activePicker by remember { mutableStateOf<SubtitlePicker?>(null) }
     var showResetConfirmation by remember { mutableStateOf(false) }
-    // The range the Brightness preview stands for: follows the focused
-    // brightness row, SDR until one is focused.
     var brightnessPreviewRange by rememberSaveable { mutableStateOf(SubtitleDynamicRange.Sdr) }
+
     val appearance = state.subtitleAppearance
     val appearanceLabels = tvLabelResources()
     val subtitleLanguages = remember(
@@ -1908,261 +2002,218 @@ private fun TvSubtitleSettingsPane(
             runtimeValues = state.subtitleLanguageSuggestions,
         )
     }
-    val metadataLanguages = remember(
-        state.metadataLanguage,
-        state.metadataLanguageSuggestions,
-    ) {
-        LanguageOptions.options(
-            key = SettingKeys.CATALOG_METADATA_LANGUAGE,
-            currentValue = state.metadataLanguage,
-            runtimeValues = state.metadataLanguageSuggestions,
-        )
-    }
 
-    LazyColumn(
+    val subtitleModeOptions = listOf(
+        SubtitleMode.Off to stringResource(subtitleModeLabel(SubtitleMode.Off)),
+        SubtitleMode.Auto to stringResource(subtitleModeLabel(SubtitleMode.Auto)),
+        SubtitleMode.Always to stringResource(subtitleModeLabel(SubtitleMode.Always)),
+    )
+    val fontSizeOptions = listOf(
+        SubtitleFontSizePreset.Small to "S",
+        SubtitleFontSizePreset.Medium to "M",
+        SubtitleFontSizePreset.Large to "L",
+        SubtitleFontSizePreset.XLarge to "XL",
+        SubtitleFontSizePreset.XXLarge to "2XL",
+    )
+    val backgroundStyleOptions = listOf(
+        SubtitleBackgroundStylePreset.Box to stringResource(CommonR.string.player_subtitles_background_box),
+        SubtitleBackgroundStylePreset.Shadow to stringResource(CommonR.string.player_subtitles_background_dropShadow),
+        SubtitleBackgroundStylePreset.Outline to stringResource(CommonR.string.player_subtitles_background_outline),
+        SubtitleBackgroundStylePreset.None to stringResource(CommonR.string.player_subtitles_background_noBackground),
+    )
+    val positionOptions = listOf(
+        SubtitlePositionPreset.Bottom to stringResource(CommonR.string.player_subtitles_position_bottom),
+        SubtitlePositionPreset.LowerThird to stringResource(CommonR.string.player_subtitles_position_lowerThirdTitleCase),
+        SubtitlePositionPreset.Top to stringResource(CommonR.string.player_subtitles_position_top),
+    )
+
+    val previewBrightness = effectiveSubtitleBrightness(
+        state.subtitleBrightness,
+        state.subtitleMatchesDevice,
+        brightnessPreviewRange,
+        state.subtitleBrightnessSupported,
+    )
+
+    Row(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xxxl),
+        horizontalArrangement = Arrangement.spacedBy(18.dp),
+        verticalAlignment = Alignment.Top,
     ) {
-        item {
-            SettingsGroup(title = stringResource(CommonR.string.settings_subtitles_profile)) {
-                SettingsValueRow(
-                    label = stringResource(CommonR.string.settings_control_language),
-                    value = LanguageOptions.label(
-                        state.subtitleLanguage,
-                        SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
-                    ).text(),
-                    onClick = { activePicker = SubtitlePicker.Language },
-                    focusRequester = firstFocusRequester,
-                )
-                SettingsValueRow(
-                    label = stringResource(CommonR.string.settings_control_behavior),
-                    value = stringResource(subtitleModeLabel(state.subtitleMode)),
-                    onClick = { activePicker = SubtitlePicker.Mode },
-                )
-                SettingsToggleRow(
-                    label = stringResource(CommonR.string.settings_control_forced),
-                    checked = state.showForcedSubtitles,
-                    onCheckedChange = onShowForcedSubtitlesChanged,
-                )
-                SettingsFooterText(
-                    text = stringResource(CommonR.string.settings_subtitles_languageFooter),
-                )
-            }
-        }
-        if (metadataLanguageEnabled) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(bottom = Spacing.xl),
+        ) {
             item {
-                // The footer is the settings contract's own description of the key.
-                SettingsGroup(title = stringResource(CommonR.string.settings_section_metadata)) {
+                SettingsGroup(title = stringResource(CommonR.string.player_hud_tracks)) {
                     SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_control_metadataLanguage),
+                        label = stringResource(CommonR.string.settings_control_language),
                         value = LanguageOptions.label(
-                            state.metadataLanguage,
-                            SettingKeys.CATALOG_METADATA_LANGUAGE,
+                            state.subtitleLanguage,
+                            SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE,
                         ).text(),
-                        onClick = { activePicker = SubtitlePicker.MetadataLanguage },
+                        onClick = { activePicker = SubtitlePicker.Language },
+                        caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
+                        focusRequester = firstFocusRequester,
                     )
-                    SettingsFooterText(
-                        text = stringResource(CommonR.string.settingsManifest_catalog_metadata_language_description),
+                    TvSettingsSegmentedRow(
+                        label = stringResource(CommonR.string.settings_control_behavior),
+                        options = subtitleModeOptions,
+                        selected = state.subtitleMode,
+                        onSelect = onSubtitleModeChanged,
+                        caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
                     )
-                }
-            }
-        }
-        item {
-            SettingsGroup(title = stringResource(CommonR.string.settings_section_appearance)) {
-                // Stands for SDR video, the range Settings is drawn in, at the
-                // brightness the player would draw it.
-                TvSettingsSubtitlePreview(
-                    state.effectiveSubtitleAppearance,
-                    brightness = effectiveSubtitleBrightness(
-                        state.subtitleBrightness,
-                        state.subtitleMatchesDevice,
-                        SubtitleDynamicRange.Sdr,
-                        state.subtitleBrightnessSupported,
-                    ),
-                )
-                SettingsToggleRow(
-                    // tvOS parity: appearance follows the OS captioning
-                    // settings while this is on.
-                    label = stringResource(CommonR.string.settings_subtitles_useDeviceSettings),
-                    checked = state.subtitleMatchesDevice,
-                    onCheckedChange = onSubtitleMatchesDeviceChanged,
-                )
-                // Appearance is a profile preference; this keeps a separate
-                // one (and subtitle timing) for this TV only.
-                SettingsToggleRow(
-                    label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
-                    checked = state.subtitleUsesDeviceOverride,
-                    onCheckedChange = onSubtitleDeviceOverrideEnabledChanged,
-                )
-                SettingsNestedGroup(enabled = true) {
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_subtitles_fontSize),
-                        value = TvSubtitleAppearanceOptions.fontSizeLabel(appearance.fontSize, appearanceLabels),
-                        onClick = { activePicker = SubtitlePicker.FontSize },
-                    )
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_subtitles_fontFamily),
-                        value = TvSubtitleAppearanceOptions.fontFamilyLabel(appearance.fontFamily, appearanceLabels),
-                        onClick = { activePicker = SubtitlePicker.FontFamily },
-                    )
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_subtitles_fontColor),
-                        value = TvSubtitleAppearanceOptions.fontColorLabel(appearance.fontColor, appearanceLabels),
-                        onClick = { activePicker = SubtitlePicker.FontColor },
-                    )
-                    if (state.subtitleTextOpacitySupported) {
-                        SettingsValueRow(
-                            label = stringResource(CommonR.string.settings_subtitles_textOpacity),
-                            value = stringResource(CommonR.string.settings_subtitles_percent, appearance.textOpacity),
-                            onClick = { activePicker = SubtitlePicker.TextOpacity },
-                            )
-                    }
                     SettingsToggleRow(
-                        label = stringResource(CommonR.string.settings_subtitles_textOutline),
-                        checked = appearance.textOutline,
-                        onCheckedChange = onSubtitleTextOutlineChanged,
-                    )
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_subtitles_outlineColor),
-                        value = TvSubtitleAppearanceOptions.outlineColorLabel(appearance.textOutlineColor, appearanceLabels),
-                        onClick = { activePicker = SubtitlePicker.OutlineColor },
-                    )
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_subtitles_backgroundStyle),
-                        value = TvSubtitleAppearanceOptions.backgroundStyleLabel(appearance.backgroundStyle, appearanceLabels),
-                        onClick = { activePicker = SubtitlePicker.BackgroundStyle },
-                    )
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_subtitles_backgroundOpacity),
-                        value = stringResource(CommonR.string.settings_subtitles_percent, appearance.backgroundOpacity),
-                        onClick = { activePicker = SubtitlePicker.BackgroundOpacity },
-                    )
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_subtitles_backgroundColor),
-                        value = TvSubtitleAppearanceOptions.backgroundColorLabel(appearance.backgroundColor, appearanceLabels),
-                        onClick = { activePicker = SubtitlePicker.BackgroundColor },
-                    )
-                    SettingsValueRow(
-                        label = stringResource(CommonR.string.settings_subtitles_position),
-                        value = TvSubtitleAppearanceOptions.positionLabel(appearance.position, appearanceLabels),
-                        onClick = { activePicker = SubtitlePicker.Position },
-                    )
-                    SettingsActionRow(
-                        label = stringResource(CommonR.string.settings_subtitles_resetAppearance),
-                        onClick = { showResetConfirmation = true },
-                        destructive = true,
+                        label = stringResource(CommonR.string.settings_control_forced),
+                        checked = state.showForcedSubtitles,
+                        onCheckedChange = onShowForcedSubtitlesChanged,
+                        caption = stringResource(CommonR.string.settings_subtitles_languageFooter),
                     )
                 }
             }
-        }
-        item {
-            SettingsFooterText(
-                text = if (state.subtitleUsesDeviceOverride) {
-                    stringResource(CommonR.string.settings_subtitles_scopeDevice)
-                } else {
-                    stringResource(CommonR.string.settings_subtitles_scopeProfile)
-                },
-            )
-        }
-        if (state.subtitleBrightnessSupported) {
             item {
-                val brightnessEnabled = !state.subtitleMatchesDevice
-                SettingsGroup(title = stringResource(CommonR.string.settings_subtitles_brightness)) {
-                    val previewRangeLabel = TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES
-                        .first { it.first == brightnessPreviewRange }.third
-                    TvSettingsSubtitlePreview(
-                        state.effectiveSubtitleAppearance,
-                        brightness = if (brightnessEnabled) {
-                            state.subtitleBrightness.forRange(brightnessPreviewRange)
-                        } else {
-                            SubtitleBrightness.MAX
-                        },
-                        rangeLabel = stringResource(previewRangeLabel),
+                SettingsGroup(title = stringResource(CommonR.string.settings_section_appearance)) {
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settings_subtitles_useSystemCaptions),
+                        checked = state.subtitleMatchesDevice,
+                        onCheckedChange = onSubtitleMatchesDeviceChanged,
                     )
-                    TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.forEach { (range, label, _) ->
+                    SettingsToggleRow(
+                        label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
+                        checked = state.subtitleUsesDeviceOverride,
+                        onCheckedChange = onSubtitleDeviceOverrideEnabledChanged,
+                        caption = stringResource(
+                            if (state.subtitleUsesDeviceOverride) {
+                                CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
+                            } else {
+                                CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption
+                            },
+                        ),
+                    )
+                    // Collapses manual style & brightness controls when Use system captions is On.
+                    if (!state.subtitleMatchesDevice) {
+                        TvSettingsSegmentedRow(
+                            label = stringResource(CommonR.string.settings_subtitles_fontSize),
+                            options = fontSizeOptions,
+                            selected = appearance.fontSize,
+                            onSelect = onSubtitleFontSizeChanged,
+                        )
                         SettingsValueRow(
-                            label = stringResource(label),
-                            value = stringResource(
-                                CommonR.string.settings_subtitles_percent,
-                                state.subtitleBrightness.forRange(range),
-                            ),
-                            onClick = {
-                                brightnessPreviewRange = range
-                                activePicker = SubtitlePicker.brightness(range)
-                            },
-                            enabled = brightnessEnabled,
-                            modifier = Modifier.onFocusChanged {
-                                if (it.isFocused) brightnessPreviewRange = range
-                            },
+                            label = stringResource(CommonR.string.settings_subtitles_fontFamily),
+                            value = TvSubtitleAppearanceOptions.fontFamilyLabel(appearance.fontFamily, appearanceLabels),
+                            onClick = { activePicker = SubtitlePicker.FontFamily },
+                        )
+                        TvSettingsColorSwatchRow(
+                            label = stringResource(CommonR.string.settings_subtitles_fontColor),
+                            swatches = TvSubtitleAppearanceOptions.TEXT_COLOR_SWATCHES,
+                            selectedHex = appearance.fontColor,
+                            onSelect = onSubtitleFontColorChanged,
+                            onOpenPicker = { activePicker = SubtitlePicker.FontColor },
+                            caption = TvSubtitleAppearanceOptions.fontColorLabel(appearance.fontColor, appearanceLabels),
+                        )
+                        if (state.subtitleTextOpacitySupported) {
+                            SettingsValueRow(
+                                label = stringResource(CommonR.string.settings_subtitles_textOpacity),
+                                value = stringResource(CommonR.string.settings_subtitles_percent, appearance.textOpacity),
+                                onClick = { activePicker = SubtitlePicker.TextOpacity },
+                            )
+                        }
+                        TvSettingsSegmentedRow(
+                            label = stringResource(CommonR.string.settings_subtitles_backgroundStyle),
+                            options = backgroundStyleOptions,
+                            selected = appearance.backgroundStyle,
+                            onSelect = onSubtitleBackgroundStyleChanged,
+                        )
+                        if (appearance.backgroundStyle == SubtitleBackgroundStylePreset.Box) {
+                            SettingsValueRow(
+                                label = stringResource(CommonR.string.settings_subtitles_backgroundOpacity),
+                                value = stringResource(CommonR.string.settings_subtitles_percent, appearance.backgroundOpacity),
+                                onClick = { activePicker = SubtitlePicker.BackgroundOpacity },
+                            )
+                            TvSettingsColorSwatchRow(
+                                label = stringResource(CommonR.string.settings_subtitles_backgroundColor),
+                                swatches = TvSubtitleAppearanceOptions.BACKGROUND_COLOR_SWATCHES,
+                                selectedHex = appearance.backgroundColor,
+                                onSelect = onSubtitleBackgroundColorChanged,
+                                onOpenPicker = { activePicker = SubtitlePicker.BackgroundColor },
+                                caption = TvSubtitleAppearanceOptions.backgroundColorLabel(
+                                    appearance.backgroundColor,
+                                    appearanceLabels,
+                                ),
+                            )
+                        }
+                        SettingsToggleRow(
+                            label = stringResource(CommonR.string.settings_subtitles_textOutline),
+                            checked = appearance.textOutline,
+                            onCheckedChange = onSubtitleTextOutlineChanged,
+                        )
+                        if (appearance.textOutline || appearance.backgroundStyle == SubtitleBackgroundStylePreset.Outline) {
+                            TvSettingsColorSwatchRow(
+                                label = stringResource(CommonR.string.settings_subtitles_outlineColor),
+                                swatches = TvSubtitleAppearanceOptions.OUTLINE_COLOR_SWATCHES,
+                                selectedHex = appearance.textOutlineColor,
+                                onSelect = onSubtitleTextOutlineColorChanged,
+                                onOpenPicker = { activePicker = SubtitlePicker.OutlineColor },
+                                caption = TvSubtitleAppearanceOptions.outlineColorLabel(
+                                    appearance.textOutlineColor,
+                                    appearanceLabels,
+                                ),
+                            )
+                        }
+                        TvSettingsSegmentedRow(
+                            label = stringResource(CommonR.string.settings_subtitles_position),
+                            options = positionOptions,
+                            selected = appearance.position,
+                            onSelect = onSubtitlePositionChanged,
+                        )
+                        if (state.subtitleBrightnessSupported) {
+                            TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.forEach { (range, label, _) ->
+                                val currentPercent = state.subtitleBrightness.forRange(range)
+                                TvSettingsBrightnessStepperRow(
+                                    label = stringResource(label),
+                                    percent = currentPercent,
+                                    onChange = { next -> onBrightnessChanged(range, next) },
+                                    onOpenPicker = {
+                                        brightnessPreviewRange = range
+                                        activePicker = SubtitlePicker.brightness(range)
+                                    },
+                                    onFocused = { brightnessPreviewRange = range },
+                                    caption = stringResource(CommonR.string.settings_subtitles_brightnessFooter),
+                                )
+                            }
+                            if (state.subtitleBrightnessSaveFailed) {
+                                SettingsFooterText(text = stringResource(CommonR.string.settings_subtitles_brightnessSaveFailed))
+                            }
+                        }
+                        SettingsActionRow(
+                            label = stringResource(CommonR.string.settings_subtitles_resetStyle),
+                            onClick = { showResetConfirmation = true },
+                            destructive = true,
+                            caption = stringResource(CommonR.string.settings_subtitles_resetStyleMessage),
                         )
                     }
-                    SettingsToggleRow(
-                        label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
-                        checked = state.subtitleBrightnessDeviceOverride,
-                        onCheckedChange = subtitleBrightnessActions.onDeviceOverrideChanged,
-                        enabled = brightnessEnabled,
-                    )
-                    SettingsActionRow(
-                        label = stringResource(CommonR.string.settings_subtitles_resetBrightness),
-                        onClick = subtitleBrightnessActions.onReset,
-                        destructive = true,
-                        enabled = brightnessEnabled &&
-                            state.subtitleBrightness != SubtitleBrightness.DEFAULT,
-                    )
-                    SettingsFooterText(
-                        text = stringResource(CommonR.string.settings_subtitles_brightnessFooter) + " " +
-                            stringResource(
-                                if (state.subtitleBrightnessDeviceOverride) {
-                                    CommonR.string.settings_subtitles_brightnessScopeDeviceOnly
-                                } else {
-                                    CommonR.string.settings_subtitles_brightnessScopeProfile
-                                },
-                            ),
-                    )
-                    if (state.subtitleBrightnessSaveFailed) {
-                        SettingsFooterText(text = stringResource(CommonR.string.settings_subtitles_brightnessSaveFailed))
-                    }
                 }
             }
         }
+
+        // Docked right live subtitle preview with SDR | HDR | Dolby Vision chips & luminance badge.
+        TvDockedSubtitlePreviewPanel(
+            appearance = state.effectiveSubtitleAppearance,
+            brightness = previewBrightness,
+            activeRange = brightnessPreviewRange,
+            brightnessSupported = state.subtitleBrightnessSupported && !state.subtitleMatchesDevice,
+            modifier = Modifier.width(248.dp),
+        )
     }
 
     when (activePicker) {
-        SubtitlePicker.Mode -> TvSettingsPickerSheet(
-            title = stringResource(CommonR.string.settings_control_behavior),
-            options = SubtitleMode.values().map { PickerOption(it.name, stringResource(subtitleModeLabel(it))) },
-            selectedId = state.subtitleMode.name,
-            onSelect = { id ->
-                SubtitleMode.values().firstOrNull { it.name == id }?.let(onSubtitleModeChanged)
-                activePicker = null
-            },
-            onDismiss = { activePicker = null },
-        )
         SubtitlePicker.Language -> TvSettingsPickerSheet(
             title = stringResource(CommonR.string.settings_control_language),
             options = subtitleLanguages.map { PickerOption(it.first, it.second.text()) },
             selectedId = state.subtitleLanguage,
             onSelect = { onSubtitleLanguageChanged(it); activePicker = null },
-            onDismiss = { activePicker = null },
-        )
-        SubtitlePicker.MetadataLanguage -> TvSettingsPickerSheet(
-            title = stringResource(CommonR.string.settings_control_metadataLanguage),
-            options = metadataLanguages.map { PickerOption(it.first, it.second.text()) },
-            selectedId = state.metadataLanguage,
-            onSelect = { onMetadataLanguageChanged(it); activePicker = null },
-            onDismiss = { activePicker = null },
-        )
-        SubtitlePicker.FontSize -> TvSettingsPickerSheet(
-            title = stringResource(CommonR.string.settings_subtitles_fontSize),
-            options = TvSubtitleAppearanceOptions.fontSizes(appearanceLabels).map { PickerOption(it.first.name, it.second) },
-            selectedId = appearance.fontSize.name,
-            onSelect = { id ->
-                TvSubtitleAppearanceOptions.fontSizes(appearanceLabels).firstOrNull { it.first.name == id }?.let {
-                    onSubtitleFontSizeChanged(it.first)
-                }
-                activePicker = null
-            },
             onDismiss = { activePicker = null },
         )
         SubtitlePicker.FontFamily -> TvSettingsPickerSheet(
@@ -2210,18 +2261,6 @@ private fun TvSubtitleSettingsPane(
             },
             onDismiss = { activePicker = null },
         )
-        SubtitlePicker.BackgroundStyle -> TvSettingsPickerSheet(
-            title = stringResource(CommonR.string.settings_subtitles_backgroundStyle),
-            options = TvSubtitleAppearanceOptions.backgroundStyles(appearanceLabels).map { PickerOption(it.first.name, it.second) },
-            selectedId = appearance.backgroundStyle.name,
-            onSelect = { id ->
-                TvSubtitleAppearanceOptions.backgroundStyles(appearanceLabels).firstOrNull { it.first.name == id }?.let {
-                    onSubtitleBackgroundStyleChanged(it.first)
-                }
-                activePicker = null
-            },
-            onDismiss = { activePicker = null },
-        )
         SubtitlePicker.BackgroundOpacity -> TvSettingsPickerSheet(
             title = stringResource(CommonR.string.settings_subtitles_backgroundOpacity),
             options = TvSubtitleAppearanceOptions.percentOptions(
@@ -2245,18 +2284,6 @@ private fun TvSubtitleSettingsPane(
             },
             onDismiss = { activePicker = null },
         )
-        SubtitlePicker.Position -> TvSettingsPickerSheet(
-            title = stringResource(CommonR.string.settings_subtitles_position),
-            options = TvSubtitleAppearanceOptions.positions(appearanceLabels).map { PickerOption(it.first.name, it.second) },
-            selectedId = appearance.position.name,
-            onSelect = { id ->
-                TvSubtitleAppearanceOptions.positions(appearanceLabels).firstOrNull { it.first.name == id }?.let {
-                    onSubtitlePositionChanged(it.first)
-                }
-                activePicker = null
-            },
-            onDismiss = { activePicker = null },
-        )
         SubtitlePicker.BrightnessSdr,
         SubtitlePicker.BrightnessHdr,
         SubtitlePicker.BrightnessDolbyVision -> {
@@ -2271,7 +2298,7 @@ private fun TvSubtitleSettingsPane(
                 ).reversed().map { PickerOption(it.toString(), stringResource(CommonR.string.settings_subtitles_percent, it)) },
                 selectedId = current.toString(),
                 onSelect = { id ->
-                    id.toIntOrNull()?.let { subtitleBrightnessActions.onBrightnessChanged(range, it) }
+                    id.toIntOrNull()?.let { onBrightnessChanged(range, it) }
                     activePicker = null
                 },
                 onDismiss = { activePicker = null },
@@ -2282,28 +2309,88 @@ private fun TvSubtitleSettingsPane(
 
     if (showResetConfirmation) {
         TvSettingsConfirmDialog(
-            title = stringResource(CommonR.string.settings_subtitles_resetTitle),
-            message = stringResource(CommonR.string.settings_subtitles_resetMessage),
+            title = stringResource(CommonR.string.settings_subtitles_resetStyleTitle),
+            message = stringResource(CommonR.string.settings_subtitles_resetStyleMessage),
             confirmLabel = stringResource(CommonR.string.settings_subtitles_resetConfirm),
             onConfirm = {
                 showResetConfirmation = false
-                onResetSubtitleAppearance()
+                onResetSubtitleStyle()
             },
             onDismiss = { showResetConfirmation = false },
         )
     }
 }
 
-/**
- * Live approximation of the effective subtitle style, matching tvOS Settings,
- * dimmed to [brightness] percent. [rangeLabel], when set, names the dynamic
- * range that brightness stands for in the top corner.
- */
+@Composable
+private fun TvDockedSubtitlePreviewPanel(
+    appearance: SubtitleAppearance,
+    brightness: Int,
+    activeRange: SubtitleDynamicRange,
+    brightnessSupported: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .padding(top = 24.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(TheatreGlassColors.Glass)
+            .border(1.dp, TheatreGlassColors.GlassBorder, RoundedCornerShape(12.dp))
+            .drawBehind {
+                drawLine(
+                    color = TheatreGlassColors.TopSpecular,
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 1.dp.toPx(),
+                )
+            }
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TvSubtitleAppearanceOptions.BRIGHTNESS_RANGES.forEach { (range, _, shortLabel) ->
+                    val isSelected = range == activeRange
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(
+                                if (isSelected) TheatreGlassColors.PillSelected else TheatreGlassColors.PillTrack,
+                            )
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = stringResource(shortLabel),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp),
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) TheatreGlassColors.PrimaryText else TheatreGlassColors.SecondaryText,
+                        )
+                    }
+                }
+            }
+            if (brightnessSupported) {
+                Text(
+                    text = stringResource(CommonR.string.settings_subtitles_percent, brightness),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = TheatreGlassColors.SecondaryText,
+                )
+            }
+        }
+        TvSettingsSubtitlePreview(
+            appearance = appearance,
+            brightness = brightness,
+        )
+    }
+}
+
 @Composable
 private fun TvSettingsSubtitlePreview(
     appearance: SubtitleAppearance,
     brightness: Int = 100,
-    rangeLabel: String? = null,
 ) {
     val safe = appearance.sanitized()
     val previewText = stringResource(CommonR.string.settings_subtitles_preview)
@@ -2312,9 +2399,9 @@ private fun TvSettingsSubtitlePreview(
         SubtitlePositionPreset.LowerThird -> Alignment.BottomCenter
         SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
     }
-    val bottomPadding = if (safe.position == SubtitlePositionPreset.LowerThird) 18.dp else 7.dp
+    val bottomPadding = if (safe.position == SubtitlePositionPreset.LowerThird) 24.dp else 8.dp
     val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
-    val fontSize = (safe.fontSize.pointSize * 0.36).sp
+    val fontSize = (safe.fontSize.pointSize * 0.34).sp
     val foreground = settingsHexColor(safe.fontColor).copy(
         alpha = TvSubtitleAppearanceOptions.previewOpacityAlpha(safe.textOpacity, floor = 1),
     ).withSubtitleBrightness(brightness)
@@ -2330,27 +2417,17 @@ private fun TvSettingsSubtitlePreview(
 
     Box(
         modifier = Modifier
-            .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
-            .height(76.dp)
-            .padding(bottom = 7.dp)
+            .height(132.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(Color(0xFF55575A), Color(0xFF101113)),
+                    colors = listOf(Color(0xFF3E4452), Color(0xFF14161D), Color(0xFF0A0B0F)),
                 ),
             )
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         contentAlignment = alignment,
     ) {
-        if (rangeLabel != null) {
-            Text(
-                text = rangeLabel,
-                color = Color.White.copy(alpha = 0.7f),
-                style = SettingsGroupHeaderStyle(),
-                modifier = Modifier.align(Alignment.TopStart),
-            )
-        }
         Box(
             modifier = Modifier
                 .padding(bottom = bottomPadding)
@@ -2370,6 +2447,7 @@ private fun TvSettingsSubtitlePreview(
                         fontFamily = fontFamily,
                         fontSize = fontSize,
                         fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
                         modifier = Modifier.offset(x.dp, y.dp),
                     )
                 }
@@ -2380,22 +2458,26 @@ private fun TvSettingsSubtitlePreview(
                 fontFamily = fontFamily,
                 fontSize = fontSize,
                 fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
             )
         }
     }
 }
 
+// =============================================================================
+// 5. Account & Server
+// =============================================================================
+
 @Composable
-private fun TvServerSettingsPane(
+private fun TvAccountServerSettingsPane(
     state: TvSettingsViewModel.UiState,
     firstFocusRequester: FocusRequester,
     onManageServers: () -> Unit,
 ) {
-    var showPrivacyPolicy by remember { mutableStateOf(false) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
-        contentPadding = PaddingValues(bottom = Spacing.xxxl),
+        contentPadding = PaddingValues(bottom = Spacing.xl),
     ) {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_activeServer_title)) {
@@ -2404,49 +2486,32 @@ private fun TvServerSettingsPane(
                     value = state.serverName.ifBlank { stringResource(CommonR.string.settings_activeServer_notConfigured) },
                 )
                 if (state.serverUrl.isNotBlank() && state.serverName != state.serverUrl) {
-                    SettingsInfoRow(label = stringResource(CommonR.string.settings_activeServer_address), value = state.serverUrl, singleLine = false)
+                    SettingsInfoRow(
+                        label = stringResource(CommonR.string.settings_activeServer_address),
+                        value = state.serverUrl,
+                        singleLine = false,
+                    )
                 }
-                // Settings › Accounts: every saved server and its accounts
-                // (multi-account spec §4.5), where the server list was.
                 SettingsActionRow(
                     label = stringResource(CommonR.string.accounts_title),
                     onClick = onManageServers,
+                    caption = stringResource(CommonR.string.servers_accounts_blurb),
                     focusRequester = firstFocusRequester,
                 )
             }
         }
-        // Diagnostics used to hang off this pane as a "Diagnostics & Crash
-        // Reports" drill-in to a route outside the shell. It is its own
-        // category now (tvOS parity), so nothing here points at it.
-        item {
-            SettingsGroup(title = stringResource(CommonR.string.settings_about_title)) {
-                // Same "1.0.0 (5)" form as the phone About row, so a TV support
-                // report names the build the server's admin Activity page shows.
-                SettingsInfoRow(
-                    label = stringResource(CommonR.string.settings_about_appVersion),
-                    value = clientVersionLabel(BuildConfig.VERSION_NAME, BuildConfig.BUILD_NUMBER),
-                )
-                // tvOS About: the policy as a QR code, for a device with a browser.
-                SettingsActionRow(
-                    label = stringResource(CommonR.string.settings_about_privacyPolicy),
-                    onClick = { showPrivacyPolicy = true },
-                )
-            }
-        }
-    }
-
-    if (showPrivacyPolicy) {
-        TvPrivacyPolicyDialog(onDismiss = { showPrivacyPolicy = false })
     }
 }
+
+// =============================================================================
+// Helpers & Pickers
+// =============================================================================
 
 private fun settingsHexColor(value: String): Color = runCatching {
     val normalized = value.trim().removePrefix("#")
     Color(0xFF000000.toInt() or (normalized.toLong(16).toInt() and 0x00FFFFFF))
 }.getOrElse { Color.White }
 
-// tvOS `accountSubtitle` parity: "Administrator" for admins, else the
-// username, else a generic signed-in line.
 @Composable
 private fun accountSubtitle(state: TvSettingsViewModel.UiState): String {
     val role = state.user?.role?.trim().orEmpty()
@@ -2458,14 +2523,9 @@ private enum class PlaybackPicker {
     Resolution,
     MaxBitrate,
     AudioLanguage,
-    NextUpPrompt,
-    IntroSkipMode,
-    BufferingQualityMode,
-    ResumeRewind,
     PassOutThreshold,
 }
 
-/** The label each intro-skip mode is offered under. The copy is fixed by the contract. */
 @StringRes
 private fun introSkipModeLabel(mode: IntroSkipMode): Int = when (mode) {
     IntroSkipMode.NEVER -> CommonR.string.settings_introSkip_never
@@ -2474,18 +2534,13 @@ private fun introSkipModeLabel(mode: IntroSkipMode): Int = when (mode) {
 }
 
 private enum class SubtitlePicker {
-    Mode,
     Language,
-    MetadataLanguage,
-    FontSize,
     FontFamily,
     FontColor,
     TextOpacity,
     OutlineColor,
-    BackgroundStyle,
     BackgroundOpacity,
     BackgroundColor,
-    Position,
     BrightnessSdr,
     BrightnessHdr,
     BrightnessDolbyVision,
@@ -2508,26 +2563,8 @@ private enum class SubtitlePicker {
     }
 }
 
-/** The Subtitles pane's brightness edits, passed down as one value. */
-data class TvSubtitleBrightnessActions(
-    val onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit = { _, _ -> },
-    val onDeviceOverrideChanged: (Boolean) -> Unit = {},
-    val onReset: () -> Unit = {},
-)
-
-// ---------------------------------------------------------------------------
-// Reusable picker sheet (centered modal vertical option list)
-// ---------------------------------------------------------------------------
-
-/** [detail] is an optional second line explaining the choice (tvOS `TVSettingsOption.detail`). */
 data class PickerOption(val id: String, val label: String, val detail: String? = null)
 
-/**
- * Reusable centered modal option picker. Renders a vertical list with a
- * checkmark on the current selection, auto-focuses the selected row and
- * scrolls it into view, and dismisses on selection or Back. Mirrors the
- * tvOS `TVSettingsPickerSheet`.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun TvSettingsPickerSheet(
@@ -2541,10 +2578,6 @@ fun TvSettingsPickerSheet(
 
     val initialFocus = remember { FocusRequester() }
     val selectedIndex = options.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
-    // The target row's own focus, not the sheet's: the dialog hands focus to
-    // its first row as it opens, so "something in the sheet is focused" was
-    // already true before the request landed, and focus stayed on the first
-    // row instead of the current choice.
     var targetHasFocus by remember { mutableStateOf(false) }
     val focusTargetIndex = if (options.isEmpty()) -1 else selectedIndex
     val listState: LazyListState = rememberLazyListState()
@@ -2565,9 +2598,6 @@ fun TvSettingsPickerSheet(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        // tvOS `TVSettingsPickerSheet`: a card over a dark scrim, with the
-        // title, a "Choose an option" line and a close hint above a hairline,
-        // then the option list.
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -2624,7 +2654,7 @@ fun TvSettingsPickerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(1.dp)
-                        .background(Color.White.copy(alpha = 0.08f)),
+                        .background(TheatreGlassColors.Divider),
                 )
                 LazyColumn(
                     state = listState,
@@ -2662,20 +2692,19 @@ private fun TvSettingsPickerOptionRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val foreground = if (isFocused) FocusedContent else Color.White
+    val foreground = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText
 
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = ClickableSurfaceDefaults.shape(shape = RowShape),
         colors = ClickableSurfaceDefaults.colors(
-            // tvOS: the current option keeps the "selected" fill at rest.
-            containerColor = Color.White.copy(alpha = if (selected) 0.14f else 0.07f),
-            contentColor = Color.White,
-            focusedContainerColor = FocusedContainer,
-            focusedContentColor = FocusedContent,
-            pressedContainerColor = FocusedContainer,
-            pressedContentColor = FocusedContent,
+            containerColor = if (selected) TheatreGlassColors.RailSelected else TheatreGlassColors.TvRowResting,
+            contentColor = TheatreGlassColors.PrimaryText,
+            focusedContainerColor = TheatreGlassColors.TvRowFocused,
+            focusedContentColor = TheatreGlassColors.TvRowFocusedContent,
+            pressedContainerColor = TheatreGlassColors.TvRowFocused,
+            pressedContentColor = TheatreGlassColors.TvRowFocusedContent,
         ),
         border = invertedRowBorder(),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
@@ -2706,8 +2735,6 @@ private fun TvSettingsPickerOptionRow(
                     )
                 }
             }
-            // tvOS TVSettingsPickerOptionRow: a filled check circle trails the
-            // current option.
             if (selected) {
                 Icon(
                     imageVector = Icons.Filled.CheckCircle,
@@ -2720,10 +2747,6 @@ private fun TvSettingsPickerOptionRow(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Confirm dialog
-// ---------------------------------------------------------------------------
-
 @Composable
 internal fun TvSettingsConfirmDialog(
     title: String,
@@ -2733,8 +2756,6 @@ internal fun TvSettingsConfirmDialog(
     onDismiss: () -> Unit,
     destructive: Boolean = true,
 ) {
-    // Cancel comes first and takes focus, so a stray OK press never runs the
-    // action. A destructive action reads red at rest and fills red on focus.
     TvDialog(
         title = title,
         message = message,
@@ -2750,32 +2771,10 @@ internal fun TvSettingsConfirmDialog(
     )
 }
 
-/** The Experimental group: features that are not finished yet. */
-@Composable
-private fun TvExperimentalSettingsGroup(
-    watchPartyExperiment: WatchPartyExperiment = koinInject(),
-) {
-    val watchPartyEnabled by watchPartyExperiment.enabled.collectAsState()
-    SettingsGroup(title = stringResource(CommonR.string.settings_experimental_title)) {
-        SettingsToggleRow(
-            label = stringResource(CommonR.string.watchParty_title),
-            checked = watchPartyEnabled,
-            onCheckedChange = watchPartyExperiment::setEnabled,
-        )
-        SettingsFooterText(
-            text = stringResource(CommonR.string.settings_experimental_watchPartyFooter),
-        )
-    }
-}
+// =============================================================================
+// Theatre Glass TV Row Primitives
+// =============================================================================
 
-// ---------------------------------------------------------------------------
-// Shared row primitives — inverted-capsule focus chrome
-// ---------------------------------------------------------------------------
-
-/**
- * tvOS `TVSettingsSectionHeader` parity: a small uppercase semibold label in
- * the secondary colour, aligned with the row text, above tightly packed rows.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 internal fun SettingsGroup(
@@ -2786,31 +2785,88 @@ internal fun SettingsGroup(
         Text(
             text = title.displayUppercase(),
             style = SettingsGroupHeaderStyle(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 12.dp, top = 8.dp, bottom = 2.dp),
+            color = TheatreGlassColors.SecondaryText,
+            modifier = Modifier.padding(start = 10.dp, top = 6.dp, bottom = 2.dp),
         )
         content()
     }
 }
 
 @Composable
-private fun SettingsNestedGroup(
-    enabled: Boolean,
-    content: @Composable () -> Unit,
+internal fun TvSettingsStatusBanner(
+    text: String,
+    isWarning: Boolean = true,
 ) {
-    Column(
+    val accent = if (isWarning) TheatreGlassColors.Warning else TheatreGlassColors.SecondaryText
+    Box(
         modifier = Modifier
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
-            .padding(start = 14.dp, top = 2.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.White.copy(alpha = 0.025f))
-            .border(1.dp, Color.White.copy(alpha = 0.07f), RoundedCornerShape(10.dp))
-            .padding(6.dp)
-            .alpha(if (enabled) 1f else 0.42f),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+            .clip(RowShape)
+            .background(accent.copy(alpha = 0.14f))
+            .border(1.dp, accent.copy(alpha = 0.32f), RowShape)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
     ) {
-        content()
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
+            color = TheatreGlassColors.PrimaryText,
+        )
+    }
+}
+
+@Composable
+private fun TvSettingsCustomBadge(isFocused: Boolean) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(
+                if (isFocused) {
+                    TheatreGlassColors.TvRowFocusedContent.copy(alpha = 0.12f)
+                } else {
+                    TheatreGlassColors.CustomBadgeBackground
+                },
+            )
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = stringResource(CommonR.string.settings_playback_customBadge),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp, lineHeight = 16.sp),
+            fontWeight = FontWeight.Medium,
+            color = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.SecondaryText,
+        )
+    }
+}
+
+/**
+ * Green `#30D158` pill switch for Android TV rows (unified across Phone,
+ * Tablet, and TV — stays `#30D158` when ON even on the `#F4F4F7` focused platter).
+ */
+@Composable
+private fun TvGreenSwitch(
+    checked: Boolean,
+    isFocused: Boolean,
+) {
+    val trackColor = when {
+        checked -> TheatreGlassColors.SwitchOn
+        isFocused -> TheatreGlassColors.SwitchOffOnFocusedPlatter
+        else -> TheatreGlassColors.SwitchOff
+    }
+    Box(
+        modifier = Modifier
+            .width(40.dp)
+            .height(22.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .padding(2.dp),
+        contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(Color.White),
+        )
     }
 }
 
@@ -2823,51 +2879,22 @@ internal fun SettingsGroupHeaderStyle() =
         fontWeight = FontWeight.SemiBold,
     )
 
-/** Shared text for all detail-pane row labels and values (tvOS 26pt). */
 @Composable
 private fun SettingsRowTextStyle() =
-    MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 19.sp)
+    MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 20.sp)
 
-// tvOS pane rows: 14pt corners, content capped at 1080pt — halved to dp.
-private val RowShape = RoundedCornerShape(7.dp)
-private val RowMaxWidth = 540.dp
+private val RowShape = RoundedCornerShape(9.dp)
+private val RowMaxWidth = 560.dp
 
-/**
- * Gap between the rows (and the trailing footer) inside one [SettingsGroup].
- *
- * Exposed rather than inlined because a pane that asks a focused row to pull
- * its group's footer into view has to add this gap to the footer's measured
- * height — see `TvDiagnosticsSettingsPane`. Two copies of the number would
- * silently drift.
- */
 internal val SettingsGroupRowSpacing = 4.dp
-// tvOS rows are 66pt tall around 26pt text; 38dp keeps that proportion for
-// the 15sp row text.
-private val RowHeight = 38.dp
+private val RowHeight = 40.dp
+private val RailRowHeight = 48.dp
 
-/** Rail category rows carry a title over a description (tvOS rail rows). */
-private val RailRowHeight = 50.dp
+/** Unified Theatre Glass deep cinema canvas (`#060608`). */
+internal val SettingsBackground = TheatreGlassColors.Canvas
 
-/**
- * The one settings-surface ground color: black, like the Apple apps'
- * `siloBackground`. Shared so no screen re-hardcodes it.
- */
-internal val SettingsBackground = Color(0xFF000000)
-
-/** Graphite tile behind the pane header glyph (Apple `siloIconTile`). */
-private val PaneHeaderTile = Color(0xFF3A3A3C)
-
-/** Picker and confirmation cards (Apple `siloSurfaceElevated`), 30pt corners. */
-
-// tvOS destructive row colors: bright red at rest on black, deeper red on the
-// focused white platter (TVSettingsRailRowStyle).
-private val DestructiveRed = Color(0xFFD22F3F)
 private val DestructiveRedOnPlatter = Color(0xFFB00020)
 
-/**
- * tvOS rail profile row: the profile's avatar, its name over the account line,
- * and a chevron. Selecting it switches profile.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun SettingsAccountRow(
@@ -2879,22 +2906,21 @@ private fun SettingsAccountRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
-    val foreground = if (isFocused) FocusedContent else Color.White
+    val foreground = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText
     val avatarImage = rememberProfileAvatarImage(avatar)
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = ClickableSurfaceDefaults.shape(shape = RowShape),
-        // tvOS rail parity: the profile row rests transparent (no card fill)
-        // and only inverts to the platter on focus.
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color.Transparent,
-            contentColor = Color.White,
-            focusedContainerColor = FocusedContainer,
-            focusedContentColor = FocusedContent,
-            pressedContainerColor = FocusedContainer,
-            pressedContentColor = FocusedContent,
+            containerColor = TheatreGlassColors.Glass,
+            contentColor = TheatreGlassColors.PrimaryText,
+            focusedContainerColor = TheatreGlassColors.TvRowFocused,
+            focusedContentColor = TheatreGlassColors.TvRowFocusedContent,
+            pressedContainerColor = TheatreGlassColors.TvRowFocused,
+            pressedContentColor = TheatreGlassColors.TvRowFocusedContent,
         ),
+        border = invertedRowBorder(),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         modifier = (focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .fillMaxWidth(),
@@ -2908,7 +2934,7 @@ private fun SettingsAccountRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
@@ -2967,11 +2993,15 @@ internal fun SettingsValueRow(
     onClick: () -> Unit,
     focusRequester: FocusRequester? = null,
     enabled: Boolean = true,
+    overridden: Boolean = false,
+    caption: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
+    val reportCaption = LocalTvSettingsCaptionReporter.current
+    val latestCaption by rememberUpdatedState(caption)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -2980,34 +3010,46 @@ internal fun SettingsValueRow(
         colors = invertedRowColors(),
         border = invertedRowBorder(),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-        // widthIn must precede fillMaxWidth: as the outer constraint it caps
-        // the row at RowMaxWidth, and fillMaxWidth then stretches to that cap
-        // (the reverse order lets fillMaxWidth's fixed constraints win).
         modifier = modifier
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
             .height(RowHeight)
-            .onFocusChanged { if (it.isFocused) reportDetailFocus(true) },
+            .onFocusChanged {
+                if (it.isFocused) {
+                    reportDetailFocus(true)
+                    reportCaption(latestCaption)
+                }
+            },
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = label,
-                style = SettingsRowTextStyle(),
-                color = if (isFocused) FocusedContent else Color.White,
+            Row(
                 modifier = Modifier.weight(1f),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = SettingsRowTextStyle(),
+                    color = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (overridden) TvSettingsCustomBadge(isFocused = isFocused)
+            }
             if (value.isNotBlank()) {
                 Text(
                     text = value,
                     style = SettingsRowTextStyle(),
-                    color = (if (isFocused) FocusedContent else Color.White).copy(alpha = 0.68f),
+                    color = (if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText)
+                        .copy(alpha = 0.68f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -3015,7 +3057,8 @@ internal fun SettingsValueRow(
             Icon(
                 imageVector = Icons.Default.ChevronRight,
                 contentDescription = null,
-                tint = (if (isFocused) FocusedContent else Color.White).copy(alpha = 0.55f),
+                tint = (if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText)
+                    .copy(alpha = 0.55f),
                 modifier = Modifier.size(14.dp),
             )
         }
@@ -3030,11 +3073,14 @@ internal fun SettingsActionRow(
     destructive: Boolean = false,
     focusRequester: FocusRequester? = null,
     enabled: Boolean = true,
+    caption: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
+    val reportCaption = LocalTvSettingsCaptionReporter.current
+    val latestCaption by rememberUpdatedState(caption)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -3043,15 +3089,17 @@ internal fun SettingsActionRow(
         colors = invertedRowColors(),
         border = invertedRowBorder(),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-        // widthIn must precede fillMaxWidth: as the outer constraint it caps
-        // the row at RowMaxWidth, and fillMaxWidth then stretches to that cap
-        // (the reverse order lets fillMaxWidth's fixed constraints win).
         modifier = modifier
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
             .height(RowHeight)
-            .onFocusChanged { if (it.isFocused) reportDetailFocus(true) },
+            .onFocusChanged {
+                if (it.isFocused) {
+                    reportDetailFocus(true)
+                    reportCaption(latestCaption)
+                }
+            },
     ) {
         Row(
             modifier = Modifier
@@ -3064,9 +3112,9 @@ internal fun SettingsActionRow(
                 style = SettingsRowTextStyle(),
                 color = when {
                     isFocused && destructive -> DestructiveRedOnPlatter
-                    isFocused -> FocusedContent
-                    destructive -> DestructiveRed
-                    else -> Color.White
+                    isFocused -> TheatreGlassColors.TvRowFocusedContent
+                    destructive -> TheatreGlassColors.Danger
+                    else -> TheatreGlassColors.PrimaryText
                 },
                 modifier = Modifier.weight(1f),
             )
@@ -3074,7 +3122,8 @@ internal fun SettingsActionRow(
                 Icon(
                     imageVector = Icons.Default.ChevronRight,
                     contentDescription = null,
-                    tint = (if (isFocused) FocusedContent else Color.White).copy(alpha = 0.55f),
+                    tint = (if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText)
+                        .copy(alpha = 0.55f),
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -3090,11 +3139,17 @@ internal fun SettingsToggleRow(
     onCheckedChange: (Boolean) -> Unit,
     focusRequester: FocusRequester? = null,
     enabled: Boolean = true,
+    overridden: Boolean = false,
+    caption: String? = null,
     modifier: Modifier = Modifier,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
+    val reportCaption = LocalTvSettingsCaptionReporter.current
+    LaunchedEffect(isFocused, caption) {
+        if (isFocused) reportCaption(caption)
+    }
     Surface(
         onClick = { onCheckedChange(!checked) },
         enabled = enabled,
@@ -3103,37 +3158,401 @@ internal fun SettingsToggleRow(
         colors = invertedRowColors(),
         border = invertedRowBorder(),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-        // widthIn must precede fillMaxWidth: as the outer constraint it caps
-        // the row at RowMaxWidth, and fillMaxWidth then stretches to that cap
-        // (the reverse order lets fillMaxWidth's fixed constraints win).
         modifier = modifier
             .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
             .height(RowHeight)
-            .onFocusChanged { if (it.isFocused) reportDetailFocus(true) },
+            .onFocusChanged {
+                if (it.isFocused) {
+                    reportDetailFocus(true)
+                }
+            }
+            .semantics(mergeDescendants = true) {
+                role = Role.Switch
+                toggleableState = ToggleableState(checked)
+            },
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = SettingsRowTextStyle(),
+                    color = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (overridden) TvSettingsCustomBadge(isFocused = isFocused)
+            }
+            TvGreenSwitch(checked = checked, isFocused = isFocused)
+        }
+    }
+}
+
+/**
+ * D-pad-friendly inline segmented pill row for 2–5 option controls on TV.
+ * Pressing Left/Right moves across pills inline (releasing Left to the rail
+ * when already on the first option); pressing OK cycles forward cleanly.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun <T> TvSettingsSegmentedRow(
+    label: String,
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    focusRequester: FocusRequester? = null,
+    overridden: Boolean = false,
+    caption: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val reportDetailFocus = LocalSettingsDetailFocusReporter.current
+    val reportCaption = LocalTvSettingsCaptionReporter.current
+    val latestCaption by rememberUpdatedState(caption)
+    val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+
+    val currentValue = options.firstOrNull { it.first == selected }?.second.orEmpty()
+    Surface(
+        onClick = {
+            if (options.isNotEmpty()) {
+                onSelect(options[(selectedIndex + 1) % options.size].first)
+            }
+        },
+        interactionSource = interactionSource,
+        shape = ClickableSurfaceDefaults.shape(shape = RowShape),
+        colors = invertedRowColors(),
+        border = invertedRowBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        modifier = modifier
+            .then(focusRequester?.let { Modifier.focusRequester(it) } ?: Modifier)
+            .widthIn(max = RowMaxWidth)
+            .fillMaxWidth()
+            .heightIn(min = RowHeight)
+            .semantics(mergeDescendants = true) { stateDescription = currentValue }
+            .onFocusChanged {
+                if (it.isFocused) {
+                    reportDetailFocus(true)
+                    reportCaption(latestCaption)
+                }
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || options.isEmpty()) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> {
+                        if (selectedIndex > 0) {
+                            onSelect(options[selectedIndex - 1].first)
+                            true
+                        } else {
+                            false // Let focus return cleanly to the left category rail.
+                        }
+                    }
+                    Key.DirectionRight -> {
+                        if (selectedIndex < options.lastIndex) {
+                            onSelect(options[selectedIndex + 1].first)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = label,
+                    style = SettingsRowTextStyle(),
+                    color = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (overridden) TvSettingsCustomBadge(isFocused = isFocused)
+            }
+            Row(
+                modifier = Modifier.clearAndSetSemantics { }
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(
+                        if (isFocused) {
+                            TheatreGlassColors.TvRowFocusedContent.copy(alpha = 0.09f)
+                        } else {
+                            TheatreGlassColors.PillTrack
+                        },
+                    )
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                options.forEach { (value, optionLabel) ->
+                    val active = value == selected
+                    val pillBg = when {
+                        active && isFocused -> TheatreGlassColors.TvRowFocusedContent
+                        active -> TheatreGlassColors.PillSelected
+                        else -> Color.Transparent
+                    }
+                    val pillText = when {
+                        active && isFocused -> TheatreGlassColors.TvRowFocused
+                        active -> TheatreGlassColors.PrimaryText
+                        isFocused -> TheatreGlassColors.TvRowFocusedContent.copy(alpha = 0.72f)
+                        else -> TheatreGlassColors.SecondaryText
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(pillBg)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = optionLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 14.sp, lineHeight = 16.sp),
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            color = pillText,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Inline subtitle color swatch row on TV: Left/Right scrubs live across colors
+ * against the docked preview; OK opens the full named color picker sheet.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvSettingsColorSwatchRow(
+    label: String,
+    swatches: List<String>,
+    selectedHex: String,
+    onSelect: (String) -> Unit,
+    onOpenPicker: () -> Unit,
+    caption: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val reportDetailFocus = LocalSettingsDetailFocusReporter.current
+    val reportCaption = LocalTvSettingsCaptionReporter.current
+    val latestCaption by rememberUpdatedState(caption)
+    val selectedIndex = swatches.indexOfFirst { it.equals("#" + selectedHex.removePrefix("#"), ignoreCase = true) }.coerceAtLeast(0)
+
+    val currentValue = caption ?: selectedHex
+    Surface(
+        onClick = onOpenPicker,
+        interactionSource = interactionSource,
+        shape = ClickableSurfaceDefaults.shape(shape = RowShape),
+        colors = invertedRowColors(),
+        border = invertedRowBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        modifier = modifier
+            .widthIn(max = RowMaxWidth)
+            .fillMaxWidth()
+            .height(RowHeight)
+            .semantics(mergeDescendants = true) { stateDescription = currentValue }
+            .onFocusChanged {
+                if (it.isFocused) {
+                    reportDetailFocus(true)
+                    reportCaption(latestCaption)
+                }
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown || swatches.isEmpty()) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> {
+                        if (selectedIndex > 0) {
+                            onSelect(swatches[selectedIndex - 1])
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionRight -> {
+                        if (selectedIndex < swatches.lastIndex) {
+                            onSelect(swatches[selectedIndex + 1])
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
                 text = label,
                 style = SettingsRowTextStyle(),
-                color = if (isFocused) FocusedContent else Color.White,
+                color = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText,
                 modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            // tvOS TVSettingsToggleRow: the state reads as text — semibold and
-            // near-opaque when on, faded when off. No accent color.
+            Row(
+                modifier = Modifier.clearAndSetSemantics { },
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                swatches.forEach { hex ->
+                    val isSelected = hex.equals("#" + selectedHex.removePrefix("#"), ignoreCase = true)
+                    val ringColor = when {
+                        isSelected && isFocused -> TheatreGlassColors.TvRowFocusedContent
+                        isSelected -> Color.White
+                        isFocused -> TheatreGlassColors.TvRowFocusedContent.copy(alpha = 0.25f)
+                        else -> Color.White.copy(alpha = 0.25f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(if (isSelected) 20.dp else 16.dp)
+                            .clip(CircleShape)
+                            .border(if (isSelected) 2.dp else 1.dp, ringColor, CircleShape)
+                            .padding(if (isSelected) 2.dp else 0.dp)
+                            .clip(CircleShape)
+                            .background(settingsHexColor(hex)),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Lossless subtitle brightness stepper row on TV: Left/Right steps in 10%
+ * increments (10%–100%), OK opens the full picker preserving off-grid values.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TvSettingsBrightnessStepperRow(
+    label: String,
+    percent: Int,
+    onChange: (Int) -> Unit,
+    onOpenPicker: () -> Unit,
+    onFocused: () -> Unit,
+    caption: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isFocused by interactionSource.collectIsFocusedAsState()
+    val reportDetailFocus = LocalSettingsDetailFocusReporter.current
+    val reportCaption = LocalTvSettingsCaptionReporter.current
+    val latestCaption by rememberUpdatedState(caption)
+    val foreground = if (isFocused) TheatreGlassColors.TvRowFocusedContent else TheatreGlassColors.PrimaryText
+
+    val currentValue = stringResource(CommonR.string.settings_subtitles_percent, percent)
+    Surface(
+        onClick = onOpenPicker,
+        interactionSource = interactionSource,
+        shape = ClickableSurfaceDefaults.shape(shape = RowShape),
+        colors = invertedRowColors(),
+        border = invertedRowBorder(),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        modifier = modifier
+            .widthIn(max = RowMaxWidth)
+            .fillMaxWidth()
+            .height(RowHeight)
+            .semantics(mergeDescendants = true) { stateDescription = currentValue }
+            .onFocusChanged {
+                if (it.isFocused) {
+                    reportDetailFocus(true)
+                    reportCaption(latestCaption)
+                    onFocused()
+                }
+            }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                when (event.key) {
+                    Key.DirectionLeft -> {
+                        if (percent > SubtitleBrightness.MIN) {
+                            onChange((percent - 10).coerceAtLeast(SubtitleBrightness.MIN))
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.DirectionRight -> {
+                        if (percent < SubtitleBrightness.MAX) {
+                            onChange((percent + 10).coerceAtMost(SubtitleBrightness.MAX))
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Text(
-                text = if (checked) stringResource(CommonR.string.settings_on) else stringResource(CommonR.string.settings_off),
+                text = label,
                 style = SettingsRowTextStyle(),
-                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                color = (if (isFocused) FocusedContent else Color.White)
-                    .copy(alpha = if (checked) 0.9f else 0.55f),
+                color = foreground,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
+            Row(
+                modifier = Modifier.clearAndSetSemantics { }
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(
+                        if (isFocused) {
+                            TheatreGlassColors.TvRowFocusedContent.copy(alpha = 0.09f)
+                        } else {
+                            TheatreGlassColors.PillTrack
+                        },
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "−",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = foreground.copy(alpha = if (percent > SubtitleBrightness.MIN) 0.9f else 0.3f),
+                )
+                Text(
+                    text = stringResource(CommonR.string.settings_subtitles_percent, percent),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = foreground,
+                )
+                Text(
+                    text = "+",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = foreground.copy(alpha = if (percent < SubtitleBrightness.MAX) 0.9f else 0.3f),
+                )
+            }
         }
     }
 }
@@ -3147,23 +3566,21 @@ internal fun SettingsInfoRow(label: String, value: String, singleLine: Boolean =
             .fillMaxWidth()
             .let { if (singleLine) it.height(RowHeight) else it.heightIn(min = RowHeight) }
             .clip(RowShape)
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(1.dp, Color.White.copy(alpha = 0.09f), RowShape)
+            .background(TheatreGlassColors.TvRowResting)
+            .border(1.dp, TheatreGlassColors.GlassBorder, RowShape)
             .padding(horizontal = 12.dp, vertical = if (singleLine) 0.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
             style = SettingsRowTextStyle(),
-            color = MaterialTheme.colorScheme.onBackground,
+            color = TheatreGlassColors.PrimaryText,
             modifier = Modifier.weight(1f),
         )
         Text(
             text = value,
             style = SettingsRowTextStyle(),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            // Long values (the server URL) wrap instead of truncating into
-            // unreadability (QA 2026-07-08).
+            color = TheatreGlassColors.SecondaryText,
             maxLines = if (singleLine) 1 else 3,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End,
@@ -3172,190 +3589,45 @@ internal fun SettingsInfoRow(label: String, value: String, singleLine: Boolean =
     }
 }
 
-/** Non-focusable explanatory footer below a settings group (tvOS `TVSettingsFooter`). */
+/** Non-focusable helper note inside settings groups (errors, disclosures, Accounts). */
 @Composable
 internal fun SettingsFooterText(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 18.sp),
-        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
-        // The modifier goes outermost so a caller measuring this footer sees the
-        // laid-out block, not the text before its width cap and padding apply.
+        color = TheatreGlassColors.SecondaryText,
         modifier = modifier
             .widthIn(max = RowMaxWidth)
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .padding(horizontal = 10.dp, vertical = 2.dp),
     )
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun invertedRowColors() = ClickableSurfaceDefaults.colors(
-    containerColor = Color.White.copy(alpha = 0.07f),
-    contentColor = Color.White,
-    focusedContainerColor = FocusedContainer,
-    focusedContentColor = FocusedContent,
-    pressedContainerColor = FocusedContainer,
-    pressedContentColor = FocusedContent,
+    containerColor = TheatreGlassColors.TvRowResting,
+    contentColor = TheatreGlassColors.PrimaryText,
+    focusedContainerColor = TheatreGlassColors.TvRowFocused,
+    focusedContentColor = TheatreGlassColors.TvRowFocusedContent,
+    pressedContainerColor = TheatreGlassColors.TvRowFocused,
+    pressedContentColor = TheatreGlassColors.TvRowFocusedContent,
 )
 
-/**
- * tvOS `TVSettingsPaneRowStyle` parity: resting rows carry a hairline
- * `white 0.09` border over the `white 0.07` fill; the focused platter drops it.
- */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun invertedRowBorder() = ClickableSurfaceDefaults.border(
-    border = Border(BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)), shape = RowShape),
+    border = Border(BorderStroke(1.dp, TheatreGlassColors.GlassBorder), shape = RowShape),
     focusedBorder = Border.None,
     pressedBorder = Border.None,
 )
 
-// ---------------------------------------------------------------------------
-// Option data + value formatting
-// ---------------------------------------------------------------------------
+// =============================================================================
+// Option Data + Formatting
+// =============================================================================
 
-// Discrete choices for the F1/F2 behavior settings (0 = off).
-private val ResumeRewindOptions = listOf(0, 3, 5, 7, 10, 15, 20, 30)
 private val PassOutThresholdOptions = listOf(0, 2, 3, 4, 5)
-
-// Up-Next prompt timing (seconds before end; 0 = at end). Mirrors tvOS.
-private val NextUpPromptOptions = listOf(0, 10, 30, 60, 120)
-
-@Composable
-private fun resumeRewindLabel(seconds: Int): String =
-    if (seconds <= 0) stringResource(CommonR.string.settings_off) else stringResource(CommonR.string.settings_resumeRewind_seconds, seconds)
 
 @Composable
 private fun passOutThresholdLabel(count: Int): String =
     if (count <= 0) stringResource(CommonR.string.settings_off) else "$count"
-
-@Composable
-private fun nextUpPromptLabel(seconds: Int): String = when {
-    seconds <= 0 -> stringResource(CommonR.string.settings_nextUp_atEnd)
-    seconds < 60 -> pluralStringResource(CommonR.plurals.settings_nextUp_secondsBeforeEnd, seconds, seconds)
-    else -> (seconds / 60).let { pluralStringResource(CommonR.plurals.settings_nextUp_minutesBeforeEnd, it, it) }
-}
-
-/**
- * "Theme Music" and "Loop Theme Music", as the web app's device settings offer
- * them. Each switch writes this TV's value; one set for the profile elsewhere
- * applies until then.
- */
-@Composable
-private fun TvThemeMusicSettingsGroup(store: PlayerSettingsStore) {
-    val enabled by store.themeMusicEnabledFlow.collectAsState(initial = false)
-    val loop by store.themeMusicLoopFlow.collectAsState(initial = false)
-    val overrides by store.deviceOverrideKeysFlow.collectAsState(initial = emptySet())
-    val scope = rememberCoroutineScope()
-    val enabledFocus = remember { FocusRequester() }
-    val loopFocus = remember { FocusRequester() }
-    fun overridden(key: String) = PlaybackSettingsKeys.hasDeviceOverride(overrides, key)
-    SettingsGroup(title = stringResource(CommonR.string.settings_section_themeMusic)) {
-        SettingsToggleRow(
-            label = stringResource(CommonR.string.settings_section_themeMusic),
-            checked = enabled,
-            onCheckedChange = { scope.launch { store.setThemeMusicEnabled(it) } },
-            focusRequester = enabledFocus,
-        )
-        if (overridden(PlaybackSettingsKeys.ThemeMusicEnabled)) {
-            UseProfileSettingRow(
-                setting = stringResource(CommonR.string.settings_section_themeMusic),
-                onClick = {
-                    enabledFocus.requestFocus()
-                    scope.launch { store.resetDeviceSetting(PlaybackSettingsKeys.ThemeMusicEnabled) }
-                },
-            )
-        }
-        SettingsToggleRow(
-            label = stringResource(CommonR.string.settings_control_themeMusicLoop),
-            checked = loop,
-            onCheckedChange = { scope.launch { store.setThemeMusicLoop(it) } },
-            focusRequester = loopFocus,
-        )
-        if (overridden(PlaybackSettingsKeys.ThemeMusicLoop)) {
-            UseProfileSettingRow(
-                setting = stringResource(CommonR.string.settings_control_themeMusicLoop),
-                onClick = {
-                    loopFocus.requestFocus()
-                    scope.launch { store.resetDeviceSetting(PlaybackSettingsKeys.ThemeMusicLoop) }
-                },
-            )
-        }
-        SettingsFooterText(
-            text = stringResource(CommonR.string.settings_themeMusic_footer),
-        )
-    }
-}
-
-/**
- * "Show title art" and "Apply to all devices" (settings revision 16). Hidden
- * until the server confirms the key; older servers keep logos on. The
- * switches stay disabled until this session's read lands.
- */
-@Composable
-private fun TvTitleArtSettingsGroup(store: TitleArtStore) {
-    val state by store.state.collectAsState()
-    val saveError by store.saveError.collectAsState()
-    if (!state.isSupported) return
-    SettingsGroup(title = stringResource(CommonR.string.settings_titleArt_title)) {
-        SettingsToggleRow(
-            label = stringResource(CommonR.string.settingsManifest_ui_title_art_label),
-            checked = state.showTitleArt,
-            onCheckedChange = store::setShowTitleArt,
-            enabled = state.canEdit,
-        )
-        SettingsFooterText(text = stringResource(CommonR.string.settings_titleArt_footer))
-        SettingsToggleRow(
-            label = stringResource(CommonR.string.settings_titleArt_applyToAll),
-            checked = state.appliesToAllDevices,
-            onCheckedChange = store::setAppliesToAllDevices,
-            enabled = state.canEdit,
-        )
-        SettingsFooterText(
-            text = when {
-                !state.appliesToAllDevices -> stringResource(CommonR.string.settings_titleArt_thisTvOnly)
-                state.showTitleArt -> stringResource(CommonR.string.settings_titleArt_allDevicesShown)
-                else -> stringResource(CommonR.string.settings_titleArt_allDevicesHidden)
-            },
-        )
-        saveError?.let { SettingsFooterText(text = it.text()) }
-    }
-}
-
-/**
- * App language (`ui.app_language`). Android TV has no system per-app language
- * screen, so this is the only place to choose it on TV. Saves this TV's choice
- * for the profile. Renders nothing until the server confirms the key.
- */
-@Composable
-private fun TvAppLanguageSettingsGroup(store: AppLanguageStore) {
-    val state by store.state.collectAsState()
-    if (!state.supported) return
-    val activity = LocalActivity.current ?: return
-    var showPicker by remember { mutableStateOf(false) }
-    val title = stringResource(CommonR.string.settings_control_appLanguage)
-    val options = appLanguageOptions(stringResource(CommonR.string.settings_appLanguage_matchDevice), state, store.offeredPseudoLocales(state))
-    val appliedPseudo = remember(state, LocalConfiguration.current) { store.appliedPseudoLocale() }
-    val selectedId = appliedPseudo ?: state.choice.orEmpty()
-    SettingsGroup(title = title) {
-        SettingsValueRow(
-            label = title,
-            value = options.firstOrNull { it.id == selectedId }?.label.orEmpty(),
-            onClick = { showPicker = true },
-        )
-        SettingsFooterText(text = stringResource(CommonR.string.android_settings_appLanguageFooter))
-    }
-    if (showPicker) {
-        TvSettingsPickerSheet(
-            title = title,
-            options = options.map { PickerOption(it.id, it.label) },
-            selectedId = selectedId,
-            onSelect = { id ->
-                if (id != selectedId) store.choose(activity, id.ifEmpty { null })
-                showPicker = false
-            },
-            onDismiss = { showPicker = false },
-        )
-    }
-}

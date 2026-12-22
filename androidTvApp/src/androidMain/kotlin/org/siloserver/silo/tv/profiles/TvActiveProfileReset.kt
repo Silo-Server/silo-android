@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.profiles
 
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.LibraryPlaybackPrefsStore
@@ -23,6 +24,7 @@ class TvActiveProfileReset(
     private val titleArtStore: TitleArtStore,
     private val episodeSpoilerStore: EpisodeSpoilerStore,
     private val watchNextSeeder: WatchNextSeeder,
+    private val advisoryAgeStore: AdvisoryAgeStore? = null,
 ) {
     suspend fun clearActiveProfile() {
         // The profile id and its PIN proof go together, so a protected
@@ -48,6 +50,7 @@ class TvActiveProfileReset(
         seekIntervalStore.clear()
         titleArtStore.clear()
         episodeSpoilerStore.clear()
+        advisoryAgeStore?.clear()
         // Clear the previous profile's Watch Next rows before
         // landing on the picker; the new profile will re-seed
         // when it is selected.

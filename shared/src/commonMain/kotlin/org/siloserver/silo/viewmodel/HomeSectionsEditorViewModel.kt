@@ -2,7 +2,10 @@ package org.siloserver.silo.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.serialization.json.JsonPrimitive
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -20,6 +23,8 @@ import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.model.section.ProfileSectionSetting
+import org.siloserver.silo.model.section.ResolvedSection
+import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.HomeSectionEdit
 import org.siloserver.silo.repository.ProfileHomeLayout
@@ -28,28 +33,57 @@ import org.siloserver.silo.repository.sameHomeLayout
 
 data class HomeSectionsEditorState(
     val isLoading: Boolean = true,
-    /** The profile's Home rows in display order, hidden rows included. */
+    /** The profile's rows in display order, hidden rows included. */
     val rows: List<ProfileSectionSetting> = emptyList(),
     val loadError: UiText? = null,
     val pendingSaves: Int = 0,
     val separateNextUp: Boolean? = null,
+    val previews: Map<String, ResolvedSection> = emptyMap(),
     val excludedIds: Set<String> = emptySet(),
     /** The last change that could not be saved; unless a later change carries it, the rows are back as the server has them. */
     val saveError: UiText? = null,
 )
 
-/**
- * State holder for the phone and TV Home Sections editors. The rows come
- * from the acting profile's server layout, and every change is saved there
- * at once, so the order and visibility follow the profile to every device
- * and show in the admin's Home sections card. Saves run one at a time, in
- * the order they were made, carrying forward only unconfirmed choices.
- */
 class HomeSectionsEditorViewModel(
     private val repository: ProfileHomeLayoutRepository,
     private val settings: SettingsRepository? = null,
+    private val homeCache: HomeCachePort? = null,
     private val rowFilter: (suspend () -> ((ProfileSectionSetting) -> Boolean))? = null,
 ) : ViewModel() {
+    /** Each opening gets fresh editors, even when Settings keeps its ViewModel. */
+    fun pages(profileId: String?, generation: Long) = SectionEditorPages { libraryId ->
+        SectionPageEditor(viewModelScope, repository, settings, homeCache, rowFilter, libraryId = libraryId,
+            profileId = profileId, generation = generation)
+    }
+}
+
+/** Retain each page's pending edits and failures while another page is visible. */
+class SectionEditorPages internal constructor(private val create: (Int?) -> SectionPageEditor) {
+    private val editors = mutableMapOf<Int?, SectionPageEditor>()
+
+    fun page(libraryId: Int?) = editors.getOrPut(libraryId) { create(libraryId) }
+
+    suspend fun finish(): SectionPageEditor? {
+        val pages = editors.values.toList()
+        for (page in pages) page.state.first { it.pendingSaves == 0 }
+        return pages.firstOrNull { it.state.value.saveError != null }
+    }
+
+    fun cancelReads() = editors.values.forEach { it.cancelRead() }
+}
+
+/** The layout, confirmed rows and queued edits always belong to one page. */
+class SectionPageEditor internal constructor(
+    private val scope: CoroutineScope,
+    private val repository: ProfileHomeLayoutRepository,
+    private val settings: SettingsRepository?,
+    private val homeCache: HomeCachePort?,
+    private val rowFilter: (suspend () -> ((ProfileSectionSetting) -> Boolean))? = null,
+    val libraryId: Int? = null,
+    private val profileId: String? = null,
+    private val generation: Long? = null,
+) {
+    private val saveFailed = if (libraryId == null) SharedString.HomeEditorSaveFailed else SharedString.SettingSaveFailed
     private val _state = MutableStateFlow(HomeSectionsEditorState())
     val state: StateFlow<HomeSectionsEditorState> = _state.asStateFlow()
 
@@ -59,8 +93,6 @@ class HomeSectionsEditorViewModel(
     /** The rows as the server last confirmed them: read, or saved. A failed save goes back to these unless a later change carries it. */
     private var confirmed: List<ProfileSectionSetting> = emptyList()
 
-    /** Held by each save, and by each read so it never runs beside a save and shows the layout before it. Shared by every editor instance. */
-    private val saves get() = repository.editorLock
     // Accessed under the shared lock. A queued edit carries an earlier
     // failure, but must never replay a choice that already landed.
     private var pending = HomeSectionEdit()
@@ -73,6 +105,8 @@ class HomeSectionsEditorViewModel(
 
     private fun HomeSectionsEditorState.withRows(rows: List<ProfileSectionSetting>) =
         copy(rows = rows, excludedIds = rows.filterNot(eligible).mapTo(mutableSetOf()) { it.id })
+
+    fun loadIfNeeded() { if (loadJob == null) load() }
 
     /**
      * (Re)reads the profile's rows; the editors call it each time they open.
@@ -88,13 +122,19 @@ class HomeSectionsEditorViewModel(
             if (keepRows) it.copy(isLoading = true, loadError = null)
             else HomeSectionsEditorState(pendingSaves = it.pendingSaves)
         }
-        loadJob = viewModelScope.launch {
-            saves.withLock {
+        loadJob = scope.launch {
+            repository.pageLock(libraryId).withLock {
                 pending = HomeSectionEdit()
-                when (val result = repository.load()) {
+                val owner = repository.capture()?.takeIf {
+                    (generation == null || it.identityGeneration == generation) && (profileId == null || it.profileId == profileId)
+                }
+                val result = if (owner == null) ApiResult.Error(0, "identity_changed", "") else repository.load(owner, libraryId)
+                if (!isActive) return@launch
+                when (result) {
                     is ApiResult.Success -> {
                         eligible = rowFilter?.invoke() ?: { true }
-                        val separate = nextUpMode(result.data.owner)
+                        val separate = if (libraryId == null) nextUpMode(result.data.owner) else null
+                        if (!isActive) return@launch
                         layout = result.data
                         confirmed = result.data.rows
                         _state.update { it.withRows(confirmed).copy(isLoading = false, separateNextUp = separate, loadError = null, saveError = null) }
@@ -103,13 +143,23 @@ class HomeSectionsEditorViewModel(
                         it.copy(
                             isLoading = false,
                             rows = emptyList(),
-                            loadError = result.errorText(SharedString.HomeEditorLoadFailed),
+                            loadError = result.errorText(if (libraryId == null) SharedString.HomeEditorLoadFailed else SharedString.RecommendationsLoadFailed),
                         )
                     }
                 }
             }
+            // Artwork is optional and must never hold up editing.
+            val owner = layout?.owner ?: return@launch
+            if (homeCache == null) return@launch
+            val previews = if (libraryId == null) homeCache.getCachedHomeV2(owner)?.sections
+                else repository.libraryPreviews(libraryId, owner)
+            if (isActive && owner == repository.capture()) {
+                _state.update { it.copy(previews = previews.orEmpty().associateBy { section -> section.id }) }
+            }
         }
     }
+
+    internal fun cancelRead() { loadJob?.cancel() }
 
     /** Moves row [id] by [offset] places (−1 earlier, +1 later) and saves. */
     fun move(id: String, offset: Int) {
@@ -131,7 +181,7 @@ class HomeSectionsEditorViewModel(
         if (ids == startOrder || ids == currentOrder) return
         val byId = current.associateBy { it.id }
         if (startOrder != currentOrder || ids.size != current.size || ids.toSet() != byId.keys) {
-            _state.update { it.copy(saveError = UiText.Key(SharedString.HomeEditorSaveFailed)) }
+            _state.update { it.copy(saveError = UiText.Key(saveFailed)) }
             return
         }
         commit(ids.map(byId::getValue), HomeSectionEdit(order = ids))
@@ -165,7 +215,7 @@ class HomeSectionsEditorViewModel(
             // The reply can be lost after the server stored the
             // change, so read back what it has instead of assuming
             // the old rows.
-            val serverRows = repository.readBack(layout.owner, previous = confirmed)
+            val serverRows = repository.readBack(layout, previous = confirmed)
             val conflict = result is ApiResult.Error && result.error == "layout_changed"
             val landed = !conflict && serverRows != null && pending.matches(serverRows)
             // A failed preflight sent nothing. A queued edit can carry
@@ -183,7 +233,7 @@ class HomeSectionsEditorViewModel(
                     saveError = when {
                         landed || state.isLoading -> state.saveError
                         !latest && !discarded -> state.saveError
-                        else -> result.errorText(SharedString.HomeEditorSaveFailed)
+                        else -> result.errorText(saveFailed)
                     },
                 )
             }
@@ -218,7 +268,7 @@ class HomeSectionsEditorViewModel(
             _state.update {
                 it.copy(
                     separateNextUp = actual,
-                    saveError = if (actual == separate) it.saveError else result.errorText(SharedString.HomeEditorSaveFailed),
+                    saveError = if (actual == separate) it.saveError else result.errorText(saveFailed),
                 )
             }
         }
@@ -226,11 +276,11 @@ class HomeSectionsEditorViewModel(
 
     private fun enqueue(save: suspend () -> Unit) {
         _state.update { it.copy(pendingSaves = it.pendingSaves + 1) }
-        viewModelScope.launch {
+        scope.launch {
             // An owner can still be cleared by a navigation or configuration change.
             withContext(NonCancellable) {
                 try {
-                    saves.withLock { save() }
+                    repository.pageLock(libraryId).withLock { save() }
                 } finally {
                     _state.update { it.copy(pendingSaves = it.pendingSaves - 1) }
                 }

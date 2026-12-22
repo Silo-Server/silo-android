@@ -10,6 +10,15 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.personal.Collection
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeAttributeKey
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.RequireSiloAuthAttributeKey
+import org.siloserver.silo.network.SiloAuthPlugin
+import org.siloserver.silo.network.SingleAttemptAttributeKey
+import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.TokenManagerImpl
+import org.siloserver.silo.network.getOrNull
+import org.siloserver.silo.repository.CollectionRepository
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.CollectionApi
 import org.siloserver.silo.network.api.CollectionEditor
@@ -17,6 +26,126 @@ import org.siloserver.silo.network.api.CollectionOrder
 import kotlin.test.*
 
 class CollectionsV2Test {
+    private val owner = AuthScopeSnapshot("server", "viewer", "https://example.invalid", "proof")
+    private var current = owner
+    private val tokens = object : TokenManager by TokenManagerImpl() {
+        override suspend fun snapshotCurrentScope() = current
+        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot) = "access"
+        override suspend fun getRefreshTokenForScope(scope: AuthScopeSnapshot) = "refresh"
+    }
+
+    @Test fun pickerCreateUsesOnePinnedPostEvenOnRefusalOrConnectionLoss() = runTest {
+        val client = HttpClient(MockEngine { request ->
+            assertEquals(HttpMethod.Get, request.method)
+            when (request.url.encodedPath) {
+                "/api/v2/collections/capabilities" -> respond("""{"contains_item":true}""")
+                "/api/v2/collections" -> respond("""{"items":[]}""")
+                else -> error("Unexpected request")
+            }
+        })
+        var sends = 0
+        val createClient = HttpClient(MockEngine { request ->
+            sends++
+            assertEquals(HttpMethod.Post, request.method)
+            assertEquals("/api/v2/collections", request.url.encodedPath)
+            assertEquals(owner, request.attributes[AuthScopeAttributeKey])
+            assertEquals("Bearer access", request.headers[HttpHeaders.Authorization])
+            assertTrue(request.attributes[RequireSiloAuthAttributeKey])
+            assertTrue(request.attributes[SingleAttemptAttributeKey])
+            if (sends == 1) respond("", HttpStatusCode.Unauthorized)
+            else throw kotlinx.io.IOException("Lost response")
+        }) {
+            install(ContentNegotiation) { json(SiloJson) }
+            install(SiloAuthPlugin) { tokenManager = tokens }
+        }
+        try {
+            val api = CollectionApi(client, ApiV2Gate.Unrestricted, tokens, nonReplayingClient = createClient)
+            val picker = assertNotNull(CollectionRepository(api).picker("movie:1"))
+            assertNotNull(picker.load().getOrNull())
+            assertEquals(401, assertIs<ApiResult.Error>(picker.create("Films")).code)
+            assertEquals(1, sends)
+            assertIs<ApiResult.NetworkError>(picker.create("Films"))
+            assertEquals(2, sends)
+        } finally {
+            createClient.close()
+            client.close()
+        }
+    }
+
+    @Test fun missingCapabilitiesAllowLegacyMembershipButExplicitDenialsBlockListAndWrites() = runTest {
+        var capabilities: String? = null
+        var reads = 0
+        val client = HttpClient(MockEngine { request ->
+            assertEquals(owner, request.attributes[AuthScopeAttributeKey])
+            assertEquals(HttpMethod.Get, request.method)
+            if (request.url.encodedPath != "/api/v2/collections/capabilities") reads++
+            when (request.url.encodedPath) {
+                "/api/v2/collections/capabilities" -> capabilities?.let { respond(it) } ?: respond("", HttpStatusCode.NotFound)
+                "/api/v2/catalog/search/capabilities" -> respond("""{"state":"available","item_collections":true}""")
+                "/api/v2/catalog/items/movie:1/collections" ->
+                    respond("""{"items":[{"id":"mine","source":"user"}],"preview_items":[]}""")
+                "/api/v2/collections" -> {
+                    assertNull(request.url.parameters["contains_item"])
+                    respond("""{"items":[{"id":"mine","name":"Films"}]}""")
+                }
+                else -> error("Unexpected request")
+            }
+        })
+        try {
+            val picker = assertNotNull(CollectionRepository(CollectionApi(client, ApiV2Gate.Unrestricted, tokens)).picker("movie:1"))
+            val row = assertNotNull(picker.load().getOrNull()).single()
+            assertEquals(true, row.contains)
+            for (denial in listOf("""{"allowed":false,"contains_item":true}""", """{"state":"disabled"}""")) {
+                capabilities = denial
+                assertEquals(403, assertIs<ApiResult.Error>(picker.load()).code)
+                assertEquals(403, assertIs<ApiResult.Error>(picker.create("New")).code)
+                assertEquals(403, assertIs<ApiResult.Error>(picker.setMembership(row, false)).code)
+            }
+            assertEquals(3, reads)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test fun pickerOnlyEditsOwnedManualCollectionsAndStaysWithTheOpeningProfile() = runTest {
+        val writes = mutableListOf<HttpMethod>()
+        val client = HttpClient(MockEngine { request ->
+            assertEquals(owner, request.attributes[AuthScopeAttributeKey])
+            when (request.url.encodedPath) {
+                "/api/v2/collections/capabilities" -> respond(
+                    """{"groups":true,"imports":true,"artwork":true,"item_reorder":true,"contains_item":true}""",
+                )
+                "/api/v2/collections" -> {
+                    assertEquals("movie:1", request.url.parameters["contains_item"])
+                    respond("""{"items":[
+                        {"id":"mine","name":"Films","creator_profile_id":"viewer","contains":true},
+                        {"id":"shared","name":"Family","creator_profile_id":"other","is_shared":true},
+                        {"id":"smart","name":"Recent","creator_profile_id":"viewer","collection_type":"smart"}
+                    ]}""")
+                }
+                "/api/v2/collections/mine/items/movie:1" -> {
+                    writes += request.method
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("Unexpected collection request")
+            }
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        try {
+            val repository = CollectionRepository(CollectionApi(client, ApiV2Gate.Unrestricted, tokens))
+            val picker = assertNotNull(repository.picker("movie:1"))
+            val row = assertNotNull(picker.load().getOrNull()).single()
+            assertEquals("mine", row.id)
+            assertEquals(true, row.contains)
+            assertIs<ApiResult.Success<Unit>>(picker.setMembership(row, false))
+            assertIs<ApiResult.Success<Unit>>(picker.setMembership(row, true))
+            current = owner.copy(profileId = "next")
+            assertEquals("identity_changed", assertIs<ApiResult.Error>(picker.setMembership(row, false)).error)
+            assertEquals(listOf(HttpMethod.Delete, HttpMethod.Put), writes)
+        } finally {
+            client.close()
+        }
+    }
+
     @Test fun listUsesItemsEnvelope() = runTest {
         val client = HttpClient(MockEngine { request ->
             assertEquals("/api/v2/collections", request.url.encodedPath)

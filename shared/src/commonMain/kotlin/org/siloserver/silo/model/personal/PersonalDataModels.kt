@@ -31,7 +31,9 @@ data class Collection(
     @SerialName("poster_url") val posterUrl: String? = null,
     @SerialName("poster_thumbhash") val posterThumbhash: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("updated_at") val updatedAt: String? = null
+    @SerialName("updated_at") val updatedAt: String? = null,
+    /** Absent unless the server marked membership for a particular title. */
+    val contains: Boolean? = null,
 )
 
 @Serializable

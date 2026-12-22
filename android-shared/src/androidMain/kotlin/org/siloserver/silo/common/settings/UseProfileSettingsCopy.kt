@@ -24,22 +24,19 @@ object UseProfileSettingsCopy {
 
     /** The row that does it for every playback setting at once. */
     val resetAllRow: String
-        @Composable get() = stringResource(R.string.settings_profileSettings_useAll)
+        @Composable get() = stringResource(R.string.settings_playback_resetForDevice)
 
     val confirmTitle: String
-        @Composable get() = stringResource(R.string.settings_profileSettings_confirmTitle)
+        @Composable get() = stringResource(R.string.settings_playback_resetForDeviceConfirmTitle)
 
-    // Truthful about the local-only settings (picture-in-picture, Force HDR
-    // Passthrough, rewind on resume…): they have no profile value, so the
-    // action returns them to their defaults.
     val confirmMessage: String
-        @Composable get() = stringResource(R.string.settings_profileSettings_confirmMessage)
+        @Composable get() = stringResource(R.string.settings_playback_resetForDeviceConfirmMessage)
 
     val confirmButton: String
-        @Composable get() = stringResource(R.string.settings_profileSettings_useAll)
+        @Composable get() = stringResource(R.string.settings_playback_resetForDevice)
 
     val footer: String
-        @Composable get() = stringResource(R.string.settings_profileSettings_footer)
+        @Composable get() = stringResource(R.string.settings_playback_resetForDeviceCaption)
 
     /** Accessibility label for the row under [setting]'s switch. */
     @Composable

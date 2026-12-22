@@ -19,16 +19,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -68,11 +64,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.i18n.currentFormatLocale
-import org.siloserver.silo.common.overlays.wideCardOverlayScale
+import org.siloserver.silo.common.overlays.CardOverlayVariant
+import org.siloserver.silo.common.overlays.CardWatchStatusBadge
+import org.siloserver.silo.overlays.CardWatchStatus
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
@@ -196,8 +193,12 @@ internal fun TvDetailEpisodeRail(
     gapRail: EpisodeGapRail? = null,
     /** A gap card took focus; the hero shows it in place of an episode. */
     onGapFocused: ((EpisodeRailEntry) -> Unit)? = null,
+    /** A skipped-seasons marker took focus: the hero keeps what it showed. */
+    onSeasonGapFocused: () -> Unit = {},
+    /** Select on a skipped-seasons marker: what its season picker entry does. */
+    onSeasonGapSelected: (EpisodeRailEntry.SeasonGap) -> Unit = {},
 ) {
-    if (episodes.isEmpty()) return
+    if (episodes.isEmpty() && gapRail?.entries.isNullOrEmpty()) return
     val entries = gapRail?.entries ?: remember(episodes) { episodes.map { EpisodeRailEntry.Episode(it) } }
 
     val layoutDirection = LocalLayoutDirection.current
@@ -211,7 +212,7 @@ internal fun TvDetailEpisodeRail(
     // retain that exact episode for every Up/Down round-trip through the
     // selector and supporting rails. Keying by the first episode resets this
     // memory on legacy routes. Series keeps it across prepends and appends.
-    val episodeSetKey = if (usesSeriesGeometry) "continuous-series" else episodes.first().contentId
+    val episodeSetKey = if (usesSeriesGeometry) "continuous-series" else entries.first().key
     var rememberedFocusedContentId by remember(episodeSetKey) { mutableStateOf<String?>(null) }
     val entryIndex = remember(rememberedFocusedContentId, currentRowId, entries) {
         val targetId = rememberedFocusedContentId
@@ -403,12 +404,35 @@ internal fun TvDetailEpisodeRail(
                         (direction == 1 && index == entries.lastIndex)
                 )) {
                     if ((direction < 0 && hasPreviousEpisodes) || (direction > 0 && hasNextEpisodes)) {
-                        val edgeEpisode = if (direction < 0) episodes.first() else episodes.last()
-                        onCarouselEdgeRequested(edgeEpisode.contentId, direction)
+                        val edgeEpisode = if (direction < 0) episodes.firstOrNull() else episodes.lastOrNull()
+                        edgeEpisode?.let { onCarouselEdgeRequested(it.contentId, direction) }
                     }
                     // At the real series ends, horizontal input stays in this rail.
                     true
                 } else false
+            }
+            if (entry is EpisodeRailEntry.SeasonGap) {
+                if (gapRail == null) return@itemsIndexed
+                TvSeasonGapCard(
+                    entry = entry,
+                    rail = gapRail,
+                    onClick = { onSeasonGapSelected(entry) },
+                    modifier = Modifier
+                        .tvRailPinOnFocus(listState, index + if (hasPreviousEpisodes) 1 else 0, TvDetailHorizontalInset)
+                        .then(edgeKeys)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) {
+                                observedFocusedContentId = entry.key
+                                rememberedFocusedContentId = entry.key
+                                jumpLanding.focused(entry.key)
+                                onSeasonGapFocused()
+                            } else if (observedFocusedContentId == entry.key) {
+                                observedFocusedContentId = null
+                            }
+                        }
+                        .then(if (isEntryTarget) Modifier.focusRequester(defaultFocusRequester) else Modifier),
+                )
+                return@itemsIndexed
             }
             if (entry !is EpisodeRailEntry.Episode) {
                 if (gapRail == null) return@itemsIndexed
@@ -614,29 +638,16 @@ private fun TvDetailEpisodeCard(
             )
 
             if (episode.userData?.played == true) {
-                // At the wide cards' overlay scale, like their badges.
-                val checkScale = wideCardOverlayScale()
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.35f)),
                 )
-                Box(
-                    modifier = Modifier
-                        .padding(6.dp * checkScale)
-                        .size(20.dp * checkScale)
-                        .clip(CircleShape)
-                        .background(Color.White)
-                        .align(Alignment.TopEnd),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Check,
-                        contentDescription = null,
-                        tint = Color.Black,
-                        modifier = Modifier.size(9.dp * checkScale),
-                    )
-                }
+                CardWatchStatusBadge(
+                    status = CardWatchStatus.Watched,
+                    variant = CardOverlayVariant.Wide,
+                    isTv = true,
+                )
             }
 
             episode.progressFraction()?.let { fraction ->

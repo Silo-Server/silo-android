@@ -84,6 +84,31 @@ class SectionRepositoryCacheTest {
     }
 
     @Test
+    fun anEarlierRecommendedReadCannotRefillTheCacheAfterAnEdit() = runTest {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val client = HttpClient(MockEngine {
+            entered.complete(Unit)
+            release.await()
+            respond("""{"sections":[{"id":"old","section_type":"old","title":"Old","items":[]}]}""",
+                HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        })
+        try {
+            val cache = FakeCache(null)
+            val repository = SectionRepository(
+                SectionApi(client, sectionItems = LibrarySectionItemsV2Api(client, tokens, ApiV2Gate.Unrestricted)), cache)
+            val read = async { repository.getLibrarySections(7, owner) }
+            entered.await()
+            repository.libraryLayoutChanged(7, owner)
+            release.complete(Unit)
+            assertTrue(read.await() is ApiResult.Success)
+            assertEquals(null, cache.cachedFor)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
     fun librarySectionsStartedBeforeProfileSwitchAreNotCachedForNewProfile() = runTest {
         val requestEntered = CompletableDeferred<Unit>()
         val releaseResponse = CompletableDeferred<Unit>()

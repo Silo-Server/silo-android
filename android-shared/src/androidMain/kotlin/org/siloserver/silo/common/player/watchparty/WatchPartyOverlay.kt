@@ -70,6 +70,7 @@ fun WatchPartyOverlay(
     playing: Boolean,
     onGuestBack: () -> Unit,
     tv: Boolean = false,
+    touchesLocked: Boolean = false,
 ) {
     if (room == null || room.phase != RoomPhase.Playing) return
     val pending = room.upNext
@@ -87,6 +88,9 @@ fun WatchPartyOverlay(
         }
     }
     if (pending != null || waitingForPlay) {
+        // A dialog owns a separate window above Unlock. Keep tracking the
+        // room during the lead-in, but leave input to the lock until it ends.
+        if (touchesLocked) return
         val scope = rememberCoroutineScope()
         val context = LocalContext.current
         val offset by party.clock.collectAsState()

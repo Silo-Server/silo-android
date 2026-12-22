@@ -120,7 +120,7 @@ val repositoryModule = module {
     }
     single { RecommendationRepository(get(), get()) }
     single { org.siloserver.silo.repository.HomeLayoutChanges(get()) }
-    single { org.siloserver.silo.repository.ProfileHomeLayoutRepository(get(), get(), legacy = getOrNull()) }
+    single { org.siloserver.silo.repository.ProfileHomeLayoutRepository(get(), get(), legacy = getOrNull(), sections = get()) }
     single {
         RequestsRepository(
             api = get(),
@@ -139,6 +139,7 @@ val repositoryModule = module {
         )
     }
     single { ActiveProfileStore(get()) }
+    single { org.siloserver.silo.repository.NotInterestedActions(get(), get(), get(), get<PersonalDataRepository>().memberships) }
     single { org.siloserver.silo.repository.MetadataAiRepository(get()) }
     single { org.siloserver.silo.model.feature.MetadataAiFeatureStore(get()) }
     single { org.siloserver.silo.model.feature.RatingSourcesStore(get()) }

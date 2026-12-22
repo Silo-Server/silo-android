@@ -52,8 +52,10 @@ object PlaybackSettingsKeys {
      * server's settings manifest rather than by its revision number.
      */
     val ManifestDetectedKeys: Set<String> = setOf(BufferingQualityMode)
+    const val AutoSkipRecap = SettingKeys.PLAYBACK_AUTO_SKIP_RECAP
     const val AutoSkipCredits = "playback.auto_skip_credits"
     const val AutoPlayNext = "playback.auto_play_next"
+    const val NextUpEnabled = SettingKeys.PLAYBACK_NEXT_UP_ENABLED
     // Renamed at the settings cutover: every other key carries a domain prefix
     // and this one did not, so the contract registers it as
     // playback.subtitle_appearance. Old servers are gone by the time this
@@ -241,8 +243,10 @@ object PlaybackSettingsKeys {
         AutoSkipIntro,
         IntroSkipMode,
         BufferingQualityMode,
+        AutoSkipRecap,
         AutoSkipCredits,
         AutoPlayNext,
+        NextUpEnabled,
         SubtitleAppearance,
         SubtitleBrightness,
         HdrEnabled,
@@ -286,8 +290,10 @@ object PlaybackSettingsKeys {
         AutoSkipIntro,
         IntroSkipMode,
         BufferingQualityMode,
+        AutoSkipRecap,
         AutoSkipCredits,
         AutoPlayNext,
+        NextUpEnabled,
         NextUpPromptSeconds,
         SubtitleAppearance,
         SubtitleBrightness,
@@ -298,16 +304,45 @@ object PlaybackSettingsKeys {
     )
 
     /**
+     * Strictly the remote Playback keys cleared by "Reset playback for this
+     * device". Excludes subtitle appearance/brightness/timing, theme music,
+     * and hardware display calibration (HDR, Dolby Vision, Profile 7 fallback,
+     * Match frame rate) so resetting playback overrides never wipes subtitles
+     * or hardware calibration.
+     */
+    val PlaybackResetDeviceSettings: Set<String> = setOf(
+        PreferredQuality,
+        MaxBitrateKbps,
+        CellularPreferredQuality,
+        CellularMaxBitrateKbps,
+        AudioLanguage,
+        AutoSkipIntro,
+        IntroSkipMode,
+        BufferingQualityMode,
+        AutoSkipRecap,
+        AutoSkipCredits,
+        AutoPlayNext,
+        NextUpEnabled,
+        NextUpPromptSeconds,
+        PlaybackSpeed,
+        AudioSyncMs,
+        VideoGravity,
+        OrientationMode,
+        SleepTimerDefaultMinutes,
+    )
+
+    /**
      * The keys one control writes together, so going back to the profile's
      * value has to clear them together. Cellular quality is one preset picker
-     * over two axes, and the intro-skip enum has the deprecated boolean the
-     * server mirrors beside it; clearing only one of a pair would leave half a
-     * device choice behind. The main resolution and bitrate are two pickers,
-     * so each clears alone.
+     * over two axes, the intro-skip enum has the deprecated boolean the server
+     * mirrors beside it, Next episode combines NextUpEnabled and AutoPlayNext,
+     * and Theme music combines ThemeMusicEnabled and ThemeMusicLoop.
      */
     fun deviceOverrideGroup(key: String): List<String> = when (key) {
         CellularPreferredQuality, CellularMaxBitrateKbps -> listOf(CellularPreferredQuality, CellularMaxBitrateKbps)
         IntroSkipMode, AutoSkipIntro -> listOf(IntroSkipMode, AutoSkipIntro)
+        NextUpEnabled, AutoPlayNext -> listOf(NextUpEnabled, AutoPlayNext)
+        ThemeMusicEnabled, ThemeMusicLoop -> listOf(ThemeMusicEnabled, ThemeMusicLoop)
         else -> listOf(key)
     }
 

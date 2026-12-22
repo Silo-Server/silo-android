@@ -80,15 +80,89 @@ class MembershipActivationTest {
                 actions.perform(intent)
                 assertTrue(actions.confirmed(intent), "$kind must save after switching profiles")
             }
-            assertEquals(listOf(HttpMethod.Put, HttpMethod.Put, HttpMethod.Delete, HttpMethod.Delete), methods)
+            val kinds = MembershipPort.Kind.entries.size
+            assertEquals(List(kinds) { HttpMethod.Put } + List(kinds) { HttpMethod.Delete }, methods)
         } finally {
             app.close()
         }
     }
 
+    @Test fun notInterestedRequiresCapabilityAndRejectsTapsFromThePreviousProfile() = runTest {
+        var capability = "available"
+        var allowed = false
+        val writes = mutableListOf<HttpMethod>()
+        val client = client(MockEngine { request ->
+            if (request.method == HttpMethod.Get) {
+                assertEquals("/api/v2/capabilities/not-interested", request.url.encodedPath)
+                respond("""{"state":"$capability","allowed":$allowed}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                writes += request.method
+                respond("", HttpStatusCode.NoContent)
+            }
+        })
+        val (personal, _) = repository(client)
+        val controller = NotInterestedActions(MembershipV2Api(client, ApiV2Gate.Unrestricted, tokens), tokens, barrier, personal.memberships)
+        val menu = barrier.generation.value
+        controller.checkAvailability(menu)
+        controller.set(menu, "movie:a", true)
+        assertTrue(writes.isEmpty())
+        allowed = true
+        controller.checkAvailability(menu)
+        controller.set(menu, "movie:a", true)
+        assertEquals(true, controller.actions.value.values.single().baseline?.present)
+        barrier.changing(IdentityTransitionKind.PROFILE_SWITCH) {
+            authority = authority.copy(scope = authority.scope.copy(profileId = "other", identityGeneration = barrier.generation.value))
+        }
+        val next = barrier.generation.value
+        controller.set(menu, "movie:a", false)
+        capability = "unsupported"
+        controller.checkAvailability(next)
+        controller.set(next, "movie:a", true)
+        assertTrue(controller.actions.value.isEmpty())
+        assertEquals(listOf(HttpMethod.Put), writes)
+    }
+
+    @Test fun notInterestedAndUndoAffectOnlyDiscoveryRowsAndKeepOtherMemberships() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        val card = """{"content_id":"movie:a","type":"movie","title":"A","user_state":{"is_favorite":true,"in_watchlist":false,"not_interested":false}}"""
+        val client = client(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/api/v2/home/sections" -> respond(
+                    """{"sections":[{"id":"recent","section_type":"recently_added","title":"Recent","items":[$card]},{"id":"gems","section_type":"hidden_gems","title":"Gems","items":[$card]}]}""",
+                    HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                "/api/v2/capabilities/not-interested" -> respond(
+                    """{"state":"available"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                "/api/v2/not-interested/movie:a" -> respond("", HttpStatusCode.NoContent)
+                else -> error("Unexpected request")
+            }
+        })
+        val (personal, _) = repository(client)
+        val controller = NotInterestedActions(MembershipV2Api(client, ApiV2Gate.Unrestricted, tokens), tokens, barrier, personal.memberships)
+        val vm = HomeViewModel(SectionRepository(SectionApi(client, home = HomeSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted, decodeDispatcher = Dispatchers.Main))),
+            org.siloserver.silo.domain.MediaActionsCoordinator(personal), identityTransitions = barrier)
+        viewModels += vm
+        val original = vm.uiState.first { !it.isLoading }.sections
+        assertEquals(listOf("recent", "gems"), original.map { it.id })
+        val menu = barrier.generation.value
+        controller.checkAvailability(menu)
+        controller.set(menu, "movie:a", true)
+        runCurrent()
+        val kept = vm.uiState.value.sections.single()
+        assertEquals("recent", kept.id)
+        val state = assertNotNull(kept.items.single().userState)
+        assertEquals(true, state.notInterested)
+        assertTrue(state.isFavorite)
+        assertFalse(state.inWatchlist)
+        controller.set(menu, "movie:a", false)
+        runCurrent()
+        assertEquals(original, vm.uiState.value.sections)
+    }
+
     @Test fun actualFavoritesAndWatchlistRetainFailedRowsTotalsAndCursorThenReconcileByGet() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        for (kind in MembershipPort.Kind.entries) {
+        for (kind in listOf(MembershipPort.Kind.FAVORITE, MembershipPort.Kind.WATCHLIST)) {
             val methods = mutableListOf<HttpMethod>()
             val client = client(MockEngine { request ->
                 when {
@@ -245,7 +319,7 @@ class MembershipActivationTest {
 
     @Test fun freshPersonalListReadSupersedesRemovalButEarlierReadCannotRestoreIt() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        for (kind in MembershipPort.Kind.entries) {
+        for (kind in listOf(MembershipPort.Kind.FAVORITE, MembershipPort.Kind.WATCHLIST)) {
             var reads = 0
             val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
             val client = client(MockEngine { request ->
@@ -301,7 +375,7 @@ class MembershipActivationTest {
         assertFalse(vm.uiState.value.sections.single().items.single().userState!!.isFavorite)
     }
 
-    @Test fun authoritativeMembershipGetsReplaceSharedDisplayBaselineForBothFields() = runTest {
+    @Test fun authoritativeMembershipGetsReplaceSharedDisplayBaselineForEveryField() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val methods = mutableListOf<HttpMethod>()
         val client = client(MockEngine { request ->
@@ -313,14 +387,18 @@ class MembershipActivationTest {
             val intent = repository.memberships.begin("item", kind, true)
             repository.memberships.perform(intent)
             assertEquals(true, repository.memberships.actions.value.getValue(intent.key).baseline?.present)
-            val result = if (kind == MembershipPort.Kind.FAVORITE) repository.isFavorite("item") else repository.isInWatchlist("item")
+            val result = when (kind) {
+                MembershipPort.Kind.FAVORITE -> repository.isFavorite("item")
+                MembershipPort.Kind.WATCHLIST -> repository.isInWatchlist("item")
+                MembershipPort.Kind.NOT_INTERESTED -> repository.memberships.read("item", kind)
+            }
             assertEquals(false, assertIs<ApiResult.Success<Boolean>>(result).data)
             val action = repository.memberships.actions.value.getValue(intent.key)
             assertEquals(false, action.baseline?.present)
             assertEquals(intent, action.intent) // GET updates display truth, not the user's command.
             assertEquals(MembershipPort.Disposition.ACKNOWLEDGED, action.completion?.disposition)
         }
-        assertEquals(listOf(HttpMethod.Put, HttpMethod.Get, HttpMethod.Put, HttpMethod.Get), methods)
+        assertEquals(MembershipPort.Kind.entries.flatMap { listOf(HttpMethod.Put, HttpMethod.Get) }, methods)
     }
 
 }

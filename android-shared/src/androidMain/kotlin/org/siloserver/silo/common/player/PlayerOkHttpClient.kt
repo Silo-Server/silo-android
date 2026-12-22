@@ -34,6 +34,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
 import org.siloserver.silo.network.isSameHttpOrigin
@@ -65,6 +66,11 @@ internal fun buildPlayerOkHttpClient(
         .writeTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
+        // A Silo Direct gateway URL never goes to the device's proxy. Every
+        // client built from this one (HTTP/1.1, sidecar subtitles, parallel
+        // ranges) keeps the selector.
+        .proxySelector(LoopbackDirectProxySelector())
+        .addInterceptor(playerFetchLog)
         // Network interceptors run once for the initial request and again for
         // every redirect follow-up. This is the last boundary before bytes
         // leave the process, so arbitrary plan headers and query credentials
@@ -78,7 +84,11 @@ internal fun buildPlayerOkHttpClient(
             // either origin is the call's own.
             val sameOrigin = isSameHttpOrigin(callUrl.toString(), networkUrl) ||
                 isSameHttpOrigin(callUrl.asRoutedFor(networkRequest).toString(), networkUrl)
-            val safeRequest = if (sameOrigin) {
+            // A proxy's header-authenticated route gets the account's bearer for
+            // that one session path. A redirect from it, even one that stays on
+            // the proxy, names a URL no plan issued, so the bearer stops there.
+            val redirectedFromProxyGrant = callUrl.isProxyGrantRoute() && networkRequest.url != callUrl
+            val safeRequest = if (sameOrigin && !redirectedFromProxyGrant) {
                 networkRequest
             } else {
                 networkRequest.withoutCrossOriginCredentials()
@@ -88,7 +98,7 @@ internal fun buildPlayerOkHttpClient(
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectionPool(ConnectionPool(maxIdleConnections = 5, keepAliveDuration = 5, timeUnit = TimeUnit.MINUTES))
         .dispatcher(Dispatcher())
-        .localRoute(media = true)
+        .localRoute(media = true) { SiloDirect.isDirectOnly }
         .siloUserAgent()
         .build()
 
@@ -97,12 +107,16 @@ internal class CleartextConsentNetworkInterceptor(
 ) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val url = chain.request().url.toString()
-        if (runBlocking { consent?.requiresApproval(url) == true }) {
+        // A live Silo Direct gateway's loopback origin is the app's own, never the user's to approve.
+        if (!DirectGatewayRoutes.approves(url) && runBlocking { consent?.requiresApproval(url) == true }) {
             throw CleartextOriginNotApprovedException(url)
         }
         return chain.proceed(chain.request())
     }
 }
+
+/** `/stream/v3/...`: the routes a proxy serves to a bearer alone (`authorized_media_origins_v1`). */
+private fun okhttp3.HttpUrl.isProxyGrantRoute(): Boolean = encodedPath.startsWith("/stream/v3/")
 
 private fun Request.withoutCrossOriginCredentials(): Request =
     newBuilder()
@@ -267,7 +281,9 @@ suspend fun prewarmMediaConnections(
     path: String = "/api/v2/system/info",
     useHead: Boolean = false,
 ) {
-    if (count <= 0 || originUrl.isBlank()) return
+    // A live Silo Direct gateway's origin is this device's own loopback:
+    // nothing to warm, and a probe there would only reach its token-guarded path.
+    if (count <= 0 || originUrl.isBlank() || DirectGatewayRoutes.approves(originUrl.trim())) return
     val base = originUrl.trim().toHttpUrlOrNull() ?: return
     val probeUrl = base.newBuilder()
         .encodedPath(if (path.startsWith("/")) path else "/$path")

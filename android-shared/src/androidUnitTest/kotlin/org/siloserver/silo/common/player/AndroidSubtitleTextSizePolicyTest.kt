@@ -5,10 +5,12 @@ import androidx.annotation.OptIn
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.SubtitleView
+import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -59,6 +61,29 @@ class AndroidSubtitleTextSizePolicyTest {
 
         assertEquals(
             SubtitleViewTextSizeConfig(Cue.TEXT_SIZE_TYPE_ABSOLUTE, 32f),
+            subtitleView.textSizeConfig(),
+        )
+    }
+
+    @Test
+    @Config(qualifiers = "xxhdpi")
+    fun phoneCaptionSizeFollowsTheFullCanvasDuringAndAfterALift() {
+        val subtitleView = SubtitleView(Robolectric.buildActivity(Activity::class.java).setup().get())
+        val phone = AndroidSubtitlePresentation.Phone
+        val manager = SubtitleManager(presentation = phone)
+        val size = androidSubtitleTextSize(phone, SubtitleAppearance.DEFAULT.fontSize) as AndroidSubtitleTextSize.Fractional
+
+        for (height in listOf(720, 1080)) {
+            subtitleView.layout(0, 0, 1920, height)
+            manager.liftTextCues(subtitleView, 360)
+            assertEquals(
+                SubtitleViewTextSizeConfig(Cue.TEXT_SIZE_TYPE_ABSOLUTE, height * size.fraction),
+                subtitleView.textSizeConfig(),
+            )
+        }
+        manager.liftTextCues(subtitleView, 0)
+        assertEquals(
+            SubtitleViewTextSizeConfig(Cue.TEXT_SIZE_TYPE_FRACTIONAL, size.fraction),
             subtitleView.textSizeConfig(),
         )
     }

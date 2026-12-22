@@ -143,6 +143,88 @@ class AppPackedFallbackTest {
     }
 
     @Test
+    fun aHdmiDropKeepsTheVerdictUntilTheRouteSettles() {
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        switch.publishRoute(checkNotNull(switch.generationIfEnabled()), hdmi = true, dts = DtsSupport.HD)
+        val provider = AppPackedAudioOutputProvider(
+            PlatformProvider(),
+            switch::allowsPacking,
+            generateSessionId = { 42 },
+            passthroughSwitch = switch,
+        )
+        var changes = 0
+        val listener = AudioOutputProvider.Listener { changes++ }
+        provider.addListener(listener)
+        val inspecting = checkNotNull(switch.generationIfEnabled())
+
+        // A frame rate switch: HDMI drops and returns before the route settles.
+        switch.invalidateHdmi(disconnected = true)
+        assertTrue(AppPackedStreams.Kind.entries.all(switch::allowsPacking))
+        assertEquals(C.ENCODING_DOLBY_TRUEHD, provider.getOutputConfig(trueHd()).encoding)
+        assertFalse(switch.publishRoute(inspecting, hdmi = false, dts = DtsSupport.NONE))
+        switch.invalidateHdmi(disconnected = false)
+        assertTrue(switch.publishRoute(checkNotNull(switch.generationIfEnabled()), hdmi = true, dts = DtsSupport.HD))
+        // Nothing changed, so the player must not rebuffer.
+        assertEquals(0, changes)
+
+        // HDMI stays gone.
+        switch.invalidateHdmi(disconnected = true)
+        switch.publishRoute(checkNotNull(switch.generationIfEnabled()), hdmi = false, dts = DtsSupport.NONE)
+        assertFalse(AppPackedStreams.Kind.entries.any(switch::allowsPacking))
+    }
+
+    @Test
+    fun aKindRefusedDuringAHdmiDropIsRetriedOnceTheRouteSettles() {
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        fun settle() = switch.publishRoute(checkNotNull(switch.generationIfEnabled()), hdmi = true, dts = DtsSupport.HD)
+        settle()
+        val provider = AppPackedAudioOutputProvider(
+            PlatformProvider(),
+            switch::allowsPacking,
+            generateSessionId = { 42 },
+            passthroughSwitch = switch,
+        )
+        var changes = 0
+        val listener = AudioOutputProvider.Listener { changes++ }
+        provider.addListener(listener)
+
+        switch.invalidateHdmi(disconnected = true)
+        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
+        assertEquals(AudioOutputProvider.FORMAT_UNSUPPORTED, provider.getFormatSupport(trueHd()).supportLevel)
+        settle()
+        assertEquals(1, changes)
+        assertEquals(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY, provider.getFormatSupport(trueHd()).supportLevel)
+
+        // A refusal with HDMI up still stands, and a released player is not told.
+        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
+        settle()
+        assertTrue(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.TRUEHD))
+        provider.release()
+        switch.invalidateHdmi(disconnected = true)
+        settle()
+        assertEquals(1, changes)
+    }
+
+    @Test
+    fun anOlderRefusalIsForgottenAfterAHdmiDropWithoutInterruptingPlayback() {
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        fun settle() = switch.publishRoute(checkNotNull(switch.generationIfEnabled()), hdmi = true, dts = DtsSupport.HD)
+        settle()
+        var retries = 0
+        switch.addRetryListener { retries++ }
+        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.DTS)
+        val openedOn = AppPackedFallback.generation
+
+        switch.invalidateHdmi(disconnected = true)
+        switch.invalidateHdmi(disconnected = true)
+        settle()
+        assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
+        assertEquals(0, retries)
+        // A track of another kind that is already playing stays valid.
+        assertEquals(openedOn, AppPackedFallback.generation)
+    }
+
+    @Test
     fun aDelayedOpenAfterHdmiLossCannotBlacklistTheNextReceiver() {
         val switch = AppPackedPassthroughSwitch(initial = true)
         val generation = checkNotNull(switch.generationIfEnabled())

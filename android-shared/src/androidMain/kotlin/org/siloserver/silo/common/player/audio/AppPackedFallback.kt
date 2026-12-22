@@ -7,8 +7,9 @@ import androidx.media3.common.util.UnstableApi
  * Remembers which kinds of stream a device would not open an IEC 61937 track
  * for, so they are decoded in the app instead of failing playback again.
  *
- * Keep the refusal across player remounts on the same HDMI route. Leaving
- * HDMI, toggling the setting or restarting the app gives the carrier a new try.
+ * Keep the refusal across player remounts on the same HDMI route. An HDMI
+ * disconnect, once the route settles, toggling the setting or restarting the
+ * app gives the carrier a new try.
  */
 @OptIn(UnstableApi::class)
 internal object AppPackedFallback {
@@ -29,11 +30,27 @@ internal object AppPackedFallback {
     @Synchronized
     fun isDecodedInstead(kind: AppPackedStreams.Kind): Boolean = kind in decodedInstead
 
-    /** An open started on an old route must never disable its replacement. */
+    @Synchronized
+    fun refusals(): Set<AppPackedStreams.Kind> = decodedInstead.toSet()
+
+    /** An open started before the last [clear] must never disable its replacement. */
     @Synchronized
     fun decodeInstead(kind: AppPackedStreams.Kind, openedOn: Long = generation): Boolean =
         openedOn == generation && decodedInstead.add(kind)
 
+    /**
+     * Gives every refused kind a new try once HDMI is back. True when a kind
+     * outside [refusedBefore] was refused while it was down. Only then are the
+     * outputs opened so far discarded.
+     */
+    @Synchronized
+    fun retryAfterDrop(refusedBefore: Set<AppPackedStreams.Kind>): Boolean {
+        val refusedInDrop = decodedInstead.any { it !in refusedBefore }
+        if (refusedInDrop) clear() else decodedInstead.clear()
+        return refusedInDrop
+    }
+
+    /** Forgets every refusal and discards the outputs opened so far. */
     @Synchronized
     fun clear() {
         generation++

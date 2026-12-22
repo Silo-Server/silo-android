@@ -6,6 +6,7 @@ import org.siloserver.silo.common.i18n.text
 import android.app.Activity
 import android.content.ComponentName
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Build
 import android.os.SystemClock
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -50,14 +52,17 @@ import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toComposeIntRect
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -83,8 +88,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.navigation.NavHostController
 import org.siloserver.silo.common.player.ActivePlayerHolder
+import org.siloserver.silo.common.player.streamMayTakeLocalRoute
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.SiloPlaybackService
+import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.DisplayHdrProbe
 import org.siloserver.silo.common.player.playbackDisplayId
 import org.siloserver.silo.common.player.plannedVideoRouteFor
@@ -471,6 +478,18 @@ fun PlayerScreen(
     val roomCatchingUp by watchParty?.catchingUp.collectOrDefault(false)
     val roomOfferLowerQuality by watchParty?.offerLowerQuality.collectOrDefault(false)
     val roomSuspended by viewModel.roomSuspended.collectAsState()
+    // The room's countdown can cover this same item without a local Next Up.
+    // The controller listener can also outlive the item it started with.
+    var touchesLocked by remember(
+        uiState.contentId, uiState.showUpNext, uiState.error, castState.isConnected, roomSnapshot?.upNext != null,
+    ) { mutableStateOf(false) }
+    val clearTouchLock by rememberUpdatedState { touchesLocked = false }
+    if (touchesLocked) {
+        DisposableEffect(viewModel) {
+            viewModel.onTouchLockChanged(true)
+            onDispose { viewModel.onTouchLockChanged(false) }
+        }
+    }
 
     // Leaves the player the way Back does. With nothing behind the player
     // (launcher, deep link, or notification open) popBackStack can't land
@@ -634,7 +653,7 @@ fun PlayerScreen(
     // Back in a party opens the party panel over the retained player; the
     // panel's own actions decide whether the player goes away.
     var partyPanelVisible by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = inRoom && !partyPanelVisible) { partyPanelVisible = true }
+    BackHandler(enabled = inRoom && !partyPanelVisible && !touchesLocked) { partyPanelVisible = true }
 
     // Denied, reconnecting, and undelivered inputs each show, repeats included.
     LaunchedEffect(watchParty) {
@@ -701,6 +720,11 @@ fun PlayerScreen(
             }
             watchParty?.leave()
             exitPlayer()
+        }
+    }
+    LaunchedEffect(Unit) {
+        viewModel.closeOnPlaybackEnd.collect {
+            if (!exitRequested) exitPlayer()
         }
     }
 
@@ -782,7 +806,12 @@ fun PlayerScreen(
             viewModel.onBackendCapabilities(backend.capabilities)
         }
     }
+    // The stats' Connection path row follows each mount and the Local route.
+    LaunchedEffect(videoBackend) {
+        videoBackend?.connectionPath?.collect(viewModel::onConnectionPath)
+    }
 
+    val latestVideoBackend by rememberUpdatedState(videoBackend)
     DisposableEffect(context) {
         val sessionToken = SessionToken(
             context,
@@ -803,17 +832,16 @@ fun PlayerScreen(
             )
             // A configuration recreation releases only this controller connection;
             // the retained ViewModel and service player keep the active session.
-            // A real destination exit still clears Media3 before releasing.
-            mediaController?.let { controller ->
-                if (shouldClearPlayback) {
-                    runCatching {
-                        controller.pause()
-                        controller.stop()
-                        controller.clearMediaItems()
-                    }
-                }
-                controller.release()
+            // A real destination exit still clears Media3 before releasing,
+            // unless a player screen that replaced this one has already mounted
+            // its stream.
+            if (shouldClearPlayback) {
+                stopSessionPlayerOnScreenExit(
+                    player = activePlayerHolder.player.value,
+                    ownMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                )
             }
+            mediaController?.release()
             mediaController = null
             if (!future.isDone) future.cancel(true)
         }
@@ -985,6 +1013,7 @@ fun PlayerScreen(
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             routeResumePositionSeconds = resumePositionOverride,
+            playIntent = true,
         )
     }
 
@@ -1030,45 +1059,26 @@ fun PlayerScreen(
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    // Orientation policy (iOS PlayerOrientationCoordinator parity): entering
-    // the player locks to landscape by default; the persisted "rotateFreely"
-    // opt-out (HUD lock toggle / synced setting) falls back to USER so the
-    // system rotation preference stays in charge. Android 16 ignores requested
-    // orientation on 600dp+ displays, so those layouts stay adaptive and the
-    // overlay disables the lock affordance instead of claiming a no-op lock.
-    // Released on exit by the immersive effect's UNSPECIFIED restore above.
-    // Wait for the persisted preference before touching the activity: the
-    // resolved flow is null until it arrives, and applying the eager locked
-    // default on the first frame would snap rotateFreely users back to
-    // landscape on every player entry.
-    val smallestScreenWidthDp = LocalConfiguration.current.smallestScreenWidthDp
-    val orientationLockSupported = supportsPlayerOrientationLock(
+    // Wait for the saved mode before requesting orientation. Android 16
+    // large screens, tabletop posture and casting own their own geometry.
+    val configuration = LocalConfiguration.current
+    val landscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val canRotate = supportsPlayerOrientationLock(
         sdkInt = Build.VERSION.SDK_INT,
-        smallestScreenWidthDp = smallestScreenWidthDp,
-    )
-    val orientationLockedResolved by viewModel.orientationLockedResolved.collectAsState()
-    LaunchedEffect(
-        activity,
-        orientationLockedResolved,
-        castState.isConnected,
-        orientationLockSupported,
-        tabletopPosture,
-    ) {
-        // While casting, the screen shows the cast takeover panel, not video —
-        // no reason to force landscape (and it must unlock if already forced).
-        // Large Android 16 displays likewise own their orientation by platform
-        // policy. Tabletop posture also owns its physical orientation; forcing
-        // landscape can rotate a horizontal hinge back into book posture.
-        if (castState.isConnected || !orientationLockSupported || tabletopPosture != null) {
+        smallestScreenWidthDp = configuration.smallestScreenWidthDp,
+    ) && !castState.isConnected && tabletopPosture == null
+    val savedLock by viewModel.orientationLockedResolved.collectAsState()
+    var sessionRotation by remember { mutableStateOf<PlayerRotation?>(null) }
+    val rotation = sessionRotation ?: savedLock?.let(PlayerRotation::fromPreference)
+    LaunchedEffect(activity, rotation, canRotate) {
+        if (!canRotate) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            return@LaunchedEffect
+        } else if (rotation != null) {
+            activity?.requestedOrientation = rotation.request
         }
-        val locked = orientationLockedResolved ?: return@LaunchedEffect
-        activity?.requestedOrientation = if (locked) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_USER
-        }
+    }
+    if (canRotate && rotation != null) {
+        FollowManualRotation(rotation, landscape) { sessionRotation = null }
     }
 
     // The notification's second line, in the app language when the mount reads it.
@@ -1130,13 +1140,14 @@ fun PlayerScreen(
             durationSeconds = viewModel.uiState.value.duration,
             audioPassthroughCodecs = plan.validatedPassthroughCodecs(),
             requestHeaders = uiState.requestHeaders,
+            authorizedMediaOriginSessionId = uiState.authorizedMediaOriginSessionId,
             expectedDynamicRange = plan?.source?.hdrFormat,
             expectedColorRange = plan.validatedColorRangeFallback(),
             transformations = plan?.executableMedia3ClientTransformations().orEmpty(),
             runtimeCorrections = plan?.runtimeCorrections.orEmpty(),
             activeClaims = plan?.activeOriginalHttpClaims().orEmpty(),
-            // Watch Party playback stays on the saved address.
-            allowsLocalRoute = !inRoom,
+            // Watch Party playback stays on the saved address, but on a Direct-only device.
+            allowsLocalRoute = streamMayTakeLocalRoute(inWatchParty = inRoom, plan),
             plannedBitrateBps = if (!isLocalMedia) plannedProgressiveBitrateBps(plan, delivery) else null,
         )
         if (!isLocalMedia && uiState.sessionId != null) {
@@ -1216,13 +1227,14 @@ fun PlayerScreen(
                 emptyList()
             },
             requestHeaders = if (!isLocalMedia) uiState.requestHeaders else emptyMap(),
+            authorizedMediaOriginSessionId = uiState.authorizedMediaOriginSessionId.takeIf { !isLocalMedia },
             expectedDynamicRange = plan?.source?.hdrFormat,
             expectedColorRange = plan.validatedColorRangeFallback(),
             transformations = plan?.executableMedia3ClientTransformations().orEmpty(),
             runtimeCorrections = plan?.runtimeCorrections.orEmpty(),
             activeClaims = plan?.activeOriginalHttpClaims().orEmpty(),
-            // Watch Party playback stays on the saved address.
-            allowsLocalRoute = !inRoom,
+            // Watch Party playback stays on the saved address, but on a Direct-only device.
+            allowsLocalRoute = streamMayTakeLocalRoute(inWatchParty = inRoom, plan),
             plannedBitrateBps = if (!isLocalMedia) plannedProgressiveBitrateBps(plan, delivery) else null,
         )
         viewModel.onSubtitleMediaMountChanging()
@@ -1444,6 +1456,7 @@ fun PlayerScreen(
                     viewModel.onBufferingChanged(playbackState == Player.STATE_BUFFERING)
                     if (watchParty != null) sampleRoomEngine(controller)
                     if (playbackState == Player.STATE_ENDED) {
+                        clearTouchLock()
                         viewModel.onPlayingChanged(false)
                         // F2 fallback: surface (or upgrade) the Up Next card if
                         // no credits/prompt-seconds crossing fired first.
@@ -1958,6 +1971,12 @@ fun PlayerScreen(
                             Text(stringResource(CommonR.string.player_tryAnyway))
                         }
                     }
+                    // Silo rule 5: a Direct-only device that cannot play offers the one-tap switch.
+                    if (uiState.error is PlayerMessage.DirectUnavailable) {
+                        Button(onClick = { viewModel.switchToAutomatic() }) {
+                            Text(stringResource(CommonR.string.player_error_switchToAutomatic))
+                        }
+                    }
                 }
             }
         } else {
@@ -1967,43 +1986,26 @@ fun PlayerScreen(
             // open. The subtitle canvas pads its right side by the overlap so
             // cues re-center in the picture that is still visible.
             var dockedMenuEdgePx by remember { mutableStateOf<Float?>(null) }
+            var controlsReach by remember { mutableIntStateOf(0) }
             val latestDockedMenuEdgePx by rememberUpdatedState(dockedMenuEdgePx)
-            LaunchedEffect(playerViewRef, dockedMenuEdgePx) {
-                playerViewRef?.subtitleView?.let { padSubtitlesClearOfDock(it, dockedMenuEdgePx) }
+            val latestReach by rememberUpdatedState(controlsReach)
+            LaunchedEffect(playerViewRef, dockedMenuEdgePx, controlsReach) {
+                playerViewRef?.subtitleView?.let {
+                    padSubtitlesClearOfControls(subtitleManager, it, dockedMenuEdgePx, controlsReach)
+                }
             }
             // The subtitle manager resizes and moves the canvas on its own
             // (video size, aspect, letterbox), so re-pad after each layout too.
             DisposableEffect(playerViewRef) {
                 val subtitleView = playerViewRef?.subtitleView ?: return@DisposableEffect onDispose { }
                 val listener = android.view.View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                    view.post { padSubtitlesClearOfDock(view, latestDockedMenuEdgePx) }
+                    view.post { padSubtitlesClearOfControls(subtitleManager, subtitleView, latestDockedMenuEdgePx, latestReach) }
                 }
                 subtitleView.addOnLayoutChangeListener(listener)
                 onDispose { subtitleView.removeOnLayoutChangeListener(listener) }
             }
             val letterboxExpansion by viewModel.letterboxExpansion.collectAsState()
-            // The camera only reaches the picture once expansion pushes it out
-            // to the edges — at FIT's 2560px the pillarbox already swallows it.
-            // Read the platform's resolved cutout rather than deriving it from
-            // rotation: it already knows which edge the camera is on in THIS
-            // rotation (they are opposite edges in the two landscapes), and it
-            // accounts for waterfall edges and multiple cutouts too.
-            val layoutDirection = LocalLayoutDirection.current
-            // Fill and Stretch are the user asking for the whole display, camera
-            // and all, exactly as they are excluded from expansion below — so
-            // they are not insetted either.
             val explicitFullScreenGravity = videoGravity == "fill" || videoGravity == "stretch"
-            val cutoutSideInsetPx = if (
-                letterboxExpansion == LetterboxExpansion.ClearOfCamera && !explicitFullScreenGravity
-            ) {
-                val cutout = WindowInsets.displayCutout
-                cutoutSafeHorizontalInset(
-                    cutoutLeftPx = cutout.getLeft(density, layoutDirection),
-                    cutoutRightPx = cutout.getRight(density, layoutDirection),
-                )
-            } else {
-                0
-            }
             // Scope films ship as a 2.39:1 image inside a 16:9 frame, and a
             // 1.90:1 title ships the same way, so a plain fit fits the encoded
             // black too. This measures that matte and reports the aspect of the
@@ -2016,8 +2018,7 @@ fun PlayerScreen(
                 enabled = letterboxExpansion != LetterboxExpansion.Off &&
                     !explicitFullScreenGravity &&
                     !isInPictureInPictureMode &&
-                    !castState.isConnected &&
-                    !useTabletopPlayerLayout,
+                    !castState.isConnected,
                 videoAspect = codedVideoAspect,
                 mediaKey = uiState.mediaMountGeneration,
                 cacheKey = letterboxMatteCacheKey(
@@ -2044,8 +2045,11 @@ fun PlayerScreen(
             // construction rather than by a threshold.
             val letterboxExpanding = codedVideoAspect > 0f &&
                 letterboxContentAspect > codedVideoAspect
+            // In tabletop mode Next Up occupies the controls pane. The video
+            // keeps its current size and gravity in the upper pane.
+            val fitNextUp = uiState.showUpNext && !useTabletopPlayerLayout
             val resizeMode = when {
-                uiState.showUpNext -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                fitNextUp -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                 videoGravity == "fill" -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 videoGravity == "stretch" -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                 letterboxExpanding -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -2066,30 +2070,32 @@ fun PlayerScreen(
             val activeTabletopPaneLayout = tabletopPaneLayout.takeIf {
                 useTabletopPlayerLayout
             }
-            val cutoutInsetDp = with(density) { cutoutSideInsetPx.toDp() }
-            val videoSurfaceModifier = when {
-                uiState.showUpNext && activeTabletopPaneLayout == null && !isInPictureInPictureMode ->
-                    Modifier.fillMaxSize().videoPlayerViewport(nextUpVideoBounds, playerRootBounds)
-                activeTabletopPaneLayout != null ->
-                    Modifier
-                        .align(Alignment.TopCenter)
+            val videoSurfaceModifier = if (fitNextUp && !isInPictureInPictureMode) {
+                Modifier.fillMaxSize().videoPlayerViewport(nextUpVideoBounds, playerRootBounds)
+            } else {
+                val videoHeight = activeTabletopPaneLayout?.videoHeightPx
+                val insets = if (
+                    letterboxExpansion == LetterboxExpansion.ClearOfCamera && !explicitFullScreenGravity
+                ) {
+                    playerCameraInsets(playerRootBounds, videoHeight, letterboxContentAspect)
+                } else {
+                    VideoInsets()
+                }
+                // Give the fitted surface loose constraints inside the upper pane.
+                // The controls below the hinge keep their own size and insets.
+                val pane = if (videoHeight != null) {
+                    Modifier.align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .height(with(density) { activeTabletopPaneLayout.videoHeightPx.toDp() })
-                // Expanding means giving the surface the shape of the PICTURE
-                // rather than of the coded frame. `aspectRatio` IS the fit: it
-                // takes the full width when the picture is wider than what is
-                // available and the full height when it is narrower, which is
-                // exactly the rule, both cases, no branch. It must NOT be
-                // preceded by fillMaxSize, which would pin the constraints and
-                // leave it nothing to choose between.
-                letterboxExpanding ->
-                    Modifier
-                        .align(Alignment.Center)
-                        .padding(horizontal = cutoutInsetDp)
-                        .aspectRatio(letterboxContentAspect)
-                // Shrinking the available area is what keeps the camera off a
-                // picture that reaches the edges on its own.
-                else -> Modifier.fillMaxSize().padding(horizontal = cutoutInsetDp)
+                        .height(with(density) { videoHeight.toDp() })
+                        .wrapContentSize()
+                } else {
+                    Modifier.align(Alignment.Center)
+                }
+                val safePane = pane.padding(
+                    horizontal = with(density) { insets.horizontal.toDp() },
+                    vertical = with(density) { insets.vertical.toDp() },
+                )
+                if (letterboxExpanding) safePane.aspectRatio(letterboxContentAspect) else safePane.fillMaxSize()
             }
 
             if (controller != null) {
@@ -2196,8 +2202,26 @@ fun PlayerScreen(
                         roomStatus = roomStatus,
                         roomPendingSeekSeconds = roomPendingSeekSeconds,
                         roomSeekOrigin = { live -> watchParty?.relativeSeekOrigin(live) ?: live },
-                        orientationLockSupported =
-                            orientationLockSupported && activeTabletopPaneLayout == null,
+                        orientationLockSupported = canRotate && rotation != null,
+                        isOrientationLocked = rotation?.locked == true,
+                        landscape = landscape,
+                        onToggleOrientationLock = {
+                            if (canRotate && rotation != null) {
+                                val next = rotation.toggleLock()
+                                sessionRotation = next
+                                if (!next.locked || landscape) viewModel.onSetOrientationLocked(next.locked)
+                                viewModel.showControls()
+                            }
+                        },
+                        onRotate = {
+                            if (canRotate && rotation != null) {
+                                sessionRotation = rotation.rotate(landscape)
+                                viewModel.showControls()
+                            }
+                        },
+                        touchesLocked = touchesLocked,
+                        onLockTouches = { touchesLocked = true },
+                        onControlsReachChanged = { controlsReach = it },
                         alwaysShowControls = activeTabletopPaneLayout != null,
                         tabletopMode = activeTabletopPaneLayout != null,
                         onNextUpVideoBoundsChanged = { nextUpVideoBounds = it },
@@ -2304,11 +2328,13 @@ fun PlayerScreen(
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f, fill = false),
                     )
-                    TextButton(onClick = {
+                    TextButton(enabled = !touchesLocked, onClick = {
                         lowerQualityDeclined = true
                         viewModel.lowerRoomQuality()
                     }) { Text(stringResource(CommonR.string.player_watchParty_lowerQuality)) }
-                    TextButton(onClick = { lowerQualityDeclined = true }) { Text(stringResource(CommonR.string.player_watchParty_lowerQualityDecline)) }
+                    TextButton(enabled = !touchesLocked, onClick = { lowerQualityDeclined = true }) {
+                        Text(stringResource(CommonR.string.player_watchParty_lowerQualityDecline))
+                    }
                 }
             }
         }
@@ -2347,7 +2373,7 @@ fun PlayerScreen(
                     .statusBarsPadding()
                     .padding(top = 16.dp)
                     .widthIn(max = 360.dp)
-                    .clickable { viewModel.dismissVersionSwitchMessage() },
+                    .clickable(enabled = !touchesLocked) { viewModel.dismissVersionSwitchMessage() },
             ) {
                 Text(
                     text = message.text(),
@@ -2356,6 +2382,13 @@ fun PlayerScreen(
                     lineHeight = 17.sp,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 )
+            }
+        }
+        // Cover the whole window, including the video pane on a folded phone.
+        if (touchesLocked && !isInPictureInPictureMode) {
+            PlayerTouchLock {
+                touchesLocked = false
+                viewModel.showControls()
             }
         }
     }
@@ -2370,14 +2403,15 @@ fun PlayerScreen(
                 listOfNotNull(uiState.displaySubtitle().takeIf { it.isNotBlank() }, uiState.title.takeIf { it.isNotBlank() }).joinToString(" · ")
             } else null,
             playing = uiState.isPlaying,
-            onGuestBack = { partyPanelVisible = true },
+            onGuestBack = { if (!touchesLocked) partyPanelVisible = true },
+            touchesLocked = touchesLocked,
         )
     }
 
     // The party panel (D2) over the retained player. Dismissing it never
     // touches playback; only Leave and End take the player away.
     val party = watchParty
-    if (party != null && partyPanelVisible) {
+    if (party != null && partyPanelVisible && !touchesLocked) {
         val availability by watchPartyAvailability.availability.collectAsState()
         val serverRegistry: ServerRegistry = koinInject()
         val activeServer by serverRegistry.activeEntry.collectAsState()
@@ -2443,11 +2477,16 @@ private fun PlaybackExecutionPlan?.validatedPassthroughCodecs(): List<String> {
 }
 
 /**
- * Pads the subtitle canvas's right side by its overlap with a docked player
- * menu whose left edge is [dockedMenuEdgePx] (root px), so cues re-center in
- * the picture that is still visible. Null clears the padding.
+ * Keep cues in the visible picture beside a docked menu and above the timeline.
+ * Both [dockedMenuEdgePx] and [controlsReach] are measured in root pixels.
  */
-private fun padSubtitlesClearOfDock(subtitleView: android.view.View, dockedMenuEdgePx: Float?) {
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun padSubtitlesClearOfControls(
+    manager: SubtitleManager,
+    subtitleView: androidx.media3.ui.SubtitleView,
+    dockedMenuEdgePx: Float?,
+    controlsReach: Int,
+) {
     val location = IntArray(2)
     subtitleView.getLocationInWindow(location)
     val viewRight = location[0] + subtitleView.width
@@ -2457,4 +2496,35 @@ private fun padSubtitlesClearOfDock(subtitleView: android.view.View, dockedMenuE
     if (subtitleView.paddingRight != overlap) {
         subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, overlap, subtitleView.paddingBottom)
     }
+    val belowCanvas = subtitleView.rootView.height - location[1] - subtitleView.height
+    val lift = if (controlsReach == 0) 0 else (controlsReach - belowCanvas).coerceIn(0, subtitleView.height)
+    manager.liftTextCues(subtitleView, lift)
+}
+
+@Composable
+private fun playerCameraInsets(root: Rect?, videoHeight: Int?, aspect: Float): VideoInsets {
+    // Compose tracks inset changes across rotations. The window also supplies
+    // the individual rectangles, including which corner a cutout occupies.
+    val cutout = WindowInsets.displayCutout
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val safe = VideoInsets(
+        horizontal = maxOf(cutout.getLeft(density, direction), cutout.getRight(density, direction)),
+        vertical = maxOf(cutout.getTop(density), cutout.getBottom(density)),
+    )
+    if (root == null || aspect <= 0f || safe == VideoInsets()) return safe
+    val display = ViewCompat.getRootWindowInsets(LocalView.current)?.displayCutout ?: return safe
+    val bounds = display.boundingRects
+    if (bounds.isEmpty()) return safe
+    val pane = root.toComposeIntRect()
+    val waterfall = display.waterfallInsets
+    return cameraClearance(
+        pane = if (videoHeight == null) pane else pane.copy(bottom = pane.top + videoHeight),
+        aspect = aspect,
+        cutouts = bounds.map { it.toComposeIntRect() },
+        waterfall = VideoInsets(
+            maxOf(waterfall.left, waterfall.right),
+            maxOf(waterfall.top, waterfall.bottom),
+        ),
+    )
 }

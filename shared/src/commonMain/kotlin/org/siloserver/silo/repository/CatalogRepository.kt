@@ -3,6 +3,8 @@ package org.siloserver.silo.repository
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import org.siloserver.silo.repository.port.CatalogCacheScope
 import org.siloserver.silo.model.request.SeasonRequestOffer
+import org.siloserver.silo.model.catalog.UnavailableSeason
+import org.siloserver.silo.network.apiv2.UnavailableEpisodesSupport
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
@@ -16,6 +18,7 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.catalog.WatchDetail
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.network.apiv2.CatalogLettersV2
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
@@ -379,6 +382,16 @@ class CatalogRepository(
         return getItemDetail(contentId)
     }
 
+    suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot) =
+        catalogApi.canRefreshTrailers(type, owner)
+
+    suspend fun refreshTrailers(contentId: String, owner: AuthScopeSnapshot) =
+        catalogApi.refreshTrailers(contentId, owner)
+
+    /** Poll the live item under the requesting profile without joining warm-ups or serving cached data. */
+    suspend fun getTrailerDetail(contentId: String, libraryId: Int?, owner: AuthScopeSnapshot) =
+        catalogApi.getTrailerDetail(contentId, libraryId, artwork.request(ArtworkSurface.DETAIL), owner)
+
     /** Fetches playback-oriented detail (versions, user progress, intro/credits markers). */
     suspend fun captureWatchAuthority() = catalogApi.captureWatchAuthority()
     suspend fun isWatchAuthorityCurrent(owner: org.siloserver.silo.network.AuthScopeSnapshot) = catalogApi.isWatchAuthorityCurrent(owner)
@@ -500,8 +513,17 @@ class CatalogRepository(
     suspend fun getItemEpisodes(contentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
         catalogApi.getItemEpisodes(contentId, libraryId)
 
-    /** Whether the server lists seasons' fileless episodes ([getUnavailableEpisodes]). */
-    suspend fun unavailableEpisodesAvailable(): ApiResult<Boolean> = catalogApi.unavailableEpisodesAvailable()
+    /** Whether the server lists seasons' fileless episodes ([getUnavailableEpisodes]) and series' fileless seasons ([getUnavailableSeasons]). */
+    suspend fun unavailableEpisodesSupport(): ApiResult<UnavailableEpisodesSupport> = catalogApi.unavailableEpisodesSupport()
+
+    /**
+     * A series' seasons with no file in any library, as of the viewer's date
+     * [today]; uncached. A season with a file in another library is left out
+     * too: [libraryId] only picks the series' presentation (its titles and
+     * artwork), not which library's files count.
+     */
+    suspend fun getUnavailableSeasons(seriesContentId: String, today: String, libraryId: Int? = null): ApiResult<List<UnavailableSeason>> =
+        catalogApi.getItemUnavailableSeasons(seriesContentId, today, libraryId, artwork.request(ArtworkSurface.EPISODES))
 
     /** A season's listed episodes the library has no file for, aired or not; uncached. */
     suspend fun getUnavailableEpisodes(seasonContentId: String, libraryId: Int? = null): ApiResult<EpisodesResponse> =
