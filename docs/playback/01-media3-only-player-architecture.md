@@ -438,8 +438,8 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   fails or is refused waits for the next one. **Test speed** runs even with a
   current reading. Leaving the foreground stops it.
 - **Regular against Silo Direct.** A start takes Direct when there is a path,
-  except where the regular path measured much faster: at least one and a half
-  times Direct's rate, with a Direct result that is not a lower bound. Then a
+  except where Direct measured under 100 Mbps, in a result that is not a lower
+  bound, and the regular path at least twice as fast. Then a
   start, or a replan the viewer asked for, names regular at once, without
   asking the Direct client or waiting for a path. **Test speed** measures both
   paths. So does an automatic test where the account has a direct path up, is

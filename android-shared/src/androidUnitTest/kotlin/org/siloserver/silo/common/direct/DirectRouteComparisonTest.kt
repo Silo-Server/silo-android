@@ -23,16 +23,18 @@ class DirectRouteComparisonTest {
         DirectRouteComparison(regular, direct, lowerBound, at)
 
     @Test
-    fun `regular has to be half as fast again as a settled direct result`() {
-        assertTrue(comparison(150_000, 100_000).prefersRegular)
-        assertFalse(comparison(149_999, 100_000).prefersRegular)
-        assertFalse(comparison(900_000, 100_000, lowerBound = true).prefersRegular, "how fast direct is was never seen")
+    fun `regular has to be twice as fast as a slow direct result`() {
+        assertTrue(comparison(120_000, 60_000).prefersRegular)
+        assertFalse(comparison(119_999, 60_000).prefersRegular)
+        assertTrue(comparison(900_000, 99_999).prefersRegular)
+        assertFalse(comparison(900_000, 100_000).prefersRegular, "fast enough for any video")
+        assertFalse(comparison(900_000, 60_000, lowerBound = true).prefersRegular, "how fast direct is was never seen")
         assertTrue(comparison(1_000_000, 100).prefersRegular)
     }
 
     @Test
     fun `a comparison stands for a day when it chose regular and a week otherwise`() {
-        val regular = comparison(400_000, 100_000)
+        val regular = comparison(400_000, 50_000)
         assertTrue(regular.isCurrent(measured + day - 1))
         assertFalse(regular.isCurrent(measured + day))
         val direct = comparison(100_000, 100_000)
@@ -60,7 +62,7 @@ class DirectRouteComparisonTest {
     fun `an outdated comparison is not given, and a new one replaces it`() {
         var now = measured
         val store = DirectRouteComparisonStore(nowEpochMs = { now }, prefs = InMemoryPrefs().let { { it } })
-        store.record(first, "home", comparison(484_000, 160_000))
+        store.record(first, "home", comparison(484_000, 60_000))
         now += day
         assertNull(store.current(first, "home"))
         store.record(first, "home", comparison(100_000, 160_000, at = now))

@@ -9,8 +9,8 @@ import org.siloserver.silo.network.SiloJson
 
 /**
  * What one speed test measured on the regular path and then on the direct
- * one, over one network. A start takes the direct path unless this says the
- * regular one is much faster there.
+ * one, over one network. A start takes the direct path unless this says it is
+ * slow there and the regular one is much faster.
  */
 @Serializable
 data class DirectRouteComparison(
@@ -21,7 +21,7 @@ data class DirectRouteComparison(
     val measuredAtEpochMs: Long,
 ) {
     val prefersRegular: Boolean
-        get() = !directIsLowerBound && regularKbps * 100L >= directKbps * REGULAR_MARGIN_PERCENT
+        get() = !directIsLowerBound && directKbps < DIRECT_FAST_ENOUGH_KBPS && regularKbps >= directKbps * REGULAR_MARGIN
 
     /** One from the future, left by a clock set back, is not current: it would stand for as long as the clock is behind. */
     fun isCurrent(nowEpochMs: Long): Boolean {
@@ -30,8 +30,11 @@ data class DirectRouteComparison(
     }
 
     companion object {
-        /** How much of the direct path's speed the regular path has to reach before a start takes it: half as fast again. */
-        const val REGULAR_MARGIN_PERCENT = 150L
+        /** A direct path this fast is always taken: it carries any video, so a faster regular one would show the viewer nothing. */
+        const val DIRECT_FAST_ENOUGH_KBPS = 100_000
+
+        /** How many times as fast as a slower direct path the regular one has to be before a start takes it instead. */
+        const val REGULAR_MARGIN = 2
 
         /** How long a comparison that chose the direct path stands. */
         const val DIRECT_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000L
