@@ -149,6 +149,7 @@ import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
+import org.siloserver.silo.model.settings.SurroundPassthroughMode
 import org.siloserver.silo.model.settings.ThemeMusicMode
 import org.siloserver.silo.model.settings.pointSize
 import org.siloserver.silo.tv.BuildConfig
@@ -159,13 +160,16 @@ import org.siloserver.silo.tv.ui.components.TvDialogActionStyle
 import org.siloserver.silo.tv.ui.components.TvSignOutDialog
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
+import org.siloserver.silo.tv.ui.focus.TvControlState
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.focus.tvControlSemantics
 import org.siloserver.silo.tv.ui.screens.player.TvSubtitleAppearanceOptions
 import org.siloserver.silo.tv.ui.screens.player.tvLabelResources
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsSettingsPane
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsViewModel
+import org.siloserver.silo.tv.ui.screens.settings.diagnostics.dimWhenDisabled
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.watchtogether.RoomSession
 
@@ -318,6 +322,7 @@ fun TvSettingsScreen(
         onForceHdrPassthroughChanged = viewModel::onForceHdrPassthroughChanged,
         onTrueBlackBarsChanged = viewModel::onTrueBlackBarsChanged,
         onAppPackedAudioPassthroughChanged = viewModel::onAppPackedAudioPassthroughChanged,
+        onSurroundPassthroughChanged = viewModel::onSurroundPassthroughChanged,
         onPassOutThresholdChanged = viewModel::onPassOutThresholdChanged,
         onResetPlaybackOverrides = viewModel::resetPlaybackOverrides,
         onUseProfileSetting = viewModel::onUseProfileSetting,
@@ -473,6 +478,7 @@ private fun SettingsSplitLayout(
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+    onSurroundPassthroughChanged: (SurroundPassthroughMode) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
@@ -560,6 +566,7 @@ private fun SettingsSplitLayout(
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
             onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
+            onSurroundPassthroughChanged = onSurroundPassthroughChanged,
             onPassOutThresholdChanged = onPassOutThresholdChanged,
             onResetPlaybackOverrides = onResetPlaybackOverrides,
             onUseProfileSetting = onUseProfileSetting,
@@ -835,6 +842,7 @@ private fun SettingsDetailPane(
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+    onSurroundPassthroughChanged: (SurroundPassthroughMode) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
@@ -912,6 +920,7 @@ private fun SettingsDetailPane(
                         onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
                         onTrueBlackBarsChanged = onTrueBlackBarsChanged,
                         onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
+                        onSurroundPassthroughChanged = onSurroundPassthroughChanged,
                         onPassOutThresholdChanged = onPassOutThresholdChanged,
                         onResetPlaybackOverrides = onResetPlaybackOverrides,
                         onUseProfileSetting = onUseProfileSetting,
@@ -1372,6 +1381,7 @@ private fun TvPlaybackSettingsPane(
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+    onSurroundPassthroughChanged: (SurroundPassthroughMode) -> Unit,
     onPassOutThresholdChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
@@ -1418,6 +1428,7 @@ private fun TvPlaybackSettingsPane(
             onForceHdrPassthroughChanged = onForceHdrPassthroughChanged,
             onTrueBlackBarsChanged = onTrueBlackBarsChanged,
             onAppPackedAudioPassthroughChanged = onAppPackedAudioPassthroughChanged,
+            onSurroundPassthroughChanged = onSurroundPassthroughChanged,
         )
         return
     }
@@ -1750,7 +1761,27 @@ private fun TvPlaybackAdvancedPane(
     onForceHdrPassthroughChanged: (Boolean) -> Unit,
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
+    onSurroundPassthroughChanged: (SurroundPassthroughMode) -> Unit,
 ) {
+    var choosingSurround by remember { mutableStateOf(false) }
+    if (choosingSurround) {
+        TvSettingsPickerSheet(
+            title = stringResource(CommonR.string.settings_audio_surroundPassthrough),
+            options = SurroundPassthroughMode.entries.map { mode ->
+                PickerOption(
+                    id = mode.value,
+                    label = stringResource(surroundPassthroughLabel(mode)),
+                    detail = stringResource(surroundPassthroughDetail(mode)),
+                )
+            },
+            selectedId = state.surroundPassthrough.value,
+            onSelect = { id ->
+                onSurroundPassthroughChanged(SurroundPassthroughMode.from(id))
+                choosingSurround = false
+            },
+            onDismiss = { choosingSurround = false },
+        )
+    }
     TvSettingsPaneList {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_playback_advanced)) {
@@ -1794,15 +1825,41 @@ private fun TvPlaybackAdvancedPane(
                     checked = state.trueBlackBars,
                     onCheckedChange = onTrueBlackBarsChanged,
                 )
+                SettingsValueRow(
+                    label = stringResource(CommonR.string.settings_audio_surroundPassthrough),
+                    value = stringResource(surroundPassthroughLabel(state.surroundPassthrough)),
+                    onClick = { choosingSurround = true },
+                    caption = stringResource(CommonR.string.settings_audio_surroundPassthroughFooter),
+                )
+                // Off sends nothing undecoded, so this has nothing left to do.
+                val passesSurround = state.surroundPassthrough != SurroundPassthroughMode.Off
                 SettingsToggleRow(
                     label = stringResource(CommonR.string.settings_audio_directHdAudio),
                     checked = state.appPackedAudioPassthrough,
                     onCheckedChange = onAppPackedAudioPassthroughChanged,
+                    enabled = passesSurround,
+                    modifier = Modifier
+                        .tvControlSemantics(TvControlState.structural(passesSurround))
+                        .dimWhenDisabled(passesSurround),
                     caption = stringResource(CommonR.string.settings_audio_directHdAudioFooter),
                 )
             }
         }
     }
+}
+
+@StringRes
+private fun surroundPassthroughLabel(mode: SurroundPassthroughMode): Int = when (mode) {
+    SurroundPassthroughMode.Automatic -> CommonR.string.settings_audio_surroundAutomatic
+    SurroundPassthroughMode.DtsCore -> CommonR.string.settings_audio_surroundDtsCore
+    SurroundPassthroughMode.Off -> CommonR.string.settings_off
+}
+
+@StringRes
+private fun surroundPassthroughDetail(mode: SurroundPassthroughMode): Int = when (mode) {
+    SurroundPassthroughMode.Automatic -> CommonR.string.settings_audio_surroundAutomaticDetail
+    SurroundPassthroughMode.DtsCore -> CommonR.string.settings_audio_surroundDtsCoreDetail
+    SurroundPassthroughMode.Off -> CommonR.string.settings_audio_surroundOffDetail
 }
 
 private const val UseProfileSettingId = "use_profile_setting"

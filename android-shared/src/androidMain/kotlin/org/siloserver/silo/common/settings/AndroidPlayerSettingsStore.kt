@@ -26,6 +26,7 @@ import org.siloserver.silo.model.settings.SettingScope
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleAppearanceProjection
 import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SurroundPassthroughMode
 import org.siloserver.silo.model.settings.ThemeMusicMode
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.SettingsRepository
@@ -380,6 +381,11 @@ class AndroidPlayerSettingsStore(
     override val appPackedAudioPassthroughFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.AppPackedAudioPassthrough, false) }
 
+    override val surroundPassthroughFlow: Flow<SurroundPassthroughMode> =
+        profileScopedFlow(SurroundPassthroughMode.Automatic) { p, s ->
+            SurroundPassthroughMode.from(p.stringFor(s, PlaybackSettingsKeys.SurroundPassthrough, ""))
+        }
+
     override val downloadsWifiOnlyFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.DownloadsWifiOnly, true) }
 
@@ -697,6 +703,9 @@ class AndroidPlayerSettingsStore(
 
     override suspend fun setAppPackedAudioPassthrough(value: Boolean) =
         writeBoolLocal(PlaybackSettingsKeys.AppPackedAudioPassthrough, value)
+
+    override suspend fun setSurroundPassthrough(value: SurroundPassthroughMode) =
+        writeStringLocal(PlaybackSettingsKeys.SurroundPassthrough, value.value)
 
     override suspend fun setDownloadsWifiOnly(value: Boolean) =
         writeBoolLocal(PlaybackSettingsKeys.DownloadsWifiOnly, value)

@@ -54,8 +54,11 @@ import org.siloserver.silo.common.player.audio.AppPackedAudioOutputProvider
 import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.audio.DirectPassthroughAudioOutputProvider
+import org.siloserver.silo.common.player.audio.DtsCoreAudioSink
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
 import org.siloserver.silo.common.player.audio.PassthroughSuppressingAudioSink
+import org.siloserver.silo.common.player.audio.SurroundPassthroughLimit
+import org.siloserver.silo.model.settings.SurroundPassthroughMode
 import org.siloserver.silo.common.player.subtitle.OffsetSubtitleParserFactory
 import org.siloserver.silo.common.player.subtitle.PgsSupExtractor
 import org.siloserver.silo.common.player.subtitle.SidecarPlaybackFloor
@@ -125,6 +128,8 @@ class SiloPlayerFactory(
     sidecarSubtitleHttpDataSourceFactory: HttpDataSource.Factory = httpDataSourceFactory,
     /** Opt-in app-packed IEC 61937 passthrough for TrueHD and DTS (#823). */
     private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
+    /** The viewer's Surround Passthrough choice, which the capability manager also applies. */
+    private val surroundPassthrough: SurroundPassthroughLimit = SurroundPassthroughLimit(),
     /**
      * Builds the transport that reads remote original video over parallel
      * ranges ([parallelRangeFactory]). Each open supplies its own credential binding.
@@ -385,12 +390,15 @@ class SiloPlayerFactory(
             .build()
 
         val audioSink: AudioSink = PassthroughSuppressingAudioSink(
-            defaultAudioSink,
+            DtsCoreAudioSink(defaultAudioSink) { surroundPassthrough.mode == SurroundPassthroughMode.DtsCore },
             audioCapabilities = { audioOutputProvider.audioCapabilities },
             forceDecode = { format ->
                 val decodeWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)
                 decodeWithFfmpeg ||
+                    // PCM is what the decoder hands back, so it always passes.
+                    surroundPassthrough.mode == SurroundPassthroughMode.Off &&
+                    format.sampleMimeType != MimeTypes.AUDIO_RAW && canDecodeAudioLocally(format) ||
                     PlaybackSpeedAudioPolicy.shouldDecode(format, decodedAudioForSpeed, ::canDecodeAudioLocally)
             },
         )

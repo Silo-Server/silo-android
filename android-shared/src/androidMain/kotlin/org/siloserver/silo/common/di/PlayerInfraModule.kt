@@ -172,6 +172,8 @@ val playerInfraModule = module {
     // read by the TV capability manager and the player's audio output. Off
     // unless the TV setting turns it on; the phone app never does.
     single { org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch() }
+    // Surround Passthrough, shared the same way. The phone app never sets it.
+    single { org.siloserver.silo.common.player.audio.SurroundPassthroughLimit() }
     // The video player and its session manager, the same on phone and TV: the
     // subtitle manager each app registers carries the form factor's policy.
     single {
@@ -189,6 +191,7 @@ val playerInfraModule = module {
             throughputMeter = get(),
             sidecarSubtitleHttpDataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER),
             appPackedPassthrough = get(),
+            surroundPassthrough = get(),
             rangeFactory = { parallelRangeFactory(get(PLAYER_TRANSPORT_OKHTTP_QUALIFIER)) },
             http11DataSourceFactory = get(PLAYER_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER),
             sidecarSubtitleHttp11DataSourceFactory = get(PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER),

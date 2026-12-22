@@ -6,6 +6,7 @@ import org.siloserver.silo.model.settings.CellularQuality
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SurroundPassthroughMode
 import org.siloserver.silo.model.settings.ThemeMusicMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -128,6 +129,13 @@ interface PlayerSettingsStore {
      */
     val appPackedAudioPassthroughFlow: Flow<Boolean>
         get() = flowOf(false)
+
+    /**
+     * See [org.siloserver.silo.model.settings.PlaybackSettingsKeys.SurroundPassthrough].
+     * Defaulted for the same reason as [letterboxExpansionFlow].
+     */
+    val surroundPassthroughFlow: Flow<SurroundPassthroughMode>
+        get() = flowOf(SurroundPassthroughMode.Automatic)
 
     /** Per-profile preference for restricting downloads to unmetered (Wi-Fi)
      *  networks. Default true. Consumed by [DownloadEnqueuer] at enqueue
@@ -304,6 +312,7 @@ interface PlayerSettingsStore {
     suspend fun setLetterboxExpansion(value: String) = Unit
     suspend fun setTrueBlackBars(value: Boolean) = Unit
     suspend fun setAppPackedAudioPassthrough(value: Boolean) = Unit
+    suspend fun setSurroundPassthrough(value: SurroundPassthroughMode) = Unit
     suspend fun setDownloadsWifiOnly(value: Boolean)
     suspend fun setKeepWatchedDownloads(value: Boolean)
     suspend fun setDefaultDownloadQuality(value: String)
