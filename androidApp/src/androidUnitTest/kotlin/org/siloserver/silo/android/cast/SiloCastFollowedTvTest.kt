@@ -43,6 +43,8 @@ import org.siloserver.silo.common.cast.SiloCastFrame
 import org.siloserver.silo.common.cast.SiloCastFrameBuffer
 import org.siloserver.silo.common.cast.SiloCastNsdBrowser
 import org.siloserver.silo.common.cast.SiloCastTarget
+import org.siloserver.silo.common.cast.SiloCastTransport
+import org.siloserver.silo.common.lan.SiloCastSealed
 import org.siloserver.silo.common.lan.SiloCastTls
 import org.siloserver.silo.common.remote.RemoteMove
 import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
@@ -378,9 +380,57 @@ class SiloCastFollowedTvTest {
         assertEquals(listOf("bedroom"), phone.approved)
     }
 
+    private val key = ByteArray(16) { it.toByte() }
+
+    /** The phone scanned this Roku's code at [tv]'s address. */
+    private fun paired(tv: Tv) = SiloCastRememberedRoku.from(tv.target, key)
+
+    /** It says it is the paired Roku, and that it needs no key. */
+    private fun Phone.neverTalksOpenlyTo(tv: Tv) {
+        eventually("the phone comes") { tv.heard.isNotEmpty() }
+        assertNotNull(SiloCastSealed.readHello(tv.heard.first()), "it asks for the key first, not ${tv.heard.first()}")
+        assertEquals(1, tv.heard.size)
+        assertFalse(isAt(tv))
+        assertTrue(tv.offers.isEmpty() && approved.isEmpty() && looked.isEmpty())
+    }
+
+    @Test fun aPairedRokuIsNotResumedWithoutItsKey() {
+        val other = Tv("roku", "Den", session = "after", transport = SiloCastTransport.Plain)
+        store.save(SiloCastPersistedTarget("roku", "Den", "server", isRoku = true))
+        val phone = Phone(paired(other))
+        phone.finds(other)
+        phone.controller.onAppForeground()
+        phone.neverTalksOpenlyTo(other)
+        assertFalse(phone.controller.launchOnConnectedTarget(film("next")), "a Play is for this phone")
+    }
+
+    @Test fun norDoesTheRemoteFollowToOneWithoutItsKey() {
+        val other = Tv("roku", "Den", session = "after", transport = SiloCastTransport.Plain)
+        val phone = Phone(paired(other))
+        phone.finds(other)
+        phone.controller.connect(office.target)
+        phone.eventually("it connects") { phone.controller.state.value.playbackState != null }
+        phone.controller.follow(
+            RemoteMove("before", RemoteDevice("roku", "Den", "roku", "after", "film", "1", groupId = null, leader = true)),
+        )
+        phone.neverTalksOpenlyTo(other)
+        assertTrue(phone.isAt(office))
+    }
+
+    @Test fun aPairedRokuIsResumedAndSignedInAsBefore() {
+        val roku = Tv("roku", "Den", session = "after", transport = SiloCastTransport.Sealed, key = key)
+        store.save(SiloCastPersistedTarget("roku", "Den", "server", isRoku = true))
+        val phone = Phone(paired(roku))
+        phone.finds(roku)
+        phone.resumes(roku)
+        phone.plays("next")
+        phone.eventually("the film starts") { roku.launches == listOf("next") }
+        assertEquals(listOf("roku"), phone.approved)
+    }
+
     private fun film(id: String) = SiloCastPlaybackRequest(contentId = id, startFromBeginning = true)
 
-    private inner class Phone {
+    private inner class Phone(paired: SiloCastRememberedRoku? = null) {
         val approved = CopyOnWriteArrayList<String>()
         /** Codes this phone asked its server about, for whatever reason. */
         val looked = CopyOnWriteArrayList<String>()
@@ -417,6 +467,11 @@ class SiloCastFollowedTvTest {
             deviceNameProvider = { "Phone" },
             deviceIdProvider = { "phone" },
             profileNameProvider = { "Anna" },
+            rokuStore = object : SiloCastRokuStore {
+                override fun all() = listOfNotNull(paired)
+                override fun remember(roku: SiloCastRememberedRoku) = Unit
+                override fun forget(deviceId: String) = Unit
+            },
         ).also { phones += this }
 
         /** The viewer picked [from]. Its film goes to [to], and the Remote goes with it. */
@@ -437,7 +492,7 @@ class SiloCastFollowedTvTest {
         /** The network shows [tv] now instead of the one with the same ID. */
         fun finds(tv: Tv) {
             browser.setDebugTargets(browser.targets.value.filterNot { it.deviceId == tv.id } + tv.target)
-            eventually("the network shows it") { tv.target in controller.state.value.targets }
+            eventually("the network shows it") { controller.state.value.targets.any { it.deviceId == tv.id && it.port == tv.target.port } }
         }
 
         fun follow(from: Tv, to: Tv, session: String = from.session) {
@@ -476,7 +531,11 @@ class SiloCastFollowedTvTest {
         }
     }
 
-    private inner class Tv(val id: String, val name: String, val session: String) {
+    /** A TV, or a Roku with [transport]. A sealed one lets in only who knows [key]. */
+    private inner class Tv(
+        val id: String, val name: String, val session: String,
+        private val transport: SiloCastTransport = SiloCastTransport.TlsPsk, private val key: ByteArray? = null,
+    ) {
         /** It has its own sign-in for the profile, so it needs none from the phone. */
         @Volatile var signedIn = false
         @Volatile var film = "film"
@@ -497,9 +556,12 @@ class SiloCastFollowedTvTest {
         @Volatile var goodbyes = 0
         private val json = Json { encodeDefaults = false; ignoreUnknownKeys = true }
         private val server = ServerSocket(0)
-        private val open = CopyOnWriteArrayList<org.siloserver.silo.common.lan.SiloCastTlsSession>()
+        private val open = CopyOnWriteArrayList<AutoCloseable>()
+        /** The first thing each phone said. */
+        val heard = CopyOnWriteArrayList<String>()
         val code = "$id-${server.localPort}"
-        val target = SiloCastTarget(id, name, "127.0.0.1", server.localPort, 2, serverId = "server", isPlaying = true)
+        val target = SiloCastTarget(id, name, "127.0.0.1", server.localPort, 2, serverId = "server", isPlaying = true,
+            transport = transport, keyId = key?.let(SiloCastSealed::keyId))
 
         init {
             tvs += this
@@ -514,30 +576,66 @@ class SiloCastFollowedTvTest {
                     }
                     thread(isDaemon = true) {
                         runCatching {
-                            val session = SiloCastTls.accept(socket)
-                            open += session
-                            serve(session.input, session.output)
+                            if (transport == SiloCastTransport.TlsPsk) {
+                                val session = SiloCastTls.accept(socket)
+                                open += AutoCloseable { session.close() }
+                                serve(Frames(session.input, session.output))
+                            } else {
+                                open += socket
+                                val frames = Frames(socket.getInputStream(), socket.getOutputStream())
+                                serve(if (key == null) frames else sealed(frames, key) ?: return@runCatching)
+                            }
                         }
                     }
                 }
             }
         }
 
-        private fun serve(input: InputStream, output: OutputStream) {
-            fun say(message: SiloCastMessage) = synchronized(output) {
-                output.write(SiloCastFrame.encode(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray()))
+        private open inner class Frames(private val input: InputStream, private val output: OutputStream) {
+            private val buffer = SiloCastFrameBuffer()
+            private val waiting = ArrayDeque<ByteArray>()
+            private val chunk = ByteArray(8_192)
+            private var isFirst = true
+
+            open fun read(): ByteArray? {
+                while (waiting.isEmpty()) {
+                    val read = input.read(chunk)
+                    if (read < 0) return null
+                    waiting += buffer.append(chunk.copyOf(read))
+                }
+                return waiting.removeFirst().also { if (isFirst) heard += it.decodeToString() }.also { isFirst = false }
+            }
+
+            open fun write(frame: ByteArray) = synchronized(output) {
+                output.write(SiloCastFrame.encode(frame))
                 output.flush()
             }
+        }
+
+        private fun sealed(frames: Frames, key: ByteArray): Frames? {
+            val phone = SiloCastSealed.readHello(frames.read()?.decodeToString() ?: return null) ?: return null
+            val nonce = SiloCastSealed.newNonce()
+            frames.write(SiloCastSealed.helloText(SiloCastSealed.keyId(key), nonce).encodeToByteArray())
+            val keys = SiloCastSealed.sessionKeys(key, phone.nonce, nonce)
+            return object : Frames(InputStream.nullInputStream(), OutputStream.nullOutputStream()) {
+                private var received = 0L
+                private var sent = 0L
+                override fun read() = frames.read()?.let { SiloCastSealed.open(keys, SiloCastSealed.FROM_PHONE, received++, it) }
+                override fun write(frame: ByteArray) = synchronized(this) {
+                    frames.write(SiloCastSealed.seal(keys, SiloCastSealed.FROM_TV, sent++, frame))
+                }
+            }
+        }
+
+        private fun serve(frames: Frames) {
+            fun say(message: SiloCastMessage) = frames.write(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray())
             fun ready(requestId: String) = say(
                 SiloCastMessage.HandoffReady(SiloCastHandoffReady(requestId, "server", "p1", "2030-01-01T00:00:00Z", signedIn, "token-$id")),
             )
             say(SiloCastMessage.Hello(SiloCastHello(SiloCastPeerRole.Tv, name, id, "server", "Home", listOf(2), features = SiloCastFeature.receiverFeatures)))
-            val frames = SiloCastFrameBuffer()
-            val chunk = ByteArray(8_192)
             while (true) {
-                val read = input.read(chunk)
-                if (read < 0) return
-                for (frame in frames.append(chunk.copyOf(read))) when (val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())) {
+                val frame = frames.read() ?: return
+                when (val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())) {
                     is SiloCastMessage.Hello -> { hellos++; if (reports) say(SiloCastMessage.State(playing(film, session))) }
                     is SiloCastMessage.Ping -> say(SiloCastMessage.Pong())
                     is SiloCastMessage.HandoffOffer -> {

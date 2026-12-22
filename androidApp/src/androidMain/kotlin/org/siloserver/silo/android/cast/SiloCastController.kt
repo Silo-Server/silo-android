@@ -1095,10 +1095,10 @@ class SiloCastController(
         val probe = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 startBrowsing()
-                // StateFlow returns the current targets first, then every discovery update.
+                // Not the browser's own list: only this one keeps a paired Roku sealed, whatever the network says.
                 val match = withTimeoutOrNull(AUTO_RESUME_SCAN_MS) {
-                    browser.targets.mapNotNull { targets ->
-                        targets.firstOrNull { it.deviceId == persisted.deviceId && it.isPlaying && it.isRoku == persisted.isRoku }
+                    _state.mapNotNull { state ->
+                        state.targets.firstOrNull { it.deviceId == persisted.deviceId && it.isPlaying && it.isRoku == persisted.isRoku }
                     }.first()
                 } ?: return@launch
                 if (session != null || !appInForeground) return@launch
