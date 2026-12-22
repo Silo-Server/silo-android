@@ -348,6 +348,7 @@ data class SiloCastContextAction(val id: String, val name: String, val remaining
         const val SkipCredits = "skip_credits"
         const val PlayNext = "play_next"
         const val KeepWatching = "keep_watching"
+        val knownNames = setOf(SkipIntro, SkipRecap, SkipCredits, PlayNext, KeepWatching)
     }
 }
 

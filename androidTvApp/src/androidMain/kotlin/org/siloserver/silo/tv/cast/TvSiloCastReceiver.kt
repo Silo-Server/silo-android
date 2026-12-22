@@ -59,6 +59,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionPhase
 import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.tv.cast.TvSiloCastReceiverPolicy.CommandLog
 
 /**
  * TV-side SiloCast receiver for the cross-platform v2 protocol shared with
@@ -782,17 +783,23 @@ class TvSiloCastReceiver(
     }
 
     private suspend fun handleControl(session: ControllerSession, command: SiloCastControlCommand) {
-        val id = command.commandId?.takeIf {
-            it.length in 1..128 && session.supports(SiloCastFeature.CommandReceipt)
-        }
-        if (id != null) {
-            session.receipts[id]?.let {
-                session.send(SiloCastMessage.CommandReceipt(it))
-                return
+        val id = command.commandId?.takeIf { it.isNotEmpty() && session.supports(SiloCastFeature.CommandReceipt) }
+        when (val admission = session.commands.admit(id, nowMs())) {
+            CommandLog.Admission.Perform -> Unit
+            CommandLog.Admission.Ignored -> return
+            is CommandLog.Admission.Replay -> return session.send(SiloCastMessage.CommandReceipt(admission.receipt))
+            CommandLog.Admission.UnusableId ->
+                return session.send(SiloCastMessage.Error(SiloCastError("command_failed", "The command ID is too long.")))
+            CommandLog.Admission.RateLimited -> {
+                Log.i(TAG, "SiloCast rate-limiting a controller")
+                return session.send(
+                    // Not remembered: the phone may send this command again later.
+                    if (id != null) SiloCastMessage.CommandReceipt(SiloCastCommandReceipt(id, false, "rate_limited"))
+                    else SiloCastMessage.Error(SiloCastError("rate_limited", "Too many commands. Slow down and try again.")),
+                )
             }
         }
         val code = when {
-            !session.commandBudget.allow(nowMs()) -> "rate_limited"
             command.name !in SiloCastControlCommand.knownNames -> if (id == null) return else "command_failed"
             command.name == SiloCastControlCommand.ContextAction && !session.supports(SiloCastFeature.ContextActions) ->
                 "command_failed"
@@ -808,11 +815,8 @@ class TvSiloCastReceiver(
         }
         if (id != null) {
             val receipt = SiloCastCommandReceipt(id, code == null, code)
-            if (session.receipts.size >= 128) session.receipts.remove(session.receipts.keys.first())
-            session.receipts[id] = receipt
+            session.commands.remember(receipt)
             session.send(SiloCastMessage.CommandReceipt(receipt))
-        } else if (code == "rate_limited") {
-            noteRateLimited(session)
         } else if (code == "player_not_ready") {
             session.send(SiloCastMessage.Error(SiloCastError(code, "The TV player is not ready yet.")))
         } else if (code != null && command.name == SiloCastControlCommand.ContextAction &&
@@ -1332,21 +1336,6 @@ class TvSiloCastReceiver(
             ),
         )
         return false
-    }
-
-    /**
-     * Tells a controller over its command budget once a second at most;
-     * replying to every dropped command would only add to the flood.
-     */
-    private suspend fun noteRateLimited(session: ControllerSession) {
-        val now = nowMs()
-        val last = session.rateLimitNoticeAtMs
-        if (last != null && now - last < RATE_LIMIT_NOTICE_MS) return
-        session.rateLimitNoticeAtMs = now
-        Log.i(TAG, "SiloCast rate-limiting a controller")
-        session.send(
-            SiloCastMessage.Error(SiloCastError(code = "rate_limited", message = "Too many commands. Slow down and try again.")),
-        )
     }
 
     /**
@@ -1927,11 +1916,7 @@ class TvSiloCastReceiver(
         @Volatile
         var missedHeartbeats: Int = 0
 
-        @Volatile
-        var rateLimitNoticeAtMs: Long? = null
-        val commandBudget = TvSiloCastReceiverPolicy.CommandBudget()
-        // Accessed by this connection's single reader only.
-        val receipts = linkedMapOf<String, SiloCastCommandReceipt>()
+        val commands = CommandLog()
 
         /** The latest state for this controller's writer; older frames are dropped. */
         val stateUpdates = Channel<PublishedState>(Channel.CONFLATED)
@@ -2060,7 +2045,6 @@ class TvSiloCastReceiver(
         const val MAX_MISSED_HEARTBEATS = 3
         const val AUTH_GRACE_MS = 5_000L
         const val GOODBYE_TIMEOUT_MS = 1_000L
-        const val RATE_LIMIT_NOTICE_MS = 1_000L
         const val IDENTITY_END_GRACE_MS = 2_000L
         const val PLAYBACK_TEARDOWN_TIMEOUT_MS = 15_000L
         const val PENDING_LAUNCH_TIMEOUT_MS = 30_000L

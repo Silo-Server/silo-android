@@ -1840,7 +1840,7 @@ class SiloCastController(
                 var applied = false
                 synchronized(volumeStateLock) {
                     if (controlTransport?.connection !== source || _state.value.connectedTarget == null) return
-                    val incoming = message.state
+                    val incoming = message.state.copy(contextActions = message.state.contextActions?.offered())
                     if (lastReported?.sessionId != incoming.sessionId || lastReported?.contentId != incoming.contentId) {
                         volumeReconciler.clear()
                         pendingReceipts.clear()
@@ -1854,12 +1854,12 @@ class SiloCastController(
                     if (incoming.sessionId != null) lastPlayed = incoming
                     val next = if (isIdle) {
                         volumeReconciler.clear()
-                        message.state
+                        incoming
                     } else {
-                        message.state.copy(
-                            subtitleSyncMs = feedback.delay(message.state.subtitleSyncMs, now),
-                            volume = volumeReconciler.reconcile(message.state.volume, now),
-                            isMuted = volumeReconciler.reconcileMuted(message.state.isMuted, now),
+                        incoming.copy(
+                            subtitleSyncMs = feedback.delay(incoming.subtitleSyncMs, now),
+                            volume = volumeReconciler.reconcile(incoming.volume, now),
+                            isMuted = volumeReconciler.reconcileMuted(incoming.isMuted, now),
                         )
                     }
                     clock.ingest(next, now)

@@ -34,6 +34,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastFeature
 import org.siloserver.silo.cast.SiloCastHandoffChallenge
 import org.siloserver.silo.cast.SiloCastHandoffOffer
@@ -545,6 +546,16 @@ class SiloCastFollowedTvTest {
         assertTrue(phone.isAt(office))
     }
 
+    @Test fun theRemoteOffersEachActionItKnowsOnce() {
+        fun action(id: String, name: String) = SiloCastContextAction(id, name)
+        bedroom.actions = listOf(action("1", "skip_intro"), action("2", "dance"), action("1", "play_next"), action("3", "play_next")) +
+            (0 until 1_000).map { action("many-$it", if (it % 2 == 0) "skip_intro" else "sing-$it") } + action("4", "keep_watching")
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        phone.eventually("it connects") { phone.controller.state.value.playbackState != null }
+        assertEquals(listOf("1", "3", "4"), phone.controller.state.value.playbackState?.contextActions?.map { it.id })
+    }
+
     private val clock = TestCoroutineScheduler()
 
     /** Time goes by for a phone on [clock]. The TVs answer in real time, which is much faster. */
@@ -714,6 +725,7 @@ class SiloCastFollowedTvTest {
         /** It has its own sign-in for the profile, so it needs none from the phone. */
         @Volatile var signedIn = false
         @Volatile var film = "film"
+        @Volatile var actions: List<SiloCastContextAction>? = null
         /** It closes every connection at once. */
         @Volatile var refuses = false
         @Volatile var turnedAway = 0
@@ -860,6 +872,7 @@ class SiloCastFollowedTvTest {
             currentTime = 10.0, duration = 100.0, audioTracks = emptyList(), subtitleTracks = emptyList(), qualityOptions = emptyList(),
             activeQualityId = "auto", isQualitySwitching = false, playbackSpeed = 1.0, videoGravity = "fit", hdrEnabled = false,
             supportsVideoGravity = false, supportsHDRToggle = false, volume = 1.0, isMuted = false, hasNextEpisode = false,
+            contextActions = actions,
         )
 
         fun reportAgain() = lines.last().write(

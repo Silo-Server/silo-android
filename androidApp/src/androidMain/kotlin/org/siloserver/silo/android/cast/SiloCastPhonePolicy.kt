@@ -4,6 +4,7 @@ import org.siloserver.silo.common.i18n.getStringWithNames
 import android.content.res.Resources
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.cast.SiloCastCloseReason
+import org.siloserver.silo.cast.SiloCastContextAction
 import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
@@ -202,3 +203,7 @@ class SiloCastResumeTokens(
         entries[tvId] = Entry(serverId, profileId, token)
     }
 }
+
+/** One of each action this phone knows. The remote draws a button for each. */
+internal fun List<SiloCastContextAction>.offered(): List<SiloCastContextAction> =
+    filter { it.name in SiloCastContextAction.knownNames }.distinctBy { it.id }.distinctBy { it.name }
