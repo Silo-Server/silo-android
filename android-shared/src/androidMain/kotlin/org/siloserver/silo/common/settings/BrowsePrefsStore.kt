@@ -31,13 +31,17 @@ class BrowsePrefsStore(
     private val prefs = context.getSharedPreferences("browse_prefs", Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true }
 
-    private fun base(libraryId: Int?, mediaScope: String? = null): String? {
+    private fun profileBase(): String? {
         val serverId = serverRegistry.activeServerId.value ?: "default"
         val entry = serverRegistry.activeEntry.value
         val profileId = entry?.profileId?.takeIf { it.isNotBlank() } ?: return null
         val account = entry.accountId?.let { AccountScopedKeys.token(it) + "." }.orEmpty()
+        return "$keyPrefix.browsePrefs.$serverId.$account$profileId"
+    }
+
+    private fun base(libraryId: Int?, mediaScope: String? = null): String? {
         val lib = libraryId?.toString() ?: "all"
-        return "$keyPrefix.browsePrefs.$serverId.$account$profileId.$lib" + (mediaScope?.let { ".type-$it" } ?: "")
+        return profileBase()?.let { "$it.$lib" + (mediaScope?.let { ".type-$it" } ?: "") }
     }
 
     fun savedState(libraryId: Int?, mediaScope: String? = null): CatalogFilterState? {
@@ -65,6 +69,17 @@ class BrowsePrefsStore(
             putBoolean("$key.preserve", enabled)
             if (!enabled) remove("$key.state")
         }
+    }
+
+    /** The library this profile last picked on the Libraries tab; null before any pick. */
+    fun lastLibraryId(): Int? {
+        val key = "${profileBase() ?: return null}.lastLibrary"
+        return if (prefs.contains(key)) prefs.getInt(key, 0) else null
+    }
+
+    fun rememberLastLibrary(libraryId: Int) {
+        val base = profileBase() ?: return
+        prefs.edit { putInt("$base.lastLibrary", libraryId) }
     }
 
     /**

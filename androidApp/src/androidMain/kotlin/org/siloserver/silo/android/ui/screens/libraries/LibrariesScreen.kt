@@ -432,7 +432,8 @@ class LibrariesViewModel(
                 // cleared it, sections included) owes a content reload too.
                 val recovering = _uiState.value.libraries.isEmpty()
                 val previousLibraryId = _uiState.value.selectedLibraryId
-                val selectedLibraryId = previousLibraryId
+                // The first load reopens the library this profile picked last.
+                val selectedLibraryId = (previousLibraryId ?: browsePrefs?.lastLibraryId())
                     ?.takeIf { currentId -> libraries.any { it.id == currentId } }
                     ?: libraries.firstOrNull()?.id
                 // A *new* selection (first load, or the prior library
@@ -530,6 +531,9 @@ class LibrariesViewModel(
     }
 
     fun selectLibrary(libraryId: Int) {
+        // Only a pick is remembered. A library opened because the picked one is
+        // missing must not replace it: it may be back next time.
+        browsePrefs?.rememberLastLibrary(libraryId)
         if (_uiState.value.selectedLibraryId == libraryId) return
         val library = _uiState.value.libraries.firstOrNull { it.id == libraryId }
         resetForLibrary(libraryId, library?.let(::defaultMediaScope))
