@@ -51,6 +51,7 @@ enum class TrailerFetchState(val message: Int? = null) {
     Disabled(CommonR.string.detail_trailerFetch_disabled),
     Failed(CommonR.string.detail_trailerFetch_failed),
     NotFound(CommonR.string.detail_trailerFetch_notFound),
+    NothingNew(CommonR.string.detail_trailerFetch_nothingNew),
     RateLimited(CommonR.string.detail_trailerFetch_rateLimited),
     Unplayable(CommonR.string.detail_trailerFetch_unplayable);
 
@@ -136,7 +137,7 @@ internal class TrailerFetchController(
                     pending = Poll(detail, owner)
                     if (active) observe()
                 }
-                TrailerRefresh.Cooldown -> finish(TrailerFetchState.Cooldown)
+                TrailerRefresh.Cooldown -> finish(Poll(detail, owner).afterCooldown())
                 TrailerRefresh.Disabled -> finish(TrailerFetchState.Disabled)
                 null -> finish(response.failureState())
             }
@@ -187,7 +188,30 @@ internal class TrailerFetchController(
             val latest = last ?: return TrailerFetchState.Failed
             return if (latest.videoKeys().any { it !in originalVideos }) {
                 TrailerFetchState.Unplayable
+            } else if (baseline.hasTrailers()) {
+                TrailerFetchState.NothingNew
             } else TrailerFetchState.NotFound
+        }
+
+        /** The check that started the cooldown may have found trailers after this page loaded. */
+        suspend fun afterCooldown(): TrailerFetchState {
+            val detail = catalog.getTrailerDetail(baseline.contentId, libraryId, owner).getOrNull()
+            currentCoroutineContext().ensureActive()
+            if (ui.value.detail?.contentId != baseline.contentId) return TrailerFetchState.Hidden
+            return when {
+                detail == null || detail.type != baseline.type -> TrailerFetchState.Cooldown
+                publishNewCards(detail) -> TrailerFetchState.Ready
+                baseline.hasTrailers() -> TrailerFetchState.NothingNew
+                else -> TrailerFetchState.Cooldown
+            }
+        }
+
+        private fun publishNewCards(detail: ItemDetail): Boolean {
+            if (detail.cardKeys().all { it in originalCards }) return false
+            // Keep the selected episode, playback progress and any concurrent metadata edits.
+            revision++
+            ui.update { it.copy(detail = it.detail?.copy(videos = detail.videos, extras = detail.extras)) }
+            return true
         }
 
         suspend fun awaitChange(): TrailerFetchState {
@@ -211,12 +235,7 @@ internal class TrailerFetchController(
                 if (ui.value.detail?.contentId != baseline.contentId || detail.type != baseline.type) {
                     return TrailerFetchState.Hidden
                 }
-                if (detail.cardKeys().any { it !in originalCards }) {
-                    // Keep the selected episode, playback progress and any concurrent metadata edits.
-                    revision++
-                    ui.update { it.copy(detail = it.detail?.copy(videos = detail.videos, extras = detail.extras)) }
-                    return TrailerFetchState.Ready
-                }
+                if (publishNewCards(detail)) return TrailerFetchState.Ready
                 stableReads = if (previous?.sameMetadataAs(detail) == true) stableReads + 1 else 0
                 last = detail
                 // A queued metadata lookup can leave the item unchanged for the first minute.
@@ -227,6 +246,9 @@ internal class TrailerFetchController(
 }
 
 private fun ItemDetail.supportsTrailerRefresh() = type == "movie" || type == "series"
+
+/** Other extras don't count: beside only a featurette, "No trailers found" is still right. */
+private fun ItemDetail.hasTrailers() = trailerRailEntries(this).any { it.kind == "trailer" || it.kind == "teaser" }
 
 private fun ItemDetail.cardKeys() = trailerRailEntries(this).mapTo(mutableSetOf()) {
     when (it) {
