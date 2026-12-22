@@ -148,7 +148,7 @@ private val CardVerticalPadding = 12.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalendarScreen(
-    onItemClick: (String) -> Unit,
+    onItemClick: (CalendarItem) -> Unit,
     headerActions: @Composable (glass: HazeState, pageAction: @Composable () -> Unit) -> Unit = { _, _ -> },
     viewModel: CalendarViewModel = koinViewModel(),
 ) {
@@ -619,7 +619,7 @@ private fun DayCell(
 private fun DayShelf(
     heading: String,
     items: List<CalendarItem>,
-    onItemClick: (String) -> Unit,
+    onItemClick: (CalendarItem) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -664,7 +664,7 @@ private fun DayShelf(
                 contentPadding = PaddingValues(horizontal = SafePadding),
             ) {
                 items(items, key = { it.contentId }) { item ->
-                    CalendarEventCard(item = item, onClick = { onItemClick(item.detailContentId) })
+                    CalendarEventCard(item = item, onClick = { onItemClick(item) })
                 }
             }
             }
