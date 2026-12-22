@@ -171,6 +171,8 @@ import org.siloserver.silo.common.player.MountedSubtitleTrack
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.playback.audioTrackFingerprint
 import org.siloserver.silo.playback.encodeSubtitleIdentityPreference
+import org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturn
+import org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns
 import org.siloserver.silo.playback.nextEpisodeAfter
 import org.siloserver.silo.playback.resolveAudioTrackOrdinal
 import org.siloserver.silo.common.player.video.AudioReconcileAction
@@ -470,6 +472,8 @@ class PlayerViewModel(
     private val throughputMeter: org.siloserver.silo.common.player.PlaybackThroughputMeter? = null,
     /** Remembers a manual audio or subtitle choice for the whole series on the server. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    /** Tells the series page which episode to land on. Optional for the same reason. */
+    private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     /** The server's seek-bar previews. Optional for the same reason as the others. */
     trickplayManifests: org.siloserver.silo.playback.trickplay.TrickplayManifestSource? = null,
 ) : ViewModel() {
@@ -1372,6 +1376,12 @@ class PlayerViewModel(
     private val autoPlayGuard = AutoPlayGuard(threshold = { passOutThreshold.value })
     // Once-per-episode guard for the before-end/ended trigger; reset on each load.
     private var autoAdvanceHandled = false
+    // Playback reached the closing credits or end of [finishTrackedContentId].
+    private var reachedCreditsOrEnd = false
+    private var finishTrackedContentId: String? = null
+    // The item is a shuffle's pick. Stop shuffling clears the shuffle just before the player exits; this stays.
+    private var isShufflePick = false
+    private val openedUnderIdentity = seriesPlaybackReturns?.identityGeneration
     // End point fired before the next episode resolved — remember it (and the
     // strongest videoEnded flag seen) so resolveNextEpisode can commit the card.
     private var pendingApproachingEndVideoEnded: Boolean? = null
@@ -2169,6 +2179,9 @@ class PlayerViewModel(
         // New item: re-arm the once-per-episode auto-advance trigger. (The
         // AutoPlayGuard streak intentionally PERSISTS across episodes.)
         autoAdvanceHandled = false
+        // A renewed session or another version resumes the same episode, possibly inside its credits.
+        if (contentId != finishTrackedContentId || resumePositionOverride == 0.0) reachedCreditsOrEnd = false
+        finishTrackedContentId = contentId
         pendingApproachingEndVideoEnded = null
         shuffleNextPartFileId = null
         shuffleRefreshedForPostRoll = false
@@ -3886,6 +3899,8 @@ class PlayerViewModel(
         bufferedPositionMs: Long = 0L,
         renderedFrames: Int? = null,
         atEnd: Boolean = false,
+        /** The position jumped here: also true for a skip from Picture in Picture or a notification. */
+        fromSeek: Boolean = false,
     ) {
         if (positionMs < 0) return
         // A recovery state update precedes the actual Media3 remount. Ignore
@@ -3989,6 +4004,15 @@ class PlayerViewModel(
             )
         ) {
             onApproachingEnd()
+        }
+
+        // Playing into the closing credits finishes the episode for the series
+        // page, though Up Next waits for its own point. Once Play Now has
+        // started the handoff, the outgoing episode no longer decides.
+        if (!fromSeek && !seekWasActive && !nextUpTransitionGate.isActive) {
+            _uiState.value.markerTimeline.finalCreditsStart()?.let { creditsStart ->
+                if (previousPosition < creditsStart && positionSec >= creditsStart) reachedCreditsOrEnd = true
+            }
         }
 
         // Forward to the lifecycle so its 10s reporter has a fresh sample.
@@ -6926,6 +6950,7 @@ class PlayerViewModel(
         viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
             if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) return@launch
+            isShufflePick = false
             loadContent(contentId = contentId, libraryId = null, playIntent = true)
         }
     }
@@ -7020,6 +7045,7 @@ class PlayerViewModel(
         if (nextUpTransitionGate.isActive) return
         // Watch Party is authoritative — never auto-advance a room member.
         if (remoteTransportSuppressed) return
+        if (videoEnded) reachedCreditsOrEnd = true
         if (shufflePlayback != null) {
             // A multi-part pick plays its later parts before the shuffle moves on.
             shuffleNextPartFileId?.let { fileId ->
@@ -7243,6 +7269,7 @@ class PlayerViewModel(
         if (shuffleId.isNullOrBlank() || shufflePlayback?.shuffleId == shuffleId) return
         val store = shuffleFeatureStore ?: return
         shufflePlayback = store.playback(shuffleId)
+        isShufflePick = true
         _uiState.update { it.copy(shuffle = ShuffleUiState()) }
     }
 
@@ -7721,6 +7748,7 @@ class PlayerViewModel(
     /** Called when the user exits the player. */
     fun onExit() {
         if (!exitPrepared.compareAndSet(false, true)) return
+        recordSeriesPlaybackReturn()
         nextUpTransitionGate.cancel()
         routeIntentState.clear()
         resetPlaybackRecoveryState()
@@ -7798,6 +7826,30 @@ class PlayerViewModel(
                 isPlaying = false,
             )
         }
+    }
+
+    /** Hands the series page the episode to land on. Runs before [onExit] clears the state it reads. */
+    private fun recordSeriesPlaybackReturn() {
+        val openedUnder = openedUnderIdentity ?: return
+        val state = _uiState.value
+        val seriesId = state.seriesId?.takeIf { it.isNotBlank() && state.contentId.isNotBlank() }
+        val next = state.nextEpisode?.let { SeriesPlaybackReturn.Episode(it.contentId, it.seasonNumber) }
+        // While the next episode loads, the state already names it but still
+        // has the season of the one before.
+        val current = next?.takeIf { it.contentId == state.contentId }
+            ?: SeriesPlaybackReturn.Episode(state.contentId, state.seasonNumber)
+        seriesPlaybackReturns?.record(
+            seriesId?.let {
+                SeriesPlaybackReturn(
+                    seriesId = it,
+                    episode = current,
+                    // A shuffle's or a Watch Party's next pick is not the series' next episode.
+                    finished = reachedCreditsOrEnd && !isShufflePick && !inRoom,
+                    next = next.takeIf { episode -> episode != current },
+                )
+            },
+            openedUnder,
+        )
     }
 
     private fun scheduleControlsHide() {
