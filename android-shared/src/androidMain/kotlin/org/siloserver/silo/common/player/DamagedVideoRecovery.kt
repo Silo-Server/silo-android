@@ -11,13 +11,19 @@ import org.siloserver.silo.model.playback.PlaybackExecutionPlan
 
 /**
  * A malformed sample leaves the extractor in its failed state. Reopen the original file with a fresh
- * extractor, at most twice per playback session, even if the same keyframe is
- * selected again. Never spend the network recovery budget on source damage.
+ * extractor and skip past the damage, even if the same keyframe is selected again. Never spend the
+ * network recovery budget on source damage.
+ *
+ * A hole in the file can span most of a minute (a dropped-block download leaves evenly spaced zero
+ * runs across many GOPs), so each retry must jump further than the last instead of landing inside
+ * the same damaged stretch: 5, 10, 20, 40 then 80 seconds, 155 seconds in total.
  */
 class DamagedVideoRecovery {
     companion object {
         // On Shield, even four seconds of queued DTS-HD can freeze on frame one.
         internal const val MAX_READ_AHEAD_MS = 5_000L
+        // Distance past the previous target (or the failed sample) for each attempt, in order.
+        internal val SKIP_SECONDS = doubleArrayOf(5.0, 10.0, 20.0, 40.0, 80.0)
     }
 
     private var session: String? = null
@@ -54,17 +60,20 @@ class DamagedVideoRecovery {
             attempts = 0
             pendingMount = null
         }
-        if (attempts >= 2 || !playerSeconds.isFinite() || playerSeconds < 0) return null
+        if (attempts >= SKIP_SECONDS.size || !playerSeconds.isFinite() || playerSeconds < 0) return null
         // Read-ahead can fail long before playback reaches the damaged frame.
         // Don't jump across good footage, or land on the end of the file.
         // During prepare, currentPosition may still describe the previous mount.
         val position = if (pendingMount != null) maxOf(target, playerSeconds) else playerSeconds
         val anchor = maxOf(position, sampleSeconds ?: position)
         if (anchor > position + MAX_READ_AHEAD_MS / 1000.0) return null
-        val next = when {
-            attempts == 0 -> anchor + 5.0
-            pendingMount != null -> target + 10.0
-            else -> anchor + 10.0
+        val skip = SKIP_SECONDS[attempts]
+        val next = if (attempts == 0) {
+            anchor + skip
+        } else if (pendingMount != null) {
+            target + skip
+        } else {
+            anchor + skip
         }
         if (next <= playerSeconds || !next.isFinite()) return null
         val source = plan.timeline.sourcePositionForPlayer(next) ?: return null
