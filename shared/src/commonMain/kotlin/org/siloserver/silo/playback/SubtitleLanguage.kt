@@ -77,3 +77,26 @@ private val ISO_639_2_TO_639_1: Map<String, String> = mapOf(
     "ven" to "ve", "vie" to "vi", "vol" to "vo", "wel" to "cy", "cym" to "cy", "wln" to "wa",
     "wol" to "wo", "xho" to "xh", "yid" to "yi", "yor" to "yo", "zha" to "za", "zul" to "zu",
 )
+
+/**
+ * Whether two tags name the same regional or written variant of a language,
+ * whatever their spelling: `pt-BR`, `pt_br` and `por-BR`. A Chinese region
+ * counts as the script it writes, since the pickers offer `zh-Hans` and
+ * `zh-Hant` while files often say `zh-CN` or `zh-TW`.
+ */
+fun isSameLanguageVariant(first: String?, second: String?): Boolean {
+    val variant = languageVariantKey(first) ?: return false
+    return variant == languageVariantKey(second)
+}
+
+private fun languageVariantKey(language: String?): String? {
+    val primary = canonicalSubtitleLanguage(language) ?: return null
+    val subtags = language.orEmpty().trim().lowercase().split('-', '_').drop(1)
+    val script = if (primary == "zh") subtags.firstNotNullOfOrNull(CHINESE_SCRIPTS::get) else null
+    return (listOf(primary) + (script?.let(::listOf) ?: subtags)).joinToString("-")
+}
+
+private val CHINESE_SCRIPTS: Map<String, String> = mapOf(
+    "hans" to "hans", "cn" to "hans", "sg" to "hans",
+    "hant" to "hant", "tw" to "hant", "hk" to "hant", "mo" to "hant",
+)
