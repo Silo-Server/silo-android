@@ -83,8 +83,9 @@ class AudiobookChaptersTest {
     }
 
     @Test
-    fun `next chapter target on the last chapter stays at last chapter start`() {
-        assertEquals(250.0, AudiobookChapters.nextChapterTarget(chapters, 300.0))
+    fun `there is no next chapter in the last or only chapter`() {
+        assertNull(AudiobookChapters.nextChapterTarget(chapters, 300.0))
+        assertNull(AudiobookChapters.nextChapterTarget(chapters.take(1), 50.0))
     }
 
     @Test
@@ -111,7 +112,7 @@ class AudiobookChaptersTest {
 
     @Test
     fun `navigation targets degrade safely for empty chapters`() {
-        assertEquals(0.0, AudiobookChapters.nextChapterTarget(emptyList(), 5.0))
+        assertNull(AudiobookChapters.nextChapterTarget(emptyList(), 5.0))
         assertEquals(0.0, AudiobookChapters.previousChapterTarget(emptyList(), 5.0))
     }
 
