@@ -30,12 +30,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import org.siloserver.silo.common.downloads.DownloadStorageLimit
+import org.siloserver.silo.common.downloads.DownloadWaitReason
+import org.siloserver.silo.common.downloads.DownloadWaitReasons
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +60,7 @@ import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.ebook.ebookFormatKey
 import org.siloserver.silo.model.ebook.isInAppReadableEbookFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.koin.compose.koinInject
 
 internal enum class DownloadRowAction {
     None,
@@ -405,11 +407,11 @@ private fun SingleRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                val waiting by DownloadStorageLimit.waiting.collectAsState()
-                val blocked = !item.isComplete && !item.isFailed && item.id in waiting
-                val isProblemStatus = blocked || item.status.isProblemStatus(item.isMissingLocal)
+                val waits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
+                val wait = waits[item.id].takeIf { downloadCanWait(item) }
+                val isProblemStatus = wait == DownloadWaitReason.StorageLimit || item.status.isProblemStatus(item.isMissingLocal)
                 Text(
-                    text = if (blocked) stringResource(CommonR.string.downloads_device_storageFull) else downloadStatusLabel(
+                    text = wait?.let { downloadWaitLabel(stringResource(it.message), item.progress) } ?: downloadStatusLabel(
                         status = item.status,
                         progress = item.progress,
                         isMissingLocal = item.isMissingLocal,
@@ -705,6 +707,16 @@ internal fun downloadStatusLabels(): DownloadStatusLabels {
         cancelled = resources.getString(CommonR.string.downloads_status_cancelled),
         needsAttention = resources.getString(CommonR.string.downloads_status_needsAttention),
     ) }
+}
+
+/** Whether [item] can be held back on this device. While the server prepares its file, the server is what it waits for. */
+internal fun downloadCanWait(item: DownloadItem): Boolean =
+    !item.isComplete && !item.isFailed && item.status != DownloadStatus.Preparing
+
+/** "Waiting for Wi-Fi", with how far it got once it had started: "Waiting for Wi-Fi · 42%". */
+internal fun downloadWaitLabel(reason: String, progress: Float): String {
+    val percent = (progress.coerceIn(0f, 1f) * 100).toInt()
+    return if (percent > 0) "$reason · ${LocaleFormat.percent(percent)}" else reason
 }
 
 internal fun downloadStatusLabel(
