@@ -153,6 +153,8 @@ data class ItemDetailUiState(
     val selectedEditionId: String? = null,
     val hasExplicitAudioSelection: Boolean = false,
     val hasExplicitSubtitleSelection: Boolean = false,
+    /** The profile's subtitle language, listed first in the Subtitles picker; null when it has none. */
+    val preferredSubtitleLanguage: String? = null,
     /** Server converts Kindle (mobi/azw/azw3) to EPUB, so they read in-app. */
     val kindleConversionAvailable: Boolean = false,
 ) {
@@ -220,6 +222,7 @@ class ItemDetailViewModel(
         org.siloserver.silo.repository.port.NoOpUserItemStatePort,
     /** Remembers a manual subtitle choice for the whole series on the server. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    private val profileSettings: org.siloserver.silo.domain.settings.ProfileSettingsController? = null,
     /** Where the player leaves the episode a series page lands on after playback. */
     private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     /** Waits for a closing player's last write to reach the server; false when none was closing. */
@@ -237,6 +240,7 @@ class ItemDetailViewModel(
     private var detailLoadJob: Job? = null
     private var quietDetailJob: Job? = null
     private var notInterestedJob: Job? = null
+    private var subtitleLanguageJob: Job? = null
     /** Whether [quietDetailJob] clears the page on a refusal (an access-change refresh). */
     private var quietDetailShowsRefusal = false
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
@@ -584,6 +588,7 @@ class ItemDetailViewModel(
         collectionsGeneration++
         collectionsJob?.cancel()
         _uiState.update { it.copy(similarItems = emptyList(), boxSet = null, collectionsRow = null) }
+        loadPreferredSubtitleLanguage()
         detailLoadJob = viewModelScope.launch {
             val similarOwner = recommendationRepository.captureSimilarAuthority()
             detailOwner = catalogRepository.captureWatchAuthority()
@@ -732,7 +737,23 @@ class ItemDetailViewModel(
      */
     fun refreshOnReturn() {
         refreshNotInterested()
+        loadPreferredSubtitleLanguage()
         quietRefresh()
+    }
+
+    /**
+     * Reads the profile's own setting, as on TV and Apple. The item's
+     * `effective_subtitle_language` also holds a remembered track choice, so
+     * using it would move the last picked language to the top of the list. A
+     * failed read keeps the last answer.
+     */
+    private fun loadPreferredSubtitleLanguage() {
+        val settings = profileSettings ?: return
+        subtitleLanguageJob?.cancel()
+        subtitleLanguageJob = viewModelScope.launch {
+            val language = settings.load().snapshot?.subtitleLanguage ?: return@launch
+            _uiState.update { it.copy(preferredSubtitleLanguage = language.ifBlank { null }) }
+        }
     }
 
     fun refreshAfterMetadataChange() {

@@ -87,6 +87,7 @@ fun SeriesDetailContent(
     preferredQuality: String?,
     selectedAudioIndex: Int?,
     selectedSubtitleIndex: Int?,
+    preferredSubtitleLanguage: String?,
     onVersionSelected: (Int?) -> Unit,
     onEditionSelected: (String) -> Unit,
     onAudioSelected: (Int?) -> Unit,
@@ -272,6 +273,7 @@ fun SeriesDetailContent(
                             ),
                             tracks = subtitleTracks,
                             selectedIndex = selectedSubtitleIndex,
+                            preferredLanguage = preferredSubtitleLanguage,
                             onSelect = onSubtitleSelected,
                         )
                     }
