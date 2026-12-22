@@ -8,8 +8,14 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
+import android.text.SpannableString
 import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ForegroundColorSpan
+import android.text.style.StrikethroughSpan
+import android.text.style.StyleSpan
+import android.text.style.UnderlineSpan
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -27,6 +33,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
+import androidx.media3.common.text.LanguageFeatureSpan
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
@@ -286,9 +293,11 @@ class SubtitleManager(
      * [androidx.media3.ui.SubtitleView.setBottomPaddingFraction] (vertical position
      * within the surface).
      *
-     * Media3-rendered text uses the user's appearance. ASS/SSA is rendered by
-     * libass and deliberately preserves the script's authored typesetting,
-     * animation, positioning, and embedded fonts, matching the Apple player.
+     * Media3-rendered text uses the user's appearance, and keeps the italics,
+     * bold, underline and colours its author gave it ([keepAuthoredTextStyle]).
+     * ASS/SSA is rendered by libass and deliberately preserves the script's
+     * authored typesetting, animation, positioning, and embedded fonts,
+     * matching the Apple player.
      *
      * Bitmap cues (PGS/DVB) take Position and Size only, and not through this
      * view-level API at all — see [remapBitmapCue].
@@ -326,7 +335,9 @@ class SubtitleManager(
             )
         }
 
-        subtitleView.setApplyEmbeddedStyles(false)
+        // Off, SubtitleView strips every span. The cue forwarding keeps only
+        // the ones [keepAuthoredTextStyle] allows, so the rest never get here.
+        subtitleView.setApplyEmbeddedStyles(true)
         subtitleView.setApplyEmbeddedFontSizes(false)
         subtitleView.setStyle(captionStyle)
         // After setStyle: assigning re-forwards the cue on screen, which picks
@@ -1287,6 +1298,54 @@ internal fun remapBitmapCues(
     return if (changed) CueGroup(mapped, cueGroup.presentationTimeUs) else cueGroup
 }
 
+/**
+ * [cue] with the authored text styling Silo draws over the viewer's appearance:
+ * bold, italic, underline, strikethrough and text colour, which mark off-screen
+ * voices, lyrics and speakers. Language features (ruby, emphasis marks, upright
+ * digits) are part of the text and stay too.
+ *
+ * Everything else the author set gives way to the viewer's settings: font, size,
+ * and the background and window colours, which would otherwise replace the
+ * chosen background style.
+ *
+ * An authored colour draws opaque, as on Apple, whatever the viewer's text
+ * opacity, and is dimmed by [brightness] like the viewer's own colour. A fully
+ * transparent one is how a file leaves the colour unset, so it is dropped.
+ */
+@UnstableApi
+internal fun keepAuthoredTextStyle(cue: Cue, brightness: Int): Cue {
+    val text = cue.text ?: return cue
+    if (text !is Spanned && !cue.windowColorSet) return cue
+    val styled = SpannableString(text.toString())
+    if (text is Spanned) {
+        for (span in text.getSpans(0, text.length, Any::class.java)) {
+            val kept = when (span) {
+                is StyleSpan, is UnderlineSpan, is StrikethroughSpan, is LanguageFeatureSpan -> span
+                is ForegroundColorSpan -> {
+                    if (Color.alpha(span.foregroundColor) == 0) continue
+                    val opaque = span.foregroundColor or Color.BLACK
+                    ForegroundColorSpan(scaleSubtitleColorBrightness(opaque, brightness))
+                }
+                else -> continue
+            }
+            styled.setSpan(kept, text.getSpanStart(span), text.getSpanEnd(span), text.getSpanFlags(span))
+        }
+    }
+    return cue.buildUpon().setText(styled).clearWindowColor().build()
+}
+
+@UnstableApi
+internal fun keepAuthoredTextStyles(cueGroup: CueGroup, brightness: Int): CueGroup {
+    if (cueGroup.cues.isEmpty()) return cueGroup
+    var changed = false
+    val mapped = cueGroup.cues.map { original ->
+        val next = keepAuthoredTextStyle(original, brightness)
+        if (next !== original) changed = true
+        next
+    }
+    return if (changed) CueGroup(mapped, cueGroup.presentationTimeUs) else cueGroup
+}
+
 @UnstableApi
 internal fun neutralizeFullWidthCueSizes(cueGroup: CueGroup): CueGroup {
     if (cueGroup.cues.isEmpty()) return cueGroup
@@ -1582,7 +1641,9 @@ private class SubtitleVideoRectSync(
         val subtitleView = playerView.subtitleView ?: return
         val cues = remapBitmapCues(
             cueGroup = remapDefaultTextCuePlacements(
-                cueGroup = cueStacker.stack(neutralizeFullWidthCueSizes(cueGroup)),
+                cueGroup = cueStacker.stack(
+                    neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness)),
+                ),
                 position = appearance.position,
             ),
             appearance = appearance,
