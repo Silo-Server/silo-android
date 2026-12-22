@@ -280,6 +280,11 @@ class AudiobookPlayerViewModel(
         .map { AudiobookChapters.countLabel(it.chapters.toAudiobookChapters(), it.positionSeconds) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    /** False in the last chapter, where Next Chapter has nowhere to go. */
+    val hasNextChapter: StateFlow<Boolean> = uiState
+        .map { AudiobookChapters.nextChapterTarget(it.chapters.toAudiobookChapters(), it.positionSeconds) != null }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     private val _bookmarks = MutableStateFlow<List<AudiobookBookmark>>(emptyList())
     val bookmarks: StateFlow<List<AudiobookBookmark>> = _bookmarks.asStateFlow()
 
@@ -1650,15 +1655,13 @@ class AudiobookPlayerViewModel(
         )
     }
 
-    /** Seek to the start of the next chapter (clamps on the last chapter). */
+    /** Seek to the start of the next chapter; does nothing in the last one. */
     fun skipToNextChapter() {
         val state = _uiState.value
-        seekTo(
-            AudiobookChapters.nextChapterTarget(
-                state.chapters.toAudiobookChapters(),
-                state.positionSeconds,
-            ),
-        )
+        AudiobookChapters.nextChapterTarget(
+            state.chapters.toAudiobookChapters(),
+            state.positionSeconds,
+        )?.let(::seekTo)
     }
 
     fun setSpeed(speed: Float) {
