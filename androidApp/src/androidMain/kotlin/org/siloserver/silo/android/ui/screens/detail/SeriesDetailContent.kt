@@ -6,6 +6,7 @@ import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPick
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
 import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
 import androidx.compose.ui.res.pluralStringResource
@@ -73,6 +74,9 @@ fun SeriesDetailContent(
     episodes: List<EpisodeListItem>,
     episodesBySeason: Map<Int, List<EpisodeListItem>>,
     isLoadingEpisodes: Boolean,
+    /** Why the seasons or episodes are missing or old, with a way to read them again. */
+    episodesLoadError: UiText? = null,
+    onRetryEpisodes: () -> Unit = {},
     isFavorite: Boolean,
     isInWatchlist: Boolean,
     nextEpisodeLabel: String?,
@@ -330,6 +334,8 @@ fun SeriesDetailContent(
                     tapToFocusEpisode = showsEpisodeDetails,
                     episodeLabels = detail.episodeLabels,
                     gapRail = gapRail,
+                    loadError = episodesLoadError,
+                    onRetry = onRetryEpisodes,
                 )
             }
         }

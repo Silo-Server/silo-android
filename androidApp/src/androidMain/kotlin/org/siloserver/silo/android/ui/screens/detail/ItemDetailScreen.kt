@@ -830,7 +830,10 @@ fun ItemDetailScreen(
                             episodes = state.episodes,
                             episodesBySeason = state.episodesBySeason,
                             // A card seed has no episodes yet; show placeholders, not "No episodes".
-                            isLoadingEpisodes = state.isLoadingEpisodes || (state.isProvisional && state.episodes.isEmpty()),
+                            isLoadingEpisodes = state.isLoadingEpisodes ||
+                                ((state.isProvisional || state.isLoadingSeasons) && state.episodes.isEmpty()),
+                            episodesLoadError = state.seriesLoadError,
+                            onRetryEpisodes = viewModel::retrySeriesHierarchy,
                             isFavorite = state.isFavorite,
                             isInWatchlist = state.isInWatchlist,
                             nextEpisodeLabel = nextEpisodeLabel,
@@ -1199,6 +1202,8 @@ fun ItemDetailScreen(
                             episodes = state.episodes,
                             episodesBySeason = state.episodesBySeason,
                             isLoadingEpisodes = state.isLoadingEpisodes,
+                            episodesLoadError = state.seriesLoadError,
+                            onRetryEpisodes = viewModel::retrySeriesHierarchy,
                             onSeasonSelected = { viewModel.selectSeason(it) },
                             onEpisodeDetailClick = onEpisodeDetailClick,
                             onEpisodeWatchedChange = { episodeContentId, watched ->
