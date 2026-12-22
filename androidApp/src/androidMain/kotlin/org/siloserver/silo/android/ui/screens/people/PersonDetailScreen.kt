@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.people
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -41,11 +43,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -353,19 +360,54 @@ private fun PersonHeader(person: Person, isRefreshingMetadata: Boolean = false) 
                 }
             }
             val bio = person.bio?.trim()?.takeIf { it.isNotBlank() }
-            if (bio != null) {
-                Text(
-                    text = bio,
-                    fontSize = 14.sp,
-                    color = SiloSecondaryText,
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            if (bio != null) PersonBiography(bio)
             ExternalProfileSection(person = person)
         }
     }
 }
+
+/**
+ * The biography, cut at eight lines. When that hides text, More (or a tap on
+ * the text) shows all of it.
+ */
+@Composable
+private fun PersonBiography(text: String) {
+    var expanded by rememberSaveable(text) { mutableStateOf(false) }
+    var isLong by remember(text) { mutableStateOf(false) }
+    val toggle = { expanded = !expanded }
+    val toggleLabel = stringResource(if (expanded) CommonR.string.person_bioLess else CommonR.string.person_bioMore)
+    Column(modifier = Modifier.animateContentSize()) {
+        Text(
+            text = text,
+            fontSize = 14.sp,
+            color = SiloSecondaryText,
+            maxLines = if (expanded) Int.MAX_VALUE else BiographyLines,
+            overflow = TextOverflow.Ellipsis,
+            // Expanded, nothing is hidden, so the line count says whether Less still has a use.
+            onTextLayout = { isLong = it.hasVisualOverflow || it.lineCount > BiographyLines },
+            modifier = Modifier.clickable(
+                interactionSource = null,
+                indication = null,
+                enabled = isLong,
+                onClickLabel = toggleLabel,
+                onClick = toggle,
+            ),
+        )
+        if (isLong) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(role = Role.Button, onClick = toggle)
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(text = toggleLabel, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = SiloOnSurface)
+            }
+        }
+    }
+}
+
+private const val BiographyLines = 8
 
 @Composable
 private fun PersonPortrait(person: Person) {
