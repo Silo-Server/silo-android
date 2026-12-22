@@ -9,6 +9,7 @@ class AudioTrackTitleTest {
     fun keepsWhatTheTitleAddsAndDropsWhatTheRowShows() {
         val cases = listOf(
             "TrueHD Atmos 7.1" to "Atmos",
+            "TrueHD.Atmos.7.1" to "Atmos",
             "DDP 5.1 JOC" to "Atmos",
             "Dolby Digital Plus + Dolby Atmos" to "Atmos",
             "Commentary (AC-3)" to "Commentary",
@@ -22,7 +23,10 @@ class AudioTrackTitleTest {
             "AAC (Advanced Audio Coding)" to null,
             "English 5.1" to null,
             "Track 2" to null,
+            "Director's Commentary (Blu-ray)" to "Director's Commentary (Blu-ray)",
+            "Film (2021) [Remux-2160p HEVC DV]" to null,
             "Film.2021.1080p.BluRay.x264" to null,
+            "Film.2021.BluRay.DTS" to null,
             " " to null,
         )
         assertEquals(cases, cases.map { (title, _) -> title to meaningfulAudioTitle(title, "eng", Locale.US) })

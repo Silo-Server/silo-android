@@ -65,10 +65,17 @@ private val whitespaceRun = Regex("""\s+""")
 private val wholeBracketed = Regex("""[(\[]([^()\[\]]+)[)\]]""")
 private val demuxerTrackName = Regex("""(?:audio\s+)?track\s*\d+""", RegexOption.IGNORE_CASE)
 
-/** Release groups often stamp every track with the release name. */
-private fun looksLikeReleaseName(title: String): Boolean = releaseNameMarkers.any { title.contains(it, ignoreCase = true) }
+/**
+ * Release groups often stamp every track with the release name: it names the
+ * video ("2160p", "x265") or runs together with a year ("Film.2021.BluRay").
+ * A source on its own is no sign of one, so "Director's Commentary (Blu-ray)"
+ * keeps its title.
+ */
+private fun looksLikeReleaseName(title: String): Boolean =
+    videoMarkers.any { title.contains(it, ignoreCase = true) } ||
+        title.none(Char::isWhitespace) && year.containsMatchIn(title)
 
-private val releaseNameMarkers = listOf(
-    "2160p", "1080p", "720p", "480p", "remux", "bluray", "blu-ray", "web-dl", "webrip", "hdtv",
-    "x264", "x265", "h.264", "h.265", "hevc", "10-bit", "hdr10", ".mkv", ".mp4",
+private val year = Regex("""(?<![0-9])(?:19|20)[0-9]{2}(?![0-9])""")
+private val videoMarkers = listOf(
+    "2160p", "1080p", "720p", "480p", "x264", "x265", "h.264", "h.265", "hevc", "10-bit", "hdr10", ".mkv", ".mp4",
 )
