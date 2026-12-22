@@ -116,6 +116,26 @@ class PushRegistrationApiTest {
             }
         } finally { client.close() }
     }
+    @Test fun resetActsForTheCapturedLoginWithTheKeyAndNoGenerationOrBody() = runTest {
+        var body = """{"reset":true}"""
+        val client = HttpClient(MockEngine {
+            assertEquals(HttpMethod.Post, it.method)
+            assertEquals("/api/v2/notifications/push/devices/device%2Fone/reset", it.url.encodedPath)
+            assertEquals(key, it.headers["X-Push-Installation-Key"]); assertNull(it.headers["X-Push-Generation"])
+            assertEquals(owner, it.attributes[AuthScopeAttributeKey]); assertTrue(it.attributes[RequireSiloAuthAttributeKey])
+            assertTrue(it.attributes[SingleAttemptAttributeKey]); assertEquals(0, it.body.toByteArray().size)
+            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        try {
+            val api = DefaultPushRegistrationApi(client, tokens, ApiV2Gate.Unrestricted)
+            assertEquals(true, assertIs<ApiResult.Success<Boolean>>(api.reset("device/one", key, owner)).data)
+            body = """{"reset":false}"""
+            assertEquals(false, assertIs<ApiResult.Success<Boolean>>(api.reset("device/one", key, owner)).data)
+            for (bad in listOf("{}", """{"reset":"true"}""")) {
+                body = bad; assertEquals("invalid_response", assertIs<ApiResult.Error>(api.reset("device/one", key, owner)).error, bad)
+            }
+        } finally { client.close() }
+    }
     @Test fun capabilityRequiresOrderedRevisionPlatformAndStorage() = runTest {
         var body="""{"revision":"4bc701e0","state":"available","allowed":true,"registration_available":true,"platforms":["android"]}"""
         val client=HttpClient(MockEngine {
@@ -129,6 +149,7 @@ class PushRegistrationApiTest {
             body=advertised; assertEquals(PushRegistrationCapability(true,true),assertIs<ApiResult.Success<PushRegistrationCapability>>(api.capability(owner)).data)
             body=advertised.replace("""binds_login_session":true""","""binds_login_session":false"""); assertFalse(assertIs<ApiResult.Success<PushRegistrationCapability>>(api.capability(owner)).data.bindsLoginSession)
             body=advertised.replace("""binds_login_session":true""","""binds_login_session":"true""""); assertFalse(assertIs<ApiResult.Success<PushRegistrationCapability>>(api.capability(owner)).data.bindsLoginSession)
+            body=advertised.replace("}",""","installation_reset_available":true}"""); assertEquals(PushRegistrationCapability(true,true,true),assertIs<ApiResult.Success<PushRegistrationCapability>>(api.capability(owner)).data)
             body=body.replace("true","false"); assertFalse(assertIs<ApiResult.Success<PushRegistrationCapability>>(api.capability(owner)).data.registrationAvailable)
             body="{}"; assertEquals(PushRegistrationCapability(false,false),assertIs<ApiResult.Success<PushRegistrationCapability>>(api.capability(owner)).data)
         } finally { client.close() }
