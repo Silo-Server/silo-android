@@ -287,9 +287,9 @@ class RoomsPlanTest {
         assertTrue(plan.state.joining.isEmpty(), "nothing is wanted any more")
         play(emptySet())
         plan.observe(roster())
-        assertTrue(plan.changing, "it has not arrived yet")
+        assertTrue(plan.underWay.isNotEmpty(), "it has not arrived yet")
         assertEquals(emptyList(), finish(move))
-        assertFalse(plan.changing)
+        assertFalse(plan.underWay.isNotEmpty())
         assertEquals("bed", plan.state.source?.id, "this is what has to stop now")
         assertEquals(emptyList(), send())
     }

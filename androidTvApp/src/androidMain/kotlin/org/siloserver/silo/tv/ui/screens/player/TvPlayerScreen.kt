@@ -734,9 +734,13 @@ fun TvPlayerScreen(
             ready = remoteEngine::ready,
             interrupted = remoteEngine::interrupted,
             start = remoteEngine::start,
+            regain = remoteEngine::regain,
             hold = remoteEngine::hold,
             speed = remoteEngine::speed,
-            play = viewModel::applyGroupPlaying,
+            play = { playing, byViewer ->
+                viewModel.applyGroupPlaying(playing, byViewer)
+                if (!playing) remoteEngine.pause()
+            },
             seek = viewModel::applyGroupSeek,
             exit = { viewModel.remoteStop() },
             unsettledSeek = { viewModel.unsettledSeekTarget },
@@ -2112,12 +2116,13 @@ fun TvPlayerScreen(
                     val provenance = playWhenReadyReconciliationGate
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
+                    val pressed = remoteEngine.pressed(playWhenReady)
                     if (watchParty == null && provenance.shouldReconcile &&
-                        devices.transport(viewModel.uiState.value.sessionId, remoteEngine.pressed(playWhenReady))
+                        (pressed == null || devices.transport(viewModel.uiState.value.sessionId, pressed))
                     ) {
                         // A headset or lock-screen button asks the group. Keep the committed
                         // state until its scheduled play or pause arrives.
-                        val committed = !viewModel.uiState.value.isPaused && !remoteEngine.held
+                        val committed = remoteEngine.plays()
                         if (controller.playWhenReady != committed &&
                             playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
                         ) controller.playWhenReady = committed
@@ -2474,7 +2479,7 @@ fun TvPlayerScreen(
                 mountedPlaybackKey(sessionId, url, plan, state.transportMountNonce),
             )
         }
-        backend.mount(mediaSpec, playWhenReady = remoteEngine.mountsPlaying())
+        backend.mount(mediaSpec, playWhenReady = remoteEngine.plays())
         mountedTransportNonce = state.transportMountNonce
         viewModel.onTransportMountApplied(state.transportMountNonce)
         viewModel.onSubtitleCuesMounted(state.subtitleCueRevisions)
@@ -2550,7 +2555,7 @@ fun TvPlayerScreen(
         watchParty = watchParty,
         isPaused = state.isPaused,
         playWhenReadyReconciliationGate = playWhenReadyReconciliationGate,
-        isHeld = { remoteEngine.held },
+        plays = remoteEngine::plays,
         playbackSpeed = playbackSpeed,
         decodedAudioPresetsApplied = decodedAudioForSpeed && presetsDecodedAudioForSpeed,
     )
@@ -3271,8 +3276,8 @@ private fun TvPlayerCommandEffects(
     watchParty: TvWatchPartyScreenController?,
     isPaused: Boolean,
     playWhenReadyReconciliationGate: PlayWhenReadyReconciliationGate,
-    /** The picture waits for its Remote group, which starts it again. */
-    isHeld: () -> Boolean,
+    /** False while the viewer paused it, or while its Remote group or this device keeps it from playing. */
+    plays: () -> Boolean,
     playbackSpeed: Double,
     /** The applied presets ask for decoded audio; see [DecodedAudioRemountEffect]. */
     decodedAudioPresetsApplied: Boolean,
@@ -3369,7 +3374,7 @@ private fun TvPlayerCommandEffects(
     // pause icon or cancel the auto-hide timer.
     LaunchedEffect(mediaController, isPaused, playWhenReadyReconciliationGate) {
         val controller = mediaController ?: return@LaunchedEffect
-        val desired = !isPaused && !isHeld()
+        val desired = plays()
         if (controller.playWhenReady != desired) {
             if (playWhenReadyReconciliationGate.requestProgrammaticChange(desired)) {
                 controller.playWhenReady = desired

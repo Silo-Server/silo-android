@@ -170,7 +170,8 @@ internal sealed interface RemoteStatus {
 
 /** A player that opens for another screen shows its own progress. */
 internal fun RemoteState.status(): RemoteStatus? = when {
-    starting != null || stopping != null -> null
+    // Rooms that join after Stop everywhere belong to a newer choice.
+    starting != null || stopping != null && rooms.joining.isEmpty() -> null
     rooms.moving -> RemoteStatus.Moving
     rooms.joining.isNotEmpty() -> RemoteStatus.Joining
     else -> failure?.takeIf { it.everywhere }?.let(RemoteStatus::Failed)

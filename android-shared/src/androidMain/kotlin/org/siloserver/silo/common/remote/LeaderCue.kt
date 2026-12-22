@@ -4,8 +4,8 @@ import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Where the leader is right now, on this device's clock. */
-internal data class LeaderSample(val position: Double, val paused: Boolean)
+/** Where the leader is right now, on this device's clock. Not [steady] while it may still load or land. */
+internal data class LeaderSample(val position: Double, val paused: Boolean, val steady: Boolean = true)
 
 /**
  * Brings a player in beside a leader that keeps playing. A player that starts late and then chases
@@ -23,6 +23,7 @@ internal class LeaderCue(
     /** Lets a player go that already stands still. [margin] is spare time for each seek ahead, or null to never seek. */
     suspend fun release(margin: Double?, abandoned: () -> Boolean = { false }, go: () -> Unit): End {
         var seeks = 0
+        val asked = clock()
         while (true) {
             if (abandoned()) return End.Abandoned
             val here = player.position()
@@ -32,6 +33,11 @@ internal class LeaderCue(
             }
             val lead = leader()
             if (lead?.paused == true) return End.LeaderPaused
+            // Nobody knows yet from where it plays on. One that takes too long is met wherever it lands.
+            if (lead?.steady == false && clock() - asked < UNSTEADY_MS) {
+                delay(POLL_MS)
+                continue
+            }
             // The group ended while this screen got ready. It plays on alone.
             val wait = if (lead == null) 0.0 else here - timings.release - lead.position
             if (lead != null && margin != null && (wait < -LATE_SECONDS || wait > MAX_WAIT_SECONDS) && seeks < MAX_SEEKS) {
@@ -108,7 +114,7 @@ internal class LeaderCue(
     }
 
     private fun gap(): Double? {
-        val lead = leader()?.takeUnless { it.paused } ?: return null
+        val lead = leader()?.takeIf { !it.paused && it.steady } ?: return null
         return player.position()?.let { lead.position - it }
     }
 
@@ -121,6 +127,7 @@ internal class LeaderCue(
         /** Beyond this a seek gets the screen playing sooner than waiting does. */
         private const val MAX_WAIT_SECONDS = 8.0
         private const val MAX_SEEKS = 2
+        private const val UNSTEADY_MS = 12_000L
         private const val STEP_MS = 200L
         const val POLL_MS = 25L
         private const val EXACT_SECONDS = 0.2

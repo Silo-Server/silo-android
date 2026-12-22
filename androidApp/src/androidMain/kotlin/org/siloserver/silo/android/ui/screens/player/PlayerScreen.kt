@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
@@ -514,10 +515,12 @@ fun PlayerScreen(
     val devices: RemoteDevices = koinInject()
     val inGroup = devices.isPlayingInGroup(uiState.sessionId)
     var fastForwardHoldActive by remember(inGroup, uiState.sessionId) { mutableStateOf(false) }
+    val windowInfo = LocalWindowInfo.current
     val remoteEngine = remember(viewModel) {
         RemoteEngine(
             paused = { viewModel.uiState.value.isPaused },
             grouped = { devices.state.value.isGroupedOn(viewModel.uiState.value.contentId) },
+            watched = { windowInfo.isWindowFocused },
             sourcePosition = viewModel::groupSourcePosition,
         )
     }
@@ -526,11 +529,16 @@ fun PlayerScreen(
             position = remoteEngine::position,
             ready = remoteEngine::ready,
             interrupted = remoteEngine::interrupted,
+            visible = { (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false },
             start = remoteEngine::start,
+            regain = remoteEngine::regain,
             hold = remoteEngine::hold,
             speeds = viewModel::setRoomCorrectionRate,
             speed = remoteEngine::speed,
-            play = viewModel::applyGroupPlaying,
+            play = { playing, byViewer ->
+                viewModel.applyGroupPlaying(playing, byViewer)
+                if (!playing) remoteEngine.pause()
+            },
             seek = viewModel::applyGroupSeek,
             exit = { viewModel.remoteStop() },
             unsettledSeek = { viewModel.unsettledSeekTarget },
@@ -1223,7 +1231,7 @@ fun PlayerScreen(
             )
         }
         viewModel.onSubtitleMediaMountChanging()
-        backend.mount(mediaSpec, playWhenReady = remoteEngine.mountsPlaying())
+        backend.mount(mediaSpec, playWhenReady = remoteEngine.plays())
         viewModel.onSubtitleMediaMountApplied(MobileSubtitleMount(uiState.mediaMountGeneration, uiState.subtitleRefreshNonce))
         viewModel.onSubtitleCuesMounted(uiState.subtitleCueRevisions)
         viewModel.onMediaMountApplied(uiState.mediaMountGeneration)
@@ -1307,7 +1315,7 @@ fun PlayerScreen(
     // programmatic write as a MediaSession/user room command.
     LaunchedEffect(mediaController, uiState.isPaused, playWhenReadyReconciliationGate) {
         val controller = mediaController ?: return@LaunchedEffect
-        val desired = !uiState.isPaused && !remoteEngine.held
+        val desired = remoteEngine.plays()
         if (controller.playWhenReady != desired) {
             if (playWhenReadyReconciliationGate.requestProgrammaticChange(desired)) {
                 controller.playWhenReady = desired
@@ -1451,12 +1459,13 @@ fun PlayerScreen(
                     val provenance = playWhenReadyReconciliationGate
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
+                    val pressed = remoteEngine.pressed(playWhenReady)
                     if (watchParty == null && provenance.shouldReconcile &&
-                        devices.transport(viewModel.uiState.value.sessionId, remoteEngine.pressed(playWhenReady))
+                        (pressed == null || devices.transport(viewModel.uiState.value.sessionId, pressed))
                     ) {
                         // A headset or lock-screen button asks the group. Keep the committed
                         // state until its scheduled play or pause arrives.
-                        val committed = !viewModel.uiState.value.isPaused && !remoteEngine.held
+                        val committed = remoteEngine.plays()
                         if (controller.playWhenReady != committed &&
                             playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
                         ) controller.playWhenReady = committed

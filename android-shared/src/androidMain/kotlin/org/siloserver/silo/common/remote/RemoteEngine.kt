@@ -17,6 +17,8 @@ class RemoteEngine(
     private val paused: () -> Boolean,
     /** This player's title plays on other screens too. */
     private val grouped: () -> Boolean,
+    /** The viewer looks at the player itself, not at the lock screen or the notifications. */
+    private val watched: () -> Boolean = { true },
     /** Maps a player position to the title's own clock. Null while a new stream takes over. */
     private val sourcePosition: (playerMs: Long) -> Double?,
 ) {
@@ -28,10 +30,18 @@ class RemoteEngine(
         private set
     /** Unplugged headphones or another app stopped the player for good. Media3 says so even while it stands still. */
     private var soundLost = false
+    /** It was to play during a call. Media3 would not get the sound then, and would give up for good. */
+    private var playsAfterCall = false
 
     private val listener = object : Player.Listener {
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            // Nothing here starts a player that lost its sound, so somebody pressed Play on this device.
             if (playWhenReady) soundLost = false else if (reason in soundLosses) soundLost = true
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE || !playsAfterCall && !grouped()) return
+            if (!paused() && !held && !soundLost) setPlaying(true)
         }
     }
 
@@ -42,6 +52,7 @@ class RemoteEngine(
         this.engine?.removeListener(listener)
         this.engine = engine
         soundLost = false
+        playsAfterCall = false
         engine?.addListener(listener)
     }
 
@@ -64,18 +75,42 @@ class RemoteEngine(
         setPlaying(!held && !paused() && !soundLost)
     }
 
-    /** Whether a stream that replaces the current one starts to play. */
-    fun mountsPlaying(): Boolean = !paused() && !held && !(soundLost && grouped())
+    /**
+     * What the player should be told. In a group the others can press Play while this device has no
+     * sound. It stays silent then until somebody presses Play here, or the call ends.
+     */
+    fun plays(): Boolean = !paused() && !held && !(grouped() && (soundLost || onCall()))
 
-    /** What a headset or lock-screen button asks for. A held player looks stopped to them, so their Pause comes in as Play. */
-    fun pressed(playing: Boolean): String = if (playing && !held) "play" else "pause"
+    /**
+     * What a headset or lock-screen button asks for. A held player looks stopped to them, so their Pause
+     * comes in as Play. The lock screen also shows it as stopped, and whoever presses Play there means
+     * it. The group plays already, so that is null.
+     */
+    fun pressed(playing: Boolean): String? = when {
+        !playing -> "pause"
+        !held -> "play"
+        else -> "pause".takeIf { watched() }
+    }
 
-    /** Plays this instant. The screen's own Play state follows, a frame or two later. False when it was told to already. */
-    fun start(): Boolean = setPlaying(true)
+    /** Plays this instant. The screen's own Play state follows, a frame or two later. */
+    fun start() { if (!soundLost) setPlaying(true) }
+
+    /** Somebody pressed Play here after the sound was lost. False when it was not, or comes back by itself. */
+    fun regain(): Boolean = interrupted() && setPlaying(true)
+
+    /** Stops this instant. The screen's own Play state does not reach the player while the screen is off. */
+    fun pause() { setPlaying(false) }
+
+    private fun onCall() = engine?.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS
 
     /** Straight to the player, because every hop on the way there takes a different time. */
     private fun setPlaying(playing: Boolean): Boolean {
+        playsAfterCall = false
         val player = engine?.takeIf { it.playWhenReady != playing } ?: return false
+        if (playing && onCall()) {
+            playsAfterCall = true
+            return false
+        }
         if (gate?.requestProgrammaticChange(playing) == true) player.playWhenReady = playing
         return true
     }
