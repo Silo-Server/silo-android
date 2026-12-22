@@ -102,9 +102,10 @@ internal fun TvAudiobookDetailHero(
     val position = (detail.userData?.positionSeconds ?: 0.0).coerceAtLeast(0.0)
     val isFinished = state.isWatched ||
         (totalSeconds > 0 && position > 0 && position >= totalSeconds - 5)
-    // Apple's PlaybackResumePoint: past a 30s grace and not finished; an unknown
-    // length still resumes.
-    val resumePosition = eligibleResumePosition(position, totalSeconds).takeUnless { isFinished }
+    // Apple's PlaybackResumePoint: past a 30s grace and short of the end; an
+    // unknown length still resumes. A second listen of a finished book has a
+    // saved place too, so the played flag doesn't rule Resume out.
+    val resumePosition = eligibleResumePosition(position, totalSeconds)
     // The chapter dialog lists chapters only; parts have their own section below.
     val showsChapters = chapters.isNotEmpty()
 
