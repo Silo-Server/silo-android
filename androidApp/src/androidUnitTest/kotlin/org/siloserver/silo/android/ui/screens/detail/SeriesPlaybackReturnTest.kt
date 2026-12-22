@@ -2,6 +2,7 @@ package org.siloserver.silo.android.ui.screens.detail
 
 import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionKind
 import kotlin.test.Test
@@ -17,12 +18,19 @@ class SeriesPlaybackReturnTest {
     @Test
     fun anUnfinishedEpisodeStaysAndAFinishedOneMovesOn() {
         val nextSeason = SeriesPlaybackReturn.Episode("s2e1", 2)
-        assertEquals("e1", playback("e1", finished = false, next = nextSeason).target(season).contentId)
-        assertEquals(nextSeason, playback("e2", finished = true, next = nextSeason).target(season))
+        fun SeriesPlaybackReturn.lands(seasons: List<Season> = emptyList()) =
+            target(season, seasons).let { it.seasonNumber to it.contentId }
+
+        assertEquals(1 to "e1", playback("e1", finished = false, next = nextSeason).lands())
+        assertEquals(2 to "s2e1", playback("e2", finished = true, next = nextSeason).lands())
         // The player found no next episode, as when it plays offline.
-        assertEquals("e2", playback("e1", finished = true).target(season).contentId)
-        assertEquals("e2", playback("e2", finished = true).target(season).contentId)
-        assertEquals("unknown", playback("unknown", finished = true).target(season).contentId)
+        assertEquals(1 to "e2", playback("e1", finished = true).lands())
+        assertEquals(1 to "e2", playback("e2", finished = true).lands())
+        assertEquals(1 to "unknown", playback("unknown", finished = true).lands())
+        // After a finale: the next season that has episodes, never the specials.
+        val seasons = listOf(0 to 3, 1 to 2, 2 to 0, 4 to 5, 3 to 5)
+            .map { (number, episodes) -> Season("s$number", seasonNumber = number, episodeCount = episodes) }
+        assertEquals(3 to null, playback("e2", finished = true).lands(seasons))
     }
 
     @Test

@@ -57,6 +57,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns
 import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.common.downloads.DownloadStorage
@@ -106,6 +107,7 @@ import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.catalog.TimeRange
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.TokenManager
@@ -738,6 +740,53 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun anEpisodeIsFinishedByPlayingIntoItsCreditsNotBySkippingThere() = runTest(dispatcher) {
+        suspend fun finishedAfter(act: suspend (PlayerViewModel, DeferredNonCooperativeStarter) -> Unit): Boolean? {
+            val starter = DeferredNonCooperativeStarter()
+            val returns = SeriesPlaybackReturns(DefaultIdentityTransitionBarrier())
+            val fixture = playerViewModel(starter, backgroundScope, seriesPlaybackReturns = returns)
+            val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+            try {
+                val viewModel = fixture.viewModel
+                viewModel.loadContent("episode-a", preferredFileId = 1)
+                starter.awaitRequestCount(1)
+                starter.complete(0, ready(starter.request(0), "session-a"))
+                viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+                viewModel.onMediaMountApplied(viewModel.uiState.value.mediaMountGeneration)
+                viewModel.mutableUiState().update {
+                    it.copy(seriesId = "series", credits = org.siloserver.silo.model.catalog.TimeRange(1000.0, 1200.0))
+                }
+                viewModel.onPositionChanged(999_000L, 1_200_000L)
+                act(viewModel, starter)
+                viewModel.mutableUiState().update { it.copy(contentId = "episode-a", seriesId = "series") }
+                viewModel.onExit()
+                return returns.take("series")?.finished
+            } finally {
+                store.clear()
+            }
+        }
+
+        assertEquals(true, finishedAfter { viewModel, _ -> viewModel.onPositionChanged(1_001_000L, 1_200_000L) })
+        // A skip from Picture in Picture or a notification reaches the page only as the new position.
+        assertEquals(
+            false,
+            finishedAfter { viewModel, _ ->
+                viewModel.onPositionChanged(1_100_000L, 1_200_000L, fromSeek = true)
+                viewModel.onPositionChanged(1_101_000L, 1_200_000L)
+            },
+        )
+        // Another version of the same episode loads during its credits.
+        assertEquals(
+            true,
+            finishedAfter { viewModel, starter ->
+                viewModel.onPositionChanged(1_001_000L, 1_200_000L)
+                viewModel.loadContent("episode-a", preferredFileId = 2, force = true)
+                starter.awaitRequestCount(2)
+            },
+        )
+    }
+
+    @Test
     fun nextUpOpensAtThePromptSecondsBeforeTheFileEndNotAtTheCreditsMarker() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)
@@ -1231,6 +1280,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         serverReachable: Boolean = false,
         client: HttpClient = noOpClient(),
         introMode: IntroSkipMode = IntroSkipMode.ASK,
+        seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     ): PlayerFixture {
         val tokenManager = FakeTokenManager()
         val profileRepository = FakeProfileRepository(client, tokenManager)
@@ -1286,6 +1336,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 ),
                 shuffleFeatureStore = shuffleStore,
                 networkEvidenceProvider = network,
+                seriesPlaybackReturns = seriesPlaybackReturns,
             ),
             manager = manager,
             lifecycle = lifecycle,

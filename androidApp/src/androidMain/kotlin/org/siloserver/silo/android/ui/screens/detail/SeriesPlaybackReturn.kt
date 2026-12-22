@@ -2,6 +2,8 @@ package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.isSpecialsForDisplay
 import org.siloserver.silo.network.IdentityTransitionBarrier
 
 /**
@@ -20,18 +22,37 @@ data class SeriesPlaybackReturn(
     data class Episode(val contentId: String, val seasonNumber: Int?)
 
     /**
-     * The episode to select. A finished episode whose next one the player had
-     * not found falls back to the row after it in [seasonEpisodes], its own
-     * season's list, and stays put when there is none.
+     * Where the page lands. A finished episode whose next one the player had
+     * not found falls back to the row after it in [playedSeason], its own
+     * season's list, then to the next regular season in [seasons], and stays
+     * put when there is neither.
      */
-    fun target(seasonEpisodes: List<EpisodeListItem>): Episode {
-        if (!finished) return episode
-        if (next != null) return next
-        val row = EpisodeRange.rowIdFor(seasonEpisodes, episode.contentId)
-        val index = seasonEpisodes.indexOfFirst { it.contentId == row }
-        val following = if (index >= 0) seasonEpisodes.getOrNull(index + 1) else null
-        return following?.let { Episode(it.contentId, it.seasonNumber) } ?: episode
+    fun target(playedSeason: List<EpisodeListItem>, seasons: List<Season>): Target {
+        val stay = Target(episode.seasonNumber, episode.contentId)
+        if (!finished) return stay
+        if (next != null) return Target(next.seasonNumber, next.contentId)
+        val index = rowIndex(playedSeason)
+        if (index < 0) return stay
+        playedSeason.getOrNull(index + 1)?.let { return Target(it.seasonNumber, it.contentId) }
+        val finale = playedSeason[index].seasonNumber
+        return seasons
+            .filter { it.seasonNumber > finale && it.episodeCount > 0 && !it.isSpecialsForDisplay() }
+            .minByOrNull { it.seasonNumber }
+            ?.let { Target(it.seasonNumber, contentId = null) }
+            ?: stay
     }
+
+    /** False while [target] can still change: what follows depends on [playedSeason], which lacks the episode. */
+    fun isSettledBy(playedSeason: List<EpisodeListItem>): Boolean =
+        !finished || next != null || rowIndex(playedSeason) >= 0
+
+    private fun rowIndex(playedSeason: List<EpisodeListItem>): Int {
+        val row = EpisodeRange.rowIdFor(playedSeason, episode.contentId)
+        return playedSeason.indexOfFirst { it.contentId == row }
+    }
+
+    /** A null [contentId] is the season's first episode. */
+    data class Target(val seasonNumber: Int?, val contentId: String?)
 }
 
 /**

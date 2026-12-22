@@ -609,6 +609,86 @@ class MobileDetailActionsTest {
         assertEquals("season-2-episode-1", viewModel.uiState.value.selectedEpisodeContentId)
     }
 
+    /** A page on season 1's two episodes whose viewer comes back from [playback]. */
+    private fun kotlinx.coroutines.test.TestScope.seriesPageAfter(
+        playback: SeriesPlaybackReturn,
+        catalog: CatalogRepository? = null,
+        seasonTwoCached: Boolean = true,
+        listed: Int = 2,
+    ): ItemDetailViewModel {
+        val returns = SeriesPlaybackReturns(org.siloserver.silo.network.DefaultIdentityTransitionBarrier())
+        val viewModel = itemDetailViewModel(
+            RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler)),
+            catalog,
+            contentId = "series-1",
+            seriesPlaybackReturns = returns,
+        )
+        viewModel.seedSeriesDetail(
+            (1..listed).map { EpisodeListItem("season-1-episode-$it", seasonNumber = 1, episodeNumber = it) },
+        )
+        viewModel.replaceSeasons(listOf(1, 2).map { Season("season-$it", seasonNumber = it, episodeCount = 2) })
+        if (!seasonTwoCached) viewModel.forgetEpisodes(season = 2)
+        viewModel.selectSeason(1)
+        viewModel.selectSeriesEpisode("season-1-episode-1")
+        viewModel.onRoutePaused()
+        returns.record(playback, returns.identityGeneration)
+        viewModel.onRouteResumed()
+        return viewModel
+    }
+
+    private fun finishedInSeasonOne(episode: Int) = SeriesPlaybackReturn(
+        seriesId = "series-1",
+        episode = SeriesPlaybackReturn.Episode("season-1-episode-$episode", 1),
+        finished = true,
+    )
+
+    @Test
+    fun aFinaleFinishedWithoutAKnownNextEpisodeOpensTheNextSeason() = runItemDetailTest {
+        val viewModel = seriesPageAfter(finishedInSeasonOne(2))
+        advanceUntilIdle()
+
+        assertEquals(2, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals("season-2-episode-1", viewModel.uiState.value.selectedEpisodeContentId)
+    }
+
+    @Test
+    fun aNextSeasonThatCannotLoadLeavesTheFinishedFinaleSelected() = runItemDetailTest {
+        val viewModel = seriesPageAfter(finishedInSeasonOne(2), seasonTwoCached = false)
+        advanceUntilIdle()
+
+        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
+        assertEquals("season-1-episode-2", viewModel.uiState.value.selectedEpisodeContentId)
+    }
+
+    @Test
+    fun anEpisodeTheOldListLacksIsSelectedOnceTheRefreshBringsItUnlessTheViewerPicks() = runItemDetailTest {
+        fun catalog() = CatalogRepository(
+            CatalogApi(
+                dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
+                    if (!request.url.encodedPath.endsWith("/seasons/1/episodes")) return@dummyHttpClient respond("{}")
+                    val rows = (1..3).joinToString(",") {
+                        """{"content_id":"season-1-episode-$it","season_number":1,"episode_number":$it}"""
+                    }
+                    respond(
+                        """{"items":[$rows]}""",
+                        HttpStatusCode.OK,
+                        headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                },
+            ),
+        )
+        val playback = finishedInSeasonOne(2).copy(next = SeriesPlaybackReturn.Episode("season-1-episode-3", 1))
+
+        val returned = seriesPageAfter(playback, catalog())
+        advanceUntilIdle()
+        assertEquals("season-1-episode-3", returned.uiState.value.selectedEpisodeContentId)
+
+        val picked = seriesPageAfter(playback, catalog())
+        picked.selectSeriesEpisode("season-1-episode-2")
+        advanceUntilIdle()
+        assertEquals("season-1-episode-2", picked.uiState.value.selectedEpisodeContentId)
+    }
+
     @Test
     fun episodePageHeroRepaintsAfterLongPressWatchedChange() = runItemDetailTest {
         val repository = RecordingPersonalDataRepository(
@@ -1290,6 +1370,14 @@ class MobileDetailActionsTest {
         field.isAccessible = true
         val flow = field.get(this) as MutableStateFlow<ItemDetailUiState>
         flow.value = flow.value.copy(seasons = seasons)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun ItemDetailViewModel.forgetEpisodes(season: Int) {
+        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
+        field.isAccessible = true
+        val flow = field.get(this) as MutableStateFlow<ItemDetailUiState>
+        flow.value = flow.value.copy(episodesBySeason = flow.value.episodesBySeason - season)
     }
 
     @Suppress("UNCHECKED_CAST")

@@ -231,6 +231,8 @@ class ItemDetailViewModel(
     private val initialEpisodeContentId: String? =
         savedStateHandle.get<String>("episodeContentId")?.takeIf { it.isNotBlank() }
     private var pendingInitialEpisodeContentId: String? = initialEpisodeContentId
+    /** A season to open on its first episode, whatever has been watched in it. */
+    private var pendingFirstEpisodeOfSeason: Int? = null
 
     // A route that names its episode starts with it selected, so the series
     // hero opens on that episode instead of showing the series overview until
@@ -318,6 +320,7 @@ class ItemDetailViewModel(
     // settled list of unavailable seasons waiting for them, or for the page's
     // return, to answer.
     private var seasonsRefreshesInFlight = 0
+    private var seasonsRefreshJob: Job? = null
     private var pendingUnavailableSeasonNumbers: Set<Int>? = null
     private val failedEpisodeWatchedGenerations = mutableMapOf<String, Int>()
     private val succeededEpisodeWatchedGenerations = mutableMapOf<String, Int>()
@@ -1021,12 +1024,16 @@ class ItemDetailViewModel(
                     hasExplicitSubtitleSelection = false,
                 )
             }
-            applySeriesPlaybackReturn()
+            if (_uiState.value.detail?.type == "series") {
+                unsettledReturn = seriesPlaybackReturns?.take(contentId)
+                settleSeriesPlaybackReturn()
+            }
             // The selected episode's effective fields predate the playback;
             // the parent refresh below does not re-read them.
             refreshSelectedEpisodeDetail()
         }
         refreshOnReturn()
+        settleReturnAfterRefresh()
         // A list that settled off screen waits for the season read just
         // started, or runs now when there is none.
         reconcilePendingUnavailableSelection()
@@ -1042,27 +1049,54 @@ class ItemDetailViewModel(
         }
     }
 
+    /** A return from the player whose episode is not on the page yet; the viewer's own pick drops it. */
+    private var unsettledReturn: SeriesPlaybackReturn? = null
+    private var returnSettleJob: Job? = null
+
     /**
      * Back from playing this series: selects the episode playback ended on, or
-     * the one after a finished one, loading its season first when autoplay
-     * moved on to another.
+     * the one after a finished one, loading its season first when it is
+     * another. An episode this page does not list yet stays in
+     * [unsettledReturn] for [settleReturnAfterRefresh].
      */
-    private fun applySeriesPlaybackReturn() {
+    private fun settleSeriesPlaybackReturn() {
+        val playback = unsettledReturn ?: return
         val state = _uiState.value
-        if (state.detail?.type != "series") return
-        val playback = seriesPlaybackReturns?.take(contentId) ?: return
-        val playedSeason = playback.episode.seasonNumber ?: state.selectedSeasonNumber
-        val target = playback.target(state.episodesBySeason[playedSeason].orEmpty())
+        val playedSeason = state.episodesBySeason[playback.episode.seasonNumber ?: state.selectedSeasonNumber].orEmpty()
+        val target = playback.target(playedSeason, state.seasons)
         val season = target.seasonNumber ?: state.selectedSeasonNumber
         if (season != state.selectedSeasonNumber) {
             if (state.seasons.none { it.seasonNumber == season }) return
-            // Selected once the season's episodes are on the page.
-            pendingInitialEpisodeContentId = target.contentId
-            selectSeason(season)
+            if (playback.isSettledBy(playedSeason)) unsettledReturn = null
+            // Selected once the season's episodes are on the page. If they
+            // cannot load, the page goes back to the episode just finished.
+            pendingInitialEpisodeContentId = target.contentId ?: playback.episode.contentId
+            pendingFirstEpisodeOfSeason = season.takeIf { target.contentId == null }
+            openSeason(season)
             return
         }
         val row = EpisodeRange.rowIdFor(state.episodes, target.contentId)
-        if (row != null && state.episodes.any { it.contentId == row }) selectSeriesEpisode(row)
+        if (row == null || state.episodes.none { it.contentId == row }) return
+        unsettledReturn = null
+        openSeriesEpisode(row)
+    }
+
+    /**
+     * Tries [unsettledReturn] again once the return's refresh has landed. The
+     * first try may only open the season that was played, whose list then says
+     * what follows it.
+     */
+    private fun settleReturnAfterRefresh() {
+        returnSettleJob?.cancel()
+        if (unsettledReturn == null) return
+        returnSettleJob = viewModelScope.launch {
+            repeat(2) {
+                seasonsRefreshJob?.join()
+                while (episodeLoadJob?.isActive == true) episodeLoadJob?.join()
+                settleSeriesPlaybackReturn()
+            }
+            unsettledReturn = null
+        }
     }
 
     /** Episode pages: seasons + this season's siblings, mirroring iOS's
@@ -1158,6 +1192,11 @@ class ItemDetailViewModel(
      * cards make up its rail. No read can then fail and undo the selection.
      */
     fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
+        unsettledReturn = null
+        openSeason(seasonNumber, unavailable)
+    }
+
+    private fun openSeason(seasonNumber: Int, unavailable: Boolean = false) {
         if (unavailable && _uiState.value.seasons.none { it.seasonNumber == seasonNumber }) {
             showUnavailableSeason(seasonNumber)
             return
@@ -1200,6 +1239,11 @@ class ItemDetailViewModel(
 
     /** Selects an episode in place instead of pushing a separate episode route. */
     fun selectSeriesEpisode(contentId: String) {
+        unsettledReturn = null
+        openSeriesEpisode(contentId)
+    }
+
+    private fun openSeriesEpisode(contentId: String) {
         if (_uiState.value.selectedEpisodeContentId == contentId &&
             _uiState.value.selectedEpisodeDetail != null
         ) return
@@ -1328,7 +1372,9 @@ class ItemDetailViewModel(
         // metadata names an episode outside that season, fall back normally
         // instead of unexpectedly selecting it after a later manual chip tap.
         pendingInitialEpisodeContentId = null
-        val preferred = routedEpisode ?: episodes.firstOrNull {
+        val firstEpisode = episodes.first().takeIf { it.seasonNumber == pendingFirstEpisodeOfSeason }
+        pendingFirstEpisodeOfSeason = null
+        val preferred = routedEpisode ?: firstEpisode ?: episodes.firstOrNull {
             (it.userData?.positionSeconds ?: 0.0) > 0.0 && it.userData?.played != true
         } ?: episodes.firstOrNull { it.userData?.played != true }
             ?: episodes.first()
@@ -2177,7 +2223,7 @@ class ItemDetailViewModel(
     private fun refreshSeasonsQuietly(seriesId: String, fresh: Boolean = false) {
         val generation = ++seasonsRefreshGeneration
         seasonsRefreshesInFlight++
-        viewModelScope.launch {
+        seasonsRefreshJob = viewModelScope.launch {
             try {
                 refreshSeasons(seriesId, generation, fresh)
             } finally {

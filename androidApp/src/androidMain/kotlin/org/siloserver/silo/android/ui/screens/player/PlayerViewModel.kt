@@ -1376,8 +1376,11 @@ class PlayerViewModel(
     private val autoPlayGuard = AutoPlayGuard(threshold = { passOutThreshold.value })
     // Once-per-episode guard for the before-end/ended trigger; reset on each load.
     private var autoAdvanceHandled = false
-    // Playback reached this episode's closing credits or end; reset on each load.
+    // Playback reached the closing credits or end of [finishTrackedContentId].
     private var reachedCreditsOrEnd = false
+    private var finishTrackedContentId: String? = null
+    // The item is a shuffle's pick. Stop shuffling clears the shuffle just before the player exits; this stays.
+    private var isShufflePick = false
     private val openedUnderIdentity = seriesPlaybackReturns?.identityGeneration
     // End point fired before the next episode resolved — remember it (and the
     // strongest videoEnded flag seen) so resolveNextEpisode can commit the card.
@@ -2169,7 +2172,9 @@ class PlayerViewModel(
         // New item: re-arm the once-per-episode auto-advance trigger. (The
         // AutoPlayGuard streak intentionally PERSISTS across episodes.)
         autoAdvanceHandled = false
-        reachedCreditsOrEnd = false
+        // A renewed session or another version resumes the same episode, possibly inside its credits.
+        if (contentId != finishTrackedContentId || resumePositionOverride == 0.0) reachedCreditsOrEnd = false
+        finishTrackedContentId = contentId
         pendingApproachingEndVideoEnded = null
         shuffleNextPartFileId = null
         shuffleRefreshedForPostRoll = false
@@ -3887,6 +3892,8 @@ class PlayerViewModel(
         bufferedPositionMs: Long = 0L,
         renderedFrames: Int? = null,
         atEnd: Boolean = false,
+        /** The position jumped here: also true for a skip from Picture in Picture or a notification. */
+        fromSeek: Boolean = false,
     ) {
         if (positionMs < 0) return
         // A recovery state update precedes the actual Media3 remount. Ignore
@@ -3995,7 +4002,7 @@ class PlayerViewModel(
         // Playing into the closing credits finishes the episode for the series
         // page, though Up Next waits for its own point. Once Play Now has
         // started the handoff, the outgoing episode no longer decides.
-        if (!seekWasActive && !nextUpTransitionGate.isActive) {
+        if (!fromSeek && !seekWasActive && !nextUpTransitionGate.isActive) {
             _uiState.value.markerTimeline.finalCreditsStart()?.let { creditsStart ->
                 if (previousPosition < creditsStart && positionSec >= creditsStart) reachedCreditsOrEnd = true
             }
@@ -6932,6 +6939,7 @@ class PlayerViewModel(
         }
         shufflePickJob?.cancel()
         shufflePlayback = null
+        isShufflePick = false
         _uiState.update { it.copy(showUpNext = false, upNextCountdownSeconds = null, shuffle = null) }
         viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
@@ -7245,6 +7253,7 @@ class PlayerViewModel(
         if (shuffleId.isNullOrBlank() || shufflePlayback?.shuffleId == shuffleId) return
         val store = shuffleFeatureStore ?: return
         shufflePlayback = store.playback(shuffleId)
+        isShufflePick = true
         _uiState.update { it.copy(shuffle = ShuffleUiState()) }
     }
 
@@ -7816,7 +7825,7 @@ class PlayerViewModel(
                     seriesId = it,
                     episode = current,
                     // A shuffle's or a Watch Party's next pick is not the series' next episode.
-                    finished = reachedCreditsOrEnd && shufflePlayback == null && !inRoom,
+                    finished = reachedCreditsOrEnd && !isShufflePick && !inRoom,
                     next = next.takeIf { episode -> episode != current },
                 )
             },
