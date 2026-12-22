@@ -93,6 +93,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.android.ui.components.ErrorView
@@ -155,6 +156,7 @@ fun CalendarScreen(
     val state by viewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
     ReportBottomNavPageTop(listState)
+    OnTabReselected { listState.animateScrollToItem(0) }
     val bottomNavPageMovedItself = LocalBottomNavPageMovedItself.current
     val density = LocalDensity.current
     val locale = currentFormatLocale()

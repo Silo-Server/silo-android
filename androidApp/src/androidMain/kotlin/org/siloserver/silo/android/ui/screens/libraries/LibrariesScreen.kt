@@ -98,6 +98,7 @@ import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavScrolledToTop
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
 import org.siloserver.silo.android.ui.components.MediaRowsSkeleton
@@ -1240,6 +1241,7 @@ fun LibrariesScreen(
             if (latestSelectedTab == tab) bottomNavScrolledToTop()
         }
     }
+    OnTabReselected { scrollPageToTop(latestSelectedTab) }
     val density = LocalDensity.current
     val recommendedScrollProgress by rememberTabHeaderScrim(recommendedListState)
     val chromeScrimProgress = if (state.selectedTab == LibrariesSubtab.Recommended) {
