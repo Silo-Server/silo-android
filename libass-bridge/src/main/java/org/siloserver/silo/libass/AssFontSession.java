@@ -20,6 +20,13 @@ final class AssFontSession {
     static final int MAX_SINGLE_FONT_BYTES = 16 * 1024 * 1024; // 16 MiB
     static final long MAX_TOTAL_FONT_BYTES = 64L * 1024L * 1024L; // 64 MiB
 
+    /**
+     * What a server font bundle may add, the most the server sends. It is
+     * separate from the container's budget: a file with hundreds of fonts uses
+     * that up, and the bundle holds the ones its script names.
+     */
+    static final long MAX_BUNDLE_FONT_BYTES = 32L * 1024L * 1024L; // 32 MiB
+
     interface NativeSink {
         void addFont(String name, byte[] data);
 
@@ -37,6 +44,7 @@ final class AssFontSession {
     private final Object lock = new Object();
     private final Set<FontFingerprint> loadedFonts = new HashSet<>();
     private long loadedFontBytes = 0L;
+    private long loadedBundleBytes = 0L;
     private long mediaGeneration = 0L;
     private boolean hasFonts = false;
 
@@ -81,29 +89,49 @@ final class AssFontSession {
      * without re-uploading to libass or double-charging the cumulative budget.
      */
     boolean addFontIfCurrent(long expectedGeneration, String name, byte[] data) {
-        if (name == null || name.isEmpty() || data == null || data.length == 0) {
-            return false;
-        }
-        if (data.length > maxSingleFontBytes) {
-            return false;
-        }
+        if (!isLoadable(name, data)) return false;
         FontFingerprint fingerprint = FontFingerprint.of(name, data);
         synchronized (lock) {
-            if (retired.get() || expectedGeneration != mediaGeneration) {
+            if (expectedGeneration != mediaGeneration
+                    || loadedFontBytes + data.length > maxTotalFontBytes
+                    || !addIfNew(fingerprint, name, data)) {
                 return false;
             }
-            if (loadedFonts.contains(fingerprint)) {
-                return false;
-            }
-            if (loadedFontBytes + data.length > maxTotalFontBytes) {
-                return false;
-            }
-            sink.addFont(name, data);
-            loadedFonts.add(fingerprint);
             loadedFontBytes += data.length;
-            hasFonts = true;
             return true;
         }
+    }
+
+    /**
+     * {@link #addFontIfCurrent} for a font from the server's bundle, which has
+     * a budget of its own.
+     */
+    boolean addBundleFontIfCurrent(long expectedGeneration, String name, byte[] data) {
+        if (!isLoadable(name, data)) return false;
+        FontFingerprint fingerprint = FontFingerprint.of(name, data);
+        synchronized (lock) {
+            if (expectedGeneration != mediaGeneration
+                    || loadedBundleBytes + data.length > MAX_BUNDLE_FONT_BYTES
+                    || !addIfNew(fingerprint, name, data)) {
+                return false;
+            }
+            loadedBundleBytes += data.length;
+            return true;
+        }
+    }
+
+    private boolean isLoadable(String name, byte[] data) {
+        return name != null && !name.isEmpty()
+                && data != null && data.length > 0 && data.length <= maxSingleFontBytes;
+    }
+
+    /** Call with {@link #lock} held. */
+    private boolean addIfNew(FontFingerprint fingerprint, String name, byte[] data) {
+        if (retired.get() || loadedFonts.contains(fingerprint)) return false;
+        sink.addFont(name, data);
+        loadedFonts.add(fingerprint);
+        hasFonts = true;
+        return true;
     }
 
     /**
@@ -119,6 +147,7 @@ final class AssFontSession {
             boolean shouldClearNative = hasFonts && sink.isNativeAssInitialized();
             loadedFonts.clear();
             loadedFontBytes = 0L;
+            loadedBundleBytes = 0L;
             hasFonts = false;
             if (shouldClearNative) {
                 sink.clearNativeFonts();
@@ -135,6 +164,7 @@ final class AssFontSession {
             mediaGeneration += 1L;
             loadedFonts.clear();
             loadedFontBytes = 0L;
+            loadedBundleBytes = 0L;
             hasFonts = false;
             sink.release();
         }

@@ -144,6 +144,16 @@ Sidecar cues use absolute source timestamps. Android subtracts the plan's
 `timeline_offset_seconds` once, alongside the user's subtitle delay. Embedded
 cues already follow the extractor timeline and receive only the user delay.
 
+An ASS sidecar whose inventory row carries `font_bundle_url` loads those fonts
+into libass before its script is parsed, because libass keeps a fallback font
+once it has drawn a style with it. Both are requested at once. The video plays
+meanwhile, so the script waits at most 10 seconds from then; if the fonts fail or
+take longer, that mount draws in fallback fonts. The bundle takes the script's
+own data source, so it follows the same credentials and Silo Direct or Local
+route. It has its own 32 MiB allowance, because the fonts read from the video
+can use up their 64 MiB first. Its fonts go only to the media they were
+requested for.
+
 Cast uses the default receiver, which renders VTT in the transport clock. At a nonzero video timeline offset, the VTT URL adds `timestamp_offset=-timeline_offset_seconds`, preserving the file/provider identity and stream authorization query parameters. The server shifts the canonical source-time cues for that response; native Android renderers continue applying their local subtitle offset.
 
 ## Switching subtitles on the playing stream

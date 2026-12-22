@@ -136,6 +136,29 @@ public final class LibassBridge {
                 && MimeTypes.VIDEO_MATROSKA.equals(format.containerMimeType);
     }
 
+    /** Takes the fonts attached to one video; see {@link #fontReceiver}. */
+    public interface FontReceiver {
+        /** Returns false once the video is gone, when no more of its fonts are needed. */
+        boolean addFont(String name, byte[] data);
+    }
+
+    /**
+     * Takes fonts attached to the video that is playing now, for a script that
+     * arrives without its container. Safe on any thread. A font is dropped once
+     * that video has been replaced or its player is gone, when it is over the
+     * size budget, or when the video's own extractor has already added it.
+     */
+    public FontReceiver fontReceiver() {
+        ManagedHandler current = currentHandler();
+        if (current == null) return (name, data) -> false;
+        AssFontSession session = current.fontSession;
+        long generation = session.currentMediaGeneration();
+        return (name, data) -> {
+            session.addBundleFontIfCurrent(generation, name, data);
+            return session.currentMediaGeneration() == generation;
+        };
+    }
+
     public SubtitleParser.Factory getParserFactory() {
         return parserFactory;
     }
