@@ -174,9 +174,9 @@ private fun SavedMediaGridContent(
     var mediaType by remember { mutableStateOf(PersonalMediaType.Movies) }
     if (query != null) {
         LaunchedEffect(viewModel, query) {
-            // Refresh replaces the list with page one and clears errors. Only
-            // refresh a successful, idle list at the top so Back preserves both
-            // the loaded pages of a scrolled list and Retry after a failed read.
+            // Refresh reads the list again and clears errors. Only refresh a
+            // successful, idle list at the top, so Back keeps a scrolled list
+            // as it was and keeps Retry after a failed read.
             val atTop = gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
             val idle = !state.isLoading && !state.isLoadingMore && !state.isRefreshing
             if (!showMediaSelector && atTop && idle && state.error == null && state.query == query) {
