@@ -214,9 +214,10 @@ class SiloCastController(
      * Immutable identity for the socket that may receive queued controls.
      * Capturing its connection means an old command can never fall through
      * to a replacement TV, even if that replacement connects while the FIFO is
-     * draining.
+     * draining. [target] is what was dialled, and [isPicked] whether the viewer
+     * had picked it by then.
      */
-    private class ControlTransport(val connection: SiloCastConnection)
+    private class ControlTransport(val connection: SiloCastConnection, val target: SiloCastTarget, val isPicked: Boolean)
 
     private data class QueuedControlCommand(
         val command: SiloCastControlCommand,
@@ -489,7 +490,7 @@ class SiloCastController(
                     if (owner?.isSameIdentityAs(tokenManager.snapshotCurrentScope()) != true) {
                         throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
                     }
-                    prepareRemoteIdentity(target, request, pending.id, replaceConsent)
+                    val isPicked = prepareRemoteIdentity(request, pending.id, replaceConsent)
                     val launch = launchFor(target, request, detail)
                     if (!owner.isSameIdentityAs(tokenManager.snapshotCurrentScope())) {
                         throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
@@ -520,7 +521,7 @@ class SiloCastController(
                             name = target.name,
                             serverId = request.serverId,
                             isRoku = target.isRoku,
-                            followed = target.address !in picked,
+                            followed = !isPicked,
                         ),
                     )
                 }
@@ -556,8 +557,11 @@ class SiloCastController(
                 }
             } catch (error: SiloCastUnpickedTv) {
                 connectionMutex.withLock {
-                    // The viewer may have chosen something else by now, even this TV.
-                    if (generation != intentGeneration.get()) return@launch
+                    // The viewer may have chosen something else by now, even this TV. Only this launch is over then.
+                    if (generation != intentGeneration.get()) {
+                        _state.update { if (it.launch?.id == pending.id) it.copy(launch = null) else it }
+                        return@launch
+                    }
                     // Let go of it, so that the remote asks them to choose a TV.
                     synchronized(lastTargetLock) { lastTargetStore.clear() }
                     suppressReconnect = true
@@ -1224,11 +1228,14 @@ class SiloCastController(
                     name = target.name,
                     serverId = activeServerId,
                     isRoku = target.isRoku,
-                    followed = target.address !in picked,
+                    followed = controlTransport?.isPicked != true,
                 ),
             )
         }
-        if (_state.value.connectedTarget?.deviceId == target.deviceId && session?.isConnected == true) {
+        // A pick is for what answers at that address now. A connection to another address is not it, nor
+        // is one from before the pick, which the Remote made by itself.
+        val open = controlTransport?.takeIf { session?.isConnected == true && it.target.address == target.address }
+        if (open != null && open.isPicked == (target.address in picked)) {
             if (!passive) {
                 markEngaged()
                 _state.update { it.copy(isAutoResuming = false) }
@@ -1275,6 +1282,7 @@ class SiloCastController(
         var created: SiloCastConnection? = null
         try {
             val pairingKey = if (target.transport == SiloCastTransport.Sealed) sealedPairingKey(target) else null
+            val isPicked = target.address in picked
             withContext(Dispatchers.IO) {
                 created = dial(target, pairingKey)
             }
@@ -1295,7 +1303,7 @@ class SiloCastController(
                 if (suppressReconnect || disconnectsAtStart != disconnects) {
                     throw CancellationException("Disconnected during connect")
                 }
-                controlTransport = ControlTransport(newSession)
+                controlTransport = ControlTransport(newSession, target, isPicked)
                 _state.update {
                     it.copy(
                         connectedTarget = target,
@@ -1386,12 +1394,12 @@ class SiloCastController(
         )
     }
 
+    /** Returns whether the viewer had picked the TV that is ready now. */
     private suspend fun prepareRemoteIdentity(
-        target: SiloCastTarget,
         request: SiloCastLaunchRequest,
         launchId: String,
         replaceConsent: SiloCastReplaceConsent?,
-    ) {
+    ): Boolean {
         val version = awaitHandoffStep(VERSION_TIMEOUT_MS, CommonR.string.cast_remote_error_noResponse) { negotiatedVersion.await() }
         if (version != SiloCastProtocol.version) throw SiloCastFailure(CommonR.string.cast_remote_error_updateBoth)
 
@@ -1404,12 +1412,14 @@ class SiloCastController(
             ?: throw SiloCastFailure(CommonR.string.cast_remote_error_accountUnavailable)
         if (scope.serverId != server.id) throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
 
-        // Without a pick the TV hears only what the offer cannot do without.
-        val isPicked = target.address in picked
         val handoff = PendingHandoff(requestId = UUID.randomUUID().toString())
         pendingHandoff = handoff
         var challenge: SiloCastHandoffChallenge? = null
         try {
+            // What this connection leads to counts, not what was asked for. Closing it ends the handoff.
+            val tv = controlTransport ?: throw SiloCastFailure(CommonR.string.cast_remote_error_notConnected)
+            // Without a pick the TV hears only what the offer cannot do without.
+            val isPicked = tv.isPicked
             send(
                 SiloCastMessage.HandoffOffer(
                     SiloCastHandoffOffer(
@@ -1422,11 +1432,12 @@ class SiloCastController(
                         // Metadata warms alongside the connection. Never delay the offer for it.
                         title = if (isPicked) _state.value.launch?.takeIf { it.id == launchId }?.title else null,
                         serverIdentity = server.deploymentIdentity,
-                        resumeToken = if (isPicked) resumeTokens.token(target.deviceId, server.id, profileId) else null,
+                        resumeToken = if (isPicked) resumeTokens.token(tv.target.deviceId, server.id, profileId) else null,
                         replaceConfirmed = if (replaceConsent != null) true else null,
                         replacingContentId = replaceConsent?.contentId,
                     ),
                 ),
+                tv.connection,
             )
             // When the TV is reusing an already-active identity for this
             // controller/server/profile (e.g. switching items mid-playback),
@@ -1472,7 +1483,8 @@ class SiloCastController(
             if (!(AndroidServerRegistry.serverIdsMatch(ready.serverId, server.id) && ready.profileId == profileId)) {
                 throw SiloCastFailure(CommonR.string.cast_remote_error_differentProfile)
             }
-            if (isPicked) resumeTokens.store(ready.resumeToken, target.deviceId, server.id, profileId)
+            if (isPicked) resumeTokens.store(ready.resumeToken, tv.target.deviceId, server.id, profileId)
+            return isPicked
         } catch (t: Throwable) {
             // Superseding a launch cancels this coroutine. Finish the old
             // handoff's server/TV cleanup before releasing launchMutex so the
@@ -1896,8 +1908,8 @@ class SiloCastController(
         }
     }
 
-    private suspend fun send(message: SiloCastMessage) {
-        val connection = session ?: throw SiloCastFailure(CommonR.string.cast_remote_error_notConnected)
+    private suspend fun send(message: SiloCastMessage, over: SiloCastConnection? = session) {
+        val connection = over ?: throw SiloCastFailure(CommonR.string.cast_remote_error_notConnected)
         val payload = json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray()
         sendMutex.withLock {
             withContext(Dispatchers.IO) { connection.writeFrame(payload) }

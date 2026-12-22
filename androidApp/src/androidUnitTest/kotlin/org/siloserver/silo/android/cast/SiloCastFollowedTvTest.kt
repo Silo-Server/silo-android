@@ -110,6 +110,7 @@ class SiloCastFollowedTvTest {
             assertEquals(listOf(null, null, null, null), listOf(offer.resumeToken, offer.title, offer.profileName, offer.serverName))
         }
         assertTrue(phone.approved.isEmpty())
+        assertEquals(true, store.load()?.followed, "playing there is no pick")
         phone.controller.connect(bedroom.target)
         phone.eventually("the pick is remembered") { store.load()?.followed == false }
         phone.plays("third")
@@ -138,7 +139,6 @@ class SiloCastFollowedTvTest {
         assertEquals(true, store.load()?.followed)
         first.controller.connect(bedroom.target)
         first.eventually("the pick is remembered") { store.load()?.followed == false }
-        assertEquals(2, bedroom.hellos, "it stays connected")
         first.controller.close()
 
         val phone = Phone()
@@ -147,6 +147,83 @@ class SiloCastFollowedTvTest {
         phone.plays("next")
         phone.eventually("the film starts") { bedroom.launches == listOf("next") }
         assertEquals(listOf("bedroom"), phone.approved)
+    }
+
+    @Test fun aPickOfTheTvItFollowedToConnectsAnew() {
+        val phone = Phone().follows(office, bedroom)
+        phone.controller.connect(bedroom.target)
+        phone.eventually("it dials again") { bedroom.hellos == 3 && phone.controller.state.value.isConnected }
+        phone.plays("next")
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertEquals(listOf("bedroom"), phone.approved)
+        assertEquals(3, bedroom.hellos, "once is enough")
+    }
+
+    @Test fun aPickGoesToThePickedAddressAndNotToTheOneItFollowedTo() {
+        val real = Tv("bedroom", "Bedroom", session = "after")
+        val phone = Phone()
+        phone.finds(real)
+        phone.controller.launchOnTarget(real.target, SiloCastLaunchRequest("server", film("first")))
+        phone.eventually("the picked TV gets its sign-in") { real.launches == listOf("first") }
+        phone.finds(bedroom)
+        phone.follows(office, bedroom)
+        phone.approved.clear()
+        phone.looked.clear()
+
+        phone.finds(real)
+        phone.controller.launchOnTarget(real.target, SiloCastLaunchRequest("server", film("next")))
+        phone.eventually("the film starts on the picked TV") { real.launches == listOf("first", "next") }
+        assertEquals(real.target, phone.controller.state.value.connectedTarget)
+        assertEquals("token-bedroom", real.offers.last().resumeToken)
+        assertTrue(bedroom.offers.isEmpty(), "the other one hears nothing")
+        assertTrue(phone.looked.isEmpty())
+        assertEquals(false, store.load()?.followed)
+    }
+
+    @Test fun aPickWithoutAFilmGoesToTheNewAddressToo() {
+        val phone = Phone().follows(office, bedroom)
+        val moved = Tv("bedroom", "Bedroom", session = "after")
+        phone.finds(moved)
+        phone.controller.connect(moved.target)
+        phone.eventually("it is connected there") { phone.controller.state.value.connectedTarget == moved.target }
+        phone.plays("next")
+        phone.eventually("the film starts") { moved.launches == listOf("next") }
+        assertTrue(bedroom.offers.isEmpty())
+    }
+
+    @Test fun aPickedTvIsPickedAgainAtItsNewAddress() {
+        val phone = Phone()
+        phone.controller.connect(bedroom.target)
+        phone.eventually("it connects") { phone.controller.state.value.connectedTarget == bedroom.target }
+        val moved = Tv("bedroom", "Bedroom", session = "after")
+        phone.finds(moved)
+        phone.controller.connect(moved.target)
+        phone.eventually("it is connected there") { phone.controller.state.value.connectedTarget == moved.target }
+    }
+
+    @Test fun aPlayEndsWhenTheViewerPicksThatTvBeforeItAnswers() {
+        bedroom.thinks = true
+        val phone = Phone().follows(office, bedroom)
+        phone.plays("next")
+        phone.eventually("the TV is asked") { bedroom.offers.size == 1 }
+        phone.controller.connect(bedroom.target)
+        bedroom.thinks = false
+        phone.eventually("nothing is starting") { phone.controller.state.value.let { it.launch == null && it.isConnected } }
+        assertTrue(phone.approved.isEmpty())
+        phone.plays("next")
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+    }
+
+    @Test fun aPlayAlsoEndsWhenTheViewersOtherChoiceCannotBeReached() {
+        bedroom.thinks = true
+        val phone = Phone().follows(office, bedroom)
+        phone.plays("next")
+        phone.eventually("the TV is asked") { bedroom.offers.size == 1 }
+        phone.controller.connect(office.target.copy(serverId = "elsewhere"))
+        phone.eventually("the viewer hears why") { phone.controller.state.value.error != null }
+        bedroom.thinks = false
+        phone.eventually("nothing is starting") { phone.controller.state.value.launch == null }
+        assertTrue(phone.approved.isEmpty())
     }
 
     @Test fun pickingATvForAFilmCountsToo() {
@@ -227,8 +304,9 @@ class SiloCastFollowedTvTest {
                     )
                 }
                 override suspend fun approveRemotePlaybackForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginDecisionResponse> {
-                    approved += code
-                    tvs.first { it.id == code }.approved = true
+                    val tv = tvs.first { it.code == code }
+                    approved += tv.id
+                    tv.approved = true
                     return ApiResult.Success(DeviceLoginDecisionResponse("approved"))
                 }
                 override suspend fun denyDeviceLoginForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginDecisionResponse> {
@@ -296,6 +374,8 @@ class SiloCastFollowedTvTest {
         /** It has its own sign-in for the profile, so it needs none from the phone. */
         @Volatile var signedIn = false
         @Volatile var film = "film"
+        /** It answers an offer only once this is over. */
+        @Volatile var thinks = false
         @Volatile var approved = false
         @Volatile var cancelled = false
         val offers = CopyOnWriteArrayList<SiloCastHandoffOffer>()
@@ -305,6 +385,7 @@ class SiloCastFollowedTvTest {
         private val json = Json { encodeDefaults = false; ignoreUnknownKeys = true }
         private val server = ServerSocket(0)
         private val open = CopyOnWriteArrayList<org.siloserver.silo.common.lan.SiloCastTlsSession>()
+        val code = "$id-${server.localPort}"
         val target = SiloCastTarget(id, name, "127.0.0.1", server.localPort, 2, serverId = "server", isPlaying = true)
 
         init {
@@ -346,8 +427,11 @@ class SiloCastFollowedTvTest {
                         offers += offer
                         if (signedIn || offer.resumeToken == "token-$id") ready(offer.requestId)
                         else {
-                            say(SiloCastMessage.HandoffChallenge(SiloCastHandoffChallenge(offer.requestId, id, "match", "2030-01-01T00:00:00Z")))
                             thread(isDaemon = true) {
+                                while (thinks) Thread.sleep(10)
+                                runCatching {
+                                    say(SiloCastMessage.HandoffChallenge(SiloCastHandoffChallenge(offer.requestId, code, "match", "2030-01-01T00:00:00Z")))
+                                }
                                 repeat(300) { if (!approved && !cancelled) Thread.sleep(10) }
                                 if (approved) runCatching { ready(offer.requestId) }
                             }
