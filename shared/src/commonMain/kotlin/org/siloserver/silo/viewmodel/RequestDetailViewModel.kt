@@ -17,6 +17,11 @@ import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.RequestDraft
 import org.siloserver.silo.model.request.PendingRequestSettings
+import org.siloserver.silo.model.request.RequestAvailability
+import org.siloserver.silo.model.request.RequestStatus
+import org.siloserver.silo.model.request.UnconfirmedRequestAction
+import org.siloserver.silo.model.request.applyingTitleState
+import org.siloserver.silo.model.request.isUnread
 import org.siloserver.silo.model.request.toCreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestActionHold
@@ -35,8 +40,6 @@ import org.siloserver.silo.model.request.RequestState
 import org.siloserver.silo.model.request.RequestUnconfirmedToken
 import org.siloserver.silo.model.request.requestReasonText
 import org.siloserver.silo.model.request.requestStatusWithDetail
-import org.siloserver.silo.model.request.SavedRequestOption
-import org.siloserver.silo.model.request.applying
 import org.siloserver.silo.model.request.applyingFollow
 import org.siloserver.silo.model.request.applyingFollowUpdate
 import org.siloserver.silo.network.ApiResult
@@ -82,13 +85,11 @@ data class RequestDetailUiState(
     val isLoading: Boolean = false,
     val error: UiText? = null,
     val isSubmitting: Boolean = false,
-    /** A create was sent but its outcome is unknown; the action stays held until a read shows a request, or the hold lapses. */
-    val isSubmissionUnconfirmed: Boolean = false,
     val isCancelling: Boolean = false,
-    /** A cancel was sent without a usable answer; Cancel stays hidden until the request changes, or the hold lapses. */
-    val isCancelUnconfirmed: Boolean = false,
-    /** Inline message near the action for a failed create or cancel. */
-    val actionErrorMessage: RequestActionMessage? = null,
+    /** Creates, saves and cancels sent without a usable answer. Each holds back only its own selection. */
+    val unconfirmed: List<UnconfirmedRequestAction> = emptyList(),
+    /** Why the last action failed, until the next one. */
+    val failure: RequestActionMessage? = null,
     /** The server takes follows (`follow_supported`). */
     val followSupported: Boolean = false,
     /** A follow or unfollow is in flight; the action keeps its place and label. */
@@ -100,37 +101,70 @@ data class RequestDetailUiState(
 ) {
     val busy get() = isSubmitting || optionsLoading || isCancelling || isFollowPending
 
+    /** A create or settings save whose outcome is unknown can't be sent again yet. */
+    val isSubmissionUnconfirmed: Boolean get() = unconfirmed.any { it !is UnconfirmedRequestAction.Cancel && it.held }
+
+    /** Inline message near the action: the last failure, otherwise what is still unconfirmed. */
+    val actionErrorMessage: RequestActionMessage?
+        get() = failure ?: when {
+            unconfirmed.any { it is UnconfirmedRequestAction.Cancel } -> RequestActionMessage.UnconfirmedCancel
+            unconfirmed.isNotEmpty() -> RequestActionMessage.UnconfirmedSubmit
+            else -> null
+        }
+
     val canConfirmOptions: Boolean
-        get() = !busy && !isSubmissionUnconfirmed && optionsOpen && detail != null &&
-            draft?.applyTo(detail.toCreateMediaRequest()) != null
+        get() = !busy && optionsOpen && detail != null && draft != null && !isHeld(draft) &&
+            draft.applyTo(detail.toCreateMediaRequest()) != null
+
+    /** Whether confirming [draft] would repeat an action that may still land. */
+    private fun isHeld(draft: RequestDraft): Boolean = unconfirmed.any {
+        it.held && when (it) {
+            is UnconfirmedRequestAction.Create -> draft.editingId == null && it.covers(draft.version, draft.seasons.ifEmpty { null })
+            is UnconfirmedRequestAction.Edit -> draft.editingId == it.id
+            is UnconfirmedRequestAction.Cancel -> false
+        }
+    }
+
+    /** Whether a cancel of request [id] may still land. */
+    fun isCancelHeld(id: String): Boolean = unconfirmed.any { it is UnconfirmedRequestAction.Cancel && it.hold.requestId == id }
 
     fun canEdit(id: String): Boolean =
-        settingsSupported && draft?.titleOffer?.selections?.any { it.id == id && it.requestedByViewer && it.status == "pending" } == true &&
-            records.any { it.id == id && it.status == "pending" && it.isActive && it.targets.isEmpty() }
+        settingsSupported && draft?.titleOffer?.selections?.any { it.id == id && it.requestedByViewer && it.status == RequestStatus.Pending } == true &&
+            records.any { it.id == id && it.status == RequestStatus.Pending && it.isActive && it.targets.isEmpty() }
 
     val primaryAction: RequestPrimaryAction
+        get() = titleAction.let {
+            if (it == RequestPrimaryAction.Request && isOneTapHeld) RequestPrimaryAction.Status(Unconfirmed) else it
+        }
+
+    /** The one-tap request is the automatic plan; a series with options opens them instead of sending anything. */
+    private val isOneTapHeld: Boolean
+        get() = !(hasOptions && detail?.mediaType == RequestMediaType.Series) &&
+            unconfirmed.any { it is UnconfirmedRequestAction.Create && it.held && it.covers(version = null, seasons = null) }
+
+    /** [primaryAction] for the title alone, whatever is still unconfirmed. */
+    internal val titleAction: RequestPrimaryAction
         get() {
             val detail = detail ?: return RequestPrimaryAction.Loading
             // The same state as the title's card: a title in the library opens
             // only when no active request says otherwise.
             val state = RequestDisplayState.of(detail.availability, detail.request)
-            if (selectionsSupported && detail.availability == "available" && !detail.libraryContentId.isNullOrBlank()) {
+            if (selectionsSupported && detail.availability == RequestAvailability.Available && !detail.libraryContentId.isNullOrBlank()) {
                 return RequestPrimaryAction.OpenInLibrary(detail.libraryContentId)
             }
             state?.libraryItemToOpen(detail.libraryContentId)?.let { return RequestPrimaryAction.OpenInLibrary(it) }
             if (isSubmitting) return RequestPrimaryAction.Submitting
-            if (isSubmissionUnconfirmed) {
-                return RequestPrimaryAction.Status(RequestDisplayState.Unavailable(RequestUnconfirmedToken))
-            }
             // A failed or declined request no longer blocks a new one: when the
             // server calls the title requestable, the status shows on the card
             // and progress, and the action stays Request (Again).
             val endedButRequestable = state is RequestDisplayState.NeedsAttention && detail.request.requestable
-            if (state != null && !endedButRequestable) return RequestPrimaryAction.Status(state)
+            if (state != null && !endedButRequestable && !detail.request.isUnread) return RequestPrimaryAction.Status(state)
             // The title annotation drops a request whose download finished but
             // hasn't reached the library, and would offer a duplicate request;
             // the user's own record still knows it's on the way.
             activeRecordState?.let { return RequestPrimaryAction.Status(it) }
+            // The title's requests changed and it couldn't be read since: don't claim it can be requested.
+            if (detail.request.isUnread) return RequestPrimaryAction.Status(Unconfirmed)
             return RequestPrimaryAction.Request
         }
 
@@ -161,7 +195,7 @@ data class RequestDetailUiState(
     val canCancel: Boolean
         get() {
             val record = record ?: return false
-            if (selectionsSupported || isCancelling || isCancelUnconfirmed) return false
+            if (selectionsSupported || isCancelling || isCancelHeld(record.id)) return false
             return record.canWithdraw
         }
 
@@ -238,7 +272,9 @@ data class RequestDetailUiState(
             val record = record ?: return null
             val detail = detail
             if (record.outcome == RequestOutcome.Active || detail == null) return record
-            if (RequestDisplayState.of(detail.availability, detail.request) == RequestDisplayState.InLibrary) return null
+            // A failure newer than a completed request is another version's, which the title in the library doesn't answer.
+            val isUpgrade = records.any { it.id != record.id && it.isActive && it.status == RequestStatus.Completed }
+            if (!isUpgrade && RequestDisplayState.of(detail.availability, detail.request) == RequestDisplayState.InLibrary) return null
             val current = detail.request.requestId
             if (current != null && current != record.id) return null
             return record
@@ -269,6 +305,10 @@ data class RequestDetailUiState(
                 it == RequestDisplayState.Pending || it == RequestDisplayState.OnTheWay
             }
         }
+
+    private companion object {
+        val Unconfirmed = RequestDisplayState.Unavailable(RequestUnconfirmedToken)
+    }
 }
 
 class RequestDetailViewModel(
@@ -286,29 +326,6 @@ class RequestDetailViewModel(
     private val _uiState: MutableStateFlow<RequestDetailUiState>
     val uiState: StateFlow<RequestDetailUiState>
 
-    private var cancelHold: RequestActionHold? = null
-    private var submissionHold: Job? = null
-    private var pendingSubmission: PendingSubmission? = null
-
-    // A playable title or another active request can keep the same primary action
-    // both before and after submission. Only a new matching record confirms it.
-    // A settings save is confirmed by its own record listing the settings sent.
-    private data class PendingSubmission(
-        val editingId: String?,
-        val options: List<SavedRequestOption>,
-        val previousIds: Set<String>,
-        val version: String?,
-        val seasons: List<Int>?,
-    ) {
-        fun confirmedBy(records: List<MediaRequest>): Boolean = records.any {
-            it.options.containsAll(options) && if (editingId != null) {
-                it.id == editingId
-            } else {
-                it.id !in previousIds && it.requestedVersion == version && (seasons == null || it.seasons == seasons)
-            }
-        }
-    }
-
     private var reloadJob: Job? = null
     /** The broadcast of this page's own last create or cancel; that action re-reads itself. */
     private var ownEventSequence: Long? = null
@@ -322,6 +339,7 @@ class RequestDetailViewModel(
             RequestDetailUiState(
                 detail = detail,
                 record = cache.ownRecord(key),
+                records = cache.ownRecords(key),
                 isLoading = detail == null,
                 followSupported = featureStore?.followSupported?.value == true,
             ),
@@ -361,6 +379,15 @@ class RequestDetailViewModel(
             }
         }
         viewModelScope.launch {
+            // This page's own state comes from its own reads.
+            repository.titleStates.collect { event ->
+                _uiState.update { state ->
+                    val detail = state.detail ?: return@update state
+                    state.copy(detail = detail.copy(recommendations = detail.recommendations.applyingTitleState(event)))
+                }
+            }
+        }
+        viewModelScope.launch {
             // Another surface mutated this title (a cancel from My Requests while
             // this page sits in the back stack).
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
@@ -395,35 +422,27 @@ class RequestDetailViewModel(
                 // The user's list keeps its previous value on failure, so a
                 // slow list never blocks the page.
                 val own = loadOwnRecords(ownMaxAge)
+                var settled = emptyList<UnconfirmedRequestAction>()
                 _uiState.update { state ->
                     var next = state
                     if (own != null) {
                         next = next.copy(record = RequestDetailCache.currentRecord(own), records = own)
-                        // A timed-out cancel can still land after this read;
-                        // only a changed or missing request settles it.
-                        cancelHold?.let { hold ->
-                            if (hold.isSettled(own.firstOrNull { it.id == hold.requestId })) {
-                                cancelHold = null
-                                next = next.releasingCancelHold()
-                            }
-                        }
+                        // A timed-out action can still land after this read;
+                        // only what the read shows settles it.
+                        if (repository.isMineComplete) settled = next.unconfirmed.filter { it.isSettledBy(own) }
                     }
-                    if (next.isSubmissionUnconfirmed || pendingSubmission != null) {
-                        val released = next.releasingSubmissionHold()
-                        val confirmed = pendingSubmission?.let { own != null && it.confirmedBy(own) }
-                            ?: (released.primaryAction != RequestPrimaryAction.Request)
-                        if (confirmed) {
-                            submissionHold?.cancel()
-                            submissionHold = null
-                            pendingSubmission = null
-                            next = released
-                        }
+                    // A server without options takes one request per title, so the title's own state answers for it.
+                    if (!next.hasOptions && next.titleAction != RequestPrimaryAction.Request) {
+                        settled = settled + next.unconfirmed.filterIsInstance<UnconfirmedRequestAction.Create>()
                     }
+                    next = next.copy(unconfirmed = next.unconfirmed - settled.toSet())
                     next.copy(isLoading = false)
                 }
+                if (settled.any { it !is UnconfirmedRequestAction.Edit }) refreshOpenOffer()
             }
             is ApiResult.Error, is ApiResult.NetworkError -> _uiState.update {
                 it.copy(
+                    detail = it.detail?.run { copy(request = repository.titleState(key) ?: request) },
                     isLoading = false,
                     error = fresh.errorText(SharedString.RequestDetailLoadFailed).takeIf { _ -> it.detail == null },
                 )
@@ -453,7 +472,7 @@ class RequestDetailViewModel(
 
     fun openOptions() {
         val state = _uiState.value
-        if (state.hasOptions && !state.busy && !state.isSubmissionUnconfirmed) loadOptions()
+        if (state.hasOptions && !state.busy) loadOptions()
     }
 
     /** Reloads what the dialog shows: the pending request being edited, or the title's options. */
@@ -474,7 +493,7 @@ class RequestDetailViewModel(
         val detail = state.detail ?: return
         val status = featureStore?.status?.value ?: return
         optionsJob?.cancel()
-        _uiState.update { it.copy(optionsOpen = !quick, draft = null, optionsLoading = true, actionErrorMessage = null) }
+        _uiState.update { it.copy(optionsOpen = !quick, draft = null, optionsLoading = true, failure = null) }
         optionsJob = viewModelScope.launch {
             val result = repository.options(mediaType, tmdbId)
             if (result !is ApiResult.Success) {
@@ -483,10 +502,10 @@ class RequestDetailViewModel(
             }
             val offer = if (status.versionsSupported) result.data else result.data.copy(versions = emptyList())
             val seasons = detail.seasons.filter {
-                status.seasonsSupported && !it.requested && it.availability != "available" && it.number > 0
+                status.seasonsSupported && !it.requested && it.availability != RequestAvailability.Available && it.number > 0
             }.map { it.number }
             // A playable series can still accept automatic requests for missing seasons.
-            val canRequest = state.primaryAction == RequestPrimaryAction.Request ||
+            val canRequest = state.titleAction == RequestPrimaryAction.Request ||
                 (detail.mediaType == RequestMediaType.Series && detail.request.requestable && seasons.isNotEmpty())
             val draft = RequestDraft(
                 titleOffer = if (explicitOnly || !canRequest) offer.copy(automaticUnavailable = true) else offer,
@@ -504,7 +523,7 @@ class RequestDetailViewModel(
 
     private fun optionsFailed(result: ApiResult<*>) {
         _uiState.update {
-            it.copy(optionsLoading = false, actionErrorMessage = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
+            it.copy(optionsLoading = false, failure = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
         }
     }
 
@@ -515,7 +534,7 @@ class RequestDetailViewModel(
 
     private fun loadEdit(id: String, stale: Boolean = false) {
         val previous = _uiState.value.draft?.takeIf { it.editingId == id }
-        _uiState.update { it.copy(optionsLoading = true, draft = null, actionErrorMessage = null) }
+        _uiState.update { it.copy(optionsLoading = true, draft = null, failure = null) }
         optionsJob = viewModelScope.launch {
             when (val result = repository.pendingOptions(id)) {
                 is ApiResult.Success -> _uiState.update {
@@ -534,14 +553,14 @@ class RequestDetailViewModel(
         val state = _uiState.value
         val selection = state.draft?.titleOffer?.selections?.find { it.id == id } ?: return
         if (!state.selectionsSupported || selection.requestedByViewer || state.busy) return
-        _uiState.update { it.copy(isFollowPending = true, actionErrorMessage = null) }
+        _uiState.update { it.copy(isFollowPending = true, failure = null) }
         viewModelScope.launch {
             val result = repository.selectionFollow(id, !selection.following)
             _uiState.update { it.copy(isFollowPending = false) }
             if (result is ApiResult.Success || (result is ApiResult.Error && result.code == 409)) {
                 loadOptions()
             } else {
-                _uiState.update { it.copy(actionErrorMessage = RequestActionMessage.failure(result, SharedString.RequestFollowFailed)) }
+                _uiState.update { it.copy(failure = RequestActionMessage.failure(result, SharedString.RequestFollowFailed)) }
             }
         }
     }
@@ -549,13 +568,13 @@ class RequestDetailViewModel(
     fun cancelSelection(id: String) {
         val state = _uiState.value
         val selection = state.draft?.titleOffer?.selections?.find { it.id == id } ?: return
-        if (!state.selectionsSupported || !selection.requestedByViewer || !selection.canCancel || state.busy || state.isCancelUnconfirmed) return
-        _uiState.update { it.copy(isCancelling = true, actionErrorMessage = null) }
+        if (!state.selectionsSupported || !selection.requestedByViewer || !selection.canCancel || state.busy || state.isCancelHeld(id)) return
+        _uiState.update { it.copy(isCancelling = true, failure = null) }
         viewModelScope.launch {
             val result = repository.cancelSelection(id)
             if (result is ApiResult.Success) {
                 ownEventSequence = repository.lastUpdate.value?.sequence
-                _uiState.update { it.applyingOwn(result.data) }
+                _uiState.update { it.applyingOwn() }
             }
             if (result is ApiResult.Success || (result is ApiResult.Error && result.code == 409)) {
                 fetch(ownMaxAge = Duration.ZERO)
@@ -563,13 +582,16 @@ class RequestDetailViewModel(
                 loadOptions()
             } else {
                 val uncertain = RequestMutationFailure.isUncertain(result)
-                if (uncertain) holdCancel(RequestActionHold(id, repository.mine.value.find { it.id == id }?.updatedAt.orEmpty(), timeSource.markNow(), holdLifetime))
                 _uiState.update {
                     it.copy(
-                        isCancelling = false, isCancelUnconfirmed = uncertain,
-                        actionErrorMessage = if (uncertain) RequestActionMessage.UnconfirmedCancel
-                            else RequestActionMessage.failure(result, SharedString.RequestCancelFailed),
+                        isCancelling = false,
+                        failure = if (uncertain) null else RequestActionMessage.failure(result, SharedString.RequestCancelFailed),
                     )
+                }
+                if (uncertain) {
+                    val updatedAt = repository.mine.value.find { it.id == id }?.updatedAt.orEmpty()
+                    hold(UnconfirmedRequestAction.Cancel(RequestActionHold(id, updatedAt, timeSource.markNow(), holdLifetime)))
+                    fetch(ownMaxAge = Duration.ZERO)
                 }
             }
         }
@@ -584,7 +606,7 @@ class RequestDetailViewModel(
         _uiState.update {
             it.copy(
                 draft = draft.copy(version = version, offer = draft.titleOffer, picks = emptyMap(), seasons = emptyList()),
-                optionsLoading = false, actionErrorMessage = null,
+                optionsLoading = false, failure = null,
             )
         }
     }
@@ -601,7 +623,7 @@ class RequestDetailViewModel(
         }
         optionsJob?.cancel()
         val next = draft.copy(seasons = seasons, picks = emptyMap(), offer = null)
-        _uiState.update { it.copy(draft = next, optionsLoading = true, actionErrorMessage = null) }
+        _uiState.update { it.copy(draft = next, optionsLoading = true, failure = null) }
         optionsJob = viewModelScope.launch {
             val result = repository.options(mediaType, tmdbId, seasons)
             if (_uiState.value.draft !== next) return@launch
@@ -628,9 +650,31 @@ class RequestDetailViewModel(
 
     private fun submit(request: CreateMediaRequest, draft: RequestDraft? = null) {
         val editingId = draft?.editingId
-        val before = _uiState.value
-        pendingSubmission = null
-        _uiState.update { it.copy(isSubmitting = true, optionsLoading = false, actionErrorMessage = null) }
+        val action = if (editingId != null) {
+            UnconfirmedRequestAction.Edit(editingId, draft.chosen)
+        } else {
+            UnconfirmedRequestAction.Create(
+                version = request.intent?.selection,
+                seasons = request.seasons,
+                options = draft?.chosen.orEmpty(),
+                earlierIds = if (repository.isMineComplete) repository.mine.value.map { it.id }.toSet() else null,
+                profileId = repository.viewerProfileId.value,
+            )
+        }
+        _uiState.update { state ->
+            // Sending the same selection again takes over from the unanswered one.
+            state.copy(
+                isSubmitting = true, optionsLoading = false, failure = null,
+                unconfirmed = state.unconfirmed.filterNot { earlier ->
+                    when (earlier) {
+                        is UnconfirmedRequestAction.Create -> action is UnconfirmedRequestAction.Create &&
+                            earlier.version == action.version && earlier.seasons == action.seasons
+                        is UnconfirmedRequestAction.Edit -> earlier.id == editingId
+                        is UnconfirmedRequestAction.Cancel -> false
+                    }
+                },
+            )
+        }
         viewModelScope.launch {
             val result = if (editingId == null) repository.create(request) else repository.updateOptions(
                 editingId, PendingRequestSettings(requireNotNull(request.optionsOffer), request.options.orEmpty()),
@@ -640,7 +684,7 @@ class RequestDetailViewModel(
                 result is ApiResult.Success -> {
                     // The server's answer stands even if the re-read below fails,
                     // so Request can't come back for a request that exists.
-                    _uiState.update { it.applyingOwn(result.data).copy(submittedCount = it.submittedCount + 1, draft = null, optionsOpen = false) }
+                    _uiState.update { it.applyingOwn().copy(submittedCount = it.submittedCount + 1, draft = null, optionsOpen = false) }
                     // Re-read so the page reflects the server's state, not a local
                     // guess. Still submitting meanwhile, so this page's own
                     // broadcast doesn't trigger a second read.
@@ -652,26 +696,13 @@ class RequestDetailViewModel(
                     if (editingId != null) loadEdit(editingId, stale = true) else loadOptions(stale = true, explicitOnly = request.intent != null)
                 }
                 RequestMutationFailure.isUncertain(result) -> {
-                    // Never resend: hold the action until a read shows the
-                    // request, or the hold lapses.
-                    val scoped = editingId != null || request.intent != null || request.seasons != null
-                    if (scoped || before.primaryAction != RequestPrimaryAction.Request) {
-                        pendingSubmission = PendingSubmission(
-                            editingId,
-                            draft?.chosen.orEmpty(),
-                            before.records.map { it.id }.toSet(),
-                            request.intent?.selection,
-                            request.seasons,
-                        )
-                    }
-                    holdSubmission()
-                    _uiState.update {
-                        it.copy(isSubmitting = false, isSubmissionUnconfirmed = true, optionsOpen = false, draft = null, actionErrorMessage = RequestActionMessage.UnconfirmedSubmit)
-                    }
+                    // Never resend. The dialog closes; the notice stays on the page.
+                    hold(action)
+                    _uiState.update { it.copy(isSubmitting = false, optionsOpen = false, draft = null) }
                     fetch(ownMaxAge = Duration.ZERO)
                 }
                 else -> _uiState.update {
-                    it.copy(isSubmitting = false, actionErrorMessage = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
+                    it.copy(isSubmitting = false, failure = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
                 }
             }
         }
@@ -681,26 +712,24 @@ class RequestDetailViewModel(
         val state = _uiState.value
         val record = state.record ?: return
         if (!state.canCancel) return
-        _uiState.update { it.copy(isCancelling = true, actionErrorMessage = null) }
+        _uiState.update { it.copy(isCancelling = true, failure = null) }
         viewModelScope.launch {
             val result = repository.cancel(record.id)
             if (result is ApiResult.Success) ownEventSequence = repository.lastUpdate.value?.sequence
             when {
                 result is ApiResult.Success -> {
-                    _uiState.update { it.applyingOwn(result.data) }
+                    _uiState.update { it.applyingOwn() }
                     fetch()
                     _uiState.update { it.copy(isCancelling = false) }
                 }
                 RequestMutationFailure.isUncertain(result) -> {
                     // Never resend: hold Cancel until the request changes, or the hold lapses.
-                    holdCancel(RequestActionHold(record, timeSource, holdLifetime))
-                    _uiState.update {
-                        it.copy(isCancelling = false, isCancelUnconfirmed = true, actionErrorMessage = RequestActionMessage.UnconfirmedCancel)
-                    }
+                    hold(UnconfirmedRequestAction.Cancel(RequestActionHold(record, timeSource, holdLifetime)))
+                    _uiState.update { it.copy(isCancelling = false) }
                     fetch(ownMaxAge = Duration.ZERO)
                 }
                 else -> _uiState.update {
-                    it.copy(isCancelling = false, actionErrorMessage = RequestActionMessage.failure(result, SharedString.RequestCancelFailed))
+                    it.copy(isCancelling = false, failure = RequestActionMessage.failure(result, SharedString.RequestCancelFailed))
                 }
             }
         }
@@ -714,7 +743,7 @@ class RequestDetailViewModel(
         val state = _uiState.value
         if (!state.canFollow || state.isFollowPending) return
         val follow = !state.isFollowing
-        _uiState.update { it.copy(isFollowPending = true, actionErrorMessage = null, followNotice = null) }
+        _uiState.update { it.copy(isFollowPending = true, failure = null, followNotice = null) }
         viewModelScope.launch {
             val result: ApiResult<*> = if (follow) repository.follow(mediaType, tmdbId) else repository.unfollow(mediaType, tmdbId)
             if (result is ApiResult.Success) {
@@ -731,7 +760,7 @@ class RequestDetailViewModel(
                 return@launch
             }
             _uiState.update {
-                it.copy(isFollowPending = false, actionErrorMessage = RequestActionMessage.failure(result, SharedString.RequestFollowFailed))
+                it.copy(isFollowPending = false, failure = RequestActionMessage.failure(result, SharedString.RequestFollowFailed))
             }
             when {
                 // The feature went off: hide the action rather than let it fail again.
@@ -742,55 +771,44 @@ class RequestDetailViewModel(
         }
     }
 
-    private fun holdCancel(hold: RequestActionHold) {
-        cancelHold = hold
+    /**
+     * Keeps [action] from being sent again until a read settles it, for at most
+     * [holdLifetime]. After that a cancel is forgotten, while an unconfirmed
+     * create or save only becomes possible again: its notice stays.
+     */
+    private fun hold(action: UnconfirmedRequestAction) {
+        _uiState.update { it.copy(unconfirmed = it.unconfirmed + action) }
         viewModelScope.launch {
             delay(holdLifetime)
-            if (cancelHold !== hold) return@launch
-            cancelHold = null
-            _uiState.update { it.releasingCancelHold() }
+            if (_uiState.value.unconfirmed.none { it === action }) return@launch
+            _uiState.update { state ->
+                state.copy(
+                    unconfirmed = state.unconfirmed.mapNotNull {
+                        when {
+                            it !== action -> it
+                            it is UnconfirmedRequestAction.Create -> it.copy(held = false)
+                            it is UnconfirmedRequestAction.Edit -> it.copy(held = false)
+                            else -> null
+                        }
+                    },
+                )
+            }
             fetch(ownMaxAge = Duration.ZERO)
+            if (action is UnconfirmedRequestAction.Cancel) refreshOpenOffer()
         }
     }
 
-    private fun holdSubmission() {
-        submissionHold?.cancel()
-        submissionHold = viewModelScope.launch {
-            delay(holdLifetime)
-            submissionHold = null
-            if (pendingSubmission?.editingId != null) {
-                // Lets the viewer open the settings again; the notice stays
-                // until a read shows the settings were stored.
-                _uiState.update { it.copy(isSubmissionUnconfirmed = false) }
-            } else {
-                pendingSubmission = null
-                _uiState.update { it.releasingSubmissionHold() }
-            }
-            fetch(ownMaxAge = Duration.ZERO)
-        }
+    /** An open dialog lists the title's selections, so it is read again once one of them has changed. */
+    private fun refreshOpenOffer() {
+        val state = _uiState.value
+        val showsOffer = state.optionsOpen && state.draft != null && state.draft.editingId == null
+        if (showsOffer && !state.isSubmitting && !state.isCancelling && !state.isFollowPending) loadOptions()
     }
 
     /**
-     * The page as the server's answer to the user's own create, save or cancel
-     * leaves it. The answer covers one request; the title's state comes from
-     * all the user's requests for it, which the repository has already updated.
+     * The page with the user's requests as the repository has them after their
+     * own create, save or cancel. The title's state comes from reading it.
      */
-    private fun RequestDetailUiState.applyingOwn(changed: MediaRequest): RequestDetailUiState {
-        val current = cache.ownRecord(key)
-        return copy(
-            record = current,
-            records = cache.ownRecords(key),
-            detail = detail?.copy(request = detail.request.applying(changed, current)),
-        )
-    }
-
-    private fun RequestDetailUiState.releasingCancelHold(): RequestDetailUiState = copy(
-        isCancelUnconfirmed = false,
-        actionErrorMessage = actionErrorMessage.takeUnless { it == RequestActionMessage.UnconfirmedCancel },
-    )
-
-    private fun RequestDetailUiState.releasingSubmissionHold(): RequestDetailUiState = copy(
-        isSubmissionUnconfirmed = false,
-        actionErrorMessage = actionErrorMessage.takeUnless { it == RequestActionMessage.UnconfirmedSubmit },
-    )
+    private fun RequestDetailUiState.applyingOwn(): RequestDetailUiState =
+        copy(record = cache.ownRecord(key), records = cache.ownRecords(key))
 }

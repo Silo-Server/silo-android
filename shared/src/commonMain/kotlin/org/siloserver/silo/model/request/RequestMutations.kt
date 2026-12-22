@@ -116,6 +116,68 @@ class RequestActionHold(
 }
 
 /**
+ * A create, settings save or cancel that was sent without a usable answer. It
+ * concerns one selection of a title; the title's other copies stay available.
+ * Nothing here is ever sent again on its own.
+ */
+sealed interface UnconfirmedRequestAction {
+    /** The same action can't be sent again yet. */
+    val held: Boolean
+
+    /** Whether a complete read of the user's requests ([records]) answers what happened. */
+    fun isSettledBy(records: List<MediaRequest>): Boolean
+
+    data class Create(
+        val version: String?,
+        val seasons: List<Int>?,
+        val options: List<SavedRequestOption>,
+        /** The user's requests before this one was sent; null when no complete read says. */
+        val earlierIds: Set<String>?,
+        val profileId: String?,
+        override val held: Boolean = true,
+    ) : UnconfirmedRequestAction {
+        override fun isSettledBy(records: List<MediaRequest>): Boolean = earlierIds != null && records.any {
+            it.id !in earlierIds && it.requestedByProfileId == profileId.orEmpty() &&
+                it.requestedVersion == version && (version != null || it.resultLabels.isEmpty()) &&
+                (seasons == null || it.seasons.toSet() == seasons.toSet()) && it.options.containsAll(options)
+        }
+
+        /** Whether asking for [version] of [seasons] (null: the automatic choice) could order the same copy twice. */
+        fun covers(version: String?, seasons: List<Int>?): Boolean {
+            val sameVersion = this.version == version ||
+                (this.version != null && version != null && (this.version == Both || version == Both))
+            return sameVersion && (this.seasons == null || seasons == null || this.seasons.any { it in seasons })
+        }
+    }
+
+    data class Edit(
+        val id: String,
+        val options: List<SavedRequestOption>,
+        override val held: Boolean = true,
+    ) : UnconfirmedRequestAction {
+        /** Stored, or the request is gone or past the point where its settings can change. */
+        override fun isSettledBy(records: List<MediaRequest>): Boolean {
+            val record = records.find { it.id == id } ?: return true
+            return !record.isActive || record.status != RequestStatus.Pending || record.options.containsAll(options)
+        }
+    }
+
+    data class Cancel(val hold: RequestActionHold) : UnconfirmedRequestAction {
+        override val held get() = true
+
+        override fun isSettledBy(records: List<MediaRequest>): Boolean {
+            val record = records.find { it.id == hold.requestId }
+            // Without the record from before the cancel, only its end is proof.
+            return if (hold.updatedAt.isEmpty()) record?.isActive != true else hold.isSettled(record)
+        }
+    }
+
+    companion object {
+        private const val Both = "both"
+    }
+}
+
+/**
  * The compact card state implied by a full request record, so every visible
  * card flips its status after a create or cancel without a refetch. Active
  * requests block re-requesting; cancelled ones re-open the affordance.
@@ -139,21 +201,26 @@ fun MediaRequest.toRequestState(): RequestState = when (outcome) {
 }
 
 /**
- * This title state after [changed], one of the title's requests, changed.
- * [current] speaks for the user's requests that remain. A title can have
- * several, so withdrawing one doesn't reopen a title another still holds.
+ * What a card shows for a title whose requests changed while its state could
+ * not be read again: no status, and no claim that it can be requested.
  */
-fun RequestState.applying(changed: MediaRequest, current: MediaRequest? = changed): RequestState = when {
-    current?.isActive == true -> current.toRequestState()
-    changed.isWithdrawn && requestId != null && requestId != changed.id -> this
-    else -> changed.toRequestState()
-}
+val UnreadRequestState = RequestState(reason = RequestUnconfirmedToken)
 
-/** These results after [changed]; see [RequestState.applying]. */
-fun List<RequestMediaResult>.applyingRequestUpdate(changed: MediaRequest, current: MediaRequest? = changed): List<RequestMediaResult> =
-    map {
-        if (changed.mediaType == it.mediaType && changed.tmdbId == it.tmdbId) it.copy(request = it.request.applying(changed, current)) else it
-    }
+val RequestState.isUnread: Boolean get() = reason == RequestUnconfirmedToken
+
+/** Requestable with no request under way, so a new request alone decides what the title shows next. */
+val RequestState.isOpenToFirstRequest: Boolean
+    get() = requestable && RequestDisplayState.of(RequestAvailability.Missing, this).let { it == null || it is RequestDisplayState.NeedsAttention }
+
+/**
+ * A title's newest known request state. Only a read of the title can say what
+ * remains after a cancel, an edit or another copy: the server leaves other
+ * accounts' requests out of the answer to the change itself.
+ */
+data class RequestTitleEvent(val mediaType: String, val tmdbId: Int, val state: RequestState)
+
+fun List<RequestMediaResult>.applyingTitleState(event: RequestTitleEvent): List<RequestMediaResult> =
+    map { if (it.mediaType == event.mediaType && it.tmdbId == event.tmdbId) it.copy(request = event.state) else it }
 
 /** This state once the server deleted [record]: requestable again, unless it shows a different request. */
 fun RequestState.without(record: MediaRequest): RequestState =

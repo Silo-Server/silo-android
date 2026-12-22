@@ -122,8 +122,10 @@ val repositoryModule = module {
     single { org.siloserver.silo.repository.HomeLayoutChanges(get()) }
     single { org.siloserver.silo.repository.ProfileHomeLayoutRepository(get(), get(), legacy = getOrNull(), sections = get()) }
     single {
+        val tokens = get<org.siloserver.silo.network.TokenManager>()
         RequestsRepository(
             api = get(),
+            activeProfileId = tokens::getProfileId,
             cache = RequestDetailCache(
                 prefetchScope = kotlinx.coroutines.CoroutineScope(
                     kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,

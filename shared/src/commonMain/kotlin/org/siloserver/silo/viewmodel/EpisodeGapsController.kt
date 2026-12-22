@@ -383,7 +383,10 @@ class EpisodeGapsController(
             // re-read decides, as it does after a 5xx or a network failure.
             val refused = created is ApiResult.Error && created.code in 400..499 && created.code !in NotRefusals
             if (refused) _state.update { it.copy(refusedSeasons = it.refusedSeasons + seasonNumber) }
-            if (created is ApiResult.Success) markRequested(seasonNumber)
+            if (created is ApiResult.Success) {
+                markRequested(seasonNumber)
+                launch { requests.refreshTitle(created.data) }
+            }
             // Whatever the outcome, the server's answer decides what each
             // loaded season offers now: one season's request changes what the
             // title's others offer, and an unknown outcome is settled by it.

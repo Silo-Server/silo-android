@@ -202,7 +202,9 @@ data class RequestProgress(
 
         /** From a card's compact annotation; null when there is no state to show. */
         fun of(availability: String, request: RequestState): RequestProgress? =
-            RequestDisplayState.of(availability, request)?.let { of(it, state = request.state, status = request.status) }
+            RequestDisplayState.of(availability, request)
+                ?.takeUnless { request.isUnread && it is RequestDisplayState.Unavailable }
+                ?.let { of(it, state = request.state, status = request.status) }
 
         /** The display state decides the bucket and color; `state` and `status` only place an in-flight request. */
         fun of(display: RequestDisplayState, state: String?, status: String?): RequestProgress = when (display) {

@@ -8,11 +8,10 @@ import org.siloserver.silo.model.request.RequestAvailability
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
-import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
+import org.siloserver.silo.model.request.RequestStatus
 import org.siloserver.silo.model.request.RequestUserState
-import org.siloserver.silo.model.request.applying
 import org.siloserver.silo.model.request.requestInstantKey
 import org.siloserver.silo.model.request.without
 import org.siloserver.silo.network.ApiResult
@@ -67,11 +66,13 @@ class RequestDetailCache(
         ownRecords = records.groupBy { it.cacheKey() }
     }
 
-    /** One request changed: its title keeps the user's other requests and shows the one that now speaks for it. */
+    /** The title's request state as the cache holds it, or null when it doesn't know the title. */
+    fun requestState(key: Key): RequestState? = details[key]?.request ?: seeds[key]?.request
+
+    /** One request changed: its title keeps the user's other requests. The title's own state comes from a read of it. */
     fun storeOwnRecord(record: MediaRequest) {
         val key = record.cacheKey()
         ownRecords = ownRecords + (key to ownRecords(key).filterNot { it.id == record.id } + record)
-        patchRequestState(key) { it.applying(record, ownRecord(key)) }
     }
 
     /** The server deleted [record]: forget it, and leave its title requestable wherever the cache shows it. */
@@ -138,16 +139,16 @@ class RequestDetailCache(
         const val PrefetchCount = 10
 
         /**
-         * The one of a title's requests that speaks for it: the newest active
-         * one, otherwise the newest overall. Null when that newest one was
-         * withdrawn, so an older decline or failure doesn't come back.
+         * The one of a title's requests that speaks for it: the newest still
+         * under way, otherwise the newest overall. A completed one doesn't
+         * hide a newer failure. When the newest was withdrawn, only a
+         * completed one still counts, so an older decline or failure doesn't come back.
          */
         fun currentRecord(records: List<MediaRequest>): MediaRequest? {
-            records.filter { it.outcome == RequestOutcome.Active }
-                .maxByOrNull { it.createdAt.requestInstantKey() }
-                ?.let { return it }
-            return records.maxByOrNull { it.createdAt.requestInstantKey() }
-                ?.takeIf { !it.isWithdrawn }
+            val newestFirst = records.sortedByDescending { it.createdAt.requestInstantKey() }
+            return newestFirst.firstOrNull { it.isActive && it.status != RequestStatus.Completed }
+                ?: newestFirst.firstOrNull()?.takeIf { !it.isWithdrawn }
+                ?: newestFirst.firstOrNull { it.isActive }
         }
 
         fun provisionalDetail(result: RequestMediaResult): RequestMediaDetail = RequestMediaDetail(

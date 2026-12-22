@@ -28,6 +28,7 @@ import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestProgress
+import org.siloserver.silo.model.request.RequestSelection
 import org.siloserver.silo.model.request.RequestStatusTint
 import org.siloserver.silo.model.request.RequestStep
 import org.siloserver.silo.model.request.RequestTargetSummary
@@ -125,9 +126,49 @@ object RequestRowCopy {
         return resources.getString(R.string.requests_stepTime, day, time)
     }
 
-    /** "Movie · Requested Sep 24", or "Movie · Added Sep 13" once it landed. */
+    /** "4K" for a version token; blank for one this app doesn't know. */
+    fun version(resources: Resources, version: String): String = when (version) {
+        "standard" -> R.string.requests_plan_standard
+        "uhd" -> R.string.requests_plan_uhd
+        "both" -> R.string.requests_plan_both
+        "automatic" -> R.string.requests_plan_automatic
+        else -> null
+    }?.let(resources::getString).orEmpty()
+
+    /** "4K + Standard": the version and what it includes, or the names of the provider result it stands for. */
+    fun copies(resources: Resources, version: String?, included: List<String>, resultLabels: List<String>): String =
+        resultLabels.ifEmpty { (listOf(version.orEmpty()) + included).map { version(resources, it) } }
+            .filter { it.isNotBlank() }.joinToString(" + ")
+
+    /** "Season 1–3, 5"; blank when no seasons are named. */
+    fun seasons(resources: Resources, seasons: List<Int>): String {
+        val runs = seasons.distinct().sorted().fold(emptyList<IntRange>()) { runs, season ->
+            if (runs.lastOrNull()?.last == season - 1) runs.dropLast(1).plusElement(runs.last().first..season) else runs.plusElement(season..season)
+        }
+        if (runs.isEmpty()) return ""
+        val numbers = runs.joinToString(", ") { run ->
+            listOf(run.first, run.last).distinct().joinToString("–") { LocaleFormat.integer(it) }
+        }
+        return resources.getString(R.string.detail_season, numbers)
+    }
+
+    /** "4K · Season 1": which of a title's requests this is, for rows and actions; blank when nothing sets it apart. */
+    fun selection(resources: Resources, record: MediaRequest): String = joined(
+        copies(resources, record.requestedVersion, record.includedVersions, record.resultLabels),
+        seasons(resources, record.seasons),
+    )
+
+    fun selection(resources: Resources, selection: RequestSelection): String = joined(
+        copies(resources, selection.version, emptyList(), selection.resultLabels),
+        seasons(resources, selection.seasons),
+    )
+
+    /** The parts that say something, as one line. */
+    fun joined(vararg parts: String): String = parts.filter { it.isNotBlank() }.joinToString(" · ")
+
+    /** "Movie · 4K · Requested Sep 24", or "Movie · 4K · Added Sep 13" once it landed. */
     fun meta(resources: Resources, record: MediaRequest, progress: RequestProgress): String {
-        val kind = resources.getString(mediaTypeLabel(record.mediaType))
+        val kind = joined(resources.getString(mediaTypeLabel(record.mediaType)), selection(resources, record))
         if (progress.display == RequestDisplayState.InLibrary) {
             day(record.completedAt)?.let { return "$kind · ${resources.getString(R.string.requests_addedOn, it)}" }
         }

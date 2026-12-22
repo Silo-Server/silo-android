@@ -39,6 +39,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,6 +81,7 @@ internal fun MyRequestRow(
     showDivider: Boolean = false,
 ) {
     val progress = RequestProgress.of(record)
+    val selection = RequestRowCopy.selection(requestResources(), record)
     val latestCancel by rememberUpdatedState(onCancel)
     val dismissState = rememberSwipeToDismissBoxState(
         confirmValueChange = { value ->
@@ -162,26 +165,30 @@ internal fun MyRequestRow(
                     onOpenInLibrary != null && progress.display == RequestDisplayState.InLibrary ->
                         RequestCapsuleButton(title = stringResource(CommonR.string.requests_row_open), icon = Icons.AutoMirrored.Filled.OpenInNew, onClick = onOpenInLibrary)
                     onRemove != null && !isBusy ->
-                        RequestCapsuleButton(title = stringResource(CommonR.string.requests_row_remove), icon = Icons.Outlined.Delete, onClick = onRemove)
+                        RequestCapsuleButton(title = stringResource(CommonR.string.requests_row_remove), about = selection, icon = Icons.Outlined.Delete, onClick = onRemove)
                     else -> Text(text = forwardChevron(), fontSize = 20.sp, color = SiloSecondaryText.copy(alpha = 0.7f))
                 }
             }
             SiloDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                onCancel?.let { RoseMenuItem(stringResource(CommonR.string.requests_action_cancel), Icons.Filled.Close) { menuOpen = false; it() } }
-                onRemove?.let { RoseMenuItem(stringResource(CommonR.string.requests_row_removeRequest), Icons.Outlined.Delete) { menuOpen = false; it() } }
+                onCancel?.let { RoseMenuItem(stringResource(CommonR.string.requests_action_cancel), selection, Icons.Filled.Close) { menuOpen = false; it() } }
+                onRemove?.let { RoseMenuItem(stringResource(CommonR.string.requests_row_removeRequest), selection, Icons.Outlined.Delete) { menuOpen = false; it() } }
             }
         }
     }
 }
 
 @Composable
-private fun RoseMenuItem(label: String, icon: ImageVector, onClick: () -> Unit) {
+private fun RoseMenuItem(label: String, about: String, icon: ImageVector, onClick: () -> Unit) {
     SiloDropdownMenuItem(
-        text = { Text(label, color = RequestColors.Rose) },
+        text = { Text(label, color = RequestColors.Rose, modifier = Modifier.describedFor(label, about)) },
         leadingIcon = { Icon(icon, contentDescription = null, tint = RequestColors.Rose) },
         onClick = onClick,
     )
 }
+
+/** Names the request a repeated action is for: "Cancel Request, 4K · Season 1". */
+private fun Modifier.describedFor(label: String, about: String): Modifier =
+    if (about.isBlank()) this else semantics { contentDescription = "$label, $about" }
 
 private fun Modifier.rowClickable(enabled: Boolean, onClick: () -> Unit): Modifier =
     clip(RoundedCornerShape(8.dp)).combinedClickable(enabled = enabled, onClick = onClick)
@@ -207,7 +214,7 @@ internal fun RequestRowPoster(path: String?) {
 }
 
 @Composable
-internal fun RequestCapsuleButton(title: String, icon: ImageVector, onClick: () -> Unit) {
+internal fun RequestCapsuleButton(title: String, icon: ImageVector, about: String = "", onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(50))
@@ -218,6 +225,6 @@ internal fun RequestCapsuleButton(title: String, icon: ImageVector, onClick: () 
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(icon, contentDescription = null, tint = SiloOnSurface, modifier = Modifier.size(14.dp))
-        Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SiloOnSurface)
+        Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SiloOnSurface, modifier = Modifier.describedFor(title, about))
     }
 }

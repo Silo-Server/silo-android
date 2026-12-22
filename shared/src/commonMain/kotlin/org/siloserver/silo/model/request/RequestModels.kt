@@ -275,6 +275,8 @@ data class MediaRequest(
     val state: String? = null,
     @SerialName("requested_version") val requestedVersion: String? = null,
     @SerialName("included_versions") val includedVersions: List<String> = emptyList(),
+    /** Names of the provider result and its companions, for a request made for one; they stand in for the version. */
+    @SerialName("result_labels") val resultLabels: List<String> = emptyList(),
     val options: List<SavedRequestOption> = emptyList(),
     val seasons: List<Int> = emptyList(),
     @SerialName("requested_by_user_id") val requestedByUserId: String? = null,

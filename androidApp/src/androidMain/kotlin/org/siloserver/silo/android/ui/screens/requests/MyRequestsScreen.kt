@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.requests
 
+import org.siloserver.silo.common.requests.requestResources
+import org.siloserver.silo.common.requests.RequestRowCopy
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.common.requests.rememberRequestRouter
@@ -148,7 +150,7 @@ fun MyRequestsScreen(
     removeTarget?.let { record ->
         SiloConfirmDialog(
             title = stringResource(CommonR.string.requests_remove_title),
-            body = stringResourceWithNames(CommonR.string.requests_remove_message, record.title),
+            body = stringResourceWithNames(CommonR.string.requests_remove_message, RequestRowCopy.joined(record.title, RequestRowCopy.selection(requestResources(), record))),
             confirmLabel = stringResource(CommonR.string.requests_remove_confirm),
             dismissLabel = stringResource(CommonR.string.requests_remove_keep),
             onConfirm = {

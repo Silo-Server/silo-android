@@ -14,7 +14,13 @@ import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.applyingFollow
 import org.siloserver.silo.model.request.applyingFollowUpdate
 import org.siloserver.silo.model.request.applyingRemoval
-import org.siloserver.silo.model.request.applyingRequestUpdate
+import org.siloserver.silo.model.request.applyingTitleState
+import org.siloserver.silo.model.request.isOpenToFirstRequest
+import org.siloserver.silo.model.request.isUnread
+import org.siloserver.silo.model.request.RequestTitleEvent
+import org.siloserver.silo.model.request.toRequestState
+import org.siloserver.silo.model.request.UnreadRequestState
+import org.siloserver.silo.model.request.without
 import org.siloserver.silo.model.request.RequestDiscoverySection
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.RequestsApi
@@ -35,19 +41,18 @@ import kotlinx.coroutines.flow.update
 /**
  * One request mutation, broadcast so every mounted request surface can patch
  * its own items in place. [sequence] makes a repeat of the same record a new event.
- * [removed] means the server deleted [record]: it leaves every list. [current]
- * is the one that speaks for the user's requests for the title afterwards.
+ * [removed] means the server deleted [record]: it leaves every list. What the
+ * title shows afterwards comes from [RequestsRepository.titleStates].
  */
 data class RequestEvent(
     val record: MediaRequest,
     val sequence: Long,
     val removed: Boolean = false,
-    val current: MediaRequest? = record,
 )
 
 /** These results after [event]: a removed request leaves its title requestable again. */
 fun List<RequestMediaResult>.applyingRequestEvent(event: RequestEvent): List<RequestMediaResult> =
-    if (event.removed) applyingRemoval(event.record) else applyingRequestUpdate(event.record, event.current)
+    if (event.removed) applyingRemoval(event.record) else this
 
 /**
  * Profile-scoped request state: the user's own list, the mutation broadcasts,
@@ -61,12 +66,32 @@ class RequestsRepository(
     private val api: RequestsApi,
     val cache: RequestDetailCache = RequestDetailCache(),
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    /** The profile requests are made as, from the session itself: not every app loads the full profile. */
+    private val activeProfileId: suspend () -> String? = { null },
 ) {
 
     private val _mine = MutableStateFlow<List<MediaRequest>>(emptyList())
     val mine: StateFlow<List<MediaRequest>> = _mine.asStateFlow()
 
+    private val _viewerProfileId = MutableStateFlow<String?>(null)
+    /** The profile [mine] was last read as; null before that. */
+    val viewerProfileId: StateFlow<String?> = _viewerProfileId.asStateFlow()
+
     private var eventSequence = 0L
+
+    /** Orders title reads by when they start, and this client's changes among them. */
+    private var titleClock = 0L
+
+    /** A title's newest known state, and the [titleClock] of the read or change it comes from. */
+    private class KnownTitle(val asOf: Long, val state: RequestState)
+    private val titles = mutableMapOf<RequestDetailCache.Key, KnownTitle>()
+
+    private val _titleStates = MutableSharedFlow<RequestTitleEvent>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    /** Every newly known title state, so each card showing the title follows it. */
+    val titleStates: SharedFlow<RequestTitleEvent> = _titleStates.asSharedFlow()
 
     /** Bumped by each of this client's own creates, cancels and removals as they land. */
     private var ownMutations = 0L
@@ -77,6 +102,9 @@ class RequestsRepository(
 
     /** When [mine] last held a complete, unfiltered read; null until one lands in this session. */
     private var mineReadAt: TimeMark? = null
+
+    /** Whether [mine] holds a complete read, so a request missing from it doesn't exist. */
+    val isMineComplete: Boolean get() = mineReadAt != null
 
     private val _lastUpdate = MutableStateFlow<RequestEvent?>(null)
     /** The most recent create, cancel or removal of the signed-in user's own request. */
@@ -103,19 +131,47 @@ class RequestsRepository(
     /** The capability probe. Not watched for refusals: it is what answers them. */
     suspend fun status(): ApiResult<RequestsFeatureStatus> = api.status()
 
-    suspend fun discover(): ApiResult<RequestsDiscoverResponse> = watched { api.discover() }
+    suspend fun discover(): ApiResult<RequestsDiscoverResponse> =
+        listed({ api.discover() }) { data, patch -> data.copy(sections = data.sections.map { it.copy(results = patch(it.results)) }) }
 
     suspend fun discoverRow(rowKey: String, page: Int = 1): ApiResult<RequestDiscoverySection> =
-        watched { api.discoverRow(rowKey, page) }
+        listed({ api.discoverRow(rowKey, page) }) { data, patch -> data.copy(results = patch(data.results)) }
 
     suspend fun search(
         query: String,
         mediaType: String? = null,
         page: Int = 1,
-    ): ApiResult<RequestMediaPage> = watched { api.search(query, mediaType, page) }
+    ): ApiResult<RequestMediaPage> =
+        listed({ api.search(query, mediaType, page) }) { data, patch -> data.copy(results = patch(data.results)) }
 
-    suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> =
-        read({ fetchDetail(mediaType, tmdbId) }) { cache.store(it) }
+    /**
+     * Reads a title and tells every card its state. When the title's requests
+     * changed and this read fails or is abandoned, cards drop the state from
+     * before the change.
+     */
+    suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> {
+        val key = RequestDetailCache.Key(mediaType, tmdbId)
+        val session = generation
+        var answered = false
+        try {
+            return read({ readTitle(key) }) {
+                answered = true
+                cache.store(it)
+                announceTitle(key, it.request)
+            }
+        } finally {
+            if (!answered && session == generation && titles[key]?.state?.isUnread == true) announceTitle(key, UnreadRequestState)
+        }
+    }
+
+    /** Reads a title whose requests changed outside its own page. */
+    suspend fun refreshTitle(record: MediaRequest) {
+        titles[record.cacheKey()] = KnownTitle(++titleClock, UnreadRequestState)
+        detail(record.mediaType, record.tmdbId)
+    }
+
+    /** The newest state known for a title, for a page whose own read failed. */
+    fun titleState(key: RequestDetailCache.Key): RequestState? = titles[key]?.state
 
     suspend fun get(id: String): ApiResult<MediaRequest> = watched { api.get(id) }
 
@@ -126,7 +182,12 @@ class RequestsRepository(
         offset: Int? = null,
     ): ApiResult<Unit> {
         val mutationsBefore = ownMutations
-        val result = read({ watched { api.mine(status, outcome, limit, offset) } }) { response ->
+        var viewer: String? = null
+        val result = read({
+            viewer = activeProfileId()
+            watched { api.mine(status, outcome, limit, offset) }
+        }) { response ->
+            _viewerProfileId.value = viewer
             // A create or cancel that landed while this read was out isn't in
             // it: keep the patched list, and let the next caller read again.
             if (ownMutations != mutationsBefore) {
@@ -207,7 +268,7 @@ class RequestsRepository(
 
     /** Warms the first rows' details so opening them lands on a finished page. */
     fun prefetch(records: List<MediaRequest>) {
-        cache.prefetch(records) { key -> fetchDetail(key.mediaType, key.tmdbId) }
+        cache.prefetch(records) { key -> readTitle(key) }
     }
 
     fun reset() {
@@ -217,6 +278,8 @@ class RequestsRepository(
         _lastUpdate.value = null
         _lastFollow.value = null
         follows.clear()
+        titles.clear()
+        _viewerProfileId.value = null
         cache.clear()
     }
 
@@ -247,15 +310,28 @@ class RequestsRepository(
 
     private fun publish(request: MediaRequest) {
         ownMutations++
+        val key = request.cacheKey()
+        // The answer speaks for the title only when this is its first request.
+        val isFirst = request.isActive && cache.requestState(key)?.isOpenToFirstRequest == true &&
+            cache.ownRecords(key).none { it.isActive && it.id != request.id }
         upsertMine(request)
         cache.storeOwnRecord(request)
-        _lastUpdate.value = RequestEvent(request, ++eventSequence, current = cache.ownRecord(request.cacheKey()))
+        titles[key] = KnownTitle(++titleClock, if (isFirst) request.toRequestState() else UnreadRequestState)
+        if (isFirst) announceTitle(key, request.toRequestState())
+        _lastUpdate.value = RequestEvent(request, ++eventSequence)
+    }
+
+    private fun announceTitle(key: RequestDetailCache.Key, state: RequestState) {
+        cache.patchRequestState(key) { state }
+        _titleStates.tryEmit(RequestTitleEvent(key.mediaType, key.tmdbId, state))
     }
 
     private fun publishRemoval(record: MediaRequest) {
         ownMutations++
         _mine.update { list -> list.filterNot { it.id == record.id } }
         cache.removeOwnRecord(record)
+        val key = record.cacheKey()
+        titles[key]?.let { titles[key] = KnownTitle(++titleClock, it.state.without(record)) }
         _lastUpdate.value = RequestEvent(record, ++eventSequence, removed = true)
     }
 
@@ -263,6 +339,7 @@ class RequestsRepository(
         val key = RequestDetailCache.Key(mediaType, tmdbId)
         val event = RequestFollowEvent(mediaType, tmdbId, following, state, ++eventSequence)
         follows[key] = event
+        titles[key]?.let { titles[key] = KnownTitle(it.asOf, it.state.applyingFollow(event)) }
         cache.patchRequestState(key) { it.applyingFollow(event) }
         _lastFollow.value = event
     }
@@ -276,6 +353,40 @@ class RequestsRepository(
         val since = eventSequence
         return watched { api.detail(mediaType, tmdbId) }.map { it.withFollowsAfter(since) }
     }
+
+    /**
+     * The title's detail, unless a read that started later or a change has
+     * spoken since: then its state is the newer one.
+     */
+    private suspend fun readTitle(key: RequestDetailCache.Key): ApiResult<RequestMediaDetail> {
+        val session = generation
+        val asOf = ++titleClock
+        val result = fetchDetail(key.mediaType, key.tmdbId)
+        if (session != generation || result !is ApiResult.Success) return result
+        val fresh = result.data.copy(recommendations = result.data.recommendations.withTitlesAfter(asOf))
+        val newer = titles[key]?.takeIf { it.asOf > asOf }
+        if (newer != null) {
+            val kept = cache.detail(key).takeUnless { newer.state.isUnread } ?: fresh
+            return ApiResult.Success(kept.copy(request = newer.state))
+        }
+        titles[key] = KnownTitle(asOf, fresh.request)
+        return ApiResult.Success(fresh)
+    }
+
+    /** A list of titles, with the states that became known while it was being read. */
+    private suspend fun <T> listed(
+        call: suspend () -> ApiResult<T>,
+        patch: (T, (List<RequestMediaResult>) -> List<RequestMediaResult>) -> T,
+    ): ApiResult<T> {
+        val session = generation
+        val asOf = titleClock
+        val result = watched { call() }
+        return if (session == generation) result.map { data -> patch(data) { it.withTitlesAfter(asOf) } } else result
+    }
+
+    private fun List<RequestMediaResult>.withTitlesAfter(asOf: Long): List<RequestMediaResult> =
+        titles.entries.filter { it.value.asOf > asOf }
+            .fold(this) { list, (key, title) -> list.applyingTitleState(RequestTitleEvent(key.mediaType, key.tmdbId, title.state)) }
 
     /**
      * Runs one requests call and reports, through [capabilityRefusals], a

@@ -15,6 +15,7 @@ import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.model.request.applyingFollowUpdate
+import org.siloserver.silo.model.request.applyingTitleState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.repository.RequestEvent
@@ -97,6 +98,16 @@ class RequestsViewModel(
         }
         viewModelScope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { applyRequestUpdate(it) }
+        }
+        viewModelScope.launch {
+            repository.titleStates.collect { event ->
+                _uiState.update { state ->
+                    state.copy(
+                        searchResults = state.searchResults.applyingTitleState(event),
+                        sections = state.sections.map { it.copy(results = it.results.applyingTitleState(event)) },
+                    )
+                }
+            }
         }
     }
 
@@ -255,6 +266,11 @@ class RequestSearchViewModel(
             }
         }
         viewModelScope.launch {
+            repository.titleStates.collect { event ->
+                _uiState.update { it.copy(results = it.results.applyingTitleState(event)) }
+            }
+        }
+        viewModelScope.launch {
             repository.lastFollow.drop(1).filterNotNull().collect { event ->
                 _uiState.update { it.copy(results = it.results.applyingFollowUpdate(event)) }
             }
@@ -387,9 +403,12 @@ data class MyRequestsUiState(
     val requests: List<MediaRequest> get() = buckets.flatMap { it.second }
     val isEmpty: Boolean get() = hasLoaded && buckets.isEmpty()
 
-    /** Whether [record] may offer Cancel: pending, and no cancel of it held. */
+    /**
+     * Whether [record] may offer Cancel: pending, and no cancel of it held. With
+     * selection support only the profile that made it may; before that, anyone on the account.
+     */
     fun canCancel(record: MediaRequest): Boolean =
-        record.canWithdraw && (record.requestedByProfileId.isEmpty() || record.requestedByProfileId == profileId) &&
+        record.canWithdraw && (!selectionsSupported || record.requestedByProfileId.isEmpty() || record.requestedByProfileId == profileId) &&
             record.id !in unconfirmedCancelIds && cancellingId == null
 
     /** Whether [record] may offer Remove: a failed request that delivered nothing, on a server that takes it. */
@@ -408,22 +427,20 @@ class MyRequestsViewModel(
     private val timeSource: TimeSource = TimeSource.Monotonic,
     /** Gates Remove on `remove_failed_supported`; without it Remove is never offered. */
     private val featureStore: RequestsFeatureStore? = null,
-    private val profiles: org.siloserver.silo.model.profile.ActiveProfileStore? = null,
 ) : ViewModel() {
 
     private var loadGeneration = 0
     private var noticeSequence = 0L
-    private val cancelHolds = mutableMapOf<String, RequestActionHold>()
+    private class HeldCancel(val record: MediaRequest, val hold: RequestActionHold)
+    private val cancelHolds = mutableMapOf<String, HeldCancel>()
     private val _uiState = MutableStateFlow(MyRequestsUiState())
     val uiState: StateFlow<MyRequestsUiState> = _uiState.asStateFlow()
     private var reloadJob: Job? = null
 
     init {
         if (loadOnInit) load()
-        profiles?.let { store ->
-            viewModelScope.launch {
-                store.activeProfile.collect { profile -> _uiState.update { it.copy(profileId = profile?.id) } }
-            }
+        viewModelScope.launch {
+            repository.viewerProfileId.collect { id -> _uiState.update { it.copy(profileId = id) } }
         }
         featureStore?.let { store ->
             viewModelScope.launch {
@@ -509,6 +526,7 @@ class MyRequestsViewModel(
             when {
                 result is ApiResult.Success -> {
                     _uiState.update { it.copy(cancellingId = null) }
+                    launch { repository.refreshTitle(result.data) }
                     if (refresh == null) fetch()
                 }
                 RequestMutationFailure.isUncertain(result) -> {
@@ -578,7 +596,7 @@ class MyRequestsViewModel(
      * even if no read settles it. A newer hold for the same request keeps its own clock.
      */
     private fun holdCancel(record: MediaRequest, reread: suspend () -> Unit) {
-        val hold = RequestActionHold(record, timeSource, holdLifetime)
+        val hold = HeldCancel(record, RequestActionHold(record, timeSource, holdLifetime))
         cancelHolds[record.id] = hold
         _uiState.update { it.copy(unconfirmedCancelIds = cancelHolds.keys.toSet()) }
         viewModelScope.launch {
@@ -587,6 +605,7 @@ class MyRequestsViewModel(
             cancelHolds.remove(record.id)
             publishCancelHolds()
             reread()
+            repository.refreshTitle(record)
         }
     }
 
@@ -594,7 +613,12 @@ class MyRequestsViewModel(
     private fun settleCancelHolds() {
         if (cancelHolds.isEmpty()) return
         val records = repository.mine.value
-        cancelHolds.entries.removeAll { (id, hold) -> hold.isSettled(records.firstOrNull { it.id == id }) }
+        val settled = cancelHolds.values.filter { held -> held.hold.isSettled(records.firstOrNull { it.id == held.record.id }) }
+        // The held cancel may have landed: the title's cards need its state now.
+        for (held in settled) {
+            cancelHolds.remove(held.record.id)
+            viewModelScope.launch { repository.refreshTitle(held.record) }
+        }
         publishCancelHolds()
     }
 

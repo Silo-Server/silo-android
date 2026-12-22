@@ -113,6 +113,8 @@ data class RequestDraft(
 data class RequestSelection(
     val id: String,
     val version: String,
+    /** Names of the provider result and its companions; the version of such a selection is only `automatic`. */
+    @SerialName("result_labels") val resultLabels: List<String> = emptyList(),
     val status: String,
     val seasons: List<Int> = emptyList(),
     @SerialName("requested_by_viewer") val requestedByViewer: Boolean = false,

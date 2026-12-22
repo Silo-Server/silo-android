@@ -28,20 +28,18 @@ import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestAvailability
+import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaDetail
-import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
 import org.siloserver.silo.model.request.RequestStatus
-import org.siloserver.silo.model.request.applying
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.DefaultRequestsApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestsRepository
-import org.siloserver.silo.repository.applyingRequestEvent
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -155,10 +153,6 @@ class RequestDetailFollowTest {
         runCurrent()
         assertTrue(vm.uiState.value.isSubmissionUnconfirmed)
         assertEquals(RequestActionMessage.UnconfirmedSubmit, vm.uiState.value.actionErrorMessage)
-        vm.openOptions()
-        runCurrent()
-        assertFalse(vm.uiState.value.optionsOpen)
-
         // An unrelated Standard request for this movie is not confirmation.
         server.mine += "," + accepted.replace("r1", "r2").replaceFirst("{", """{"requested_version":"standard",""")
         repository.refreshMine()
@@ -309,23 +303,13 @@ class RequestDetailFollowTest {
 
         val state = vm.uiState.value
         assertEquals("r1", state.record?.id)
-        assertEquals("r1", state.detail?.request?.requestId)
+        // The user's own request keeps the page honest; the title itself claims nothing.
+        assertEquals(RequestPrimaryAction.Status(RequestDisplayState.Pending), state.primaryAction)
         assertFalse(state.detail!!.request.requestable)
         // The next page's first frame agrees.
         val key = RequestDetailCache.Key("movie", 1399)
         assertEquals("r1", repository.cache.ownRecord(key)?.id)
-        assertEquals("r1", repository.cache.firstFrameDetail(key)?.request?.requestId)
-        // So do cards on other screens.
-        val card = RequestMediaResult(mediaType = "movie", tmdbId = 1399, title = "Film", request = RequestState(requestId = "r2"))
-        assertEquals("r1", listOf(card).applyingRequestEvent(repository.lastUpdate.value!!).single().request.requestId)
-    }
-
-    @Test
-    fun cancellingTheViewersSelectionLeavesSomeoneElsesStateOnTheTitle() {
-        val other = RequestState(status = "pending", requestable = false, requestId = "other")
-        val cancelled = SiloJson.decodeFromString<MediaRequest>(saved("r1", "uhd", outcome = "cancelled"))
-        assertEquals(other, other.applying(cancelled, current = null))
-        assertTrue(other.copy(requestId = "r1").applying(cancelled, current = null).requestable)
+        assertFalse(repository.cache.firstFrameDetail(key)!!.request.requestable)
     }
 
     @Test

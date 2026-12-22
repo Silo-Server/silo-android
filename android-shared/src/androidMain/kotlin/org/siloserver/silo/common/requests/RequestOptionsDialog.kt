@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -43,7 +44,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import org.siloserver.silo.common.R
-import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestDraft
@@ -132,21 +132,30 @@ private fun SelectionActions(state: RequestDetailUiState, draft: RequestDraft, v
             RequestStatus.Failed -> R.string.requests_short_failed
             else -> R.string.requests_short_onTheWay
         }
-        Label(listOf(versionLabel(selection.version), stringResource(status), seasonLabels(selection.seasons))
-            .filter { it.isNotBlank() }.joinToString(" · "))
+        val resources = requestResources()
+        Label(
+            RequestRowCopy.joined(
+                RequestRowCopy.copies(resources, selection.version, emptyList(), selection.resultLabels),
+                stringResource(status),
+                RequestRowCopy.seasons(resources, selection.seasons),
+            ),
+        )
+        // The buttons repeat across selections, so a screen reader hears which one each is for.
+        val about = RequestRowCopy.selection(resources, selection)
         if (selection.requestedByViewer) {
             state.records.find { it.id == selection.id }?.let { SavedSettings(it) }
             if (state.canEdit(selection.id)) {
-                Choice(stringResource(R.string.requests_plan_settings), enabled = !state.busy) { viewModel.editOptions(selection.id) }
+                Choice(stringResource(R.string.requests_plan_settings), about = about, enabled = !state.busy) { viewModel.editOptions(selection.id) }
             }
             if (selection.canCancel) {
-                Choice(stringResource(R.string.requests_action_cancel), enabled = !state.busy && !state.isCancelUnconfirmed) {
+                Choice(stringResource(R.string.requests_action_cancel), about = about, enabled = !state.busy && !state.isCancelHeld(selection.id)) {
                     viewModel.cancelSelection(selection.id)
                 }
             }
         } else {
             Choice(
                 stringResource(if (selection.following) R.string.requests_follow_stop else R.string.requests_follow_start),
+                about = about,
                 enabled = !state.busy,
             ) { viewModel.toggleSelectionFollow(selection.id) }
         }
@@ -155,7 +164,8 @@ private fun SelectionActions(state: RequestDetailUiState, draft: RequestDraft, v
 
 @Composable
 private fun SavedSettings(record: MediaRequest) {
-    record.requestedVersion?.let { Label(versionLabel(it) + includedLabels(record.includedVersions)) }
+    RequestRowCopy.copies(requestResources(), record.requestedVersion, record.includedVersions, record.resultLabels)
+        .takeIf { it.isNotBlank() }?.let { Label(it) }
     for (option in record.options) {
         val labels = RequestOptionLabels(option.label)
         val destination = versionLabel(option.version).ifBlank { labels.destination(option.destination).text() }
@@ -185,7 +195,7 @@ private fun VersionChoices(draft: RequestDraft, viewModel: RequestDetailViewMode
         for (version in draft.versions) {
             val approval = if (version.requiresApproval) " · " + stringResource(R.string.requests_plan_needsApproval) else ""
             Choice(
-                versionLabel(version.version) + includedLabels(version.includes) + approval,
+                RequestRowCopy.copies(requestResources(), version.version, version.includes, emptyList()) + approval,
                 checked = draft.version == version.version,
             ) { viewModel.chooseVersion(version.version) }
         }
@@ -200,7 +210,7 @@ private fun VersionChoices(draft: RequestDraft, viewModel: RequestDetailViewMode
             }
         }
         for (number in draft.availableSeasons) {
-            Choice(seasonLabels(listOf(number)), checked = number in draft.seasons) { viewModel.toggleSeason(number) }
+            Choice(RequestRowCopy.seasons(requestResources(), listOf(number)), checked = number in draft.seasons) { viewModel.toggleSeason(number) }
         }
     }
 }
@@ -246,26 +256,7 @@ private fun SettingChoices(draft: RequestDraft, viewModel: RequestDetailViewMode
 }
 
 @Composable
-private fun versionLabel(version: String) = when (version) {
-    "standard" -> stringResource(R.string.requests_plan_standard)
-    "uhd" -> stringResource(R.string.requests_plan_uhd)
-    "both" -> stringResource(R.string.requests_plan_both)
-    "automatic" -> stringResource(R.string.requests_plan_automatic)
-    else -> ""
-}
-
-@Composable
-private fun includedLabels(included: List<String>): String {
-    var labels = ""
-    for (version in included) labels += " + " + versionLabel(version)
-    return labels
-}
-
-@Composable
-private fun seasonLabels(seasons: List<Int>): String {
-    val resources = requestResources()
-    return seasons.joinToString(", ") { resources.getString(R.string.detail_season, LocaleFormat.integer(it)) }
-}
+private fun versionLabel(version: String) = RequestRowCopy.version(requestResources(), version)
 
 @Composable
 private fun Label(text: String) {
@@ -277,6 +268,8 @@ private fun Choice(
     label: String,
     modifier: Modifier = Modifier,
     checked: Boolean? = null,
+    /** What the button acts on, for a screen reader. */
+    about: String = "",
     enabled: Boolean = true,
     primary: Boolean = false,
     onClick: () -> Unit,
@@ -290,7 +283,10 @@ private fun Choice(
             .background(if (light) Color.White else if (checked == true) Color(0xFF164665) else Color(0xFF282C34))
             .then(if (focused) Modifier.border(3.dp, RequestColors.Sky, shape) else Modifier)
             .onFocusChanged { focused = it.isFocused }
-            .semantics { if (checked != null) selected = checked }
+            .semantics {
+                if (checked != null) selected = checked
+                if (about.isNotBlank()) contentDescription = "$label, $about"
+            }
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 13.dp),
         style = TextStyle(
