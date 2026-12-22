@@ -1479,8 +1479,9 @@ fun CircleActionButton(
     activeTint: Color = Color.White,
     label: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
-    val ready = LocalDetailActionsReady.current
+    val ready = LocalDetailActionsReady.current && enabled
     Column(
         modifier = modifier
             .alpha(if (ready) 1f else DetailActionDisabledAlpha)
@@ -1690,6 +1691,8 @@ fun HeroActionStack(
     watchlistLabels: HeroToggleLabels? = null,
     /** Replaces the Watched toggle's wording; null keeps it. */
     watchedLabels: HeroToggleLabels? = null,
+    /** False while there is nothing for the Watched toggle to mark. */
+    watchedEnabled: Boolean = true,
     /** Resume progress drawn along the Play pill, 0..1. */
     primaryProgress: Float? = null,
     /** See [PrimaryPillButton]'s `playsOnConnectedTv`. */
@@ -1748,6 +1751,7 @@ fun HeroActionStack(
                 onClick = onToggleWatched,
                 label = watchedLabels?.caption ?: stringResource(CommonR.string.detail_watched),
                 modifier = Modifier.weight(1f),
+                enabled = watchedEnabled,
             )
             if (downloadSlot != null) {
                 Column(

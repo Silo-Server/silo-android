@@ -582,6 +582,88 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun markingTheLastUnwatchedEpisodeAlsoUpdatesTheSeriesWatchedState() = runItemDetailTest {
+        var written = false
+        val repository = RecordingPersonalDataRepository(
+            mutableListOf({ written = true; ApiResult.Success(Unit) }),
+            engineDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val viewModel = itemDetailViewModel(repository, seriesCatalogRepository { written }, contentId = "series-1")
+        advanceUntilIdle()
+        viewModel.seedSeriesDetail()
+        assertFalse(viewModel.uiState.value.detail?.userData?.played == true)
+
+        viewModel.setEpisodeWatched("season-1-episode-1", true)
+        advanceUntilIdle()
+
+        assertEquals(listOf("/api/v2/watched/season-1-episode-1"), repository.watchedPaths)
+        assertEquals(true, viewModel.uiState.value.detail?.userData?.played)
+    }
+
+    @Test
+    fun aSecondEpisodeChangeWaitsForTheFirstSoAFailureRestoresTheResumePoint() = runItemDetailTest {
+        val answer = CompletableDeferred<Unit>()
+        val failure = ApiResult.Error(503, "unavailable", "Unavailable")
+        val repository = RecordingPersonalDataRepository(
+            mutableListOf({ answer.await(); failure }, { failure }),
+            engineDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val viewModel = itemDetailViewModel(repository)
+        val resume = LeafItemUserData(played = false, isInProgress = true, positionSeconds = 600.0)
+        viewModel.seedSeriesDetail(listOf(EpisodeListItem("season-1-episode-1", 1, 1, userData = resume)))
+
+        viewModel.setEpisodeWatched("season-1-episode-1", true)
+        runCurrent()
+        viewModel.setEpisodeWatched("season-1-episode-1", false)
+        runCurrent()
+        answer.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(resume, viewModel.uiState.value.episodes.single().userData)
+        assertEquals(listOf(true), repository.watchedCalls)
+    }
+
+    @Test
+    fun aDelayedSeriesReadDoesNotUndoANewerSeasonChange() = runItemDetailTest {
+        val delayed = CompletableDeferred<Unit>()
+        var reads = 0
+        val repository = RecordingPersonalDataRepository(
+            mutableListOf({ ApiResult.Success(Unit) }, { ApiResult.Success(Unit) }),
+            engineDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val catalog = seriesCatalogRepository {
+            // The first load, then the held read after the episode, then the season's.
+            if (++reads == 2) { delayed.await(); true } else false
+        }
+        val viewModel = itemDetailViewModel(repository, catalog, contentId = "series-1")
+        advanceUntilIdle()
+        viewModel.seedSeriesDetail()
+
+        viewModel.setEpisodeWatched("season-1-episode-1", true)
+        advanceUntilIdle()
+        viewModel.setSeasonWatched(viewModel.uiState.value.seasons.first(), false)
+        advanceUntilIdle()
+        delayed.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(3, reads)
+        assertEquals(false, viewModel.uiState.value.detail?.userData?.played)
+    }
+
+    /** Answers the series' own detail with [played]; its seasons and episodes are unavailable. */
+    private fun kotlinx.coroutines.test.TestScope.seriesCatalogRepository(played: suspend () -> Boolean) =
+        CatalogRepository(CatalogApi(dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
+            if (request.url.encodedPath.endsWith("/items/series-1")) {
+                respond(
+                    """{"content_id":"series-1","type":"series","title":"Series","cast":[],"crew":[],"versions":[],"subtitles":[],"user_data":{"played":${played()}}}""",
+                    HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                respond("", HttpStatusCode.ServiceUnavailable)
+            }
+        }))
+
+    @Test
     fun episodePageHeroRepaintsAfterLongPressWatchedChange() = runItemDetailTest {
         val repository = RecordingPersonalDataRepository(
             mutableListOf({ ApiResult.Success(Unit) }),
