@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -83,9 +84,10 @@ import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.android.ui.components.ErrorView
+import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
+import org.siloserver.silo.android.ui.components.posterRowCardWidth
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.calendar.localDisplayAirTime
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
@@ -109,8 +111,6 @@ private val Padding = 16.dp
 private val SmallPadding = 8.dp
 private val LargePadding = 24.dp
 private val SafePadding = 16.dp
-private val PosterCardWidth = 120.dp
-private val PosterCardHeight = 198.dp
 
 // Header card (iOS CalendarView.phoneWeekStrip).
 private val CardCornerRadius = 26.dp
@@ -701,19 +701,17 @@ private fun CalendarEventCard(
     item: CalendarItem,
     onClick: () -> Unit,
 ) {
-    // Poster-size preference scales the whole card; height keeps the 120:198
-    // base ratio.
-    val posterScale = LocalCardPresentation.current.posterSize.posterScale
+    val posterWidth = posterRowCardWidth()
     Column(
         modifier = Modifier
-            .width(PosterCardWidth * posterScale)
+            .width(posterWidth)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(4.dp), // iOS VStack spacing = 4
     ) {
         Box(
             modifier = Modifier
-                .width(PosterCardWidth * posterScale)
-                .height(PosterCardHeight * posterScale)
+                .width(posterWidth)
+                .aspectRatio(PosterArtworkAspectRatio)
                 .clip(RoundedCornerShape(CornerRadius)),
         ) {
             ThumbhashImage(

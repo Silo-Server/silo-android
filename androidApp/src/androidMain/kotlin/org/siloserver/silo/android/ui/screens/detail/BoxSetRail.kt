@@ -20,8 +20,8 @@ import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.components.CardStyle
 import org.siloserver.silo.android.ui.components.ExploreAllCard
 import org.siloserver.silo.android.ui.components.MediaCard
+import org.siloserver.silo.android.ui.components.posterRowCardWidth
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
@@ -47,7 +47,7 @@ fun BoxSetRail(
     modifier: Modifier = Modifier,
 ) {
     if (boxSet.items.isEmpty()) return
-    val posterWidth = 120.dp * LocalCardPresentation.current.posterSize.posterScale
+    val posterWidth = posterRowCardWidth()
     Column(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         modifier = modifier,

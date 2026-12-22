@@ -73,8 +73,15 @@ object MediaGridDefaults {
             PosterGridMinWidth * LocalCardPresentation.current.posterSize.posterScale
 }
 
-/** iOS `posterAspectRatio`: 2 : 3.3 (posterCardWidth 120 / height 198). */
-const val PosterArtworkAspectRatio = 2f / 3.3f
+/** Poster artwork is 2:3, so a card this shape shows all of it (iOS `posterCardWidth` 140 x 210). */
+const val PosterArtworkAspectRatio = 2f / 3f
+
+/** A poster's width in a row at the standard card size. */
+val PosterRowCardWidth = 140.dp
+
+/** [PosterRowCardWidth] scaled by the card-presentation poster size. */
+@Composable
+fun posterRowCardWidth(): Dp = PosterRowCardWidth * LocalCardPresentation.current.posterSize.posterScale
 
 /** The artwork shape of a card for an item of [type]: audiobook covers are square everywhere, as on iOS and tvOS. */
 fun cardArtworkAspectRatio(type: String?): Float =
@@ -91,7 +98,7 @@ fun sharedArtworkAspectRatio(types: List<String?>): Float =
 /**
  * The core media poster card used throughout the app.
  *
- * 120dp × 180dp poster (2:3, matching server poster artwork) with the watch
+ * 140dp × 210dp poster (2:3, matching server poster artwork) with the watch
  * status (a check, or the episodes left) in the top-right and a thin progress
  * bar at the bottom of the artwork.
  */
@@ -111,7 +118,7 @@ fun MediaCard(
     progress: Float? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    width: Dp = 120.dp * LocalCardPresentation.current.posterSize.posterScale,
+    width: Dp = posterRowCardWidth(),
     artworkAspectRatio: Float = cardArtworkAspectRatio(type),
     overlay: OverlayData? = null,
     actions: MediaCardActions = MediaCardActions(),
@@ -329,7 +336,7 @@ private fun MediaCardTextLinesTemplate() {
 @Composable
 fun MediaCardPlaceholder(
     modifier: Modifier = Modifier,
-    width: Dp = 120.dp * LocalCardPresentation.current.posterSize.posterScale,
+    width: Dp = posterRowCardWidth(),
     artworkAspectRatio: Float = PosterArtworkAspectRatio,
 ) {
     Column(
