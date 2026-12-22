@@ -78,6 +78,8 @@ class CatalogLetterJump(
      */
     private var windowCursor: String? = null
     private var lettersJob: Job? = null
+    /** The pager a [refresh] is filling, not on screen yet. */
+    private var refreshing: CatalogPositionPager? = null
     /** Bumps on every reset; a read only answers for the reset that started it. */
     private var generation = 0
     private var serverHasIndex = true
@@ -151,17 +153,24 @@ class CatalogLetterJump(
         this.windowCursor = windowCursor
         val pager = pager(query, index)
         pager.seed(items)
+        // From here on [update] reaches the new first page and pager too.
+        val previousFirstPage = firstPage
+        firstPage = items
+        refreshing = pager
         var arrived = false
         try {
             arrived = pager.awaitTitlesOnScreen(shown.pager) && myGeneration == generation
         } finally {
+            if (refreshing === pager) refreshing = null
             if (!arrived) {
                 pager.cancel()
-                if (myGeneration == generation) this.windowCursor = previousCursor
+                if (myGeneration == generation) {
+                    this.windowCursor = previousCursor
+                    firstPage = previousFirstPage
+                }
             }
         }
         if (!arrived) return false
-        firstPage = items
         shown.pager.cancel()
         _state.value = CatalogLetterJumpState(query, index, pager)
         return true
@@ -180,6 +189,13 @@ class CatalogLetterJump(
             } while (awaited != old.shown)
             true
         } ?: false
+
+    /** Apply [change] to the list's titles, whether already read or on their way. */
+    fun update(change: (BrowseItem) -> BrowseItem) {
+        firstPage = firstPage?.map(change)
+        _state.value?.pager?.update(change)
+        refreshing?.update(change)
+    }
 
     /** The finger is on [letter]: read where a jump there would land. */
     fun prepareJump(letter: String) {
