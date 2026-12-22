@@ -32,6 +32,8 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
+import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.RequestActionMessage
@@ -551,7 +553,10 @@ class RequestSelectionRulesTest {
         }
 
         refreshFailsAfter {}
-        assertTrue(vm.uiState.value.failure is RequestActionMessage.Failed)
+        assertEquals(
+            RequestActionMessage.Failed(UiText.Key(SharedString.RequestDetailLoadFailed)),
+            vm.uiState.value.failure,
+        )
 
         refreshFailsAfter { vm.dismissOptions() }
         // Reopening clears the earlier failure, so this one could only be new.

@@ -577,7 +577,7 @@ class RequestDetailViewModel(
                 if (report) {
                     _uiState.update {
                         if (it.busy || !it.showsOffer) it
-                        else it.copy(failure = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
+                        else it.copy(failure = RequestActionMessage.failure(result, SharedString.RequestDetailLoadFailed))
                     }
                 }
                 return@launch
@@ -598,7 +598,7 @@ class RequestDetailViewModel(
 
     private fun optionsFailed(result: ApiResult<*>) {
         _uiState.update {
-            it.copy(optionsLoading = false, failure = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
+            it.copy(optionsLoading = false, failure = RequestActionMessage.failure(result, SharedString.RequestDetailLoadFailed))
         }
     }
 
