@@ -36,6 +36,7 @@ import org.siloserver.silo.model.auth.OAuthHandshakeCapabilities
 import org.siloserver.silo.model.auth.SignInProvider
 import org.siloserver.silo.model.auth.SignInProviders
 import org.siloserver.silo.model.auth.User
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -250,6 +251,7 @@ class LoginViewModelSsoTest {
         override val entries: StateFlow<List<ServerEntry>> = MutableStateFlow(listOf(entry))
         override val activeServerId = MutableStateFlow<String?>(entry.id)
         override val activeEntry: StateFlow<ServerEntry?> = active
+        override val activeAccount = MutableStateFlow<AccountEntry?>(null)
         override suspend fun addOrUpdate(url: String, fetchedName: String?): String = active.value!!.id
         override suspend fun rename(serverId: String, userOverrideName: String?) = Unit
         override suspend fun setFetchedName(serverId: String, fetchedName: String?) = Unit

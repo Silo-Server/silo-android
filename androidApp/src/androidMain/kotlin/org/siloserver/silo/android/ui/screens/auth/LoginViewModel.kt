@@ -172,6 +172,18 @@ class LoginViewModel(
         _uiState.update { it.copy(signupEnabled = enabled) }
     }
 
+    /**
+     * Fills in the username of [accountId], which the server turned down while
+     * its credentials looked fine. Only the caller knows that: an account that
+     * is merely open may not be who signs in here, as after an invitation.
+     */
+    fun signInAgainAs(accountId: String) {
+        val account = serverRegistry.activeAccount.value
+            ?.takeIf { it.localAccountId == accountId && it.serverId == screenServerId }
+        val name = account?.username?.takeIf { it.isNotBlank() } ?: return
+        _uiState.update { if (it.username.isBlank()) it.copy(username = name) else it }
+    }
+
     fun onUsernameChanged(username: String) {
         _uiState.update { it.copy(username = username, error = null) }
     }

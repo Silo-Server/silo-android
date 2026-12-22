@@ -107,6 +107,8 @@ import org.siloserver.silo.network.ServerRegistry
 @Composable
 fun LoginScreen(
     signupEnabled: Boolean = false,
+    /** The saved account to sign in again, when the server turned it down; its username is filled in. */
+    signInAgainAccountId: String? = null,
     onNavigateToSignup: () -> Unit,
     onNavigateToProfiles: () -> Unit,
     onChangeServer: () -> Unit = {},
@@ -140,6 +142,7 @@ fun LoginScreen(
     }
 
     LaunchedEffect(signupEnabled) { viewModel.setSignupEnabled(signupEnabled) }
+    LaunchedEffect(signInAgainAccountId) { signInAgainAccountId?.let(viewModel::signInAgainAs) }
     LaunchedEffect(state.loginSuccess) {
         if (state.loginSuccess) {
             viewModel.onLoginSuccessConsumed()
