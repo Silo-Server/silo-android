@@ -25,6 +25,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridLayoutInfo
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -399,6 +400,19 @@ private enum class TvBrowsePanel { Sort, Filter }
 internal fun libraryLazyGridIndex(itemIndex: Int, headerCount: Int): Int =
     itemIndex.coerceAtLeast(0) + headerCount.coerceAtLeast(0)
 
+/**
+ * How far to scroll to put a grid that opens with one control row back at its
+ * top, when a card at [offset] is in its first row of titles. Null for any
+ * other card, and while the control row is out of view.
+ */
+private fun LazyGridLayoutInfo.firstRowFromTop(offset: Float): Float? {
+    val controls = visibleItemsInfo.firstOrNull { it.index == 0 } ?: return null
+    val firstCard = visibleItemsInfo.firstOrNull { it.index == 1 } ?: return null
+    val rowTop = (firstCard.offset.y + beforeContentPadding).toFloat()
+    val inFirstRow = offset > rowTop - 1f && offset < rowTop + firstCard.size.height
+    return if (inFirstRow) controls.offset.y.toFloat() else null
+}
+
 @Composable
 private fun LibraryTab(
     state: TvLibraryDetailViewModel.UiState,
@@ -444,7 +458,23 @@ private fun LibraryTab(
         },
         requestFocus = restoredGridItemFocusRequester::requestFocus,
         onRestored = onInitialContentFocus,
+        focusFirstItemWithoutTarget = !showBrowseControls,
     )
+
+    // Browse opens on Sort, as on Apple TV, with the titles still to load. A
+    // return from a title belongs to the restoration above instead.
+    val sortFocusRequester = remember { FocusRequester() }
+    var controlsHaveFocus by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!showBrowseControls || restoration.isReturning) return@LaunchedEffect
+        val landed = requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = sortFocusRequester::requestFocus,
+            isFocused = { controlsHaveFocus },
+        )
+        if (landed == TvObservedFocusResult.Focused) onInitialContentFocus()
+    }
 
     if (state.browseError != null) {
         // The error replaces the Sort/Filter row, and Retry resends the same
@@ -497,6 +527,9 @@ private fun LibraryTab(
                 onGenreChanged = onGenreChanged,
                 onClearAudiobookGroup = onClearAudiobookGroup,
                 showBrowseControls = showBrowseControls,
+                sortFocusRequester = sortFocusRequester,
+                enterOnControls = showBrowseControls && !restoration.isReturning,
+                onControlsFocusChanged = { controlsHaveFocus = it },
                 onOpenSortPanel = { openPanel = TvBrowsePanel.Sort },
                 onOpenFilterPanel = { openPanel = TvBrowsePanel.Filter },
                 onClearFilters = { onFacetSelectionApplied(TvCatalogFacetSelection()) },
@@ -563,12 +596,18 @@ private fun LibraryGrid(
     onGenreChanged: (String?) -> Unit,
     onClearAudiobookGroup: (() -> Unit)?,
     showBrowseControls: Boolean = false,
+    sortFocusRequester: FocusRequester,
+    /** Whether focus first enters on the control row rather than on a card. */
+    enterOnControls: Boolean,
+    onControlsFocusChanged: (Boolean) -> Unit,
     onOpenSortPanel: () -> Unit = {},
     onOpenFilterPanel: () -> Unit = {},
     onClearFilters: () -> Unit = {},
     onShuffle: (() -> Unit)? = null,
 ) {
     var attachedRestoreItemId by remember { mutableStateOf<String?>(null) }
+    // Focus that leaves for the menu comes back to where it was.
+    var controlsFocusedLast by remember { mutableStateOf(enterOnControls) }
     val nearEnd by remember(
         gridState,
         state.browseHasMore,
@@ -603,7 +642,9 @@ private fun LibraryGrid(
 
     val browseTopInset = if (showBrowseControls) LibraryBrowseContentTopInset else TvTopMenuLayout.contentTopInset
     CompositionLocalProvider(
-        LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(browseTopInset),
+        LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(browseTopInset) { offset ->
+            if (showBrowseControls) gridState.layoutInfo.firstRowFromTop(offset) else null
+        },
     ) {
         LazyVerticalGrid(
             state = gridState,
@@ -618,7 +659,11 @@ private fun LibraryGrid(
                 // focus down to the card.
                 .focusProperties {
                     enter = {
-                        if (attachedRestoreItemId != null) restoredItemFocusRequester else FocusRequester.Default
+                        when {
+                            controlsFocusedLast -> sortFocusRequester
+                            attachedRestoreItemId != null -> restoredItemFocusRequester
+                            else -> FocusRequester.Default
+                        }
                     }
                 },
             horizontalArrangement = Arrangement.spacedBy(LibraryGridColumnSpacing),
@@ -663,7 +708,12 @@ private fun LibraryGrid(
                         onSort = onOpenSortPanel,
                         onFilter = onOpenFilterPanel,
                         onClearFilters = onClearFilters,
-                        modifier = Modifier.onFocusChanged { controlsFocused = it.hasFocus },
+                        modifier = Modifier.onFocusChanged {
+                            controlsFocused = it.hasFocus
+                            if (it.hasFocus) controlsFocusedLast = true
+                            onControlsFocusChanged(it.hasFocus)
+                        },
+                        sortPillFocusRequester = sortFocusRequester,
                         onShuffle = onShuffle,
                     )
                 }
@@ -751,7 +801,10 @@ private fun LibraryGrid(
                         focusRequester = restoredItemFocusRequester.takeIf { index == restoredItemIndex },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { onItemFocused(index, it.hasFocus) },
+                            .onFocusChanged {
+                                if (it.hasFocus) controlsFocusedLast = false
+                                onItemFocused(index, it.hasFocus)
+                            },
                         overlay = org.siloserver.silo.overlays.OverlayDataExtractor.fromBrowseItem(item),
                         actions = actions,
                     )
