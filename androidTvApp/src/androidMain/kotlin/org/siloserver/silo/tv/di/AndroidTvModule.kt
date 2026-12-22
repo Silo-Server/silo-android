@@ -604,6 +604,7 @@ val androidTvModule = module {
             repository = get(),
             timezoneId = java.util.TimeZone.getDefault().id,
             todayProvider = { java.time.LocalDate.now().toString() },
+            filterStore = org.siloserver.silo.common.calendar.CalendarPrefsStore(androidContext()),
         )
     }
     viewModel { org.siloserver.silo.tv.ui.screens.browse.TvBrowseViewModel(get()) }
