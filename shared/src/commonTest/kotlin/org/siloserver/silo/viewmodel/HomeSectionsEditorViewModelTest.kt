@@ -3,21 +3,26 @@ package org.siloserver.silo.viewmodel
 import androidx.lifecycle.ViewModelStore
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.*
 import io.ktor.http.content.TextContent
+import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.api.SectionApi
+import org.siloserver.silo.network.api.SettingsApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.LibrarySectionItemsV2Api
 import org.siloserver.silo.repository.SectionRepository
 import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
+import org.siloserver.silo.network.apiv2.SettingsV2Api
 import org.siloserver.silo.repository.HomeLayoutChanges
 import org.siloserver.silo.repository.LegacyHomeLayout
 import org.siloserver.silo.repository.LegacyHomeLayoutStore
 import org.siloserver.silo.repository.ProfileHomeLayoutRepository
+import org.siloserver.silo.repository.SettingsRepository
 import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -55,6 +60,12 @@ class HomeSectionsEditorViewModelTest {
     private lateinit var sections: SectionRepository
     private lateinit var pages: SectionEditorPages
     private val requests = mutableListOf<Url>()
+    private var manifestRevision = 0
+    /** The two Home switches as the server holds them; a read naming any other setting is refused. */
+    private val stored = mutableMapOf("home.hide_watched_items" to true, "ui.next_up_new_releases_first" to false)
+    private val settingWrites = mutableListOf<Pair<String, String>>()
+    /** Statuses for the next setting writes in turn, whether the server stored the value or not. */
+    private val settingStatuses = ArrayDeque<Pair<HttpStatusCode, Boolean>>()
 
     // Persist accepted writes between editor actions. Scoped replacement
     // keeps overrides outside listed_ids. A legacy PUT replaces the page.
@@ -87,6 +98,22 @@ class HomeSectionsEditorViewModelTest {
                 val path = request.url.encodedPath
                 if (path.startsWith("/api/v2/profile/sections") && !path.endsWith("/flags")) requests += request.url
                 when {
+                    path.endsWith("/settings/contract/capabilities") ->
+                        respond("""{"api_version":1,"manifest_revision":$manifestRevision}""", HttpStatusCode.OK, json)
+                    path.endsWith("/settings/values/effective") -> {
+                        val keys = request.url.parameters.getAll("keys").orEmpty()
+                        val known = keys.filter { it in stored }
+                        respond("""{"revision":1,"items":[${known.joinToString { """{"key":"$it","value":${stored[it]},"source":"profile"}""" }}]}""",
+                            if (known == keys) HttpStatusCode.OK else HttpStatusCode.NotFound, json)
+                    }
+                    path.startsWith("/api/v2/settings/values/") -> {
+                        val key = path.substringAfterLast('/')
+                        val value = Json.parseToJsonElement((request.body as TextContent).text).jsonObject.getValue("value").jsonPrimitive
+                        settingWrites += key to value.content
+                        val (status, stores) = settingStatuses.removeFirstOrNull() ?: (HttpStatusCode.OK to true)
+                        if (stores) stored[key] = value.boolean
+                        respond("""{"key":"$key","scope":"profile","profile_id":"p","value":$value,"revision":2}""", status, json)
+                    }
                     path.startsWith("/api/v2/library/") -> {
                         val id = path.substringAfter("/library/").substringBefore('/')
                         respond("""{"sections":[{"id":"recent","section_type":"recently_added","title":"Library $id","items":[]}]}""",
@@ -108,7 +135,7 @@ class HomeSectionsEditorViewModelTest {
                     else -> respond(overrides, overrideStatuses.removeFirstOrNull() ?: HttpStatusCode.OK, json)
                 }
             }
-        }))
+        })).config { install(ContentNegotiation) { json(SiloJson) } }
         try {
             sections = SectionRepository(SectionApi(client,
                 sectionItems = LibrarySectionItemsV2Api(client, tokens, ApiV2Gate.Unrestricted)))
@@ -119,7 +146,8 @@ class HomeSectionsEditorViewModelTest {
                 legacy = storeOnDevice,
                 sections = sections,
             )
-            val vm = HomeSectionsEditorViewModel(repository, homeCache = org.siloserver.silo.repository.port.NoOpHomeCachePort)
+            val settings = SettingsRepository(SettingsApi(SettingsV2Api(client, tokens, ApiV2Gate.Unrestricted)))
+            val vm = HomeSectionsEditorViewModel(repository, settings, org.siloserver.silo.repository.port.NoOpHomeCachePort)
             pages = vm.pages(owner.profileId, owner.identityGeneration)
             store.put("editor", vm)
             val home = pages.page(null)
@@ -127,6 +155,75 @@ class HomeSectionsEditorViewModelTest {
             block(home)
         } finally {
             store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun homeOffersOnlyTheSwitchesTheServerHas() {
+        for ((revision, offered) in listOf(
+            11 to emptyMap(),
+            12 to mapOf(HomeSwitch.HideWatchedItems to true),
+            18 to mapOf(HomeSwitch.NewReleasesFirst to false, HomeSwitch.HideWatchedItems to true),
+        )) {
+            manifestRevision = revision
+            scenario { home ->
+                val library = pages.page(7).also { it.load() }
+                runCurrent()
+                assertEquals(offered, home.state.value.switches, "revision $revision")
+                assertEquals(emptyMap(), library.state.value.switches)
+            }
+        }
+    }
+
+    @Test
+    fun aSwitchIsSavedToTheProfileAndRefreshesHome() {
+        manifestRevision = 18
+        scenario { vm ->
+            runCurrent()
+            val before = changes.revision.value
+            vm.setSwitch(HomeSwitch.NewReleasesFirst, true)
+            assertEquals(true, vm.state.value.switches[HomeSwitch.NewReleasesFirst])
+            runCurrent()
+            assertEquals(listOf("ui.next_up_new_releases_first" to "true"), settingWrites)
+            assertEquals(true, vm.state.value.switches[HomeSwitch.NewReleasesFirst])
+            assertNull(vm.state.value.saveError)
+            assertEquals(before + 1, changes.revision.value)
+        }
+    }
+
+    @Test
+    fun aRefusedSwitchGoesBackAndALostReplyDoesNot() {
+        manifestRevision = 18
+        scenario { vm ->
+            runCurrent()
+            settingStatuses.add(HttpStatusCode.InternalServerError to false)
+            vm.setSwitch(HomeSwitch.HideWatchedItems, false)
+            runCurrent()
+            assertEquals(true, vm.state.value.switches[HomeSwitch.HideWatchedItems])
+            assertNotNull(vm.state.value.saveError)
+            settingStatuses.add(HttpStatusCode.InternalServerError to true)
+            vm.setSwitch(HomeSwitch.HideWatchedItems, false)
+            runCurrent()
+            assertEquals(false, vm.state.value.switches[HomeSwitch.HideWatchedItems])
+            assertNull(vm.state.value.saveError)
+        }
+    }
+
+    @Test
+    fun aQuickSecondChangeIsNotUndoneByTheFirstSave() {
+        manifestRevision = 18
+        scenario { vm ->
+            runCurrent()
+            settingStatuses.add(HttpStatusCode.InternalServerError to false)
+            settingStatuses.add(HttpStatusCode.InternalServerError to false)
+            vm.setSwitch(HomeSwitch.HideWatchedItems, false)
+            vm.setSwitch(HomeSwitch.HideWatchedItems, true)
+            vm.setSwitch(HomeSwitch.HideWatchedItems, false)
+            runCurrent()
+            assertEquals(listOf("false", "true", "false"), settingWrites.map { it.second })
+            assertEquals(false, vm.state.value.switches[HomeSwitch.HideWatchedItems])
+            assertEquals(false, stored["home.hide_watched_items"])
+            assertNull(vm.state.value.saveError)
         }
     }
 
