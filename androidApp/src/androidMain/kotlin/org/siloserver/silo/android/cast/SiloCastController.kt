@@ -4,6 +4,7 @@ import android.util.Log
 import androidx.annotation.StringRes
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -315,6 +316,17 @@ class SiloCastController(
 
     private val resumeTokens = SiloCastResumeTokens(AndroidServerRegistry::serverIdsMatch)
 
+    /**
+     * The TVs the viewer picked, each at the address it had then. The Remote also reaches a TV by itself
+     * when it follows a move, and all it knows of that one is what the network says. It may control such
+     * a TV, but never signs it in. Only a pick changes that.
+     */
+    private val picked: MutableSet<TvAddress> = ConcurrentHashMap.newKeySet()
+
+    private data class TvAddress(val deviceId: String, val host: String, val port: Int, val transport: SiloCastTransport)
+
+    private val SiloCastTarget.address get() = TvAddress(deviceId, host, port, transport)
+
     @Volatile
     private var remoteScreenVisible = false
 
@@ -435,12 +447,18 @@ class SiloCastController(
         return remembered.takeIf { _state.value.targets.none { it.deviceId == remembered.deviceId } }
     }
 
-    fun launchOnTarget(
+    /** The viewer picked [target] to play [request]. */
+    fun launchOnTarget(target: SiloCastTarget, request: SiloCastLaunchRequest) {
+        picked += target.address
+        launch(target, request)
+    }
+
+    private fun launch(
         target: SiloCastTarget,
         request: SiloCastLaunchRequest,
         replaceConsent: SiloCastReplaceConsent? = null,
     ) {
-        intentGeneration.incrementAndGet()
+        val generation = intentGeneration.incrementAndGet()
         cancelAutoResumeProbe()
         val previousItem = _state.value.takeIf { it.connectedTarget?.deviceId == target.deviceId }?.playbackState
         val pending = SiloCastPendingLaunch(
@@ -502,6 +520,7 @@ class SiloCastController(
                             name = target.name,
                             serverId = request.serverId,
                             isRoku = target.isRoku,
+                            followed = target.address !in picked,
                         ),
                     )
                 }
@@ -535,6 +554,18 @@ class SiloCastController(
                     }
                     _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
                 }
+            } catch (error: SiloCastUnpickedTv) {
+                connectionMutex.withLock {
+                    // The viewer may have chosen something else by now, even this TV.
+                    if (generation != intentGeneration.get()) return@launch
+                    // Let go of it, so that the remote asks them to choose a TV.
+                    synchronized(lastTargetLock) { lastTargetStore.clear() }
+                    suppressReconnect = true
+                    runCatching { send(SiloCastMessage.Close()) }
+                    closeConnectionLocked()
+                    _state.update { it.copy(error = error.text) }
+                }
+                _launchFeedback.tryEmit(SiloCastLaunchFeedback.Failed)
             } catch (error: Throwable) {
                 if (isCurrentLaunch(self)) {
                     _state.update {
@@ -665,7 +696,7 @@ class SiloCastController(
             }
             return true
         }
-        launchOnTarget(target = target, request = request)
+        launch(target, request)
         return true
     }
 
@@ -677,14 +708,16 @@ class SiloCastController(
             it.copy(pendingReplace = null)
         }
         val choice = pending ?: return
-        launchOnTarget(choice.target, choice.request, choice.consent)
+        launch(choice.target, choice.request, choice.consent)
     }
 
     fun cancelReplace() {
         _state.update { it.copy(pendingReplace = null) }
     }
 
+    /** The viewer picked [target]. */
     fun connect(target: SiloCastTarget) {
+        picked += target.address
         intentGeneration.incrementAndGet()
         cancelAutoResumeProbe()
         val disconnectsAtTap = disconnectCount()
@@ -1076,6 +1109,7 @@ class SiloCastController(
                     }.first()
                 } ?: return@launch
                 if (session != null || !appInForeground) return@launch
+                if (!persisted.followed) picked += match.address
                 try {
                     ensureConnected(match, passive = true)
                 } catch (cancelled: CancellationException) {
@@ -1178,10 +1212,27 @@ class SiloCastController(
         }
         if (passive && (session != null || reconnectJob != null || !appInForeground || _state.value.launch != null)) return@withLock
         if (disconnectsAtStart != disconnectCount()) throw CancellationException("Disconnected before connect")
+        // Saved under the active server's key: a TV matched by deployment
+        // identity advertises another address's key, which auto-resume
+        // would no longer recognise as this server.
+        fun remember() {
+            if (!targetsActiveServer) return
+            rememberTarget(
+                disconnectsAtStart,
+                SiloCastPersistedTarget(
+                    deviceId = target.deviceId,
+                    name = target.name,
+                    serverId = activeServerId,
+                    isRoku = target.isRoku,
+                    followed = target.address !in picked,
+                ),
+            )
+        }
         if (_state.value.connectedTarget?.deviceId == target.deviceId && session?.isConnected == true) {
             if (!passive) {
                 markEngaged()
                 _state.update { it.copy(isAutoResuming = false) }
+                remember()
             }
             return@withLock
         }
@@ -1205,21 +1256,7 @@ class SiloCastController(
             )
         }
         openSessionLocked(target, passive, disconnectsAtStart)
-        if (targetsActiveServer) {
-            // Saved under the active server's key: a TV matched by deployment
-            // identity advertises another address's key, which auto-resume
-            // would no longer recognise as this server.
-            rememberTarget(
-                disconnectsAtStart,
-                SiloCastPersistedTarget(
-                    deviceId = target.deviceId,
-                    name = target.name,
-                    serverId = activeServerId,
-                    isRoku = target.isRoku,
-                ),
-            )
-        }
-        Unit
+        remember()
     }
 
     /** Opens the transport and starts the read/heartbeat loops. Caller must
@@ -1367,6 +1404,8 @@ class SiloCastController(
             ?: throw SiloCastFailure(CommonR.string.cast_remote_error_accountUnavailable)
         if (scope.serverId != server.id) throw SiloCastFailure(CommonR.string.cast_remote_error_serverChanged)
 
+        // Without a pick the TV hears only what the offer cannot do without.
+        val isPicked = target.address in picked
         val handoff = PendingHandoff(requestId = UUID.randomUUID().toString())
         pendingHandoff = handoff
         var challenge: SiloCastHandoffChallenge? = null
@@ -1377,13 +1416,13 @@ class SiloCastController(
                         requestId = handoff.requestId,
                         serverId = server.id,
                         serverURL = server.url,
-                        serverName = server.displayName,
+                        serverName = if (isPicked) server.displayName else null,
                         profileId = profileId,
-                        profileName = profileNameProvider(profileId),
+                        profileName = if (isPicked) profileNameProvider(profileId) else null,
                         // Metadata warms alongside the connection. Never delay the offer for it.
-                        title = _state.value.launch?.takeIf { it.id == launchId }?.title,
+                        title = if (isPicked) _state.value.launch?.takeIf { it.id == launchId }?.title else null,
                         serverIdentity = server.deploymentIdentity,
-                        resumeToken = resumeTokens.token(target.deviceId, server.id, profileId),
+                        resumeToken = if (isPicked) resumeTokens.token(target.deviceId, server.id, profileId) else null,
                         replaceConfirmed = if (replaceConsent != null) true else null,
                         replacingContentId = replaceConsent?.contentId,
                     ),
@@ -1402,6 +1441,8 @@ class SiloCastController(
             val ready: SiloCastHandoffReady = when (readyOrChallenge) {
                 is SiloCastHandoffReady -> readyOrChallenge
                 is SiloCastHandoffChallenge -> {
+                    // Whoever plays the moved film is signed in already, and asks for nothing.
+                    if (!isPicked) throw SiloCastUnpickedTv()
                     challenge = readyOrChallenge
                     val lookup = deviceLoginApi
                         .lookupDeviceLoginForScope(scope.withProfile(profileId), readyOrChallenge.userCode)
@@ -1431,7 +1472,7 @@ class SiloCastController(
             if (!(AndroidServerRegistry.serverIdsMatch(ready.serverId, server.id) && ready.profileId == profileId)) {
                 throw SiloCastFailure(CommonR.string.cast_remote_error_differentProfile)
             }
-            resumeTokens.store(ready.resumeToken, target.deviceId, server.id, profileId)
+            if (isPicked) resumeTokens.store(ready.resumeToken, target.deviceId, server.id, profileId)
         } catch (t: Throwable) {
             // Superseding a launch cancels this coroutine. Finish the old
             // handoff's server/TV cleanup before releasing launchMutex so the
@@ -1552,20 +1593,7 @@ class SiloCastController(
                                 if (session != null) return@launch
                                 try {
                                     // Still passive if the user never engaged.
-                                    // DHCP and service re-registration can change the endpoint.
-                                    val currentServer = serverRegistry.activeEntry.value
-                                    val fresh = browser.targets.value.firstOrNull {
-                                        // A TV using our borrowed profile re-advertises our server.
-                                        it.deviceId == target.deviceId && it.transport == target.transport &&
-                                            it.keyId == target.keyId && (
-                                                AndroidServerRegistry.serversMatch(
-                                                    target.serverId, target.serverIdentity, it.serverId, it.serverIdentity,
-                                                ) || AndroidServerRegistry.serversMatch(
-                                                    currentServer?.id, currentServer?.verifiedServerId, it.serverId, it.serverIdentity,
-                                                )
-                                            )
-                                    }
-                                    openSessionLocked(fresh ?: target, passive = sessionIsAutoResumed)
+                                    openSessionLocked(target, passive = sessionIsAutoResumed)
                                     true
                                 } catch (e: CancellationException) {
                                     throw e
@@ -1998,6 +2026,9 @@ class SiloCastController(
         val nowPlaying: SiloCastNowPlayingSummary?,
         text: SiloCastText,
     ) : SiloCastFailure(text)
+
+    /** A TV the viewer did not pick asks for a sign-in. */
+    private class SiloCastUnpickedTv : SiloCastFailure(CommonR.string.cast_remote_error_codeUnverified)
 
     private fun <T> ApiResult<T>.successOrThrow(): T = when (this) {
         is ApiResult.Success -> data

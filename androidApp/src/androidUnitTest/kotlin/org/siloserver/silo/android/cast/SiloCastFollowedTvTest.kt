@@ -1,0 +1,394 @@
+package org.siloserver.silo.android.cast
+
+import android.content.Context
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpStatusCode
+import java.io.InputStream
+import java.io.OutputStream
+import java.lang.reflect.Proxy
+import java.net.ServerSocket
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.concurrent.thread
+import kotlin.test.AfterTest
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.json.Json
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.siloserver.silo.cast.SiloCastFeature
+import org.siloserver.silo.cast.SiloCastHandoffChallenge
+import org.siloserver.silo.cast.SiloCastHandoffOffer
+import org.siloserver.silo.cast.SiloCastHandoffReady
+import org.siloserver.silo.cast.SiloCastHello
+import org.siloserver.silo.cast.SiloCastLaunchRequest
+import org.siloserver.silo.cast.SiloCastMessage
+import org.siloserver.silo.cast.SiloCastPeerRole
+import org.siloserver.silo.cast.SiloCastPlaybackRequest
+import org.siloserver.silo.cast.SiloCastPlaybackState
+import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.cast.SiloCastFrame
+import org.siloserver.silo.common.cast.SiloCastFrameBuffer
+import org.siloserver.silo.common.cast.SiloCastNsdBrowser
+import org.siloserver.silo.common.cast.SiloCastTarget
+import org.siloserver.silo.common.lan.SiloCastTls
+import org.siloserver.silo.common.remote.RemoteMove
+import org.siloserver.silo.model.auth.DeviceLoginDecisionResponse
+import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
+import org.siloserver.silo.model.server.ServerEntry
+import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.ServerRegistry
+import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.network.TokenManagerImpl
+import org.siloserver.silo.network.api.CatalogApi
+import org.siloserver.silo.network.api.DefaultDeviceLoginApi
+import org.siloserver.silo.network.api.DeviceLoginApi
+import org.siloserver.silo.network.apiv2.ApiV2Gate
+import org.siloserver.silo.network.apiv2.RemoteDevice
+import org.siloserver.silo.repository.CatalogRepository
+
+/** A TV that the Remote reached by itself may be controlled, but never gets a sign-in. TVs answer over loopback. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = android.app.Application::class)
+class SiloCastFollowedTvTest {
+    private val context: Context = RuntimeEnvironment.getApplication()
+    private val store = SharedPrefsSiloCastLastTargetStore(context)
+    private val tvs = mutableListOf<Tv>()
+    private val phones = mutableListOf<Phone>()
+
+    @AfterTest fun closeAll() {
+        phones.forEach { it.controller.close() }
+        tvs.forEach(Tv::close)
+    }
+
+    private val office = Tv("office", "Office", session = "before")
+    private val bedroom = Tv("bedroom", "Bedroom", session = "after")
+
+    @Test fun aTvThatWasFollowedNeverGetsASignIn() {
+        val phone = Phone().follows(office, bedroom)
+        phone.plays("next")
+        phone.wasRefusedBy(bedroom)
+    }
+
+    @Test fun norDoesItAfterTheConnectionDropped() {
+        val phone = Phone().follows(office, bedroom)
+        bedroom.drop()
+        phone.eventually("it connects again") { bedroom.hellos == 3 && phone.controller.state.value.isConnected }
+        phone.plays("next")
+        phone.wasRefusedBy(bedroom)
+    }
+
+    @Test fun norDoesItAfterTheAppStartsAgain() {
+        Phone().follows(office, bedroom).controller.close()
+        val phone = Phone()
+        phone.controller.onAppForeground()
+        phone.eventually("it finds the TV again") { phone.controller.state.value.destination?.deviceId == "bedroom" }
+        phone.plays("next")
+        phone.wasRefusedBy(bedroom)
+    }
+
+    @Test fun aFollowedTvThatIsSignedInPlaysAtOnceAndLearnsLittle() {
+        bedroom.signedIn = true
+        val phone = Phone().follows(office, bedroom)
+        phone.plays("next")
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        phone.eventually("the remote shows it") { phone.controller.state.value.launch == null }
+        assertNull(phone.controller.state.value.error)
+        // Its token is worth nothing, and what it is offered is only what the protocol needs.
+        phone.plays("another")
+        phone.eventually("that one starts too") { bedroom.launches == listOf("next", "another") }
+        for (offer in bedroom.offers) {
+            assertEquals(listOf(null, null, null, null), listOf(offer.resumeToken, offer.title, offer.profileName, offer.serverName))
+        }
+        assertTrue(phone.approved.isEmpty())
+        phone.controller.connect(bedroom.target)
+        phone.eventually("the pick is remembered") { store.load()?.followed == false }
+        phone.plays("third")
+        phone.eventually("the third one starts") { bedroom.launches.size == 3 }
+        assertNull(bedroom.offers.last().resumeToken, "nothing it said before the pick counts")
+    }
+
+    @Test fun theSameTvPickedByTheViewerWorksAsBefore() {
+        val phone = Phone().follows(office, bedroom)
+        phone.plays("next")
+        phone.wasRefusedBy(bedroom)
+        phone.controller.connect(bedroom.target)
+        phone.eventually("the viewer's pick connects") { phone.controller.state.value.destination?.deviceId == "bedroom" }
+        phone.plays("next")
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertEquals(listOf("bedroom"), phone.approved)
+        phone.plays("another")
+        phone.eventually("that one starts too") { bedroom.launches == listOf("next", "another") }
+        assertEquals("token-bedroom", bedroom.offers.last().resumeToken)
+        assertEquals("Anna", bedroom.offers.last().profileName)
+        assertEquals(false, store.load()?.followed)
+    }
+
+    @Test fun aPickCountsWhileTheRemoteIsThereAlreadyAndLasts() {
+        val first = Phone().follows(office, bedroom)
+        assertEquals(true, store.load()?.followed)
+        first.controller.connect(bedroom.target)
+        first.eventually("the pick is remembered") { store.load()?.followed == false }
+        assertEquals(2, bedroom.hellos, "it stays connected")
+        first.controller.close()
+
+        val phone = Phone()
+        phone.controller.onAppForeground()
+        phone.eventually("it finds the TV again") { phone.controller.state.value.destination?.deviceId == "bedroom" }
+        phone.plays("next")
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertEquals(listOf("bedroom"), phone.approved)
+    }
+
+    @Test fun pickingATvForAFilmCountsToo() {
+        val phone = Phone()
+        phone.controller.launchOnTarget(bedroom.target, SiloCastLaunchRequest("server", film("next")))
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertEquals(listOf("bedroom"), phone.approved)
+    }
+
+    @Test fun aTvThatWasPickedBeforeKeepsThatWhenTheRemoteComesBack() {
+        val phone = Phone().follows(office, bedroom)
+        phone.follow(from = bedroom, to = office)
+        phone.plays("next")
+        phone.eventually("the film starts") { office.launches == listOf("next") }
+        assertEquals(listOf("office"), phone.approved)
+    }
+
+    @Test fun somethingElseUnderTheNameAndIdOfAPickedTvIsNotThatTv() {
+        val phone = Phone().follows(office, bedroom)
+        phone.follow(from = bedroom, to = office)
+        phone.plays("first")
+        phone.eventually("the picked TV gets its sign-in") { phone.controller.state.value.playbackState?.sessionId == "before-first" }
+        bedroom.film = "first"
+        phone.follow(from = office, to = bedroom, session = "before-first")
+        phone.approved.clear()
+        phone.looked.clear()
+        val other = Tv("office", "Office", session = "before")
+        other.film = "first"
+        phone.finds(other)
+        phone.follow(from = bedroom, to = other)
+        phone.plays("next")
+        phone.wasRefusedBy(other)
+    }
+
+    @Test fun aReconnectGoesToTheTvItLost() {
+        val phone = Phone()
+        phone.controller.connect(office.target)
+        phone.eventually("it connects") { phone.controller.state.value.playbackState != null }
+        val other = Tv("office", "Office", session = "before")
+        phone.finds(other)
+        office.drop()
+        phone.eventually("it connects again") { office.hellos == 2 || other.hellos > 0 }
+        assertEquals(0, other.hellos)
+    }
+
+    @Test fun aTvRememberedByAnEarlierVersionCountsAsPicked() {
+        context.getSharedPreferences("silocast", Context.MODE_PRIVATE).edit()
+            .putString("last_target", """{"deviceId":"bedroom","name":"Bedroom","serverId":"server"}""").commit()
+        val phone = Phone()
+        phone.controller.onAppForeground()
+        phone.eventually("it finds the TV again") { phone.controller.state.value.destination?.deviceId == "bedroom" }
+        phone.plays("next")
+        phone.eventually("the film starts") { bedroom.launches == listOf("next") }
+        assertEquals(listOf("bedroom"), phone.approved)
+    }
+
+    private fun film(id: String) = SiloCastPlaybackRequest(contentId = id, startFromBeginning = true)
+
+    private inner class Phone {
+        val approved = CopyOnWriteArrayList<String>()
+        /** Codes this phone asked its server about, for whatever reason. */
+        val looked = CopyOnWriteArrayList<String>()
+        val browser = SiloCastNsdBrowser(context).apply { setDebugTargets(listOf(office.target, bedroom.target)) }
+        private val client = HttpClient(MockEngine { respond("", HttpStatusCode.ServiceUnavailable) })
+        private val scope = AuthScopeSnapshot("server", "p1", "https://fixture.example", null)
+        val controller = SiloCastController(
+            browser = browser,
+            serverRegistry = registry(ServerEntry(id = "server", url = "https://fixture.example", fetchedName = "Home")),
+            tokenManager = object : TokenManager by TokenManagerImpl() {
+                override suspend fun snapshotCurrentScope() = scope
+                override suspend fun getProfileId() = "p1"
+            },
+            deviceLoginApi = object : DeviceLoginApi by DefaultDeviceLoginApi(client, ApiV2Gate.Unrestricted) {
+                override suspend fun lookupDeviceLoginForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginLookupResponse> {
+                    looked += code
+                    return ApiResult.Success(
+                        DeviceLoginLookupResponse("pending", code, "match", clientPurpose = "remote_playback", temporary = true),
+                    )
+                }
+                override suspend fun approveRemotePlaybackForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginDecisionResponse> {
+                    approved += code
+                    tvs.first { it.id == code }.approved = true
+                    return ApiResult.Success(DeviceLoginDecisionResponse("approved"))
+                }
+                override suspend fun denyDeviceLoginForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginDecisionResponse> {
+                    looked += code
+                    return ApiResult.Success(DeviceLoginDecisionResponse("denied"))
+                }
+            },
+            catalogRepository = CatalogRepository(CatalogApi(client)),
+            lastTargetStore = store,
+            deviceNameProvider = { "Phone" },
+            deviceIdProvider = { "phone" },
+            profileNameProvider = { "Anna" },
+        ).also { phones += this }
+
+        /** The viewer picked [from]. Its film goes to [to], and the Remote goes with it. */
+        fun follows(from: Tv, to: Tv) = apply {
+            controller.connect(from.target)
+            eventually("the picked TV says what it plays") { controller.state.value.playbackState?.sessionId == from.session }
+            follow(from, to)
+        }
+
+        /** The network shows [tv] now instead of the one with the same ID. */
+        fun finds(tv: Tv) {
+            browser.setDebugTargets(browser.targets.value.filterNot { it.deviceId == tv.id } + tv.target)
+            eventually("the network shows it") { tv.target in controller.state.value.targets }
+        }
+
+        fun follow(from: Tv, to: Tv, session: String = from.session) {
+            controller.follow(
+                RemoteMove(session, RemoteDevice(to.id, to.name, "android_tv", to.session, "film", "1", groupId = null, leader = true)),
+            )
+            eventually("the Remote follows") {
+                controller.state.value.let { it.connectedTarget == to.target && it.playbackState?.sessionId == to.session && it.launch == null }
+            }
+        }
+
+        /** Play on the phone, and yes to replacing what is on. */
+        fun plays(id: String) {
+            assertTrue(controller.launchOnConnectedTarget(film(id)))
+            if (controller.state.value.pendingReplace != null) controller.confirmReplace()
+        }
+
+        fun wasRefusedBy(tv: Tv) {
+            eventually("the launch ends") { controller.state.value.let { it.launch == null && it.error != null } }
+            assertEquals(SiloCastText.Res(CommonR.string.cast_remote_error_codeUnverified), controller.state.value.error)
+            assertNull(controller.state.value.destination, "the viewer is asked to choose a TV")
+            eventually("the TV hears of it") { tv.cancelled && tv.goodbyes > 0 }
+            assertNull(store.load(), "nothing goes back there by itself")
+            assertTrue(approved.isEmpty(), "$approved")
+            assertTrue(looked.isEmpty(), "nothing it says goes to the server")
+            assertTrue(tv.offers.all { it.resumeToken == null })
+            assertTrue(tv.launches.isEmpty())
+        }
+
+        fun eventually(what: String, condition: () -> Boolean) {
+            val until = System.nanoTime() + 15_000_000_000
+            while (!condition()) {
+                assertTrue(System.nanoTime() < until, "$what: ${controller.state.value}")
+                Thread.sleep(10)
+            }
+        }
+    }
+
+    private inner class Tv(val id: String, val name: String, val session: String) {
+        /** It has its own sign-in for the profile, so it needs none from the phone. */
+        @Volatile var signedIn = false
+        @Volatile var film = "film"
+        @Volatile var approved = false
+        @Volatile var cancelled = false
+        val offers = CopyOnWriteArrayList<SiloCastHandoffOffer>()
+        val launches = CopyOnWriteArrayList<String>()
+        @Volatile var hellos = 0
+        @Volatile var goodbyes = 0
+        private val json = Json { encodeDefaults = false; ignoreUnknownKeys = true }
+        private val server = ServerSocket(0)
+        private val open = CopyOnWriteArrayList<org.siloserver.silo.common.lan.SiloCastTlsSession>()
+        val target = SiloCastTarget(id, name, "127.0.0.1", server.localPort, 2, serverId = "server", isPlaying = true)
+
+        init {
+            tvs += this
+            thread(isDaemon = true) {
+                while (!server.isClosed) {
+                    val socket = runCatching { server.accept() }.getOrNull() ?: break
+                    thread(isDaemon = true) {
+                        runCatching {
+                            val session = SiloCastTls.accept(socket)
+                            open += session
+                            serve(session.input, session.output)
+                        }
+                    }
+                }
+            }
+        }
+
+        private fun serve(input: InputStream, output: OutputStream) {
+            fun say(message: SiloCastMessage) = synchronized(output) {
+                output.write(SiloCastFrame.encode(json.encodeToString(SiloCastMessage.serializer(), message).encodeToByteArray()))
+                output.flush()
+            }
+            fun ready(requestId: String) = say(
+                SiloCastMessage.HandoffReady(SiloCastHandoffReady(requestId, "server", "p1", "2030-01-01T00:00:00Z", signedIn, "token-$id")),
+            )
+            say(SiloCastMessage.Hello(SiloCastHello(SiloCastPeerRole.Tv, name, id, "server", "Home", listOf(2), features = SiloCastFeature.receiverFeatures)))
+            val frames = SiloCastFrameBuffer()
+            val chunk = ByteArray(8_192)
+            while (true) {
+                val read = input.read(chunk)
+                if (read < 0) return
+                for (frame in frames.append(chunk.copyOf(read))) when (val message = SiloCastMessage.decodeOrNull(json, frame.decodeToString())) {
+                    is SiloCastMessage.Hello -> { hellos++; say(SiloCastMessage.State(playing(film, session))) }
+                    is SiloCastMessage.Ping -> say(SiloCastMessage.Pong())
+                    is SiloCastMessage.HandoffOffer -> {
+                        val offer = message.handoffOffer
+                        cancelled = false
+                        offers += offer
+                        if (signedIn || offer.resumeToken == "token-$id") ready(offer.requestId)
+                        else {
+                            say(SiloCastMessage.HandoffChallenge(SiloCastHandoffChallenge(offer.requestId, id, "match", "2030-01-01T00:00:00Z")))
+                            thread(isDaemon = true) {
+                                repeat(300) { if (!approved && !cancelled) Thread.sleep(10) }
+                                if (approved) runCatching { ready(offer.requestId) }
+                            }
+                        }
+                    }
+                    is SiloCastMessage.HandoffCancel -> { goodbyes = 0; cancelled = true }
+                    is SiloCastMessage.Close -> goodbyes++
+                    is SiloCastMessage.Launch -> {
+                        val film = message.launch.playback.contentId
+                        launches += film
+                        say(SiloCastMessage.State(playing(film, "$session-$film")))
+                    }
+                    else -> Unit
+                }
+            }
+        }
+
+        private fun playing(film: String, session: String) = SiloCastPlaybackState(
+            contentId = film, sessionId = session, title = film, isPlaying = true, isLoading = false, isBuffering = false,
+            currentTime = 10.0, duration = 100.0, audioTracks = emptyList(), subtitleTracks = emptyList(), qualityOptions = emptyList(),
+            activeQualityId = "auto", isQualitySwitching = false, playbackSpeed = 1.0, videoGravity = "fit", hdrEnabled = false,
+            supportsVideoGravity = false, supportsHDRToggle = false, volume = 1.0, isMuted = false, hasNextEpisode = false,
+        )
+
+        /** The network drops every connection without a goodbye. */
+        fun drop() = open.toList().forEach { open -= it; it.close() }
+
+        fun close() {
+            runCatching { server.close() }
+            drop()
+        }
+    }
+
+    private fun registry(entry: ServerEntry): ServerRegistry = Proxy.newProxyInstance(
+        ServerRegistry::class.java.classLoader, arrayOf(ServerRegistry::class.java),
+    ) { _, method, _ ->
+        when (method.name) {
+            "getActiveEntry" -> MutableStateFlow(entry)
+            "getActiveServerId" -> MutableStateFlow(entry.id)
+            "getEntries" -> MutableStateFlow(listOf(entry))
+            else -> error(method.name)
+        }
+    } as ServerRegistry
+}
