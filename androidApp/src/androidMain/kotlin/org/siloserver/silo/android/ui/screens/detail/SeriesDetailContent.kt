@@ -194,9 +194,10 @@ fun SeriesDetailContent(
             partSelection.select(foldedAnchor.contentId, part)
         }
     }
-    val hidesSelectedEpisodeOverview = LocalEpisodeSpoilerPrefs.current
-        .hidesOverview(EpisodeSpoilers.isUnwatched(selectedEpisode?.userData))
-    val selectedPart = partSelection.tabs(selectedEpisode, hidesSelectedEpisodeOverview)?.selected
+    val selectedRow = foldedAnchor ?: selectedEpisode
+    val hidesSelectedRowOverview = LocalEpisodeSpoilerPrefs.current
+        .hidesOverview(EpisodeSpoilers.isUnwatched(selectedRow?.userData))
+    val selectedPart = partSelection.tabs(selectedRow, hidesSelectedRowOverview)?.selected
     // iOS keeps the series cast credit stable while the selected episode's
     // playback options change. Reusing the series credit avoids
     // replacing it with a skeleton (and repainting different names) on every
