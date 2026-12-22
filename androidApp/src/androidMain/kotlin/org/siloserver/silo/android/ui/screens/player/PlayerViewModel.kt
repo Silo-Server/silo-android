@@ -517,7 +517,7 @@ class PlayerViewModel(
         private val PLAYBACK_FAILED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_playbackFailed)
         private val SEEK_FAILED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_seekFailed)
         private val SEEK_UNSUPPORTED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_seekUnsupported)
-        private const val CONTROLS_AUTO_HIDE_MS = 3_000L
+        private const val CONTROLS_AUTO_HIDE_MS = 5_000L
         // Record a durable position roughly every 10s of content time (matches the
         // server reporter cadence) to bound DB/outbox churn.
         private const val POSITION_RECORD_INTERVAL_SEC = 10.0
@@ -1690,6 +1690,7 @@ class PlayerViewModel(
     private var controlsHideJob: Job? = null
     // True while the seek bar is dragged; see onScrubbingChanged.
     private var scrubbing = false
+    private var menuOpen = false
     private var introObserverJob: Job? = null
     private var segmentObserverJob: Job? = null
     private var lifecycleObserverJob: Job? = null
@@ -7771,6 +7772,17 @@ class PlayerViewModel(
         scheduleControlsHide()
     }
 
+    /**
+     * Holds the controls while a menu is open, so closing it returns to them
+     * with their full time instead of to a bare picture. Moving from one menu
+     * to another counts as one open menu.
+     */
+    fun onMenuOpenChanged(open: Boolean) {
+        if (menuOpen == open) return
+        menuOpen = open
+        if (open) controlsHideJob?.cancel() else showControls()
+    }
+
     /** Called when the user exits the player. */
     fun onExit() {
         if (!exitPrepared.compareAndSet(false, true)) return
@@ -7880,7 +7892,7 @@ class PlayerViewModel(
 
     private fun scheduleControlsHide() {
         controlsHideJob?.cancel()
-        if (scrubbing) return
+        if (scrubbing || menuOpen) return
         controlsHideJob = viewModelScope.launch {
             delay(CONTROLS_AUTO_HIDE_MS)
             val state = _uiState.value

@@ -370,6 +370,7 @@ fun PlayerOverlay(
         (versionSheetVisible && hasVersionMenu) || settingsSheetVisible ||
         subtitleStyleVisible || sleepTimerVisible || chaptersSheetVisible || statsSheetVisible ||
         subtitleSearchVisible || aiTranslateVisible
+    LaunchedEffect(anyMenuOpen) { viewModel.onMenuOpenChanged(anyMenuOpen) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val menuPresentation = playerMenuPresentationFor(
