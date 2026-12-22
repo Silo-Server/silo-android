@@ -29,16 +29,19 @@ import org.siloserver.silo.model.request.RequestActionMessage
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestAvailability
 import org.siloserver.silo.model.request.RequestMediaDetail
+import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
 import org.siloserver.silo.model.request.RequestStatus
+import org.siloserver.silo.model.request.applying
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.DefaultRequestsApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.repository.applyingRequestEvent
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -79,6 +82,8 @@ class RequestDetailFollowTest {
         val calls = mutableListOf<String>()
         /** When set, detail reads wait for it, so a read can be held out across a follow. */
         var detailGate: CompletableDeferred<Unit>? = null
+        var titleReadsFail = false
+        var listReadsFail = false
     }
 
     private fun TestScope.harness(server: Server): Triple<RequestsRepository, RequestsFeatureStore, RequestDetailViewModel> {
@@ -96,6 +101,9 @@ class RequestDetailFollowTest {
                         """{"requests_enabled":${server.followSupported},"allowed":true,"state":"available","follow_supported":${server.followSupported},"request_options_supported":${server.plans},"request_versions_supported":${server.versions},"request_selections_supported":${server.plans},"season_requests_supported":${server.plans}}""",
                         headers = json,
                     )
+                    server.listReadsFail && path == "/api/v2/requests/mine" ||
+                        server.titleReadsFail && path.startsWith("/api/v2/requests/detail/") ->
+                        respond("{}", HttpStatusCode.ServiceUnavailable, problem)
                     path == "/api/v2/requests/mine" -> respond("""{"items":[${server.mine}],"page":{"has_more":false}}""", headers = json)
                     path == "/api/v2/requests/search" -> respond(
                         """{"page":1,"total_pages":1,"total_results":1,"results":[${titleJson(following = false)}]}""",
@@ -165,6 +173,184 @@ class RequestDetailFollowTest {
         assertFalse(vm.uiState.value.isSubmissionUnconfirmed)
         assertNull(vm.uiState.value.actionErrorMessage)
         assertEquals(1, server.calls.count { it.startsWith("POST") })
+    }
+
+    private fun saved(id: String, version: String, quality: String = "", outcome: String = "active", created: String = "2026-12-01T00:00:00Z") =
+        """{"id":"$id","media_type":"movie","tmdb_id":1399,"title":"Film","requested_version":"$version","status":"pending","outcome":"$outcome",""" +
+            """"options":[${if (quality.isEmpty()) "" else """{"label":"Quality profile","value_label":"$quality","by_admin":false}"""}],""" +
+            """"created_at":"$created","updated_at":"$created"}"""
+
+    private val qualityField =
+        """[{"label":"Quality profile","key":"p","default":"slow","choices":[{"label":"Slow","value":"slow"},{"label":"Fast","value":"fast"}]}]"""
+
+    @Test
+    fun anExplicitVersionIsNotConfirmedByOtherRequestsForAMissingTitle() = runTest {
+        val server = Server(detail = movie, plans = true, type = "movie") { request ->
+            if (request.method == HttpMethod.Get) {
+                HttpStatusCode.OK to """{"offer":"auto","options":[],"versions":[{"version":"uhd","offer":"exact","options":$qualityField}]}"""
+            } else {
+                HttpStatusCode.GatewayTimeout to "{}"
+            }
+        }
+        val (repository, _, vm) = ready(server)
+        vm.openOptions()
+        runCurrent()
+        vm.chooseVersion("uhd")
+        vm.pickOption("p", "fast")
+        vm.confirmOptions()
+        runCurrent()
+        assertTrue(vm.uiState.value.isSubmissionUnconfirmed)
+
+        // Another device's Standard request, then its UHD request with other settings.
+        server.detail = movie.replace(""""requestable":true""", """"requestable":false,"status":"pending","reason":"already_requested"""")
+        for (other in listOf(saved("r1", "standard", "Fast"), saved("r2", "uhd", "Slow"))) {
+            server.mine = other
+            repository.refreshMine()
+            vm.load()
+            runCurrent()
+            assertTrue(vm.uiState.value.isSubmissionUnconfirmed, other)
+        }
+
+        server.mine = saved("r3", "uhd", "Fast")
+        repository.refreshMine()
+        vm.load()
+        runCurrent()
+        assertFalse(vm.uiState.value.isSubmissionUnconfirmed)
+    }
+
+    @Test
+    fun aTimedOutSettingsSaveStaysUncertainUntilTheSettingsAreStored() = runTest {
+        val server = Server(detail = movie, plans = true, type = "movie", mine = saved("r1", "uhd", "Slow")) { request ->
+            when {
+                request.method == HttpMethod.Post -> HttpStatusCode.GatewayTimeout to "{}"
+                request.url.encodedPath.endsWith("/r1/options") -> HttpStatusCode.OK to """{"offer":"edit","options":$qualityField}"""
+                else -> HttpStatusCode.OK to """{"upgrade":true,"offer":"","options":[],"selections":[{"id":"r1","version":"uhd","status":"pending","requested_by_viewer":true}]}"""
+            }
+        }
+        val (repository, _, vm) = ready(server)
+        vm.openOptions()
+        runCurrent()
+        vm.editOptions("r1")
+        runCurrent()
+        vm.pickOption("p", "fast")
+        vm.confirmOptions()
+        runCurrent()
+        // The request still exists, unchanged: that says nothing about the save.
+        assertTrue(vm.uiState.value.isSubmissionUnconfirmed)
+        assertEquals(RequestActionMessage.UnconfirmedSubmit, vm.uiState.value.actionErrorMessage)
+
+        server.listReadsFail = true
+        repository.refreshMine()
+        vm.load()
+        runCurrent()
+        assertTrue(vm.uiState.value.isSubmissionUnconfirmed)
+
+        // The hold lapses so the settings can be opened again, still unconfirmed.
+        server.listReadsFail = false
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isSubmissionUnconfirmed)
+        assertEquals(RequestActionMessage.UnconfirmedSubmit, vm.uiState.value.actionErrorMessage)
+
+        server.mine = saved("r1", "uhd", "Fast")
+        repository.refreshMine()
+        vm.load()
+        runCurrent()
+        assertNull(vm.uiState.value.actionErrorMessage)
+    }
+
+    @Test
+    fun refreshingAFailedSettingsEditKeepsEditingThatRequest() = runTest {
+        var optionsFail = false
+        val server = Server(detail = movie, plans = true, type = "movie", mine = saved("r1", "uhd", "Slow")) { request ->
+            when {
+                request.method == HttpMethod.Post || optionsFail -> HttpStatusCode.Forbidden to """{"title":"No","status":403,"detail":"No"}"""
+                request.url.encodedPath.endsWith("/r1/options") -> HttpStatusCode.OK to """{"offer":"edit","options":$qualityField}"""
+                else -> HttpStatusCode.OK to """{"offer":"new","options":[],"selections":[{"id":"r1","version":"uhd","status":"pending","requested_by_viewer":true}]}"""
+            }
+        }
+        val (_, _, vm) = ready(server)
+        vm.openOptions()
+        advanceUntilIdle()
+        vm.editOptions("r1")
+        advanceUntilIdle()
+        vm.confirmOptions()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.actionErrorMessage is RequestActionMessage.Failed)
+
+        for (fails in listOf(true, false)) {
+            optionsFail = fails
+            vm.refreshOptions()
+            advanceUntilIdle()
+            assertEquals("r1", vm.uiState.value.draft?.editingId)
+            assertEquals("edit", vm.uiState.value.draft?.offer?.offer)
+        }
+        assertNull(vm.uiState.value.actionErrorMessage)
+    }
+
+    @Test
+    fun cancellingOneSelectionKeepsTheOtherWhenTheReadsAfterItFail() = runTest {
+        val older = saved("r1", "standard", created = "2026-12-01T00:00:00Z")
+        val newer = saved("r2", "uhd", created = "2026-12-02T00:00:00Z")
+        val requested = movie.replace(""""requestable":true""", """"requestable":false,"status":"pending","reason":"already_requested","request_id":"r2"""")
+        val server = Server(detail = requested, plans = true, type = "movie", mine = "$older,$newer") { request ->
+            if (request.method == HttpMethod.Post) {
+                HttpStatusCode.OK to newer.replace(""""outcome":"active"""", """"outcome":"cancelled"""")
+            } else {
+                HttpStatusCode.OK to """{"upgrade":true,"offer":"","options":[],"selections":[{"id":"r2","version":"uhd","status":"pending","requested_by_viewer":true,"can_cancel":true}]}"""
+            }
+        }
+        val (repository, _, vm) = ready(server)
+        vm.openOptions()
+        advanceUntilIdle()
+        server.titleReadsFail = true
+        server.listReadsFail = true
+        vm.cancelSelection("r2")
+        advanceUntilIdle()
+
+        val state = vm.uiState.value
+        assertEquals("r1", state.record?.id)
+        assertEquals("r1", state.detail?.request?.requestId)
+        assertFalse(state.detail!!.request.requestable)
+        // The next page's first frame agrees.
+        val key = RequestDetailCache.Key("movie", 1399)
+        assertEquals("r1", repository.cache.ownRecord(key)?.id)
+        assertEquals("r1", repository.cache.firstFrameDetail(key)?.request?.requestId)
+        // So do cards on other screens.
+        val card = RequestMediaResult(mediaType = "movie", tmdbId = 1399, title = "Film", request = RequestState(requestId = "r2"))
+        assertEquals("r1", listOf(card).applyingRequestEvent(repository.lastUpdate.value!!).single().request.requestId)
+    }
+
+    @Test
+    fun cancellingTheViewersSelectionLeavesSomeoneElsesStateOnTheTitle() {
+        val other = RequestState(status = "pending", requestable = false, requestId = "other")
+        val cancelled = SiloJson.decodeFromString<MediaRequest>(saved("r1", "uhd", outcome = "cancelled"))
+        assertEquals(other, other.applying(cancelled, current = null))
+        assertTrue(other.copy(requestId = "r1").applying(cancelled, current = null).requestable)
+    }
+
+    @Test
+    fun aNewRequestsSettingsOpenEvenWhenTheReadsAfterItFail() = runTest {
+        var created = false
+        val server = Server(detail = movie, plans = true, type = "movie") { request ->
+            if (request.method == HttpMethod.Post) {
+                created = true
+                HttpStatusCode.OK to saved("r1", "uhd")
+            } else {
+                val selections = if (created) """{"id":"r1","version":"uhd","status":"pending","requested_by_viewer":true}""" else ""
+                HttpStatusCode.OK to """{"offer":"auto","options":[],"selections":[$selections],"versions":[{"version":"uhd","offer":"exact","options":[]}]}"""
+            }
+        }
+        val (_, _, vm) = ready(server)
+        vm.openOptions()
+        advanceUntilIdle()
+        server.titleReadsFail = true
+        server.listReadsFail = true
+        vm.chooseVersion("uhd")
+        vm.confirmOptions()
+        advanceUntilIdle()
+        vm.openOptions()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.canEdit("r1"))
     }
 
     @Test

@@ -81,6 +81,13 @@ data class RequestDraft(
 
     fun value(field: RequestOption): String = picks[field.key] ?: field.default
 
+    /** The chosen settings as a saved request lists them. */
+    val chosen: List<SavedRequestOption>
+        get() = fields.mapNotNull { field ->
+            val choice = field.choices.find { it.value == value(field) } ?: return@mapNotNull null
+            SavedRequestOption(field.label, choice.label, field.version, field.destination)
+        }
+
     fun applyTo(request: CreateMediaRequest): CreateMediaRequest? {
         val current = offer ?: return null
         if (editingId != null && fields.isEmpty()) return null

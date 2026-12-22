@@ -12,6 +12,7 @@ import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
 import org.siloserver.silo.model.request.RequestUserState
+import org.siloserver.silo.model.request.applying
 import org.siloserver.silo.model.request.requestInstantKey
 import org.siloserver.silo.model.request.without
 import org.siloserver.silo.network.ApiResult
@@ -37,7 +38,7 @@ class RequestDetailCache(
     data class Key(val mediaType: String, val tmdbId: Int)
 
     private val details = LinkedHashMap<Key, RequestMediaDetail>()
-    private var ownRecords: Map<Key, MediaRequest> = emptyMap()
+    private var ownRecords: Map<Key, List<MediaRequest>> = emptyMap()
     private val seeds = mutableMapOf<Key, RequestMediaResult>()
     private val prefetchQueue = ArrayDeque<Pair<Key, suspend (Key) -> ApiResult<RequestMediaDetail>>>()
     private var prefetchJob: Job? = null
@@ -45,13 +46,14 @@ class RequestDetailCache(
     private var generation = 0
 
     fun detail(key: Key): RequestMediaDetail? = details[key]
-    fun ownRecord(key: Key): MediaRequest? = ownRecords[key]
+    fun ownRecords(key: Key): List<MediaRequest> = ownRecords[key].orEmpty()
+    fun ownRecord(key: Key): MediaRequest? = currentRecord(ownRecords(key))
 
     /** A page to show before the detail read answers: the cached detail, or one built from a card or record. */
     fun firstFrameDetail(key: Key): RequestMediaDetail? =
         details[key]
             ?: seeds[key]?.let(::provisionalDetail)
-            ?: ownRecords[key]?.let(::provisionalDetail)
+            ?: ownRecord(key)?.let(::provisionalDetail)
 
     fun store(detail: RequestMediaDetail) {
         val key = Key(detail.mediaType, detail.tmdbId)
@@ -62,18 +64,20 @@ class RequestDetailCache(
 
     /** A complete `/requests/mine` read. Replaces what was known, so a withdrawn request no longer seeds a page. */
     fun storeOwnRecords(records: List<MediaRequest>) {
-        ownRecords = records.groupBy { it.cacheKey() }.mapNotNull { (key, list) -> currentRecord(list)?.let { key to it } }.toMap()
+        ownRecords = records.groupBy { it.cacheKey() }
     }
 
+    /** One request changed: its title keeps the user's other requests and shows the one that now speaks for it. */
     fun storeOwnRecord(record: MediaRequest) {
         val key = record.cacheKey()
-        ownRecords = if (record.isWithdrawn) ownRecords - key else ownRecords + (key to record)
+        ownRecords = ownRecords + (key to ownRecords(key).filterNot { it.id == record.id } + record)
+        patchRequestState(key) { it.applying(record, ownRecord(key)) }
     }
 
     /** The server deleted [record]: forget it, and leave its title requestable wherever the cache shows it. */
     fun removeOwnRecord(record: MediaRequest) {
         val key = record.cacheKey()
-        if (ownRecords[key]?.id == record.id) ownRecords = ownRecords - key
+        ownRecords = ownRecords + (key to ownRecords(key).filterNot { it.id == record.id })
         patchRequestState(key) { it.without(record) }
     }
 

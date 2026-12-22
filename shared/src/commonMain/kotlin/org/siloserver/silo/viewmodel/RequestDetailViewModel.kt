@@ -35,9 +35,10 @@ import org.siloserver.silo.model.request.RequestState
 import org.siloserver.silo.model.request.RequestUnconfirmedToken
 import org.siloserver.silo.model.request.requestReasonText
 import org.siloserver.silo.model.request.requestStatusWithDetail
+import org.siloserver.silo.model.request.SavedRequestOption
+import org.siloserver.silo.model.request.applying
 import org.siloserver.silo.model.request.applyingFollow
 import org.siloserver.silo.model.request.applyingFollowUpdate
-import org.siloserver.silo.model.request.toRequestState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
@@ -287,17 +288,24 @@ class RequestDetailViewModel(
 
     private var cancelHold: RequestActionHold? = null
     private var submissionHold: Job? = null
-    private var pendingSelection: PendingSelection? = null
+    private var pendingSubmission: PendingSubmission? = null
 
     // A playable title or another active request can keep the same primary action
     // both before and after submission. Only a new matching record confirms it.
-    private data class PendingSelection(
+    // A settings save is confirmed by its own record listing the settings sent.
+    private data class PendingSubmission(
+        val editingId: String?,
+        val options: List<SavedRequestOption>,
         val previousIds: Set<String>,
         val version: String?,
         val seasons: List<Int>?,
     ) {
         fun confirmedBy(records: List<MediaRequest>): Boolean = records.any {
-            it.id !in previousIds && it.requestedVersion == version && (seasons == null || it.seasons == seasons)
+            it.options.containsAll(options) && if (editingId != null) {
+                it.id == editingId
+            } else {
+                it.id !in previousIds && it.requestedVersion == version && (seasons == null || it.seasons == seasons)
+            }
         }
     }
 
@@ -400,14 +408,14 @@ class RequestDetailViewModel(
                             }
                         }
                     }
-                    if (next.isSubmissionUnconfirmed) {
+                    if (next.isSubmissionUnconfirmed || pendingSubmission != null) {
                         val released = next.releasingSubmissionHold()
-                        val confirmed = pendingSelection?.confirmedBy(next.records)
+                        val confirmed = pendingSubmission?.let { own != null && it.confirmedBy(own) }
                             ?: (released.primaryAction != RequestPrimaryAction.Request)
                         if (confirmed) {
                             submissionHold?.cancel()
                             submissionHold = null
-                            pendingSelection = null
+                            pendingSubmission = null
                             next = released
                         }
                     }
@@ -448,6 +456,13 @@ class RequestDetailViewModel(
         if (state.hasOptions && !state.busy && !state.isSubmissionUnconfirmed) loadOptions()
     }
 
+    /** Reloads what the dialog shows: the pending request being edited, or the title's options. */
+    fun refreshOptions() {
+        val state = _uiState.value
+        val editingId = state.draft?.editingId
+        if (editingId == null) openOptions() else if (!state.busy) loadEdit(editingId)
+    }
+
     fun dismissOptions() {
         if (_uiState.value.run { isSubmitting || isCancelling || isFollowPending }) return
         optionsJob?.cancel()
@@ -480,7 +495,7 @@ class RequestDetailViewModel(
             )
             val defaults = draft.applyTo(detail.toCreateMediaRequest())
             if (quick && defaults != null) {
-                submit(defaults)
+                submit(defaults, draft)
             } else {
                 _uiState.update { it.copy(optionsLoading = false, draft = draft, optionsOpen = true) }
             }
@@ -499,13 +514,18 @@ class RequestDetailViewModel(
     }
 
     private fun loadEdit(id: String, stale: Boolean = false) {
+        val previous = _uiState.value.draft?.takeIf { it.editingId == id }
         _uiState.update { it.copy(optionsLoading = true, draft = null, actionErrorMessage = null) }
         optionsJob = viewModelScope.launch {
             when (val result = repository.pendingOptions(id)) {
                 is ApiResult.Success -> _uiState.update {
                     it.copy(optionsLoading = false, draft = RequestDraft(editingId = id, titleOffer = result.data, stale = stale))
                 }
-                else -> optionsFailed(result)
+                else -> {
+                    // Stay in the editor, so its Refresh still means this request.
+                    _uiState.update { it.copy(draft = previous) }
+                    optionsFailed(result)
+                }
             }
         }
     }
@@ -603,11 +623,13 @@ class RequestDetailViewModel(
         if (!state.canConfirmOptions) return
         val detail = state.detail ?: return
         val request = state.draft?.applyTo(detail.toCreateMediaRequest()) ?: return
-        submit(request, state.draft.editingId)
+        submit(request, state.draft)
     }
 
-    private fun submit(request: CreateMediaRequest, editingId: String? = null) {
+    private fun submit(request: CreateMediaRequest, draft: RequestDraft? = null) {
+        val editingId = draft?.editingId
         val before = _uiState.value
+        pendingSubmission = null
         _uiState.update { it.copy(isSubmitting = true, optionsLoading = false, actionErrorMessage = null) }
         viewModelScope.launch {
             val result = if (editingId == null) repository.create(request) else repository.updateOptions(
@@ -632,8 +654,11 @@ class RequestDetailViewModel(
                 RequestMutationFailure.isUncertain(result) -> {
                     // Never resend: hold the action until a read shows the
                     // request, or the hold lapses.
-                    if (editingId == null && before.primaryAction != RequestPrimaryAction.Request) {
-                        pendingSelection = PendingSelection(
+                    val scoped = editingId != null || request.intent != null || request.seasons != null
+                    if (scoped || before.primaryAction != RequestPrimaryAction.Request) {
+                        pendingSubmission = PendingSubmission(
+                            editingId,
+                            draft?.chosen.orEmpty(),
                             before.records.map { it.id }.toSet(),
                             request.intent?.selection,
                             request.seasons,
@@ -733,17 +758,31 @@ class RequestDetailViewModel(
         submissionHold = viewModelScope.launch {
             delay(holdLifetime)
             submissionHold = null
-            pendingSelection = null
-            _uiState.update { it.releasingSubmissionHold() }
+            if (pendingSubmission?.editingId != null) {
+                // Lets the viewer open the settings again; the notice stays
+                // until a read shows the settings were stored.
+                _uiState.update { it.copy(isSubmissionUnconfirmed = false) }
+            } else {
+                pendingSubmission = null
+                _uiState.update { it.releasingSubmissionHold() }
+            }
             fetch(ownMaxAge = Duration.ZERO)
         }
     }
 
-    /** The page as the server's answer to the user's own create or cancel leaves it. */
-    private fun RequestDetailUiState.applyingOwn(record: MediaRequest): RequestDetailUiState = copy(
-        record = record,
-        detail = detail?.copy(request = record.toRequestState()),
-    )
+    /**
+     * The page as the server's answer to the user's own create, save or cancel
+     * leaves it. The answer covers one request; the title's state comes from
+     * all the user's requests for it, which the repository has already updated.
+     */
+    private fun RequestDetailUiState.applyingOwn(changed: MediaRequest): RequestDetailUiState {
+        val current = cache.ownRecord(key)
+        return copy(
+            record = current,
+            records = cache.ownRecords(key),
+            detail = detail?.copy(request = detail.request.applying(changed, current)),
+        )
+    }
 
     private fun RequestDetailUiState.releasingCancelHold(): RequestDetailUiState = copy(
         isCancelUnconfirmed = false,

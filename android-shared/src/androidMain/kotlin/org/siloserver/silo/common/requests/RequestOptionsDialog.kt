@@ -97,7 +97,7 @@ fun RequestOptionsDialog(state: RequestDetailUiState, viewModel: RequestDetailVi
                 if (state.busy) Label(stringResource(R.string.common_loading))
                 state.actionErrorMessage?.let { Label(it.text.text()) }
                 if (state.actionErrorMessage != null && !state.busy) {
-                    Choice(stringResource(R.string.states_refresh), onClick = viewModel::openOptions)
+                    Choice(stringResource(R.string.states_refresh), onClick = viewModel::refreshOptions)
                 }
             }
             if (draft != null && (draft.automatic || draft.selected != null) && (!editing || draft.fields.isNotEmpty())) {

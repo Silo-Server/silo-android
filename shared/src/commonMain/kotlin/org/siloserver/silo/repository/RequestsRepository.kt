@@ -35,13 +35,19 @@ import kotlinx.coroutines.flow.update
 /**
  * One request mutation, broadcast so every mounted request surface can patch
  * its own items in place. [sequence] makes a repeat of the same record a new event.
- * [removed] means the server deleted [record]: it leaves every list.
+ * [removed] means the server deleted [record]: it leaves every list. [current]
+ * is the one that speaks for the user's requests for the title afterwards.
  */
-data class RequestEvent(val record: MediaRequest, val sequence: Long, val removed: Boolean = false)
+data class RequestEvent(
+    val record: MediaRequest,
+    val sequence: Long,
+    val removed: Boolean = false,
+    val current: MediaRequest? = record,
+)
 
 /** These results after [event]: a removed request leaves its title requestable again. */
 fun List<RequestMediaResult>.applyingRequestEvent(event: RequestEvent): List<RequestMediaResult> =
-    if (event.removed) applyingRemoval(event.record) else applyingRequestUpdate(event.record)
+    if (event.removed) applyingRemoval(event.record) else applyingRequestUpdate(event.record, event.current)
 
 /**
  * Profile-scoped request state: the user's own list, the mutation broadcasts,
@@ -243,7 +249,7 @@ class RequestsRepository(
         ownMutations++
         upsertMine(request)
         cache.storeOwnRecord(request)
-        _lastUpdate.value = RequestEvent(request, ++eventSequence)
+        _lastUpdate.value = RequestEvent(request, ++eventSequence, current = cache.ownRecord(request.cacheKey()))
     }
 
     private fun publishRemoval(record: MediaRequest) {

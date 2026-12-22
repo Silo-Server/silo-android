@@ -138,12 +138,22 @@ fun MediaRequest.toRequestState(): RequestState = when (outcome) {
     )
 }
 
-/** This result with the request state implied by [record], when the record is for the same title. */
-fun RequestMediaResult.applying(record: MediaRequest): RequestMediaResult =
-    if (record.mediaType == mediaType && record.tmdbId == tmdbId) copy(request = record.toRequestState()) else this
+/**
+ * This title state after [changed], one of the title's requests, changed.
+ * [current] speaks for the user's requests that remain. A title can have
+ * several, so withdrawing one doesn't reopen a title another still holds.
+ */
+fun RequestState.applying(changed: MediaRequest, current: MediaRequest? = changed): RequestState = when {
+    current?.isActive == true -> current.toRequestState()
+    changed.isWithdrawn && requestId != null && requestId != changed.id -> this
+    else -> changed.toRequestState()
+}
 
-fun List<RequestMediaResult>.applyingRequestUpdate(record: MediaRequest): List<RequestMediaResult> =
-    map { it.applying(record) }
+/** These results after [changed]; see [RequestState.applying]. */
+fun List<RequestMediaResult>.applyingRequestUpdate(changed: MediaRequest, current: MediaRequest? = changed): List<RequestMediaResult> =
+    map {
+        if (changed.mediaType == it.mediaType && changed.tmdbId == it.tmdbId) it.copy(request = it.request.applying(changed, current)) else it
+    }
 
 /** This state once the server deleted [record]: requestable again, unless it shows a different request. */
 fun RequestState.without(record: MediaRequest): RequestState =
