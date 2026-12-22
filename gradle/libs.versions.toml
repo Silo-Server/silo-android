@@ -48,7 +48,7 @@ play-services-cast-framework = "21.5.0"
 androidx-mediarouter = "1.7.0"
 androidx-window = "1.4.0"
 # Silo Direct bundle, from its GitHub release (settings.gradle.kts).
-silo-direct = "0.1.0"
+silo-direct = "0.1.1"
 
 [libraries]
 # BouncyCastle — TLS-PSK server for the LAN companion-pairing receiver
