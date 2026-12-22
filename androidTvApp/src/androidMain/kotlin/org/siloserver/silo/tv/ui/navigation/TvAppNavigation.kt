@@ -260,6 +260,14 @@ internal fun tvRecordedPlaybackNavigation(
         null
     }
 
+/**
+ * Goes back from [entry] while it is on top. A player also leaves when it is stopped, and one that is being
+ * replaced is stopped in the middle of that navigation. Going back then would take away what is behind it.
+ */
+internal fun NavHostController.leave(entry: NavBackStackEntry) {
+    if (currentBackStackEntry?.id == entry.id) popBackStack()
+}
+
 /** The content id argument for whichever player destination [route] is. */
 private fun tvPlayerContentIdArg(route: String?): String? = when (route) {
     TvRoute.Player.ROUTE -> TvRoute.Player.ARG_CONTENT_ID
@@ -2030,7 +2038,7 @@ fun TvAppNavigation(
                 shuffleId = backStack.arguments?.getString(TvRoute.Player.ARG_SHUFFLE_ID),
                 castLaunchId = castLaunchId,
                 onStaleCastLaunch = leaveStaleCastLaunch,
-                onExit = { navController.popBackStack() },
+                onExit = { navController.leave(backStack) },
                 // Up Next On Deck pick: replace this player with the pick's.
                 // No resume override: the On Deck snapshot dates from when
                 // this item started, so the player reads the saved position.
