@@ -6946,11 +6946,11 @@ class PlayerViewModel(
         }
         shufflePickJob?.cancel()
         shufflePlayback = null
-        isShufflePick = false
         _uiState.update { it.copy(showUpNext = false, upNextCountdownSeconds = null, shuffle = null) }
         viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
             if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) return@launch
+            isShufflePick = false
             loadContent(contentId = contentId, libraryId = null, playIntent = true)
         }
     }

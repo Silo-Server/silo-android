@@ -665,32 +665,60 @@ class MobileDetailActionsTest {
 
     @Test
     fun anEpisodeTheOldListLacksIsSelectedOnceTheRefreshBringsItUnlessTheViewerPicks() = runItemDetailTest {
-        fun catalog() = CatalogRepository(
-            CatalogApi(
-                dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
-                    if (!request.url.encodedPath.endsWith("/seasons/1/episodes")) return@dummyHttpClient respond("{}")
-                    val rows = (1..3).joinToString(",") {
-                        """{"content_id":"season-1-episode-$it","season_number":1,"episode_number":$it}"""
-                    }
-                    respond(
-                        """{"items":[$rows]}""",
-                        HttpStatusCode.OK,
-                        headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                },
-            ),
-        )
         val playback = finishedInSeasonOne(2).copy(next = SeriesPlaybackReturn.Episode("season-1-episode-3", 1))
 
-        val returned = seriesPageAfter(playback, catalog())
+        val returned = seriesPageAfter(playback, threeEpisodeCatalog(season = 1))
         advanceUntilIdle()
         assertEquals("season-1-episode-3", returned.uiState.value.selectedEpisodeContentId)
 
-        val picked = seriesPageAfter(playback, catalog())
+        val picked = seriesPageAfter(playback, threeEpisodeCatalog(season = 1))
         picked.selectSeriesEpisode("season-1-episode-2")
         advanceUntilIdle()
         assertEquals("season-1-episode-2", picked.uiState.value.selectedEpisodeContentId)
     }
+
+    @Test
+    fun anEpisodeInAnotherSeasonIsSelectedOnceListedUnlessTheViewerPicksASeason() = runItemDetailTest {
+        val third = SeriesPlaybackReturn.Episode("season-2-episode-3", 2)
+        // The page's list of season 2 has only its first episode.
+        val returned = seriesPageAfter(
+            SeriesPlaybackReturn("series-1", third, finished = false),
+            threeEpisodeCatalog(season = 2),
+        )
+        advanceUntilIdle()
+        assertEquals("season-2-episode-3", returned.uiState.value.selectedEpisodeContentId)
+
+        for (next in listOf(null, third)) {
+            val picked = seriesPageAfter(
+                finishedInSeasonOne(2).copy(next = next),
+                threeEpisodeCatalog(season = 2),
+                seasonTwoCached = false,
+            )
+            picked.selectSeason(3)
+            picked.selectSeason(2)
+            advanceUntilIdle()
+            // The first unwatched one, as after any pick of that season.
+            assertEquals("season-2-episode-2", picked.uiState.value.selectedEpisodeContentId)
+        }
+    }
+
+    /** Lists three episodes in [season], the first one watched. */
+    private fun kotlinx.coroutines.test.TestScope.threeEpisodeCatalog(season: Int) = CatalogRepository(
+        CatalogApi(
+            dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
+                if (!request.url.encodedPath.endsWith("/seasons/$season/episodes")) return@dummyHttpClient respond("{}")
+                val rows = (1..3).joinToString(",") {
+                    """{"content_id":"season-$season-episode-$it","season_number":$season,"episode_number":$it,""" +
+                        """"user_data":{"played":${it == 1}}}"""
+                }
+                respond(
+                    """{"items":[$rows]}""",
+                    HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        ),
+    )
 
     @Test
     fun markingTheLastUnwatchedEpisodeAlsoUpdatesTheSeriesWatchedState() = runItemDetailTest {

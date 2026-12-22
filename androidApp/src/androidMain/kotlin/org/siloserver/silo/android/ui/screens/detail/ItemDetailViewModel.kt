@@ -1076,7 +1076,11 @@ class ItemDetailViewModel(
         val season = target.seasonNumber ?: state.selectedSeasonNumber
         if (season != state.selectedSeasonNumber) {
             if (state.seasons.none { it.seasonNumber == season }) return
-            if (playback.isSettledBy(playedSeason)) unsettledReturn = null
+            val listed = state.episodesBySeason[season]
+            // A list read before the episode existed: the refresh brings it.
+            val listLacksTarget = listed != null && target.contentId != null &&
+                EpisodeRange.rowFor(listed, target.contentId) == null
+            if (playback.isSettledBy(playedSeason) && !listLacksTarget) unsettledReturn = null
             // Selected once the season's episodes are on the page. If they
             // cannot load, the page goes back to the episode just finished.
             pendingInitialEpisodeContentId = target.contentId
@@ -1203,7 +1207,10 @@ class ItemDetailViewModel(
      */
     fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
         unsettledReturn = null
+        // Drops what a return still waits to select. A route's own episode stays for its first load.
+        if (pendingPlayedEpisodeContentId != null) pendingInitialEpisodeContentId = null
         pendingPlayedEpisodeContentId = null
+        pendingFirstEpisodeOfSeason = null
         openSeason(seasonNumber, unavailable)
     }
 
