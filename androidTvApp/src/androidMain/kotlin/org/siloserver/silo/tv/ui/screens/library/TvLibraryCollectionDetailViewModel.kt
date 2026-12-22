@@ -9,6 +9,7 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogEffectiveSort
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.repository.CatalogRepository
@@ -36,6 +37,8 @@ class TvLibraryCollectionDetailViewModel(
         val items: List<BrowseItem> = emptyList(),
         val hasMore: Boolean = false,
         val error: UiText? = null,
+        /** A later page failed; the titles stay and paging can be retried. */
+        val loadMoreError: UiText? = null,
         /** Empty = send no sort, i.e. keep the collection's own order. */
         val sort: String = TvLibrarySortOption.CollectionOrder.wireValue,
         val order: String = "desc",
@@ -123,6 +126,7 @@ class TvLibraryCollectionDetailViewModel(
                     items = emptyList(),
                     hasMore = false,
                     error = null,
+                    loadMoreError = null,
                 )
             }
             val result = fetchVisiblePage(fromCursor = null)
@@ -221,9 +225,10 @@ class TvLibraryCollectionDetailViewModel(
     fun loadMore() {
         val current = _uiState.value
         if (current.error != null || current.isLoading || current.isLoadingMore || !current.hasMore) return
+        if (continuation == null) return load()
         val generation = loadGeneration
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingMore = true) }
+            _uiState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
             val result = fetchVisiblePage(fromCursor = continuation)
             if (generation != loadGeneration) return@launch
             when (result) {
@@ -239,7 +244,8 @@ class TvLibraryCollectionDetailViewModel(
                     }
                 }
                 is ApiResult.Error, is ApiResult.NetworkError -> {
-                    _uiState.update { it.copy(isLoadingMore = false, error = result.errorText(CommonR.string.library_error_loadMoreReload)) }
+                    if (result.isExpiredCursor) continuation = null
+                    _uiState.update { it.copy(isLoadingMore = false, loadMoreError = result.errorText(CommonR.string.library_error_loadMoreReload)) }
                 }
             }
         }

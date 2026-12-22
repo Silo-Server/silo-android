@@ -13,6 +13,7 @@ import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
 import org.siloserver.silo.model.navigation.mobileMediaModeCapabilities
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.searchPeopleForQuery
@@ -125,6 +126,8 @@ data class SearchUiState(
     val totalExact: Boolean = false,
     val searchDiagnostics: org.siloserver.silo.network.apiv2.CatalogSearchDiagnosticsV2? = null,
     val error: UiText? = null,
+    /** A later page failed; the results stay and paging can be retried. */
+    val loadMoreError: UiText? = null,
     val hasSearched: Boolean = false,
 ) {
     val offeredMediaTypes: List<MobileSearchMediaType>
@@ -196,6 +199,7 @@ class SearchViewModel(
                                 total = 0,
                                 isSearching = false,
                                 error = null,
+                                loadMoreError = null,
                                 hasSearched = false,
                             )
                         }
@@ -257,6 +261,7 @@ class SearchViewModel(
                 hasMore = false,
                 total = 0,
                 error = null,
+                loadMoreError = null,
                 hasSearched = false,
             )
         }
@@ -318,7 +323,7 @@ class SearchViewModel(
         val current = _uiState.value
         if (current.error != null || current.isSearching || !current.hasMore || current.query.isBlank()) return
         viewModelScope.launch {
-            performSearch(current.query, reset = false)
+            performSearch(current.query, reset = continuation == null)
         }
     }
 
@@ -350,7 +355,7 @@ class SearchViewModel(
         val requestedMediaType = _uiState.value.mediaType
         val showAudiobooks = _uiState.value.showAudiobooks
 
-        _uiState.update { it.copy(isSearching = true, error = null) }
+        _uiState.update { it.copy(isSearching = true, error = null, loadMoreError = null) }
         if (reset) searchPeople(query, requestedMediaType)
         // Box sets answer beside the first page and land with it, so the grid
         // does not shift under the viewer when they arrive.
@@ -398,10 +403,13 @@ class SearchViewModel(
                     }
                 }
                 is ApiResult.Error, is ApiResult.NetworkError -> {
+                    if (result.isExpiredCursor) continuation = null
+                    val message = result.errorText(CommonR.string.search_failed)
                     _uiState.update {
                         it.copy(
                             isSearching = false,
-                            error = result.errorText(CommonR.string.search_failed),
+                            error = message.takeIf { reset },
+                            loadMoreError = message.takeUnless { reset },
                             hasSearched = true,
                         )
                     }

@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.android.ui.screens.browse.filterSheetChipColors
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBar
+import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBarInset
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.PersonalDataRepository
@@ -286,21 +288,31 @@ fun SearchScreen(
                     }
                 }
                 else -> {
-                    SearchResults(
-                        results = state.results,
-                        boxSets = state.boxSets,
-                        people = state.people,
-                        total = state.total,
-                        totalExact = state.totalExact,
-                        isSearching = state.isSearching,
-                        hasMore = state.hasMore,
-                        onItemClick = onItemClick,
-                        onBoxSetClick = onBoxSetClick,
-                        onPersonClick = onPersonClick,
-                        onLoadMore = { viewModel.loadMore() },
-                        modifier = Modifier.fillMaxSize(),
-                        footer = { RequestSearchFooter() },
-                    )
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        SearchResults(
+                            results = state.results,
+                            boxSets = state.boxSets,
+                            people = state.people,
+                            total = state.total,
+                            totalExact = state.totalExact,
+                            isSearching = state.isSearching,
+                            // A failed page waits for Retry instead of re-firing as the grid settles.
+                            hasMore = state.hasMore && state.loadMoreError == null,
+                            onItemClick = onItemClick,
+                            onBoxSetClick = onBoxSetClick,
+                            onPersonClick = onPersonClick,
+                            onLoadMore = { viewModel.loadMore() },
+                            bottomContentInset = if (state.loadMoreError != null) LoadMoreRetryBarInset else 0.dp,
+                            modifier = Modifier.fillMaxSize(),
+                            footer = { RequestSearchFooter() },
+                        )
+                        if (state.loadMoreError != null) {
+                            LoadMoreRetryBar(
+                                onRetry = viewModel::loadMore,
+                                modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

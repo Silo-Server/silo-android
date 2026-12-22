@@ -73,7 +73,7 @@ fun TvCollectionDetailScreen(
         itemIds = state.items.map { it.contentId },
         hasMore = state.hasMore,
         isLoadingMore = state.isLoadingMore,
-        errorMessage = state.error?.text(),
+        errorMessage = (state.error ?: state.loadMoreError)?.text(),
         surfaceKey = collectionId,
         onLoadMore = viewModel::loadMore,
         scrollToItem = { itemIndex -> gridState.scrollToItem(itemIndex) },
@@ -116,8 +116,10 @@ fun TvCollectionDetailScreen(
             )
             else -> TvCatalogGrid(
                 items = state.items,
-                isLoading = state.isLoadingMore,
+                // An expired cursor starts the list over behind the titles it has.
+                isLoading = state.isLoading || state.isLoadingMore,
                 hasMore = state.hasMore,
+                loadMoreFailed = state.loadMoreError != null,
                 onItemClick = { contentId ->
                     restoration.onItemClicked(
                         itemId = contentId,

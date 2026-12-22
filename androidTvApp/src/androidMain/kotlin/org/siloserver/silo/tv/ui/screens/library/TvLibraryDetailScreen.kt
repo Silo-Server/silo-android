@@ -81,6 +81,8 @@ import org.siloserver.silo.tv.ui.components.TvCardWidth
 import org.siloserver.silo.tv.ui.components.TvCatalogEmptyState
 import org.siloserver.silo.tv.ui.components.TvCollectionCard
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
+import org.siloserver.silo.tv.ui.components.TvLoadMoreRetryFocus
+import org.siloserver.silo.tv.ui.components.TvLoadMoreRetryFooter
 import org.siloserver.silo.tv.ui.components.TvFilterChip
 import org.siloserver.silo.tv.ui.components.TvMediaCard
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
@@ -459,7 +461,7 @@ private fun LibraryTab(
         itemIds = state.browseItems.map { it.contentId },
         hasMore = state.browseHasMore,
         isLoadingMore = state.browseLoadingMore,
-        errorMessage = state.browseError?.text(),
+        errorMessage = (state.browseError ?: state.browseLoadMoreError)?.text(),
         surfaceKey = state.selectedTab.name,
         onLoadMore = onLoadMore,
         // Headers occupy full-span slots ahead of the cards, so the grid's own
@@ -639,15 +641,18 @@ private fun LibraryGrid(
     var attachedRestoreItemId by remember { mutableStateOf<String?>(null) }
     // Focus that leaves for the menu comes back to where it was.
     var controlsFocusedLast by remember { mutableStateOf(enterOnControls) }
+    val retryFocus = remember { TvLoadMoreRetryFocus() }
     val nearEnd by remember(
         gridState,
         state.browseHasMore,
+        state.browseLoadMoreError,
         state.browseItems.size,
         state.browseLoading,
         state.browseLoadingMore,
     ) {
         derivedStateOf {
-            if (!state.browseHasMore || state.browseLoading || state.browseLoadingMore) {
+            // A failed page waits for Retry instead of re-firing as the grid settles.
+            if (!state.browseHasMore || state.browseLoadMoreError != null || state.browseLoading || state.browseLoadingMore) {
                 false
             } else {
                 val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()
@@ -838,6 +843,7 @@ private fun LibraryGrid(
                         cardModifier = Modifier.tvCardPlayKey(item.contentId, item.type, libraryId),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .then(retryFocus.cardModifier(index, state.browseItems.size))
                             .onFocusChanged {
                                 if (it.hasFocus) controlsFocusedLast = false
                                 onItemFocused(index, it.hasFocus)
@@ -848,7 +854,13 @@ private fun LibraryGrid(
                 }
             }
 
-            if (state.browseLoadingMore) {
+            val loadMoreFailed = state.browseLoadMoreError != null
+            val isLoading = state.browseLoading || state.browseLoadingMore
+            if (retryFocus.showsFooter(loadMoreFailed, isLoading, state.browseItems.size)) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "load-more-failed") {
+                    TvLoadMoreRetryFooter(retryFocus, loadMoreFailed, isLoading, state.browseItems.size, onRetry = onLoadMore)
+                }
+            } else if (state.browseLoadingMore) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "loading-more") {
                     InlineLoadingState(verticalPadding = 24.dp)
                 }
@@ -872,16 +884,21 @@ private fun AudiobookGroupsTab(
     val firstGroupFocusRequester = remember { FocusRequester() }
     var groupGridHasFocus by remember { mutableStateOf(false) }
     var initialFocusRequested by remember { mutableStateOf(false) }
+    val retryFocus = remember { TvLoadMoreRetryFocus() }
 
     val nearEnd by remember(
         gridState,
         state.audiobookGroupsHasMore,
+        state.audiobookGroupsLoadMoreError,
         state.audiobookGroups.size,
         state.audiobookGroupsLoading,
         state.audiobookGroupsLoadingMore,
     ) {
         derivedStateOf {
-            if (!state.audiobookGroupsHasMore || state.audiobookGroupsLoading || state.audiobookGroupsLoadingMore) {
+            if (
+                !state.audiobookGroupsHasMore || state.audiobookGroupsLoadMoreError != null ||
+                state.audiobookGroupsLoading || state.audiobookGroupsLoadingMore
+            ) {
                 false
             } else {
                 val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()
@@ -957,13 +974,20 @@ private fun AudiobookGroupsTab(
                         TvAudiobookGroupCard(
                             group = group,
                             onClick = { onGroupClick(group) },
+                            modifier = retryFocus.cardModifier(index, state.audiobookGroups.size),
                             focusRequester = firstGroupFocusRequester.takeIf { index == 0 },
                         )
                     }
                 }
             }
 
-            if (state.audiobookGroupsLoadingMore) {
+            val loadMoreFailed = state.audiobookGroupsLoadMoreError != null
+            val isLoading = state.audiobookGroupsLoading || state.audiobookGroupsLoadingMore
+            if (retryFocus.showsFooter(loadMoreFailed, isLoading, state.audiobookGroups.size)) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "load-more-failed") {
+                    TvLoadMoreRetryFooter(retryFocus, loadMoreFailed, isLoading, state.audiobookGroups.size, onRetry = onLoadMore)
+                }
+            } else if (state.audiobookGroupsLoadingMore) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "loading-more") {
                     InlineLoadingState(verticalPadding = 24.dp)
                 }
@@ -1018,12 +1042,13 @@ private fun AudiobookGroupDrillInHeader(
 private fun TvAudiobookGroupCard(
     group: AudiobookGroup,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
 ) {
 
     val shape = RoundedCornerShape(8.dp)
     val cardFocus = siloCardDefaults(shape = shape)
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(modifier = modifier.fillMaxWidth()) {
         Card(
             onClick = onClick,
             shape = CardDefaults.shape(shape = shape),
