@@ -1198,10 +1198,11 @@ class RemoteDevices(
             if (action == "play" && self.groupId != null && self.groupId == source.groupId) player?.regain?.invoke()
             val current = mutable.value
             val roster = current.roster ?: return false
+            val pressed = transportQueue.waiting().last()
             val next = if (current.transport == null) transportQueue.next(roster, settled = true, held = ::holdsBack) else null
             publishTransport(current.transport, next)
-            // The server can vanish with the last control still open. Then nothing comes of this one either.
-            if (next == null) work.launch {
+            // The server can vanish with the control before this one still open. Then nothing comes of this one either.
+            if (next?.id != pressed.id) work.launch {
                 wake.value++
                 withTimeoutOrNull(REACH_MS) { mutable.first { it.roster !== roster } }
                     ?: transportQueue.waiting().filter(::isOwn).let { own ->

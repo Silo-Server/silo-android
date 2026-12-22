@@ -238,6 +238,24 @@ class RemoteDevicesTest {
         assertEquals("pause" to other.id, devices.state.value.transport?.let { it.action to it.sourceId }, "that one is still on its way")
     }
 
+    @Test fun aButtonWorksHereWhileOneForAnotherRoomIsStuck() = remote {
+        val other = idle.copy(sessionId = "k", contentId = "x", fileId = "3")
+        server.publish(devices = listOf(self, leader, other))
+        settle()
+        server.holdOperations = true
+        assertTrue(devices.transport("mine", "seek", 300.0))
+        settle()
+        server.hangs = true
+        devices.seek(other, 40.0)
+        assertTrue(devices.transport("mine", "pause"))
+        advanceTimeBy(3_000)
+        assertTrue(player.frame.value.paused)
+        assertTrue(devices.transport("mine", "play"))
+        advanceTimeBy(3_000)
+        assertFalse(player.frame.value.paused, "the older seek for the other room goes first")
+        assertEquals(other.id, devices.state.value.transport?.sourceId)
+    }
+
     @Test fun aPhoneThatIsPutAwayIsNeitherStartedNorMoved() = remote(tv = false) {
         player.play(false)
         server.publish(devices = listOf(self.copy(paused = true), leader.copy(paused = true)))
