@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.ui.components.FarmAvatar
+import org.siloserver.silo.model.profile.AdvisoryAgeSupport
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.CreateProfileRequest
 import org.siloserver.silo.model.profile.ProfileAccessLimits
@@ -43,6 +44,7 @@ data class TvCreateProfileUiState(
      * sends it. Null until the household list has been read.
      */
     val requestsAllowedSupported: Boolean? = null,
+    val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = false,
     val error: UiText? = null,
     val createSuccess: Boolean = false,
@@ -84,6 +86,7 @@ class TvCreateProfileViewModel(
                     profileLoadFailed = false,
                     farmAvatarsSupported = result.data.farmAvatarsSupported,
                     requestsAllowedSupported = result.data.requestsAllowedSupported,
+                    advisoryAgeSupport = result.data.advisoryAgeSupport,
                 )
             }
         } else {
@@ -114,6 +117,14 @@ class TvCreateProfileViewModel(
 
     fun onContentRatingSelected(rating: String?) {
         _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onMaxAdvisoryAgeSelected(age: Int?) {
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withMaxAdvisoryAge(age)) }
+    }
+
+    fun onRequireAdvisoryAgeToggled(required: Boolean) {
+        _uiState.update { if (it.isLoading) it else it.copy(access = it.access.withRequireAdvisoryAge(required)) }
     }
 
     fun onMaxPlaybackQualitySelected(quality: String?) {
@@ -202,7 +213,11 @@ class TvCreateProfileViewModel(
                 avatar = current.selectedAvatar,
                 pin = if (current.pinEnabled) current.pin else null,
                 subtitleMode = current.subtitleMode,
-            ).withAccessLimits(current.access, requestsAllowedSupported)
+            ).withAccessLimits(
+                current.access,
+                requestsAllowedSupported = requestsAllowedSupported,
+                advisoryAgeSupport = _uiState.value.advisoryAgeSupport,
+            )
 
             when (val result = profileRepository.createProfile(request, managementSession)) {
                 is ApiResult.Success -> {

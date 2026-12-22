@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.ui.components.FarmAvatar
+import org.siloserver.silo.model.profile.AdvisoryAgeSupport
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.ProfileAccessLimits
@@ -51,6 +52,7 @@ data class EditProfileUiState(
     val subtitleMode: String? = null,
     /** Null until we have both the profile and its server capabilities. */
     val requestsAllowedSupported: Boolean? = null,
+    val advisoryAgeSupport: AdvisoryAgeSupport = AdvisoryAgeSupport.None,
     val isLoading: Boolean = true,
     val isSaving: Boolean = false,
     val error: UiText? = null,
@@ -123,6 +125,7 @@ class EditProfileViewModel(
                                 subtitleLanguage = profile.subtitleLanguage,
                                 subtitleMode = profile.subtitleMode,
                                 requestsAllowedSupported = result.data.requestsAllowedSupported,
+                                advisoryAgeSupport = result.data.advisoryAgeSupport,
                             )
                         }
                         loadedForm = _uiState.value
@@ -203,6 +206,14 @@ class EditProfileViewModel(
 
     fun onContentRatingSelected(rating: String?) {
         _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withContentRating(rating)) }
+    }
+
+    fun onMaxAdvisoryAgeSelected(age: Int?) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withMaxAdvisoryAge(age)) }
+    }
+
+    fun onRequireAdvisoryAgeToggled(required: Boolean) {
+        _uiState.update { if (it.isSaving) it else it.copy(access = it.access.withRequireAdvisoryAge(required)) }
     }
 
     fun onMaxPlaybackQualitySelected(quality: String?) {
@@ -339,6 +350,7 @@ class EditProfileViewModel(
             loadedAccess,
             form.libraries.ids,
             requestsAllowedSupported = requestsAllowedSupported,
+            advisoryAgeSupport = form.advisoryAgeSupport,
         )
     }
 

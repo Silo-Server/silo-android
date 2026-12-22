@@ -52,8 +52,11 @@ import androidx.tv.material3.Text
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.personal.UserLibrary
+import org.siloserver.silo.model.profile.ADVISORY_AGE_OPTIONS
+import org.siloserver.silo.model.profile.AdvisoryAgeSupport
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
+import org.siloserver.silo.model.profile.advisoryAgeLabel
 import org.siloserver.silo.model.profile.contentRatingOptions
 import org.siloserver.silo.model.profile.playbackQualityOptions
 import org.siloserver.silo.model.profile.ratingCeilingCaption
@@ -75,12 +78,37 @@ internal class TvProfileAccessFocus(
     val child: FocusRequester,
     val submit: FocusRequester,
     val rating: FocusRequester,
+    val age: FocusRequester,
+    val requireAge: FocusRequester,
     val quality: FocusRequester,
     val restrict: FocusRequester,
     val rows: List<FocusRequester>,
+    val showsAge: Boolean,
+    val showsRequireAge: Boolean,
 ) {
     val beforeSubmit: FocusRequester get() = rows.lastOrNull() ?: restrict
+
+    /** What is on screen from the Child switch to the libraries, top to bottom. */
+    private val column = listOfNotNull(
+        child,
+        rating,
+        age.takeIf { showsAge },
+        requireAge.takeIf { showsRequireAge },
+        quality,
+        restrict,
+    )
+
+    fun above(limit: FocusRequester): FocusRequester = column[column.indexOf(limit) - 1]
+
+    fun below(limit: FocusRequester): FocusRequester = column[column.indexOf(limit) + 1]
 }
+
+/** Links a limit's row to the ones on screen above and below it. */
+private fun Modifier.limitFocus(focus: TvProfileAccessFocus, limit: FocusRequester): Modifier =
+    focusRequester(limit).focusProperties {
+        up = focus.above(limit)
+        down = focus.below(limit)
+    }
 
 /** Libraries the TV offers: book libraries stay off TV (AGENTS.md). */
 private fun AssignableLibraries.shownOnTv(): List<UserLibrary> =
@@ -89,11 +117,14 @@ private fun AssignableLibraries.shownOnTv(): List<UserLibrary> =
 @Composable
 internal fun rememberTvProfileAccessFocus(
     access: ProfileAccessLimits,
+    advisoryAgeSupport: AdvisoryAgeSupport,
     libraries: AssignableLibraries,
     childFocusRequester: FocusRequester,
     submitFocusRequester: FocusRequester,
 ): TvProfileAccessFocus {
     val rating = remember { FocusRequester() }
+    val age = remember { FocusRequester() }
+    val requireAge = remember { FocusRequester() }
     val quality = remember { FocusRequester() }
     val restrict = remember { FocusRequester() }
     val rowCount = when {
@@ -102,20 +133,32 @@ internal fun rememberTvProfileAccessFocus(
         else -> libraries.shownOnTv().size
     }
     val rows = remember(rowCount) { List(rowCount) { FocusRequester() } }
-    return TvProfileAccessFocus(childFocusRequester, submitFocusRequester, rating, quality, restrict, rows)
+    return TvProfileAccessFocus(
+        child = childFocusRequester,
+        submit = submitFocusRequester,
+        rating = rating,
+        age = age,
+        requireAge = requireAge,
+        quality = quality,
+        restrict = restrict,
+        rows = rows,
+        showsAge = advisoryAgeSupport != AdvisoryAgeSupport.None,
+        showsRequireAge = access.maxAdvisoryAge != null && advisoryAgeSupport == AdvisoryAgeSupport.LimitAndRequire,
+    )
 }
 
 private val PanelShape = RoundedCornerShape(16.dp)
 
 /**
  * A profile's limits on TV, in one panel under the Child switch: the rating
- * ceiling, the playback quality, then which libraries the profile sees. Shown for
- * every profile, as on the phone and the web; Child only fills in kid-safe
- * defaults.
+ * ceiling, the advisory age, the playback quality, then which libraries the
+ * profile sees. Shown for every profile, as on the phone and the web; Child only
+ * fills in kid-safe defaults.
  */
 @Composable
 internal fun TvProfileAccessControls(
     access: ProfileAccessLimits,
+    advisoryAgeSupport: AdvisoryAgeSupport,
     libraries: AssignableLibraries,
     focus: TvProfileAccessFocus,
     callbacks: TvProfileFormCallbacks,
@@ -148,14 +191,28 @@ internal fun TvProfileAccessControls(
             selected = ratings.first { it.value == access.maxContentRating },
             optionLabel = { it.label.text() },
             onSelected = { callbacks.onContentRatingSelected(it.value) },
-            modifier = Modifier
-                .focusRequester(focus.rating)
-                .focusProperties {
-                    up = focus.child
-                    down = focus.quality
-                },
+            modifier = Modifier.limitFocus(focus, focus.rating),
         )
         TvPanelHint(ratingCeilingCaption(access.maxContentRating).text(), Modifier.padding(top = 10.dp))
+
+        if (focus.showsAge) {
+            TvProfileChoiceRow(
+                title = stringResource(CommonR.string.profiles_edit_age),
+                options = ADVISORY_AGE_OPTIONS,
+                selected = access.maxAdvisoryAge,
+                optionLabel = { advisoryAgeLabel(it).text() },
+                onSelected = callbacks.onMaxAdvisoryAgeSelected,
+                modifier = Modifier.padding(top = 14.dp).limitFocus(focus, focus.age),
+            )
+        }
+        if (focus.showsRequireAge) {
+            TvSwitchRow(
+                title = stringResource(CommonR.string.profiles_edit_requireAge),
+                isOn = access.requireAdvisoryAge,
+                onToggle = { callbacks.onRequireAdvisoryAgeToggled(!access.requireAdvisoryAge) },
+                modifier = Modifier.padding(top = 6.dp).limitFocus(focus, focus.requireAge),
+            )
+        }
 
         val qualities = playbackQualityOptions(access.maxPlaybackQuality)
         TvProfileChoiceRow(
@@ -164,13 +221,7 @@ internal fun TvProfileAccessControls(
             selected = qualities.first { it.value == access.maxPlaybackQuality },
             optionLabel = { it.label.text() },
             onSelected = { callbacks.onMaxPlaybackQualitySelected(it.value) },
-            modifier = Modifier
-                .padding(top = 14.dp)
-                .focusRequester(focus.quality)
-                .focusProperties {
-                    up = focus.rating
-                    down = focus.restrict
-                },
+            modifier = Modifier.padding(top = 14.dp).limitFocus(focus, focus.quality),
         )
 
         Box(
