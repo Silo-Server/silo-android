@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -71,6 +72,7 @@ import org.siloserver.silo.android.ui.util.playbackResumePosition
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadOpenTarget
 import org.siloserver.silo.common.downloads.DownloadStorage
+import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.playback.detailPlaybackFileId
@@ -86,6 +88,8 @@ import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.network.ServerRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
@@ -106,6 +110,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import org.siloserver.silo.android.cast.engagedStatus
 import org.siloserver.silo.android.ui.components.SiloMenuHeader
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import org.siloserver.silo.common.audiobook.AudiobookText
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeRange
@@ -163,8 +168,11 @@ fun ItemDetailScreen(
     openingArtworkUrl: String? = null,
     openingArtworkThumbhash: String? = null,
     onBackClick: () -> Unit,
-    /** Content, file, whether the viewer picked that file's version, audio, subtitle, resume position. */
-    onPlayClick: (String, Int?, Boolean, Int?, Int?, Double?) -> Unit,
+    /**
+     * Content, file, whether the viewer picked that file's version, audio, subtitle, resume
+     * position, and the viewer's choice between the saved copy and the stream when asked.
+     */
+    onPlayClick: (String, Int?, Boolean, Int?, Int?, Double?, PlaySource?) -> Unit,
     /** A title picked from the "More like this" rail. */
     onSimilarItemClick: (String) -> Unit,
     onEpisodeDetailClick: (String) -> Unit,
@@ -233,6 +241,11 @@ fun ItemDetailScreen(
     var tvAction by remember(state.detail?.contentId, generation, accessRevision) {
         mutableStateOf<DetailTvAction?>(null)
     }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    // A lookup that a tap started may only play for the viewer and access it began with, on screen.
+    fun mayStillPlay() = identities.generation.value == generation &&
+        accessSignals.revision.value == accessRevision &&
+        lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
     val remoteStatus = siloCastState.engagedStatus()
 
     @Composable
@@ -249,6 +262,14 @@ fun ItemDetailScreen(
     // D5: while this device is in a Watch Party, detail Play, extras, and
     // audiobook play ask to leave the party first (the player is shared).
     val soloGuard = rememberWatchPartySoloGuard()
+    val reachability: ServerReachabilityMonitor = koinInject()
+    val findDownload = rememberDownloadLookup()
+    val playScope = rememberCoroutineScope()
+    var downloadLookup by remember { mutableStateOf<Job?>(null) }
+    // Dropped, like tvAction, when the title, viewer or access policy changes.
+    var downloadedPlayChoice by remember(state.detail?.contentId, generation, accessRevision) {
+        mutableStateOf<DownloadedPlayChoice?>(null)
+    }
     fun guardedPlay(
         contentId: String,
         fileId: Int?,
@@ -269,7 +290,36 @@ fun ItemDetailScreen(
                 tvAction = DetailTvAction.Play(contentId, fromBeginning, castAtTap.connectedTarget?.deviceId)
             } else {
                 tvAction = null
-                onPlayClick(contentId, fileId, versionChosen, audio, subtitle, if (fromBeginning) 0.0 else resume)
+                val start = if (fromBeginning) 0.0 else resume
+                fun play(source: PlaySource? = null) =
+                    onPlayClick(contentId, fileId, versionChosen, audio, subtitle, start, source)
+                // A connected TV can't read this device's download, and with the
+                // server down the saved copy is the only choice.
+                if (castAtTap.connectedTarget != null || !reachability.state.value.canUseServer) {
+                    play()
+                } else if (downloadLookup?.isActive != true) {
+                    downloadLookup = playScope.launch {
+                        val download = findDownload(contentId, fileId)
+                        if (!mayStillPlay()) return@launch
+                        if (download == null) {
+                            play()
+                        } else {
+                            downloadedPlayChoice = DownloadedPlayChoice(
+                                download = download,
+                                onPlayDownload = {
+                                    // The saved file, which need not be the version on the page.
+                                    val sameFile = fileId == null || fileId == download.fileId
+                                    onPlayClick(
+                                        contentId, download.fileId, false,
+                                        audio.takeIf { sameFile }, subtitle.takeIf { sameFile }, start,
+                                        PlaySource.Download,
+                                    )
+                                },
+                                onStream = { play(PlaySource.Stream) },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -302,7 +352,6 @@ fun ItemDetailScreen(
     // availability, versions, and quality limits follow the new policy; a
     // title the viewer can no longer see shows the unavailable state.
     OnViewerAccessChanged(accessSignals, viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DetailLifecycleEffect(onResume = viewModel::onRouteResumed, onPause = viewModel::onRoutePaused)
 
     // iOS parity haptic: success/error sensory feedback when a download
@@ -348,10 +397,7 @@ fun ItemDetailScreen(
             val request = catalog.detailTvLaunch(play, state, libraryId, preferredQuality)
             if (tvAction != play) return@LaunchedEffect
             tvAction = null
-            if (identities.generation.value != generation ||
-                accessSignals.revision.value != accessRevision ||
-                !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-            ) return@LaunchedEffect
+            if (!mayStillPlay()) return@LaunchedEffect
             when {
                 request == null -> {
                     Toast.makeText(context, CommonR.string.player_error_playbackUnavailable, Toast.LENGTH_LONG).show()
@@ -1344,6 +1390,9 @@ fun ItemDetailScreen(
             )
         }
 
+        downloadedPlayChoice?.let { choice ->
+            DownloadedPlayChoiceDialog(choice, onDismiss = { downloadedPlayChoice = null })
+        }
         WatchPartySoloGuardDialog(soloGuard)
         partyDialogs()
 

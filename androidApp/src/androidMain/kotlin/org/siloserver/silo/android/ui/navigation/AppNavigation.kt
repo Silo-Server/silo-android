@@ -135,6 +135,7 @@ import org.siloserver.silo.android.ui.screens.personal.HistoryScreen
 import org.siloserver.silo.android.ui.screens.personal.PersonalListsScreen
 import org.siloserver.silo.android.ui.screens.personal.WatchlistScreen
 import org.siloserver.silo.android.ui.screens.player.MobilePlayerRouteTarget
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import org.siloserver.silo.android.ui.screens.player.PlayerScreen
 import org.siloserver.silo.android.ui.screens.player.PlayerViewModel
 import org.siloserver.silo.android.ui.screens.profiles.CreateProfileScreen
@@ -2139,7 +2140,7 @@ fun AppNavigation(
                 openingArtworkThumbhash = openingArtworkThumbhash,
                 onBackClick = { navController.popBackStack() },
                 onPlayClick = {
-                        contentId, fileId, versionChosen, audioTrackIndex, subtitleTrackIndex, resumePositionSeconds ->
+                        contentId, fileId, versionChosen, audioTrackIndex, subtitleTrackIndex, resumePositionSeconds, source ->
                     val launchedRemotely = siloCastController.launchOnConnectedTarget(
                         SiloCastPlaybackRequest(
                             contentId = contentId,
@@ -2161,6 +2162,7 @@ fun AppNavigation(
                                 contentId = contentId,
                                 fileId = fileId,
                                 versionChosen = versionChosen,
+                                source = source,
                                 audioTrackIndex = audioTrackIndex,
                                 subtitleTrackIndex = subtitleTrackIndex,
                                 resumePositionSeconds = resumePositionSeconds,
@@ -2437,6 +2439,11 @@ fun AppNavigation(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("playSource") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { backStackEntry ->
             val commandId = backStackEntry.savedStateHandle.get<String>("remote_command")
@@ -2468,6 +2475,7 @@ fun AppNavigation(
                 contentId = backStackEntry.arguments?.getString("contentId") ?: "",
                 initialFileId = backStackEntry.arguments?.getString("fileId")?.toIntOrNull(),
                 initialVersionChosen = backStackEntry.arguments?.getString("versionChosen") == "true",
+                source = PlaySource.fromWire(backStackEntry.arguments?.getString("playSource")),
                 initialQuality = VideoPlayerRouteArgs.normalizeQuality(
                     backStackEntry.arguments?.getString("quality"),
                 ),
