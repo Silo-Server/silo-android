@@ -15,6 +15,7 @@ import java.util.concurrent.CountDownLatch
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -34,9 +35,11 @@ private const val CHUNK = 4 * 1024 * 1024
 internal const val RANGE_READ_AHEAD_BYTES = (CONNECTIONS + 1) * CHUNK
 
 /** Only ordinary remote origins. Local routing and the Direct gateway keep their own transport. */
-internal fun Uri.isRemoteMediaUri(): Boolean {
+internal fun Uri.isRemoteMediaUri(): Boolean = toString().toHttpUrlOrNull()?.isRemoteMedia() == true
+
+internal fun HttpUrl.isRemoteMedia(): Boolean {
     // OkHttp canonicalizes IPv6 literals (including expanded loopback) without a DNS lookup.
-    val name = toString().toHttpUrlOrNull()?.host?.trimEnd('.') ?: return false
+    val name = host.trimEnd('.')
     if (':' in name) {
         val prefix = name.substringBefore(':').toIntOrNull(16) ?: return false
         return prefix !in 0xfc00..0xfdff && prefix !in 0xfe80..0xfebf
