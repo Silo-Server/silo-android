@@ -119,7 +119,6 @@ import org.siloserver.silo.viewmodel.SectionBrowseArgs
 import org.siloserver.silo.android.ui.screens.calendar.CalendarScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionsScreen
-import org.siloserver.silo.android.ui.screens.collections.LibraryCollectionsScreen
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailScreen
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailViewModel
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHandoff
@@ -2531,34 +2530,13 @@ fun AppNavigation(
                 },
             )
         }
-        composable(
-            route = Route.Collections.ROUTE,
-            arguments = listOf(
-                navArgument("libraryId") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
+        composable(Route.Collections.route) {
+            CollectionsScreen(
+                onBackClick = { navController.popBackStack() },
+                onCollectionClick = { collectionId ->
+                    navController.navigate(Route.CollectionDetail(collectionId).route)
                 },
-            ),
-        ) { backStackEntry ->
-            val libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull()
-            if (libraryId != null) {
-                LibraryCollectionsScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onCollectionClick = { collection ->
-                        navController.navigate(
-                            libraryCollectionDetailRoute(collection, libraryId),
-                        )
-                    },
-                )
-            } else {
-                CollectionsScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onCollectionClick = { collectionId ->
-                        navController.navigate(Route.CollectionDetail(collectionId).route)
-                    },
-                )
-            }
+            )
         }
 
     }
