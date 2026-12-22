@@ -490,6 +490,8 @@ class RequestDetailViewModel(
     private var optionsJob: Job? = null
     /** Reads an open offer again without disturbing it; see [refreshOffer]. */
     private var offerRefreshJob: Job? = null
+    /** The request whose settings failed to load before the editor could open. */
+    private var failedEditId: String? = null
 
     fun submitRequest() {
         val state = _uiState.value
@@ -508,9 +510,10 @@ class RequestDetailViewModel(
     fun refreshOptions() {
         val state = _uiState.value
         val draft = state.draft
+        val editingId = draft?.editingId ?: failedEditId
         when {
             state.busy -> return
-            draft?.editingId != null -> loadEdit(draft.editingId)
+            editingId != null -> loadEdit(editingId)
             // Only the offer for the picked seasons is missing: starting over would ask for every season.
             draft != null && draft.offer == null && draft.seasons.isNotEmpty() -> choosePlan(draft, draft.seasons)
             else -> openOptions()
@@ -520,6 +523,7 @@ class RequestDetailViewModel(
     fun dismissOptions() {
         if (_uiState.value.run { isSubmitting || isCancelling || isFollowPending }) return
         optionsJob?.cancel()
+        failedEditId = null
         _uiState.update { it.copy(optionsOpen = false, draft = null, optionsLoading = false) }
     }
 
@@ -529,6 +533,7 @@ class RequestDetailViewModel(
         if (featureStore?.status?.value == null) return
         optionsJob?.cancel()
         offerRefreshJob?.cancel()
+        failedEditId = null
         _uiState.update { it.copy(optionsOpen = !quick, draft = null, optionsLoading = true, failure = null) }
         optionsJob = viewModelScope.launch {
             val result = repository.options(mediaType, tmdbId)
@@ -615,6 +620,7 @@ class RequestDetailViewModel(
 
     private fun loadEdit(id: String, stale: Boolean = false) {
         val previous = _uiState.value.draft?.takeIf { it.editingId == id }
+        failedEditId = null
         _uiState.update { it.copy(optionsLoading = true, draft = null, failure = null) }
         optionsJob = viewModelScope.launch {
             when (val result = repository.pendingOptions(id)) {
@@ -622,7 +628,8 @@ class RequestDetailViewModel(
                     it.copy(optionsLoading = false, draft = RequestDraft(editingId = id, titleOffer = result.data, stale = stale))
                 }
                 else -> {
-                    // Stay in the editor, so its Refresh still means this request.
+                    // Refresh still means this request, even when its editor never opened.
+                    failedEditId = id
                     _uiState.update { it.copy(draft = previous) }
                     optionsFailed(result)
                 }

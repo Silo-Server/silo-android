@@ -74,6 +74,7 @@ class RequestSelectionRulesTest {
         var discoverGate: CompletableDeferred<Unit>? = null
         var offerFails = false
         var editGate: CompletableDeferred<Unit>? = null
+        var editFails = false
         /** Holds an options read for the whole title. */
         var offerGate: CompletableDeferred<Unit>? = null
         var searchGate: CompletableDeferred<Unit>? = null
@@ -138,7 +139,7 @@ class RequestSelectionRulesTest {
                     }
                     request.method == HttpMethod.Get -> {
                         server.editGate?.await()
-                        respond(server.edit, headers = json)
+                        if (server.editFails) respond("{}", HttpStatusCode.InternalServerError, json) else respond(server.edit, headers = json)
                     }
                     else -> {
                         (request.body as? TextContent)?.let { server.posted += it.text }
@@ -849,6 +850,36 @@ class RequestSelectionRulesTest {
         assertEquals("uhd", vm.uiState.value.draft?.version)
         assertEquals(listOf(1), vm.uiState.value.draft?.seasons)
         assertTrue(vm.uiState.value.canConfirmOptions)
+    }
+
+    @Test
+    fun refreshingAfterTheSettingsFailedToOpenOpensThem() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { title = title(PENDING); mine = record("r1"); offer = SELECTION; editFails = true }
+        val vm = open(connect(server))
+        vm.openOptions()
+        runCurrent()
+        vm.editOptions("r1")
+        runCurrent()
+        assertNull(vm.uiState.value.draft)
+        assertTrue(vm.uiState.value.failure != null)
+
+        server.editFails = false
+        vm.refreshOptions()
+        runCurrent()
+        assertEquals("r1", vm.uiState.value.draft?.editingId)
+
+        // Closing after a failure starts over with the title.
+        server.editFails = true
+        vm.dismissOptions()
+        vm.openOptions()
+        runCurrent()
+        vm.editOptions("r1")
+        runCurrent()
+        vm.dismissOptions()
+        vm.openOptions()
+        runCurrent()
+        assertTrue(vm.uiState.value.draft != null)
+        assertNull(vm.uiState.value.draft?.editingId)
     }
 
     // Round 2, finding 7

@@ -43,7 +43,7 @@ data class RequestsUiState(
     val sections: List<RequestDiscoverySection> = emptyList(),
     /** The sections are the server's own Discover rows, each with a See all page. */
     val rowsBrowsable: Boolean = false,
-    /** The signed-in user's requests, needs-attention first, newest first within each group. */
+    /** The signed-in user's requests in [MyRequestsBucket] order, newest first within each group. */
     val myRequests: List<MediaRequest> = emptyList(),
     val error: UiText? = null,
     val query: String = "",
@@ -222,10 +222,12 @@ class RequestsViewModel(
                 record.isActive || record.isClosed -> listOf(record) + state.myRequests
                 else -> state.myRequests
             }
+            // A changed status can move a request to another group.
+            val ordered = MyRequestsBucket.bucket(mine).flatMap { it.second }
             state.copy(
                 searchResults = state.searchResults.applyingRequestEvent(event),
                 sections = state.sections.map { it.copy(results = it.results.applyingRequestEvent(event)) },
-                myRequests = mine,
+                myRequests = ordered,
             )
         }
     }

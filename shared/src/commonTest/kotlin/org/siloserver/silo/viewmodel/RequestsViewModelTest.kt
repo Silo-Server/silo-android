@@ -21,6 +21,7 @@ import org.siloserver.silo.model.request.RequestsFeatureStatus
 import org.siloserver.silo.model.request.RequestsListResponse
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.RequestsApi
+import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestsRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -333,6 +334,28 @@ class RequestsViewModelTest {
         // The fresh (second) result must win; the stale first call must NOT overwrite it.
         assertEquals(listOf(freshRequest), state.requests)
         assertNull(state.error)
+    }
+
+    @Test
+    fun `a request closed from the hub moves below the ones in progress`() = runTest(dispatcher) {
+        val newer = stubRequest(id = "r-newer", tmdbId = 72, title = "Newer").copy(createdAt = "2026-06-02T00:00:00Z")
+        val older = stubRequest(id = "r-older", tmdbId = 73, title = "Older")
+        val closed = newer.copy(
+            outcome = RequestOutcome.Cancelled,
+            targets = listOf(stubTarget("r-newer", RequestStatus.Failed).copy(closed = true)),
+        )
+        val repository = RequestsRepository(
+            FakeRequestsApi(
+                mineResult = ApiResult.Success(RequestsListResponse(listOf(newer, older))),
+                cancelResult = ApiResult.Success(closed),
+            ),
+        )
+        val viewModel = RequestsViewModel(repository)
+        assertEquals(listOf("r-newer", "r-older"), viewModel.uiState.value.myRequests.map { it.id })
+
+        repository.cancel(RequestDetailCache.Key(RequestMediaType.Movie, 72), "r-newer")
+
+        assertEquals(listOf("r-older", "r-newer"), viewModel.uiState.value.myRequests.map { it.id })
     }
 
     @Test
