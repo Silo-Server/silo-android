@@ -168,6 +168,8 @@ fun TvSkylineSectionFeed(
         if (it.isTvProgressRow()) TvRowStyle.Backdrop else TvRowStyle.Poster
     },
     cardActions: (ResolvedSection, SectionItem) -> TvMediaCardActions = { _, _ -> TvMediaCardActions() },
+    /** The one library this page shows; the remote's Play button starts titles in it. */
+    playLibraryId: Int? = null,
     /** A non-null action replaces [onItemClick] while preserving detail-return tracking. */
     clickActionForSection: (ResolvedSection, SectionItem) -> (() -> Unit)? = { _, _ -> null },
     /**
@@ -1196,6 +1198,8 @@ fun TvSkylineSectionFeed(
                                 onItemFocused(item, section.tvReturnItemId(item), section, rowIndex, itemIndex)
                             },
                             cardActions = { item -> cardActions(section, item) },
+                            playKeyStartsCards = true,
+                            playLibraryId = section.libraryIdInt ?: playLibraryId,
                             longClickAction = { item ->
                                 longClickActionForSection(section, item)
                             },

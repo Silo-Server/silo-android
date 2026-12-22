@@ -12,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
@@ -42,6 +43,8 @@ import org.siloserver.silo.repository.ProfilePromptAction
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.ProfileVerificationRecovery
 import org.siloserver.silo.tv.MainTvActivity
+import org.siloserver.silo.tv.ui.components.LocalTvCardPlay
+import org.siloserver.silo.tv.ui.components.TvCardPlay
 import org.siloserver.silo.tv.ui.components.TvSelectToShowImeHost
 import org.siloserver.silo.tv.ui.shell.TvMainShell
 import org.siloserver.silo.tv.ui.screens.audiobook.TvAudiobookPlayerScreen
@@ -1079,6 +1082,31 @@ fun TvAppNavigation(
     ) {
         MarqueeBackdrop(mirrored = true)
     }
+    // One guard for every card, on whichever page it is.
+    val cardPlayGuard = rememberTvWatchPartyPlayGuard()
+    TvWatchPartyPlayGuardDialog(cardPlayGuard)
+    val playCard = remember(navController, cardPlayGuard) {
+        TvCardPlay { contentId, type, resumePositionSeconds, libraryId ->
+            // A fast double press otherwise stacks a second player,
+            // starting two sessions and leaving Back on a duplicate.
+            cardPlayGuard.requestPlay {
+                navController.navigateToTvPlayback(
+                    destination = tvPlayDestinationFor(
+                        itemType = type,
+                        contentId = contentId,
+                        fileId = null,
+                        // A card's position can predate listening done on this
+                        // TV; the audiobook player picks the newest one itself.
+                        resumePositionSeconds = resumePositionSeconds.takeUnless { isAudiobookItemType(type) },
+                        libraryId = libraryId,
+                    ),
+                    contentId = contentId,
+                    lastPlaybackNavigation = lastPlaybackNavigation,
+                )
+            }
+        }
+    }
+    CompositionLocalProvider(LocalTvCardPlay provides playCard) {
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -1399,8 +1427,6 @@ fun TvAppNavigation(
         }
 
         composable(TvRoute.Main.route) { mainEntry ->
-            val watchPartyPlayGuard = rememberTvWatchPartyPlayGuard()
-            TvWatchPartyPlayGuardDialog(watchPartyPlayGuard)
             val returnToManageServers =
                 mainEntry.savedStateHandle.get<Boolean>(RETURN_TO_MANAGE_SERVERS_KEY) == true
             TvMainShell(
@@ -1504,25 +1530,8 @@ fun TvAppNavigation(
                 onPlayShuffle = { shuffle, libraryId ->
                     navController.navigateToTvShufflePlayback(shuffle, libraryId, lastPlaybackNavigation)
                 },
-                onPlayItem = { playContentId, itemType, resumePositionSeconds, libraryId ->
-                    // A fast double Select otherwise stacks a second player,
-                    // starting two sessions and leaving Back on a duplicate.
-                    watchPartyPlayGuard.requestPlay {
-                        navController.navigateToTvPlayback(
-                            destination = tvPlayDestinationFor(
-                                itemType = itemType,
-                                contentId = playContentId,
-                                fileId = null,
-                                // A card's position can predate listening done on this
-                                // TV; the audiobook player picks the newest one itself.
-                                resumePositionSeconds = resumePositionSeconds
-                                    .takeUnless { isAudiobookItemType(itemType) },
-                                libraryId = libraryId,
-                            ),
-                            contentId = playContentId,
-                            lastPlaybackNavigation = lastPlaybackNavigation,
-                        )
-                    }
+                onPlayItem = { contentId, type, position, libraryId ->
+                    playCard.play(contentId, type.orEmpty(), position, libraryId)
                 },
                 onOpenPersonDetail = { personId ->
                     navController.navigate(TvRoute.PersonDetail(personId).route) {
@@ -2263,6 +2272,7 @@ fun TvAppNavigation(
                 },
             )
         }
+    }
     }
     val membershipRepository: org.siloserver.silo.repository.PersonalDataRepository = koinInject()
     org.siloserver.silo.common.ui.MembershipNoticeHost(
