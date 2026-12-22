@@ -507,8 +507,14 @@ class RequestDetailViewModel(
     /** Reloads what the dialog shows: the pending request being edited, or the title's options. */
     fun refreshOptions() {
         val state = _uiState.value
-        val editingId = state.draft?.editingId
-        if (editingId == null) openOptions() else if (!state.busy) loadEdit(editingId)
+        val draft = state.draft
+        when {
+            state.busy -> return
+            draft?.editingId != null -> loadEdit(draft.editingId)
+            // Only the offer for the picked seasons is missing: starting over would ask for every season.
+            draft != null && draft.offer == null && draft.seasons.isNotEmpty() -> choosePlan(draft, draft.seasons)
+            else -> openOptions()
+        }
     }
 
     fun dismissOptions() {
@@ -683,7 +689,7 @@ class RequestDetailViewModel(
         val state = _uiState.value
         val draft = state.draft ?: return
         if (state.isSubmitting || (version == null && draft.titleOffer.explicitOnly)) return
-        if (version != null && draft.versions.none { it.version == version }) return
+        if (version == draft.version || (version != null && draft.versions.none { it.version == version })) return
         val next = draft.copy(version = version)
         val kept = draft.seasons.filter { it in next.availableSeasons }
         choosePlan(next, kept, seasonsNeeded = kept.isEmpty() && (draft.seasons.isNotEmpty() || draft.seasonsNeeded))
@@ -693,7 +699,8 @@ class RequestDetailViewModel(
     fun clearSeasons() {
         val state = _uiState.value
         val draft = state.draft ?: return
-        if (!state.isSubmitting) choosePlan(draft, seasons = emptyList())
+        if (state.isSubmitting || (draft.seasons.isEmpty() && !draft.seasonsNeeded)) return
+        choosePlan(draft, seasons = emptyList())
     }
 
     fun toggleSeason(number: Int) {

@@ -80,6 +80,7 @@ class RequestSelectionRulesTest {
         var postGate: CompletableDeferred<Unit>? = null
         /** Holds an options read for named seasons. */
         var seasonGate: CompletableDeferred<Unit>? = null
+        var seasonsFail = false
         val calls = mutableListOf<String>()
         /** The `seasons` each options read for named seasons sent. */
         val seasonReads = mutableListOf<String>()
@@ -128,7 +129,8 @@ class RequestSelectionRulesTest {
                     request.method == HttpMethod.Get && request.url.parameters["seasons"] != null -> {
                         server.seasonReads += request.url.parameters["seasons"]!!
                         server.seasonGate?.await()
-                        respond(server.offer.replace(""""offer":"auto"""", """"offer":"scoped""""), headers = json)
+                        if (server.seasonsFail) respond("{}", HttpStatusCode.InternalServerError, json)
+                        else respond(server.offer.replace(""""offer":"auto"""", """"offer":"scoped""""), headers = json)
                     }
                     request.method == HttpMethod.Get && path.startsWith("/options/") -> {
                         server.offerGate?.await()
@@ -807,6 +809,46 @@ class RequestSelectionRulesTest {
             assertEquals(emptyList(), vm.uiState.value.draft?.seasons)
             assertTrue(vm.uiState.value.canConfirmOptions)
         }
+    }
+
+    @Test
+    fun choosingWhatIsAlreadyChosenKeepsTheSettings() = runTest(timeout = 10.seconds) {
+        val server = Server().apply {
+            title = title(type = "series", seasons = """{"season_number":1},{"season_number":2}""")
+            offer = """{"offer":"auto","options":$QUALITY,"versions":[{"version":"uhd","offer":"uhd-offer","options":$QUALITY}]}"""
+        }
+        val vm = open(connect(server), type = "series")
+        for (version in listOf(null, "uhd")) {
+            vm.openOptions()
+            runCurrent()
+            vm.chooseVersion(version)
+            vm.pickOption("p", "fast")
+            assertEquals(mapOf("p" to "fast"), vm.uiState.value.draft?.picks)
+            vm.clearSeasons()
+            vm.chooseVersion(version)
+            assertEquals(mapOf("p" to "fast"), vm.uiState.value.draft?.picks)
+        }
+    }
+
+    @Test
+    fun refreshingAfterTheSeasonsFailedToLoadKeepsThem() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { title = title(type = "series", seasons = """{"season_number":1},{"season_number":2}""") }
+        val vm = open(connect(server), type = "series")
+        vm.openOptions()
+        runCurrent()
+        vm.toggleSeason(1)
+        runCurrent()
+        server.seasonsFail = true
+        vm.chooseVersion("uhd")
+        runCurrent()
+        assertFalse(vm.uiState.value.canConfirmOptions)
+
+        server.seasonsFail = false
+        vm.refreshOptions()
+        runCurrent()
+        assertEquals("uhd", vm.uiState.value.draft?.version)
+        assertEquals(listOf(1), vm.uiState.value.draft?.seasons)
+        assertTrue(vm.uiState.value.canConfirmOptions)
     }
 
     // Round 2, finding 7
