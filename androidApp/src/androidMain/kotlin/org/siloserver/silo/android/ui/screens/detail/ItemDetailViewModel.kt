@@ -1,7 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.repository.port.MembershipPort
-import org.siloserver.silo.repository.port.PersonalWriteIntent
 import org.siloserver.silo.repository.withMembership
 import org.siloserver.silo.model.catalog.withoutNotInterested
 import org.siloserver.silo.playback.hasResumePoint
@@ -320,6 +319,8 @@ class ItemDetailViewModel(
     private var pendingUnavailableSeasonNumbers: Set<Int>? = null
     private val failedEpisodeWatchedGenerations = mutableMapOf<String, Int>()
     private val succeededEpisodeWatchedGenerations = mutableMapOf<String, Int>()
+    /** Episodes whose watched change has no answer yet. */
+    private val pendingEpisodeWatched = mutableSetOf<String>()
     private var failedSeriesWatchedGeneration = -1
 
     private val descriptionTranslation = DescriptionTranslationController(
@@ -767,6 +768,34 @@ class ItemDetailViewModel(
         // A card seed has nothing to refresh; its full load is still running.
         if (_uiState.value.isProvisional) return
         val current = _uiState.value.detail ?: return
+        refreshDetailQuietly(current, showAccessRefusal, fresh)
+        // Watched badges in the box set row follow the player too.
+        loadBoxSet(current)
+        // A collection edited elsewhere (or one the title joined) shows on return.
+        loadCollections(current)
+        if (current.type == "series") {
+            refreshSeasonsQuietly(current.contentId, fresh = fresh || afterWatchedChange)
+            if (!showsUnavailableSeason()) {
+                loadEpisodes(
+                    current.contentId,
+                    _uiState.value.selectedSeasonNumber,
+                    forceRefresh = true,
+                    fresh = fresh || afterWatchedChange,
+                )
+            }
+        } else if (current.type == "episode") {
+            current.seriesId?.let {
+                loadEpisodes(
+                    it,
+                    _uiState.value.selectedSeasonNumber,
+                    forceRefresh = true,
+                )
+            }
+        }
+    }
+
+    /** The detail read of [quietRefresh] alone; every quiet read of the detail goes through here, in order. */
+    private fun refreshDetailQuietly(current: ItemDetail, showAccessRefusal: Boolean = false, fresh: Boolean = false) {
         // A newer detail read replaces an unfinished one, so an older answer
         // cannot land after it, for example restoring a title the newer read
         // found refused. The replacement inherits an access-change refresh's
@@ -811,29 +840,6 @@ class ItemDetailViewModel(
                 }
                 // Quiet refresh: on failure keep showing what we have.
                 is ApiResult.NetworkError -> Unit
-            }
-        }
-        // Watched badges in the box set row follow the player too.
-        loadBoxSet(current)
-        // A collection edited elsewhere (or one the title joined) shows on return.
-        loadCollections(current)
-        if (current.type == "series") {
-            refreshSeasonsQuietly(current.contentId, fresh = fresh || afterWatchedChange)
-            if (!showsUnavailableSeason()) {
-                loadEpisodes(
-                    current.contentId,
-                    _uiState.value.selectedSeasonNumber,
-                    forceRefresh = true,
-                    fresh = fresh || afterWatchedChange,
-                )
-            }
-        } else if (current.type == "episode") {
-            current.seriesId?.let {
-                loadEpisodes(
-                    it,
-                    _uiState.value.selectedSeasonNumber,
-                    forceRefresh = true,
-                )
             }
         }
     }
@@ -2208,13 +2214,19 @@ class ItemDetailViewModel(
                 .firstOrNull { it.contentId == episodeContentId })
             ?.userData
         if ((previous?.played ?: false) == watched) return
+        // One change at a time: a second would roll back to the first one's unconfirmed state.
+        if (!pendingEpisodeWatched.add(episodeContentId)) return
 
         val generation = (episodeWatchedMutationGenerations[episodeContentId] ?: 0) + 1
         episodeWatchedMutationGenerations[episodeContentId] = generation
         updateEpisodeUserData(episodeContentId) { it.withPlayed(watched) }
         val writeIntent = personalDataRepository.beginWatched(episodeContentId, watched)
         viewModelScope.launch {
-            val writeResult = personalDataRepository.performPersonalWrite(writeIntent)
+            val writeResult = try {
+                personalDataRepository.performPersonalWrite(writeIntent)
+            } finally {
+                pendingEpisodeWatched -= episodeContentId
+            }
             if (!personalDataRepository.isCurrent(writeIntent)) return@launch
             when (writeResult) {
                 // The season's watched state may have flipped with this episode.
@@ -2222,35 +2234,19 @@ class ItemDetailViewModel(
                     succeededEpisodeWatchedGenerations[episodeContentId] = generation
                     _uiState.value.detail
                         ?.takeIf { it.type == "series" }
-                        ?.let {
-                            refreshSeasonsQuietly(it.contentId)
-                            refreshSeriesWatched(it.contentId, writeIntent)
-                        }
+                        ?.let { refreshSeasonsQuietly(it.contentId) }
+                    // One episode can complete the series, or reopen it. A page
+                    // still loading holds an answer from before this change.
+                    detailLoadJob?.join()
+                    _uiState.value.detail
+                        ?.takeIf { it.type == "series" }
+                        ?.let { refreshDetailQuietly(it, fresh = true) }
                 }
                 else -> if (episodeWatchedMutationGenerations[episodeContentId] == generation) {
                     failedEpisodeWatchedGenerations[episodeContentId] = generation
                     updateEpisodeUserData(episodeContentId) { it.withoutPlayed(watched, previous) }
                 }
             }
-        }
-    }
-
-    private var seriesWatchedJob: Job? = null
-
-    /**
-     * Re-reads whether the whole series is watched, which an episode's change
-     * can flip. A series change made meanwhile is newer and keeps its state.
-     */
-    private fun refreshSeriesWatched(seriesId: String, episodeWrite: PersonalWriteIntent) {
-        val generation = watchedMutationGeneration
-        seriesWatchedJob?.cancel()
-        seriesWatchedJob = viewModelScope.launch {
-            val result = catalogRepository.getItemDetail(seriesId, libraryId = libraryId, fresh = true)
-            if (result !is ApiResult.Success || generation != watchedMutationGeneration ||
-                !personalDataRepository.isCurrent(episodeWrite)
-            ) return@launch
-            val played = result.data.userData?.played == true
-            updateOwnUserData { (it ?: LeafItemUserData()).copy(played = played) }
         }
     }
 
