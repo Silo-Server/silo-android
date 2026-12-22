@@ -9,6 +9,7 @@ internal enum class TvPlayerBackStep {
     DismissIntroPrompt,
     DismissSegmentPrompt,
     DismissQualityOffer,
+    KeepWatching,
     CloseHud,
     ClosePartyPanel,
     HideControls,
@@ -25,6 +26,8 @@ internal data class TvPlayerBackState(
     val bufferingPillVisible: Boolean,
     val qualityOffered: Boolean,
     val showNextUp: Boolean,
+    /** Up Next covers an item that can still play on: not after its end, nor once the next one is starting. */
+    val nextUpKeepsWatching: Boolean,
     val hudOpen: Boolean,
     val partyPanelOpen: Boolean,
     val showControls: Boolean,
@@ -75,8 +78,9 @@ internal fun tvPlayerBackStep(
         state.bufferingPillVisible && !state.hudOpen && !state.showNextUp && bufferingPillTakesBack() ->
             TvPlayerBackStep.Answered
         state.qualityOffered && !state.showControls -> TvPlayerBackStep.DismissQualityOffer
-        // On the Up-Next overlay, Back exits the player (matches tvOS, where
-        // the Up-Next "Back" button dismisses the whole player).
+        // Back on Up Next is Keep Watching, as Menu is on Apple TV. With
+        // nothing left to return to it leaves, like Exit Playback.
+        state.showNextUp && state.nextUpKeepsWatching -> TvPlayerBackStep.KeepWatching
         state.showNextUp -> TvPlayerBackStep.Leave
         playerShown && state.hudOpen -> TvPlayerBackStep.CloseHud
         state.partyPanelOpen -> TvPlayerBackStep.ClosePartyPanel
