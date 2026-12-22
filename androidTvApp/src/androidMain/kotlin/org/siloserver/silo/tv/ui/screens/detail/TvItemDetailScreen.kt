@@ -61,6 +61,7 @@ import androidx.compose.material.icons.rounded.HeartBroken
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.RemoveDone
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
@@ -134,6 +135,7 @@ import org.siloserver.silo.common.ui.resumeFraction
 import org.siloserver.silo.common.ui.savedPositionMatchesEdition
 import org.siloserver.silo.common.ui.openYoutubeTrailer
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
+import org.siloserver.silo.metadata.descriptionTranslationOffer
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
 import org.siloserver.silo.model.catalog.EpisodeRange
@@ -1056,20 +1058,32 @@ private fun TvDetailContent(
             ?.contentId,
         translatingContentId = translatingSeasonContentId,
     )
+    val seasonTranslationPhase by viewModel.seasonTranslationPhase.collectAsState()
+    val seasonTranslationContentId by viewModel.seasonTranslationContentId.collectAsState()
+    val shownSeasonContentId = state.seasons.firstOrNull { it.seasonNumber == state.selectedSeason }?.contentId
+    val translationOffer = descriptionTranslationOffer(
+        mode = metadataAiStatus.onView,
+        item = translationPhase.takeIf { detail.pendingTranslationLanguage != null },
+        season = when {
+            !isSeriesDetail || pendingEpisodeLanguage == null -> null
+            seasonTranslationContentId == shownSeasonContentId -> seasonTranslationPhase
+            else -> DescriptionTranslationPhase.Idle
+        },
+    )
     val translationSlot: (@Composable () -> Unit)? =
-        if (detail.pendingTranslationLanguage != null &&
-            (metadataAiStatus.onView == MetadataAiOnView.Button ||
-                translationPhase != DescriptionTranslationPhase.Idle)
-        ) {
-            {
-                TvDescriptionTranslationSection(
-        phase = translationPhase,
-        onTranslate = { viewModel.translateDescription() },
-                )
+        translationOffer
+            // A series page offers it in the More menu, as Apple TV does: a
+            // button that comes and goes in its hero would drop focus.
+            ?.takeIf { !isSeriesDetail || it == DescriptionTranslationPhase.Translating }
+            ?.let { phase ->
+                {
+                    if (isSeriesDetail) {
+                        TvTranslatingDescriptionLabel()
+                    } else {
+                        TvDescriptionTranslationSection(phase = phase, onTranslate = viewModel::translateDescriptions)
+                    }
+                }
             }
-        } else {
-            null
-        }
 
     // While focus is anywhere inside the hero (actions, selectors, synopsis)
     // the window must stay put — every hero↔body transition already runs an
@@ -1267,6 +1281,7 @@ private fun TvDetailContent(
                                     viewModel = viewModel,
                                     focus = heroActionFocus,
                                     seriesActionsOnly = !offersPlay,
+                                    translationOffer = translationOffer.takeIf { isSeriesDetail },
                                     onPlay = onPlay,
                                     onSeriesClick = onSeriesClick,
                                     onSeasonClick = onSeasonClick,
@@ -2116,6 +2131,8 @@ private fun HeroActionRow(
      * selectors, only the actions that need no episode.
      */
     seriesActionsOnly: Boolean = false,
+    /** Series page only: what the More menu offers for missing descriptions. */
+    translationOffer: DescriptionTranslationPhase? = null,
 ) {
     val resources = localizedResources()
     val watchPartyEntry = rememberTvWatchPartyDetailEntry()
@@ -2126,6 +2143,9 @@ private fun HeroActionRow(
         picker = viewModel.collectionPicker,
     )
     var moreOpen by remember(detail.contentId) { mutableStateOf(false) }
+    // Kept while the menu is open: a translation that lands or fails then
+    // must not take away the focused row or move the others.
+    val menuTranslationOffer = remember(moreOpen) { translationOffer }
     var playLaunchPending by remember(detail.contentId) { mutableStateOf(false) }
     LaunchedEffect(playLaunchPending) {
         if (playLaunchPending) {
@@ -2577,6 +2597,25 @@ private fun HeroActionRow(
                         onClick = {
                             moreOpen = false
                             openCollectionPicker()
+                        },
+                    ),
+                )
+            }
+            menuTranslationOffer?.takeIf { it != DescriptionTranslationPhase.Translating }?.let { offer ->
+                add(
+                    TvDialogOption(
+                        key = "translate",
+                        title = resources.getString(
+                            if (offer == DescriptionTranslationPhase.Failed) {
+                                CommonR.string.detail_translation_failedRetry
+                            } else {
+                                CommonR.string.detail_translation_translateDescription
+                            },
+                        ),
+                        icon = Icons.Rounded.Translate,
+                        onClick = {
+                            moreOpen = false
+                            viewModel.translateDescriptions()
                         },
                     ),
                 )

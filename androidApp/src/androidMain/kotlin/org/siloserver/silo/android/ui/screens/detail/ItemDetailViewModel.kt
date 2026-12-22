@@ -402,6 +402,10 @@ class ItemDetailViewModel(
     )
     val translatingSeasonContentId: StateFlow<String?> = episodeTranslation.translatingContentId
 
+    /** The phase of the newest episode translation, and the season it is for. */
+    val seasonTranslationPhase: StateFlow<org.siloserver.silo.metadata.DescriptionTranslationPhase> = episodeTranslation.phase
+    val seasonTranslationContentId: StateFlow<String?> = episodeTranslation.runningContentId
+
     init {
         // A return from before this page opened is not its own playback.
         seriesPlaybackReturns?.take(contentId)
@@ -1125,7 +1129,7 @@ class ItemDetailViewModel(
         // Asked before the reads below, so a stop landing during them still counts.
         if (wasPaused) refreshAfterPlayerExit()
         refreshOnReturn()
-        resumeTranslation()
+        resumeTranslations()
         settleReturnAfterRefresh()
         // A list that settled off screen waits for the season read just
         // started, or runs now when there is none.
@@ -2120,22 +2124,21 @@ class ItemDetailViewModel(
     }
 
     /**
-     * `auto` on-view mode for the inline episode list: start the shown season's
-     * translation once per (season, language) when its episode rows report a
-     * missing description, then re-read the episodes until none does.
+     * Translates the shown season's episode descriptions when its rows report
+     * one missing, then re-reads the episodes until none does. [auto], the
+     * server's `auto` on-view mode, starts it once per (season, language).
      */
-    fun translateShownSeasonEpisodes() {
+    fun translateShownSeasonEpisodes(auto: Boolean = true) {
         val state = _uiState.value
         val detail = state.detail ?: return
         val seriesId = if (detail.type == "series") detail.contentId else detail.seriesId ?: return
         val seasonNumber = state.selectedSeasonNumber
-        val season = state.seasons.firstOrNull { it.seasonNumber == seasonNumber } ?: return
-        val target = state.episodes
-            .filter { it.seasonNumber == seasonNumber }
-            .pendingEpisodeTranslationLanguage() ?: return
+        val (season, target) = state.missingSeasonTranslation() ?: return
         // A season switched to while another season's job polls is retried
         // when that job ends (below), rather than latched as already fired.
-        if (!episodeTranslation.claimAutoFire(season.contentId, target)) return
+        if (auto && !episodeTranslation.claimAutoFire(season.contentId, target)) return
+        // A request made here beats the job of a season the viewer has left.
+        if (!auto && episodeTranslation.translatingContentId.value != season.contentId) episodeTranslation.stop()
         episodeTranslation.resetFailure()
         viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             episodeTranslation.translate(
@@ -2168,9 +2171,23 @@ class ItemDetailViewModel(
                 },
                 onTranslated = {},
                 onQuiet = ::translateDeferredSeason,
+                asked = !auto,
             )
             translateDeferredSeason()
         }
+    }
+
+    /** The shown season, and the language its rows still lack a description in. */
+    private fun ItemDetailUiState.missingSeasonTranslation(): Pair<Season, String>? {
+        val season = seasons.firstOrNull { it.seasonNumber == selectedSeasonNumber } ?: return null
+        val language = episodes.filter { it.seasonNumber == selectedSeasonNumber }.pendingEpisodeTranslationLanguage()
+        return language?.let { season to it }
+    }
+
+    /** The Translate action: the title's own description and the shown season's episodes, whichever is missing. */
+    fun translateDescriptions() {
+        translateDescription()
+        if (_uiState.value.detail?.type == "series") translateShownSeasonEpisodes(auto = false)
     }
 
     /** The season switched to while another season's job still showed its status. */
@@ -2180,7 +2197,7 @@ class ItemDetailViewModel(
 
     /**
      * The page is away: stop reading for translations. When it is back, the
-     * page starts an automatic one again, and [resumeTranslation] one the
+     * page starts an automatic one again, and [resumeTranslations] one the
      * viewer asked for.
      */
     private fun stopTranslations() {
@@ -2188,10 +2205,14 @@ class ItemDetailViewModel(
         episodeTranslation.stop()
     }
 
-    private fun resumeTranslation() {
+    private fun resumeTranslations() {
         val detail = _uiState.value.detail ?: return
+        val season = _uiState.value.missingSeasonTranslation()
         viewModelScope.launch {
             if (descriptionTranslation.takeInterrupted(detail.contentId, detail.pendingTranslationLanguage)) translateDescription()
+            if (season != null && episodeTranslation.takeInterrupted(season.first.contentId, season.second)) {
+                translateShownSeasonEpisodes(auto = false)
+            }
         }
     }
 
