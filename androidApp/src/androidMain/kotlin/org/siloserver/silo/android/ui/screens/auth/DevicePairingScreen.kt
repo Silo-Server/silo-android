@@ -111,7 +111,8 @@ fun DevicePairingScreen(
      */
     lockServer: Boolean = false,
     /**
-     * "Not you?": approve with another saved account on [serverId]'s server
+     * "Not you?" with an account that can't approve where it is: open the
+     * saved account on [serverId]'s server that needs signing in again
      * (`accountId`), or add one (`accountId` null), keeping [code] for
      * afterwards; the phone's current account stays signed in. `startSignIn`
      * is true when adding one asks the provider to offer another account, so
@@ -133,7 +134,7 @@ fun DevicePairingScreen(
     val accounts by serverRegistry.accounts.collectAsState()
     val activeAccountId by serverRegistry.activeAccountId.collectAsState()
     val switchServerId = state.selectedServer?.id ?: activeEntry?.id
-    val approvingAccountId = if (switchServerId == activeEntry?.id) {
+    val approvingAccountId = state.approvingAccountId ?: if (switchServerId == activeEntry?.id) {
         activeAccountId
     } else {
         switchServerId?.let { serverRegistry.currentAccountOn(it)?.localAccountId }
@@ -144,6 +145,14 @@ fun DevicePairingScreen(
     val accountSwitch by produceState(initialValue = ApprovalAccountSwitch.SignOut, switchServerUrl) {
         value = ApprovalAccountSwitch.SignOut
         value = ApprovalAccountSwitch.of(switchServerUrl?.let { externalSignIn.signInOptions(it) })
+    }
+
+    // Sign in to the account the server refused: the one chosen under
+    // "Not you?", else the server's own.
+    val signIn = {
+        val (server, typed) = state.signInRequest()
+        val chosen = state.approvingAccountId
+        if (chosen != null) onSwitchAccount(server, typed, chosen, false) else onSignIn(server, typed)
     }
 
     AuthStage {
@@ -167,15 +176,21 @@ fun DevicePairingScreen(
                     onApprove = viewModel::approve,
                     onDeny = viewModel::deny,
                     onRetryAccount = viewModel::retryAccount,
+                    onSignIn = signIn,
                     otherAccounts = otherAccounts,
                     onSwitchAccount = { accountId ->
-                        val (server, typed) = state.signInRequest()
-                        onSwitchAccount(
-                            server,
-                            typed,
-                            accountId,
-                            accountId == null && accountSwitch == ApprovalAccountSwitch.ChooseAccount,
-                        )
+                        val signedIn = otherAccounts.any { it.localAccountId == accountId && !it.needsSignIn }
+                        if (accountId != null && signedIn && state.canUseOtherAccount) {
+                            viewModel.useAccount(accountId)
+                        } else {
+                            val (server, typed) = state.signInRequest()
+                            onSwitchAccount(
+                                server,
+                                typed,
+                                accountId,
+                                accountId == null && accountSwitch == ApprovalAccountSwitch.ChooseAccount,
+                            )
+                        }
                     },
                 )
                 else -> CodeEntry(
@@ -195,10 +210,7 @@ fun DevicePairingScreen(
                 if (error == DevicePairingError.SignInFirst) {
                     Spacer(modifier = Modifier.height(12.dp))
                     OutlinedButton(
-                        onClick = {
-                            val (server, typed) = state.signInRequest()
-                            onSignIn(server, typed)
-                        },
+                        onClick = signIn,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(stringResource(CommonR.string.signInTv_signInFirst))
@@ -358,6 +370,7 @@ private fun ApprovalCard(
     onApprove: () -> Unit,
     onDeny: () -> Unit,
     onRetryAccount: () -> Unit,
+    onSignIn: () -> Unit,
     otherAccounts: List<AccountEntry>,
     onSwitchAccount: (accountId: String?) -> Unit,
 ) {
@@ -446,8 +459,10 @@ private fun ApprovalCard(
                     color = Color(0xFFFFC107),
                     textAlign = TextAlign.Center,
                 )
-                TextButton(onClick = onRetryAccount) {
-                    Text(stringResource(CommonR.string.common_tryAgain))
+                // Trying again can't help an account the server refused.
+                val refused = state.accountError == DevicePairingError.SignInFirst
+                TextButton(onClick = if (refused) onSignIn else onRetryAccount) {
+                    Text(stringResource(if (refused) CommonR.string.signInTv_signInFirst else CommonR.string.common_tryAgain))
                 }
             }
             TextButton(onClick = { confirmsSwitchAccount = true }, enabled = !state.isSubmitting) {
