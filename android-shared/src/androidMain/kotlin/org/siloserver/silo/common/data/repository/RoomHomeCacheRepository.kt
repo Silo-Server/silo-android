@@ -91,6 +91,12 @@ class RoomHomeCacheRepository(
         }
     }
 
+    override suspend fun clearHomeV2(owner: AuthScopeSnapshot) {
+        val profile = owner.profileId ?: return
+        scopedDao.deleteSections(owner.serverId, owner.accountId.orEmpty(), profile,
+            legacyKey(owner), owner.identityCacheKey("home-sections-v2@%"))
+    }
+
     override suspend fun getCachedHomeV2(owner: AuthScopeSnapshot): HomeCacheSnapshot? {
         val profile = owner.profileId ?: return null
         val account = owner.accountId.orEmpty()

@@ -39,6 +39,9 @@ interface HomeCachePort {
         artworkFingerprint: String? = null, stillCurrent: () -> Boolean = { true }) {}
     suspend fun getCachedHomeV2(owner: org.siloserver.silo.network.AuthScopeSnapshot): HomeCacheSnapshot? = null
 
+    /** Forgets this owner's Home at every artwork width, such as both sides of a foldable. */
+    suspend fun clearHomeV2(owner: org.siloserver.silo.network.AuthScopeSnapshot) {}
+
     suspend fun cacheHome(sections: List<ResolvedSection>) {}
     suspend fun cacheHome(sections: List<ResolvedSection>, lease: HomeCacheWriteLease) {
         cacheHome(sections)

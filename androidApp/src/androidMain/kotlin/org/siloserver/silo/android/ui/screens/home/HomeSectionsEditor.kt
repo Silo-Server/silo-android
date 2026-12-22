@@ -86,8 +86,11 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
+import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.android.ui.screens.libraries.libraryIcon
+import org.siloserver.silo.android.ui.screens.settings.SettingsDestructiveRow
+import org.siloserver.silo.android.ui.screens.settings.SettingsSection
 import org.siloserver.silo.android.ui.screens.settings.SettingsSectionCard
 import org.siloserver.silo.android.ui.screens.settings.SettingsSegmentedRow
 import org.siloserver.silo.common.R as CommonR
@@ -217,6 +220,7 @@ private fun SectionPagesDialog(
                         TextButton(onClick = { refresh++ }) { Text(stringResource(CommonR.string.common_retry)) }
                     }
                 }
+                val canEdit = !state.isLoading && !state.isResetting && !closeAfterSave
                 key(editor) {
                     PullToRefreshBox(
                         isRefreshing = state.isLoading && rows.isNotEmpty(),
@@ -238,25 +242,31 @@ private fun SectionPagesDialog(
                                 message = state.loadError?.text() ?: stringResource(CommonR.string.home_editor_loadFailed),
                                 onRetry = { editor.load() },
                             )
-                            rows.isEmpty() && selectedId != null -> EmptyStateView(
-                                title = stringResource(CommonR.string.library_noRecommendations),
-                            )
-                            rows.isEmpty() -> EmptyStateView(
-                                title = stringResource(CommonR.string.home_editor_empty),
-                                subtitle = stringResource(CommonR.string.home_editor_emptyBody),
-                            )
+                            // Every row can have been removed from the page on the web.
+                            rows.isEmpty() -> Column(Modifier.widthIn(max = 680.dp).padding(16.dp)) {
+                                val isHome = selectedId == null
+                                EmptyStateView(
+                                    title = stringResource(
+                                        if (isHome) CommonR.string.home_editor_empty else CommonR.string.library_noRecommendations,
+                                    ),
+                                    subtitle = if (isHome) stringResource(CommonR.string.home_editor_emptyBody) else null,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ResetLayoutSection(canEdit, editor::resetToServerDefault)
+                            }
                             else -> HomeSectionReorderList(
                                 rows = rows,
                                 libraryName = libraries.find { it.id == selectedId }?.name,
                                 separateNextUp = state.separateNextUp,
                                 onToggleNextUp = editor::toggleNextUp,
                                 previews = state.previews,
-                                enabled = !state.isLoading && !closeAfterSave,
+                                enabled = canEdit,
                                 saving = state.pendingSaves > 0,
                                 draggingId = draggingId,
                                 onDraggingIdChange = { draggingId = it },
                                 onReorder = editor::setOrder,
                                 onToggleHidden = { row -> editor.setHidden(row.id, !row.hidden) },
+                                onReset = editor::resetToServerDefault,
                             )
                         }
                     }
@@ -322,6 +332,7 @@ private fun HomeSectionReorderList(
     enabled: Boolean,
     saving: Boolean,
     onToggleHidden: (ProfileSectionSetting) -> Unit,
+    onReset: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val isHome = libraryName == null
@@ -484,7 +495,37 @@ private fun HomeSectionReorderList(
                 }
             }
         }
-        item { Spacer(Modifier.size(24.dp)) }
+        item {
+            ResetLayoutSection(enabled && draggingId == null, onReset, Modifier.padding(top = 12.dp, bottom = 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ResetLayoutSection(enabled: Boolean, onReset: () -> Unit, modifier: Modifier = Modifier) {
+    var confirming by remember { mutableStateOf(false) }
+    SettingsSection(
+        title = null,
+        modifier = modifier,
+        footer = stringResource(CommonR.string.home_customize_resetFooter),
+    ) {
+        SettingsDestructiveRow(
+            label = stringResource(CommonR.string.home_customize_resetToDefault),
+            onClick = { confirming = true },
+            enabled = enabled,
+        )
+    }
+    if (confirming) {
+        SiloConfirmDialog(
+            title = stringResource(CommonR.string.home_customize_resetConfirmTitle),
+            body = stringResource(CommonR.string.home_customize_resetConfirmBody),
+            confirmLabel = stringResource(CommonR.string.home_customize_resetConfirmAction),
+            onConfirm = {
+                confirming = false
+                onReset()
+            },
+            onDismiss = { confirming = false },
+        )
     }
 }
 

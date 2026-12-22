@@ -103,7 +103,7 @@ class RoomCatalogCacheRepository(
     override suspend fun invalidateLibrarySectionsV2(libraryId: Int, owner: AuthScopeSnapshot) {
         val profile = owner.profileId ?: return
         // Drop every artwork width (including a folded display) for just this owner and library.
-        dao.deleteLibrarySections(owner.serverId, owner.accountId.orEmpty(), profile,
+        dao.deleteSections(owner.serverId, owner.accountId.orEmpty(), profile,
             librarySectionsV2LegacyKey(libraryId, owner), owner.identityCacheKey("library-sections-v2:$libraryId@%"))
     }
 
