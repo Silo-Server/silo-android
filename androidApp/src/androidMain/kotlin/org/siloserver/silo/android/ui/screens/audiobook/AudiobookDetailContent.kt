@@ -145,8 +145,9 @@ fun AudiobookDetailContent(
     val positionSeconds = (detail.userData?.positionSeconds ?: 0.0).coerceAtLeast(0.0)
     val isFinished = detail.userData?.played == true ||
         (totalSeconds > 0.0 && positionSeconds > 0.0 && positionSeconds >= totalSeconds - 5.0)
-    // Resume only past 30s and before the end; a finished book plays again.
-    val resumeSeconds = eligibleResumePosition(positionSeconds, totalSeconds).takeUnless { isFinished }
+    // Resume only past 30s and before the end. A second listen of a finished
+    // book has a saved place too, so the played flag doesn't rule Resume out.
+    val resumeSeconds = eligibleResumePosition(positionSeconds, totalSeconds)
     // Multi-part books get the stitched whole-book chapters (each starts at its
     // global offset); a single file keeps its own chapters.
     val chapters: List<VersionChapter> = remember(detail, timeline, playableVersion) {
