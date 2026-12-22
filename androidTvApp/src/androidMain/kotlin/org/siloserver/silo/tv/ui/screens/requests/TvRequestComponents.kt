@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.requests
 
+import org.siloserver.silo.common.requests.requestResources
+import org.siloserver.silo.common.requests.RequestRowCopy
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -113,6 +115,7 @@ fun TvRequestRecordCard(
         posterPath = record.posterPath,
         progress = RequestProgress.of(record),
         showsStatusInCaption = true,
+        selection = RequestRowCopy.selection(requestResources(), record),
         onClick = onClick,
         onLongClick = onLongClick,
         focusRequester = focusRequester,
@@ -135,12 +138,14 @@ private fun TvRequestPosterCard(
     modifier: Modifier,
     width: Dp,
     cardModifier: Modifier = Modifier,
+    /** Which of the title's requests this is, after the status. */
+    selection: String = "",
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(8.dp)
     val focus = siloCardDefaults(shape = shape)
-    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text()).joinToString(", ")
+    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text(), selection.takeIf { it.isNotBlank() }).joinToString(", ")
     Column(modifier = modifier.width(width)) {
         Card(
             onClick = onClick,
@@ -190,6 +195,7 @@ private fun TvRequestPosterCard(
         when {
             showsStatusInCaption && progress != null -> TvRequestStatusLabel(
                 progress = progress,
+                text = RequestRowCopy.joined(progress.shortText.text(), selection),
                 fontSize = 14.sp,
                 color = Color.White.copy(alpha = 0.70f),
             )

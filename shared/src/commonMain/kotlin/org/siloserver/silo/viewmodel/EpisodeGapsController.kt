@@ -26,6 +26,7 @@ import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.model.request.SeasonRequestOffer
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.RequestDetailCache
 import org.siloserver.silo.repository.RequestsRepository
 
 /**
@@ -384,6 +385,8 @@ class EpisodeGapsController(
             val refused = created is ApiResult.Error && created.code in 400..499 && created.code !in NotRefusals
             if (refused) _state.update { it.copy(refusedSeasons = it.refusedSeasons + seasonNumber) }
             if (created is ApiResult.Success) markRequested(seasonNumber)
+            // The title's cards elsewhere follow a request that landed or may have.
+            if (created is ApiResult.Success || uncertain) launch { requests.detail(body.mediaType, body.tmdbId) }
             // Whatever the outcome, the server's answer decides what each
             // loaded season offers now: one season's request changes what the
             // title's others offer, and an unknown outcome is settled by it.
@@ -392,6 +395,10 @@ class EpisodeGapsController(
             _state.update { it.copy(awaitingReRead = true, staleSeasons = it.staleSeasons + seasonIds.keys) }
             val offer = readRequestStates(seasonIds.values.toSet() + missingSeasons)[seasonId]
             _state.update { it.copy(requestingSeason = null) }
+            // It landed after all, perhaps after the title was read.
+            if (uncertain && offer?.requestedByViewer == true) {
+                launch { requests.refreshTitle(RequestDetailCache.Key(body.mediaType, body.tmdbId)) }
+            }
             showError(error.takeUnless { offer?.requestedByViewer == true }, action, seasonNumber)
         }
     }

@@ -55,7 +55,7 @@ fun RequestDiscoverRowScreen(
     },
 ) {
     val state by viewModel.uiState.collectAsState()
-    val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick)
+    val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick, org.koin.compose.koinInject())
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
     // A row can grow to hundreds of titles, so each grid row is its own lazy item.

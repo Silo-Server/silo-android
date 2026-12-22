@@ -33,6 +33,9 @@ class RequestsFeatureStore(
     private val repository: RequestsRepository,
     scope: CoroutineScope? = null,
 ) {
+    private val _status = MutableStateFlow<org.siloserver.silo.model.request.RequestsFeatureStatus?>(null)
+    val status = _status.asStateFlow()
+
     private val _isEnabled = MutableStateFlow(false)
     val isEnabled: StateFlow<Boolean> = _isEnabled.asStateFlow()
 
@@ -106,6 +109,7 @@ class RequestsFeatureStore(
             // Follow and remove support first, so nothing that watches isEnabled reads a stale value of them.
             _followSupported.value = enabled && status.data.followSupported
             _removeFailedSupported.value = enabled && status.data.removeFailedSupported
+            _status.value = status.data
             _missingSeasonsRequestable.value = enabled && status.data.missingSeasonsRequestable
             _isEnabled.value = enabled
             _isKnownUnavailable.value = !enabled
@@ -128,6 +132,7 @@ class RequestsFeatureStore(
     fun reset() {
         generation += 1
         repository.reset()
+        _status.value = null
         _isEnabled.value = false
         _isKnownUnavailable.value = false
         _followSupported.value = false

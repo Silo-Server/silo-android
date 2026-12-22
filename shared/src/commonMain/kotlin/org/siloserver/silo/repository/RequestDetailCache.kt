@@ -8,9 +8,9 @@ import org.siloserver.silo.model.request.RequestAvailability
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
-import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.RequestReason
 import org.siloserver.silo.model.request.RequestState
+import org.siloserver.silo.model.request.RequestStatus
 import org.siloserver.silo.model.request.RequestUserState
 import org.siloserver.silo.model.request.requestInstantKey
 import org.siloserver.silo.model.request.without
@@ -37,7 +37,7 @@ class RequestDetailCache(
     data class Key(val mediaType: String, val tmdbId: Int)
 
     private val details = LinkedHashMap<Key, RequestMediaDetail>()
-    private var ownRecords: Map<Key, MediaRequest> = emptyMap()
+    private var ownRecords: Map<Key, List<MediaRequest>> = emptyMap()
     private val seeds = mutableMapOf<Key, RequestMediaResult>()
     private val prefetchQueue = ArrayDeque<Pair<Key, suspend (Key) -> ApiResult<RequestMediaDetail>>>()
     private var prefetchJob: Job? = null
@@ -45,13 +45,14 @@ class RequestDetailCache(
     private var generation = 0
 
     fun detail(key: Key): RequestMediaDetail? = details[key]
-    fun ownRecord(key: Key): MediaRequest? = ownRecords[key]
+    fun ownRecords(key: Key): List<MediaRequest> = ownRecords[key].orEmpty()
+    fun ownRecord(key: Key): MediaRequest? = currentRecord(ownRecords(key))
 
     /** A page to show before the detail read answers: the cached detail, or one built from a card or record. */
     fun firstFrameDetail(key: Key): RequestMediaDetail? =
         details[key]
             ?: seeds[key]?.let(::provisionalDetail)
-            ?: ownRecords[key]?.let(::provisionalDetail)
+            ?: ownRecord(key)?.let(::provisionalDetail)
 
     fun store(detail: RequestMediaDetail) {
         val key = Key(detail.mediaType, detail.tmdbId)
@@ -60,20 +61,24 @@ class RequestDetailCache(
         if (details.size > DetailLimit) details.remove(details.keys.first())
     }
 
-    /** A complete `/requests/mine` read. Replaces what was known, so a cancelled request no longer seeds a page. */
+    /** A complete `/requests/mine` read. Replaces what was known, so a withdrawn request no longer seeds a page. */
     fun storeOwnRecords(records: List<MediaRequest>) {
-        ownRecords = records.groupBy { it.cacheKey() }.mapNotNull { (key, list) -> currentRecord(list)?.let { key to it } }.toMap()
+        ownRecords = records.groupBy { it.cacheKey() }
     }
 
+    /** The title's request state as the cache holds it, or null when it doesn't know the title. */
+    fun requestState(key: Key): RequestState? = details[key]?.request ?: seeds[key]?.request
+
+    /** One request changed: its title keeps the user's other requests. The title's own state comes from a read of it. */
     fun storeOwnRecord(record: MediaRequest) {
         val key = record.cacheKey()
-        ownRecords = if (record.outcome == RequestOutcome.Cancelled) ownRecords - key else ownRecords + (key to record)
+        ownRecords = ownRecords + (key to ownRecords(key).filterNot { it.id == record.id } + record)
     }
 
     /** The server deleted [record]: forget it, and leave its title requestable wherever the cache shows it. */
     fun removeOwnRecord(record: MediaRequest) {
         val key = record.cacheKey()
-        if (ownRecords[key]?.id == record.id) ownRecords = ownRecords - key
+        ownRecords = ownRecords + (key to ownRecords(key).filterNot { it.id == record.id })
         patchRequestState(key) { it.without(record) }
     }
 
@@ -134,16 +139,16 @@ class RequestDetailCache(
         const val PrefetchCount = 10
 
         /**
-         * The one of a title's requests that speaks for it: the newest active
-         * one, otherwise the newest overall. Null when that newest one was
-         * cancelled, so an older decline or failure doesn't come back.
+         * The one of a title's requests that speaks for it: the newest still
+         * under way, otherwise the newest overall. A completed one doesn't
+         * hide a newer failure. When the newest was withdrawn, only a
+         * completed one still counts, so an older decline or failure doesn't come back.
          */
         fun currentRecord(records: List<MediaRequest>): MediaRequest? {
-            records.filter { it.outcome == RequestOutcome.Active }
-                .maxByOrNull { it.createdAt.requestInstantKey() }
-                ?.let { return it }
-            return records.maxByOrNull { it.createdAt.requestInstantKey() }
-                ?.takeIf { it.outcome != RequestOutcome.Cancelled }
+            val newestFirst = records.sortedByDescending { it.createdAt.requestInstantKey() }
+            return newestFirst.firstOrNull { it.isActive && it.status != RequestStatus.Completed }
+                ?: newestFirst.firstOrNull()?.takeIf { !it.isWithdrawn }
+                ?: newestFirst.firstOrNull { it.isActive }
         }
 
         fun provisionalDetail(result: RequestMediaResult): RequestMediaDetail = RequestMediaDetail(

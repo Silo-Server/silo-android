@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.requests
 
+import org.siloserver.silo.common.requests.requestResources
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.runtime.rememberCoroutineScope
@@ -193,7 +194,7 @@ fun TvRequestsPage(
     }
     val actionMessage = transientMessage
 
-    val router = rememberRequestRouter(repository, onOpenLibraryItem, onOpenRequestDetail)
+    val router = rememberRequestRouter(repository, onOpenLibraryItem, onOpenRequestDetail, org.koin.compose.koinInject())
     fun open(item: TvRequestItem) {
         when (item) {
             is TvRequestItem.Record -> router.openRecord(item.record)
@@ -230,7 +231,7 @@ fun TvRequestsPage(
         // Keep request comes first and takes focus, so a stray Select deletes nothing.
         TvDialog(
             title = stringResource(CommonR.string.requests_remove_title),
-            message = stringResourceWithNames(CommonR.string.requests_remove_message, record.title),
+            message = stringResourceWithNames(CommonR.string.requests_remove_message, RequestRowCopy.joined(record.title, RequestRowCopy.selection(requestResources(), record))),
             onDismissRequest = { removeTarget = null },
             actions = listOf(
                 TvDialogAction(label = stringResource(CommonR.string.requests_remove_keep), onClick = { removeTarget = null }),
@@ -591,8 +592,11 @@ internal data class TvRequestPreview(
             year?.takeIf { it > 0 }?.let { meta += TvHeroFactToken.NumberToken(LocaleInteger(it)) }
             meta += TvHeroFactToken.TextToken(resources.getString(RequestRowCopy.mediaTypeLabel(mediaType)))
             when (item) {
-                is TvRequestItem.Record -> RequestRowCopy.day(item.record.createdAt)?.let {
-                    meta += TvHeroFactToken.TextToken(resources.getString(CommonR.string.requests_requestedOn, it))
+                is TvRequestItem.Record -> {
+                    RequestRowCopy.selection(resources, item.record).takeIf { it.isNotBlank() }?.let { meta += TvHeroFactToken.TextToken(it) }
+                    RequestRowCopy.day(item.record.createdAt)?.let {
+                        meta += TvHeroFactToken.TextToken(resources.getString(CommonR.string.requests_requestedOn, it))
+                    }
                 }
                 is TvRequestItem.Result -> ExternalRatings.tmdb(item.result.voteAverage)?.let { meta += TvHeroFactToken.ExternalRating(it) }
             }
@@ -805,7 +809,7 @@ internal fun TvRequestItem.actions(
 
 /** [actions] is non-empty and [item] is a request card; the caller decides both. */
 @Composable
-private fun TvRequestActionDialog(
+internal fun TvRequestActionDialog(
     item: TvRequestItem,
     actions: List<TvRequestAction>,
     onDismiss: () -> Unit,
@@ -815,15 +819,17 @@ private fun TvRequestActionDialog(
         is TvRequestItem.Record -> item.record
         is TvRequestItem.Result -> return
     }
+    val selection = RequestRowCopy.selection(requestResources(), record)
     // Close comes first and takes focus, so a stray press doesn't send a
     // non-retryable action.
     TvDialog(
         title = record.title,
-        message = RequestProgress.of(record).longText.text(),
+        message = RequestRowCopy.joined(selection, RequestProgress.of(record).longText.text()),
         onDismissRequest = onDismiss,
         actions = listOf(TvDialogAction(label = stringResource(CommonR.string.requests_actionDialog_close), onClick = onDismiss)) + actions.map { action ->
             TvDialogAction(
                 label = action.title(),
+                about = selection,
                 onClick = { onAction(action, record) },
                 style = when (action) {
                     TvRequestAction.Cancel, TvRequestAction.Remove -> TvDialogActionStyle.Destructive

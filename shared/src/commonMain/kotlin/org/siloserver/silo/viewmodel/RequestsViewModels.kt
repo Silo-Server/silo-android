@@ -14,13 +14,14 @@ import org.siloserver.silo.model.request.RequestDisplayState
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestMediaType
 import org.siloserver.silo.model.request.RequestMutationFailure
-import org.siloserver.silo.model.request.RequestOutcome
 import org.siloserver.silo.model.request.applyingFollowUpdate
+import org.siloserver.silo.model.request.applyingTitleState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
+import org.siloserver.silo.repository.cacheKey
 import kotlin.time.Duration
 import kotlin.time.TimeSource
 import kotlinx.coroutines.Job
@@ -35,14 +36,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class RequestsUiState(
-    /** The first load, with nothing to show yet. */
+    /** The first load, until all of it has answered, or a later one with nothing to show. */
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val hasLoaded: Boolean = false,
     val sections: List<RequestDiscoverySection> = emptyList(),
     /** The sections are the server's own Discover rows, each with a See all page. */
     val rowsBrowsable: Boolean = false,
-    /** The signed-in user's requests, needs-attention first, newest first within each group. */
+    /** The signed-in user's requests in [MyRequestsBucket] order, newest first within each group. */
     val myRequests: List<MediaRequest> = emptyList(),
     val error: UiText? = null,
     val query: String = "",
@@ -99,6 +100,16 @@ class RequestsViewModel(
         viewModelScope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { applyRequestUpdate(it) }
         }
+        viewModelScope.launch {
+            repository.titleStates.collect { event ->
+                _uiState.update { state ->
+                    state.copy(
+                        searchResults = state.searchResults.applyingTitleState(event),
+                        sections = state.sections.map { it.copy(results = it.results.applyingTitleState(event)) },
+                    )
+                }
+            }
+        }
     }
 
     fun load() {
@@ -113,44 +124,47 @@ class RequestsViewModel(
         }
     }
 
-    /** Loads discover and the user's requests; returns whether both read. */
+    /**
+     * Loads discover and the user's requests, storing each as it arrives so
+     * discover's titles don't miss what changes while a slow list is out. The
+     * first load shows neither until both have answered: the user's requests
+     * sit above discover and would push its cards down. Later loads keep what
+     * is shown. Returns whether the user's requests read.
+     */
     suspend fun fetch(): Boolean {
         val generation = ++loadGeneration
-        _uiState.update { it.copy(isLoading = it.sections.isEmpty() && it.myRequests.isEmpty(), error = null) }
-        val discover = viewModelScope.async { repository.discover() }
-        val mine = repository.refreshMine()
-        val sections = discover.await()
-        if (generation != loadGeneration) return false
-        val succeeded = sections is ApiResult.Success && mine is ApiResult.Success
-        if (succeeded) {
-            val records = repository.mine.value
-            val ordered = MyRequestsBucket.bucket(records).flatMap { it.second }
-            val layout = (sections as ApiResult.Success).data
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    hasLoaded = true,
-                    sections = discoverCarousels(layout),
-                    rowsBrowsable = layout.rowOrder.isNotEmpty(),
-                    myRequests = ordered,
-                    error = null,
-                )
-            }
-            repository.prefetch(ordered)
-        } else {
-            val failure: ApiResult<*> = if (sections is ApiResult.Success) mine else sections
-            _uiState.update {
-                // Keep prior content on a transient failure; only surface the
-                // error when there is nothing to show instead.
-                it.copy(
-                    isLoading = false,
-                    hasLoaded = true,
-                    error = failure.errorText(SharedString.RequestsLoadFailed)
-                        .takeIf { _ -> it.sections.isEmpty() && it.myRequests.isEmpty() },
-                )
+        _uiState.update { it.copy(isLoading = !it.hasLoaded || (it.sections.isEmpty() && it.myRequests.isEmpty()), error = null) }
+        val discover = viewModelScope.async {
+            repository.discover().also { result ->
+                if (result !is ApiResult.Success || generation != loadGeneration) return@also
+                val sections = discoverCarousels(result.data)
+                _uiState.update {
+                    it.copy(
+                        sections = sections,
+                        rowsBrowsable = result.data.rowOrder.isNotEmpty(),
+                    )
+                }
             }
         }
-        return succeeded
+        val mine = repository.refreshMine()
+        if (mine is ApiResult.Success && generation == loadGeneration) {
+            val ordered = MyRequestsBucket.bucket(repository.mine.value).flatMap { it.second }
+            _uiState.update { it.copy(myRequests = ordered) }
+            repository.prefetch(ordered)
+        }
+        val failure = listOf(discover.await(), mine).firstOrNull { it !is ApiResult.Success }
+        if (generation != loadGeneration) return false
+        _uiState.update {
+            // Keep prior content on a transient failure; only surface the
+            // error when there is nothing to show instead.
+            it.copy(
+                isLoading = false,
+                hasLoaded = true,
+                error = failure?.errorText(SharedString.RequestsLoadFailed)
+                    ?.takeIf { _ -> it.sections.isEmpty() && it.myRequests.isEmpty() },
+            )
+        }
+        return mine is ApiResult.Success
     }
 
     /** Debounced TMDB search (300 ms), as the Apple hub does. */
@@ -203,15 +217,17 @@ class RequestsViewModel(
         _uiState.update { state ->
             val index = state.myRequests.indexOfFirst { it.id == record.id }
             val mine = when {
-                event.removed || record.outcome == RequestOutcome.Cancelled -> state.myRequests.filterNot { it.id == record.id }
+                event.removed || record.isWithdrawn -> state.myRequests.filterNot { it.id == record.id }
                 index >= 0 -> state.myRequests.toMutableList().also { it[index] = record }
-                record.outcome == RequestOutcome.Active -> listOf(record) + state.myRequests
+                record.isActive || record.isClosed -> listOf(record) + state.myRequests
                 else -> state.myRequests
             }
+            // A changed status can move a request to another group.
+            val ordered = MyRequestsBucket.bucket(mine).flatMap { it.second }
             state.copy(
                 searchResults = state.searchResults.applyingRequestEvent(event),
                 sections = state.sections.map { it.copy(results = it.results.applyingRequestEvent(event)) },
-                myRequests = mine,
+                myRequests = ordered,
             )
         }
     }
@@ -253,6 +269,11 @@ class RequestSearchViewModel(
         viewModelScope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
                 _uiState.update { it.copy(results = it.results.applyingRequestEvent(event)) }
+            }
+        }
+        viewModelScope.launch {
+            repository.titleStates.collect { event ->
+                _uiState.update { it.copy(results = it.results.applyingTitleState(event)) }
             }
         }
         viewModelScope.launch {
@@ -364,6 +385,8 @@ class RequestSearchViewModel(
 }
 
 data class MyRequestsUiState(
+    val profileId: String? = null,
+    val selectionsSupported: Boolean = false,
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val hasLoaded: Boolean = false,
@@ -386,9 +409,13 @@ data class MyRequestsUiState(
     val requests: List<MediaRequest> get() = buckets.flatMap { it.second }
     val isEmpty: Boolean get() = hasLoaded && buckets.isEmpty()
 
-    /** Whether [record] may offer Cancel: pending, and no cancel of it held. */
+    /**
+     * Whether [record] may offer Cancel: pending, and no cancel of it held. With
+     * selection support only the profile that made it may; before that, anyone on the account.
+     */
     fun canCancel(record: MediaRequest): Boolean =
-        RequestDisplayState.of(record).isCancelable && record.id !in unconfirmedCancelIds && cancellingId == null
+        record.canWithdraw && (!selectionsSupported || record.requestedByProfileId.isEmpty() || record.requestedByProfileId == profileId) &&
+            record.id !in unconfirmedCancelIds && cancellingId == null
 
     /** Whether [record] may offer Remove: a failed request that delivered nothing, on a server that takes it. */
     fun canRemove(record: MediaRequest): Boolean =
@@ -410,14 +437,21 @@ class MyRequestsViewModel(
 
     private var loadGeneration = 0
     private var noticeSequence = 0L
-    private val cancelHolds = mutableMapOf<String, RequestActionHold>()
+    private class HeldCancel(val record: MediaRequest, val hold: RequestActionHold)
+    private val cancelHolds = mutableMapOf<String, HeldCancel>()
     private val _uiState = MutableStateFlow(MyRequestsUiState())
     val uiState: StateFlow<MyRequestsUiState> = _uiState.asStateFlow()
     private var reloadJob: Job? = null
 
     init {
         if (loadOnInit) load()
+        viewModelScope.launch {
+            repository.viewerProfileId.collect { id -> _uiState.update { it.copy(profileId = id) } }
+        }
         featureStore?.let { store ->
+            viewModelScope.launch {
+                store.status.collect { status -> _uiState.update { it.copy(selectionsSupported = status?.selectionsSupported == true) } }
+            }
             viewModelScope.launch {
                 store.removeFailedSupported.collect { supported -> _uiState.update { it.copy(removeFailedSupported = supported) } }
             }
@@ -487,10 +521,15 @@ class MyRequestsViewModel(
      */
     fun cancel(record: MediaRequest, refresh: (suspend () -> Boolean)? = null) {
         val state = _uiState.value
-        if (state.cancellingId != null || record.id in state.unconfirmedCancelIds) return
+        if (!state.canCancel(record)) return
         _uiState.update { it.copy(cancellingId = record.id, actionErrorMessage = null) }
         viewModelScope.launch {
-            val result = repository.cancel(record.id)
+            val result = if (state.selectionsSupported && record.requestedByProfileId.isNotEmpty()) {
+                repository.cancelSelection(record.cacheKey(), record.id)
+            } else {
+                repository.cancel(record.cacheKey(), record.id)
+            }
+            readTitleAfter(result, record)
             when {
                 result is ApiResult.Success -> {
                     _uiState.update { it.copy(cancellingId = null) }
@@ -531,6 +570,7 @@ class MyRequestsViewModel(
         _uiState.update { it.copy(removingId = record.id, actionErrorMessage = null) }
         viewModelScope.launch {
             val result = repository.removeFailed(record)
+            if (result !is ApiResult.Success) readTitleAfter(result, record)
             // A confirmed removal has already left every list the repository
             // feeds (the TV hub included); anything else re-reads to show what happened.
             if (refresh == null) fetch() else if (result !is ApiResult.Success) refresh()
@@ -558,12 +598,18 @@ class MyRequestsViewModel(
         }
     }
 
+    /** Reads the title of [record] for its cards, once a write to it landed or may have. */
+    private fun readTitleAfter(result: ApiResult<*>, record: MediaRequest) {
+        if (result !is ApiResult.Success && !RequestMutationFailure.isUncertain(result)) return
+        viewModelScope.launch { repository.detail(record.mediaType, record.tmdbId) }
+    }
+
     /**
      * Holds Cancel on [record], and ends the hold when its lifetime runs out
      * even if no read settles it. A newer hold for the same request keeps its own clock.
      */
     private fun holdCancel(record: MediaRequest, reread: suspend () -> Unit) {
-        val hold = RequestActionHold(record, timeSource, holdLifetime)
+        val hold = HeldCancel(record, RequestActionHold(record, timeSource, holdLifetime))
         cancelHolds[record.id] = hold
         _uiState.update { it.copy(unconfirmedCancelIds = cancelHolds.keys.toSet()) }
         viewModelScope.launch {
@@ -572,6 +618,7 @@ class MyRequestsViewModel(
             cancelHolds.remove(record.id)
             publishCancelHolds()
             reread()
+            repository.refreshTitle(record.cacheKey())
         }
     }
 
@@ -579,7 +626,12 @@ class MyRequestsViewModel(
     private fun settleCancelHolds() {
         if (cancelHolds.isEmpty()) return
         val records = repository.mine.value
-        cancelHolds.entries.removeAll { (id, hold) -> hold.isSettled(records.firstOrNull { it.id == id }) }
+        val settled = cancelHolds.values.filter { held -> held.hold.isSettled(records.firstOrNull { it.id == held.record.id }) }
+        // The held cancel may have landed: the title's cards need its state now.
+        for (held in settled) {
+            cancelHolds.remove(held.record.id)
+            viewModelScope.launch { repository.refreshTitle(held.record.cacheKey()) }
+        }
         publishCancelHolds()
     }
 

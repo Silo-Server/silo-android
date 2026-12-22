@@ -1,6 +1,8 @@
 package org.siloserver.silo.network.api
 
 import org.siloserver.silo.model.request.CreateMediaRequest
+import org.siloserver.silo.model.request.RequestOffer
+import org.siloserver.silo.model.request.PendingRequestSettings
 import org.siloserver.silo.model.request.MediaRequest
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
@@ -48,6 +50,9 @@ interface RequestsApi {
 
     suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail>
 
+    suspend fun options(mediaType: String, tmdbId: Int, seasons: List<Int> = emptyList()): ApiResult<RequestOffer> =
+        ApiResult.Error(0, "capability_unsupported", "Request options are not supported.")
+
     suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest>
 
     suspend fun mine(
@@ -58,6 +63,18 @@ interface RequestsApi {
     ): ApiResult<RequestsListResponse>
 
     suspend fun get(id: String): ApiResult<MediaRequest>
+
+    suspend fun pendingOptions(id: String): ApiResult<RequestOffer> =
+        ApiResult.Error(0, "capability_unsupported", "Pending settings are not supported.")
+
+    suspend fun updateOptions(id: String, settings: PendingRequestSettings): ApiResult<MediaRequest> =
+        ApiResult.Error(0, "capability_unsupported", "Pending settings are not supported.")
+
+    suspend fun selectionFollow(id: String, follow: Boolean): ApiResult<Unit> =
+        ApiResult.Error(0, "capability_unsupported", "Selection follows are not supported.")
+
+    suspend fun cancelSelection(id: String): ApiResult<MediaRequest> =
+        ApiResult.Error(0, "capability_unsupported", "Selections are not supported.")
 
     suspend fun cancel(id: String): ApiResult<MediaRequest>
 
@@ -84,10 +101,17 @@ interface RequestsApi {
         ApiResult.Error(0, "capability_unsupported", "Following is not supported.")
 }
 
+/**
+ * Creates, settings saves, cancels and removals go out on [nonReplayingClient],
+ * whose engine never resends a request after its connection drops: the server
+ * may already have acted, and would refuse the copy. Reads and the idempotent
+ * follow calls use [client].
+ */
 class DefaultRequestsApi(
     private val client: HttpClient,
     private val gate: ApiV2Gate,
     private val tokenManager: TokenManager? = null,
+    private val nonReplayingClient: HttpClient = client,
 ) : RequestsApi {
 
     override suspend fun status(): ApiResult<RequestsFeatureStatus> = safeApiV2Call(gate) {
@@ -120,8 +144,15 @@ class DefaultRequestsApi(
         client.get("/api/v2/requests/detail/$mediaType/$tmdbId")
     }
 
+    override suspend fun options(mediaType: String, tmdbId: Int, seasons: List<Int>): ApiResult<RequestOffer> =
+        safeApiV2Call(gate) {
+            client.get("/api/v2/requests/options/$mediaType/$tmdbId") {
+                if (seasons.isNotEmpty()) parameter("seasons", seasons.joinToString(","))
+            }
+        }
+
     override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> = safeApiV2Call(gate) {
-        client.post("/api/v2/requests") {
+        nonReplayingClient.post("/api/v2/requests") {
             contentType(ContentType.Application.Json)
             setBody(request)
         }
@@ -186,15 +217,38 @@ class DefaultRequestsApi(
         client.get("/api/v2/requests/$id")
     }
 
+    override suspend fun pendingOptions(id: String): ApiResult<RequestOffer> = safeApiV2Call(gate) {
+        client.get("/api/v2/requests/${id.encodeURLPathPart()}/options")
+    }
+
+    override suspend fun updateOptions(id: String, settings: PendingRequestSettings): ApiResult<MediaRequest> = safeApiV2Call(gate) {
+        nonReplayingClient.post("/api/v2/requests/${id.encodeURLPathPart()}/options") {
+            contentType(ContentType.Application.Json)
+            setBody(settings)
+        }
+    }
+
+    override suspend fun selectionFollow(id: String, follow: Boolean): ApiResult<Unit> = safeApiV2Call(gate) {
+        val path = "/api/v2/requests/selections/${id.encodeURLPathPart()}/follow"
+        if (follow) client.put(path) else client.delete(path)
+    }
+
+    override suspend fun cancelSelection(id: String): ApiResult<MediaRequest> = safeApiV2Call(gate) {
+        nonReplayingClient.post("/api/v2/requests/selections/${id.encodeURLPathPart()}/cancel") {
+            contentType(ContentType.Application.Json)
+            setBody(kotlinx.serialization.json.JsonObject(emptyMap()))
+        }
+    }
+
     override suspend fun cancel(id: String): ApiResult<MediaRequest> = safeApiV2Call(gate) {
-        client.post("/api/v2/requests/$id/cancel") {
+        nonReplayingClient.post("/api/v2/requests/$id/cancel") {
             contentType(ContentType.Application.Json)
             setBody(kotlinx.serialization.json.JsonObject(emptyMap()))
         }
     }
 
     override suspend fun removeFailed(id: String): ApiResult<Unit> = safeApiV2Call(gate) {
-        client.delete("/api/v2/requests/${id.encodeURLPathPart()}")
+        nonReplayingClient.delete("/api/v2/requests/${id.encodeURLPathPart()}")
     }
 
     override suspend fun follow(mediaType: String, tmdbId: Int, catalogSeasonId: String?): ApiResult<RequestState> = safeApiV2Call(gate) {

@@ -75,6 +75,7 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.requests.RequestColors
 import org.siloserver.silo.common.requests.RequestRouter
 import org.siloserver.silo.common.requests.RequestRowCopy
+import org.siloserver.silo.common.requests.RequestOptionsDialog
 import org.siloserver.silo.common.requests.rememberRequestRouter
 import org.siloserver.silo.common.requests.requestResources
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
@@ -115,7 +116,8 @@ fun RequestDetailScreen(
     ),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick)
+    RequestOptionsDialog(state, viewModel)
+    val router = rememberRequestRouter(koinInject(), onLibraryItemClick, onRequestDetailClick, org.koin.compose.koinInject())
     val scroll = remember { DetailScrollState() }
     val view = LocalView.current
 
@@ -148,6 +150,7 @@ fun RequestDetailScreen(
                                 else -> Unit
                             }
                         },
+                        onOptions = viewModel::openOptions,
                         onCancel = viewModel::cancel,
                         onToggleFollow = viewModel::toggleFollow,
                         router = router,
@@ -167,6 +170,7 @@ private fun RequestDetailContent(
     state: RequestDetailUiState,
     scroll: DetailScrollState,
     onPrimary: () -> Unit,
+    onOptions: () -> Unit,
     onCancel: () -> Unit,
     onToggleFollow: () -> Unit,
     router: RequestRouter,
@@ -210,7 +214,7 @@ private fun RequestDetailContent(
                         dominantColor = dominantColor,
                         directorText = detail.creditText(),
                         actions = {
-                            RequestDetailActions(state = state, onPrimary = onPrimary, onCancel = onCancel, onToggleFollow = onToggleFollow)
+                            RequestDetailActions(state = state, onPrimary = onPrimary, onOptions = onOptions, onCancel = onCancel, onToggleFollow = onToggleFollow)
                         },
                     )
                 }
@@ -238,11 +242,25 @@ private fun RequestDetailContent(
 private fun RequestDetailActions(
     state: RequestDetailUiState,
     onPrimary: () -> Unit,
+    onOptions: () -> Unit,
     onCancel: () -> Unit,
     onToggleFollow: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         PrimaryActionButton(state = state, onClick = onPrimary)
+        if (state.hasOptions) {
+            Text(
+                text = stringResource(if (state.optionsLoading) CommonR.string.common_loading else CommonR.string.requests_plan_title),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.1f))
+                    .clickable(enabled = !state.busy, onClick = onOptions)
+                    .padding(vertical = 13.dp),
+            )
+        }
         if (state.canFollow) {
             FollowButton(state = state, onClick = onToggleFollow)
         }
@@ -463,6 +481,7 @@ private fun stepDetail(
             else -> null
         }
         RequestStep.Download -> when {
+            record?.targets?.any { it.closed } == true -> RequestTargetSummary.text(record.targets)?.text(resources)
             !isCurrent && !isDone -> null
             isCurrent && progress.display is RequestDisplayState.NeedsAttention -> requestReasonText(reason)?.text(resources)
             else -> record?.let { RequestTargetSummary.text(it.targets)?.text(resources) }

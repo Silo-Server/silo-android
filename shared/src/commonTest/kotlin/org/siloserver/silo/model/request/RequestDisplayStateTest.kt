@@ -16,6 +16,20 @@ import org.siloserver.silo.repository.RequestDetailCache
 class RequestDisplayStateTest {
 
     @Test
+    fun aClosedLastCopyRemainsInMyRequestsWhileOwnWithdrawalsDisappear() {
+        val withdrawn = record(id = "gone", outcome = RequestOutcome.Cancelled, state = RequestUserState.Cancelled)
+        val closed = withdrawn.copy(
+            id = "closed",
+            targets = listOf(RequestTarget(id = "copy", requestId = "closed", status = RequestStatus.Failed,
+                quality = "2160p", closed = true, createdAt = "", updatedAt = "")),
+        )
+        val buckets = MyRequestsBucket.bucket(listOf(withdrawn, closed))
+        assertEquals(listOf(MyRequestsBucket.NeedsAttention to listOf(closed)), buckets)
+        assertEquals("Closed", RequestProgress.of(closed).shortText.english())
+        assertEquals(closed, RequestDetailCache.currentRecord(listOf(closed)))
+    }
+
+    @Test
     fun serverStateDecidesBeforeStatus() {
         // A finished download the library hasn't picked up yet: `completed`
         // alone would read as in library.
@@ -143,6 +157,8 @@ class RequestDisplayStateTest {
             RequestTarget(id = "c", requestId = "r", createdAt = "", updatedAt = "", quality = "720p", status = RequestStatus.Failed),
         )
         assertEquals("1080p done · 4K queued · 720p failed", RequestTargetSummary.text(targets)?.english())
+        val closed = targets.last().copy(closed = true)
+        assertEquals("720p · Closed", RequestTargetSummary.text(listOf(closed))?.english())
         assertEquals(
             "Request failed · No indexer",
             requestStatusWithDetail(UiText.Key(SharedString.RequestTitleFailed), requestReasonText("No indexer")!!).english(),

@@ -258,6 +258,17 @@ class EpisodeGapsControllerTest {
     }
 
     @Test
+    fun aSeasonRequestReadsItsTitleEvenWhenTheReplyWasLost() = runTest {
+        for (lost in listOf(false, true)) {
+            val server = Server().apply { createDropsAfterSaving = lost }
+            val gaps = loaded(server)
+            gaps.request(38)
+            advanceUntilIdle()
+            assertTrue("GET /api/v2/requests/detail/series/456" in server.calls, "reply lost: $lost")
+        }
+    }
+
+    @Test
     fun aDoubleTapSendsOneRequest() = runTest {
         val server = Server()
         val gaps = loaded(server)

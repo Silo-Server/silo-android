@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.applyingFollowUpdate
+import org.siloserver.silo.model.request.applyingTitleState
 import org.siloserver.silo.repository.applyingRequestEvent
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.RequestsRepository
@@ -55,6 +56,11 @@ class RequestDiscoverRowViewModel(
         viewModelScope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
                 _uiState.update { it.copy(results = it.results.applyingRequestEvent(event)) }
+            }
+        }
+        viewModelScope.launch {
+            repository.titleStates.collect { event ->
+                _uiState.update { it.copy(results = it.results.applyingTitleState(event)) }
             }
         }
         viewModelScope.launch {
