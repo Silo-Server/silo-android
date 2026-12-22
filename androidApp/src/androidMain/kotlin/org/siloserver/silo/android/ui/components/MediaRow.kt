@@ -22,7 +22,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -515,10 +514,9 @@ internal fun ExploreAllCard(
     /** The row's poster shape: square in an audiobook row. */
     posterAspectRatio: Float = PosterArtworkAspectRatio,
 ) {
-    val scale = LocalCardPresentation.current.posterSize.posterScale
     val (defaultWidth, aspectRatio, shape) = when (cardStyle) {
         CardStyle.Poster -> Triple(posterRowCardWidth(), posterAspectRatio, MaterialTheme.shapes.small)
-        CardStyle.Backdrop -> Triple(280.dp * scale, 16f / 9f, RoundedCornerShape(10.dp))
+        CardStyle.Backdrop -> Triple(stillRowCardWidth(), 16f / 9f, RoundedCornerShape(10.dp))
     }
     Box(
         modifier = Modifier

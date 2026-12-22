@@ -41,7 +41,6 @@ import org.siloserver.silo.android.ui.navigation.LocalHeroSourceHandoff
 import org.siloserver.silo.android.ui.navigation.heroSharedKeyPrefix
 import org.siloserver.silo.android.ui.navigation.heroSource
 import java.util.UUID
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.overlays.CardOverlayVariant
 import org.siloserver.silo.common.overlays.CardOverlays
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
@@ -54,34 +53,22 @@ import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.common.ui.components.WatchProgressBar
 
 object MediaGridDefaults {
-    // Same minimum as the Library grid's Normal density (CatalogViewDensity),
-    // so collections and saved lists break into the same column count as
-    // Library on every screen width — 110dp tipped them into one fewer column
-    // on scaled-up displays.
-    val PosterGridMinWidth = 104.dp
     val PosterGridHorizontalSpacing = 12.dp
     val PosterGridVerticalSpacing = 16.dp
 
     /**
-     * [PosterGridMinWidth] scaled by the card-presentation poster size.
-     * Adaptive grids scale the *minimum* cell width, so the preference
-     * shifts the column count rather than the card width (a smaller min
-     * width fits more columns).
+     * The narrowest poster in a grid: the same as the Library grid's Normal
+     * density (CatalogViewDensity), so collections and saved lists break into
+     * the same column count as Library on every screen width. The card-size
+     * preference scales this minimum, so it shifts the column count rather
+     * than the card width (a smaller minimum fits more columns).
      */
     val scaledPosterGridMinWidth: Dp
-        @Composable get() =
-            PosterGridMinWidth * LocalCardPresentation.current.posterSize.posterScale
+        @Composable get() = posterGridMinWidth()
 }
 
 /** Poster artwork is 2:3, so a card this shape shows all of it (iOS `posterCardWidth` 140 x 210). */
 const val PosterArtworkAspectRatio = 2f / 3f
-
-/** A poster's width in a row at the standard card size. */
-val PosterRowCardWidth = 140.dp
-
-/** [PosterRowCardWidth] scaled by the card-presentation poster size. */
-@Composable
-fun posterRowCardWidth(): Dp = PosterRowCardWidth * LocalCardPresentation.current.posterSize.posterScale
 
 /** The artwork shape of a card for an item of [type]: audiobook covers are square everywhere, as on iOS and tvOS. */
 fun cardArtworkAspectRatio(type: String?): Float =

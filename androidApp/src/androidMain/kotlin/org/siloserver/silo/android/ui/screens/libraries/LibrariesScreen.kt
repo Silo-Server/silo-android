@@ -109,6 +109,7 @@ import org.siloserver.silo.android.ui.components.PosterGridSkeleton
 import org.siloserver.silo.android.ui.components.TabTopBarActions
 import org.siloserver.silo.android.ui.components.SortFilterControlsRow
 import org.siloserver.silo.android.ui.components.SortMenuOption
+import org.siloserver.silo.android.ui.components.posterGridMinWidth
 import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.HazeState
@@ -144,7 +145,6 @@ import org.siloserver.silo.catalog.sort.CatalogSortField
 import org.siloserver.silo.catalog.sort.CatalogSortRelevance
 import org.siloserver.silo.common.catalog.directionLabelRes
 import org.siloserver.silo.common.catalog.labelRes
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.diagnostics.DiagnosticsListLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
@@ -2030,8 +2030,7 @@ private fun CollectionsTabContent(
             DeferImagePresentationWhileScrolling(gridState) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(
-                    state.catalogDensity.minCardWidth *
-                        LocalCardPresentation.current.posterSize.posterScale,
+                    posterGridMinWidth(state.catalogDensity.minCardWidth),
                 ),
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridHorizontalSpacing),
