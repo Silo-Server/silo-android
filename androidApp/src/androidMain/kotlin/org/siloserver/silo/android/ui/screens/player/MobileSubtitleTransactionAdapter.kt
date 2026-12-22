@@ -1478,7 +1478,7 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
     }
 }
 
-private fun SubtitleIdentity.serverTrackIndex(): Int = when (this) {
+internal fun SubtitleIdentity.serverTrackIndex(): Int = when (this) {
     SubtitleIdentity.Off -> -1
     is SubtitleIdentity.ServerSidecar -> serverIndex
     is SubtitleIdentity.ServerBurnIn -> serverIndex

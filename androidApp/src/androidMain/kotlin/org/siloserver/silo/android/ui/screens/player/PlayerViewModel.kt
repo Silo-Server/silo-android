@@ -415,6 +415,32 @@ internal fun mobileAudioTrackPersistenceUpdate(
     ?.let(TrackSelectionFingerprintUpdate::Set)
     ?: TrackSelectionFingerprintUpdate.Preserve
 
+/** A subtitle the viewer asked for on one file, Off included. */
+internal data class ChosenSubtitle(val fileId: Int?, val identity: SubtitleIdentity)
+
+/**
+ * What a commit on [fileId] writes to that file's subtitle memory: the
+ * subtitle that plays when it is [chosen], in whatever form the server
+ * delivers it. Anything else was decided by Auto or by the server, and saving
+ * it would bring it back as the viewer's pick, ahead of a subtitle language
+ * they set later.
+ */
+internal fun mobileSubtitlePersistenceUpdate(
+    committed: SubtitleIdentity,
+    fileId: Int?,
+    chosen: ChosenSubtitle?,
+): TrackSelectionFingerprintUpdate {
+    val chosenTrack = chosen?.identity?.takeIf { chosen.fileId == fileId }
+    val serverIndex = chosenTrack?.serverTrackIndex() ?: -1
+    val chosenPlays = chosenTrack?.playsAs(committed) == true ||
+        serverIndex >= 0 && serverIndex == committed.serverTrackIndex()
+    return if (chosenPlays) {
+        TrackSelectionFingerprintUpdate.Set(encodeSubtitleIdentityPreference(committed))
+    } else {
+        TrackSelectionFingerprintUpdate.Preserve
+    }
+}
+
 internal fun selectedServerAudioTrackIndex(
     selectedOrdinal: Int,
     audioTracks: List<AudioTrack>,
@@ -806,6 +832,17 @@ class PlayerViewModel(
             initialValue = _uiState.value.toPlaybackClock(),
         )
 
+    /**
+     * The subtitle the viewer asked for, by content id: picked here or on the
+     * title page, or added by a search or AI job they started. No entry while
+     * Auto decides. Keyed because the last write of one item can run after the
+     * next one has started loading.
+     */
+    private val chosenSubtitles = java.util.concurrent.ConcurrentHashMap<String, ChosenSubtitle>()
+
+    /** Whether this title was opened with a subtitle the viewer picked on its page. */
+    private var openedWithSubtitlePick = false
+
     private val mobileSubtitleTransactions = MobileSubtitleTransactionAdapter(
         scope = viewModelScope,
         // An Auto picked in the player takes the saved cap for the connection;
@@ -842,8 +879,10 @@ class PlayerViewModel(
                     contentId = context.contentId,
                     fileId = context.mediaFileId,
                     audioUpdate = audioUpdate,
-                    subtitleUpdate = TrackSelectionFingerprintUpdate.Set(
-                        encodeSubtitleIdentityPreference(committed.identity),
+                    subtitleUpdate = mobileSubtitlePersistenceUpdate(
+                        committed = committed.identity,
+                        fileId = context.mediaFileId,
+                        chosen = chosenSubtitles[context.contentId],
                     ),
                 )
             }
@@ -2120,6 +2159,12 @@ class PlayerViewModel(
         // Next Up or another title replaces a downloaded run: queue where it ended
         // before the new load resets the UI state and the run.
         submitDownloadRunPosition()
+        // A restart of the same playback (a retry, a renewal, another version)
+        // passes the track that was playing, which isn't a new pick.
+        if (!preserveRouteIntent) {
+            openedWithSubtitlePick = initialSubtitleTrackIndex != null
+            chosenSubtitles.remove(contentId)
+        }
         browseLibraryId = libraryId
         aiPlaybackGeneration++
         val streamsOnly = streams || remoteDevices?.state?.value?.isGroupedOn(_uiState.value.contentId) == true
@@ -2760,6 +2805,9 @@ class PlayerViewModel(
                 context = mobileSubtitleContext(mountedState),
                 committedIdentity = committedIdentity,
             )
+            if (explicitSubtitlePickResolved && openedWithSubtitlePick) {
+                chosenSubtitles[playbackState.contentId] = ChosenSubtitle(mountedState.mediaFileId, committedIdentity)
+            }
             if (
                 explicitSubtitlePickResolved ||
                 initialAudioTrackIndex != null &&
@@ -6024,6 +6072,7 @@ class PlayerViewModel(
             ?.let(::mobileSubtitleIdentity)
             ?: SubtitleIdentity.Off
         // Staged before the change starts, so its commit finds it.
+        chosenSubtitles[state.contentId] = ChosenSubtitle(state.mediaFileId, identity)
         rememberSeriesSubtitleChoice(state, index, identity)
         // The route intent is begun as the pick is staged: a network move in
         // flight publishes its own tracks when it lands, which would clear an
@@ -6723,7 +6772,7 @@ class PlayerViewModel(
         if (subtitleId != null && pendingAuthoritativeSubtitleDownloadId == subtitleId) {
             val selected = added
                 ?.let(::mobileSubtitleIdentity)
-                ?.let { mobileSubtitleTransactions.selectFromRefresh(owner, it) }
+                ?.let { selectAddedSubtitle(owner, it) }
                 ?: false
             if (selected) pendingAuthoritativeSubtitleDownloadId = null
         }
@@ -6787,7 +6836,7 @@ class PlayerViewModel(
             if (readyRow != null) {
                 mobileSubtitleTransactions.updatePlaybackContext(mobileSubtitleContext(state))
                 val owner = mobileSubtitleTransactions.beginRefresh()
-                if (mobileSubtitleTransactions.selectFromRefresh(owner, mobileSubtitleIdentity(readyRow))) {
+                if (selectAddedSubtitle(owner, mobileSubtitleIdentity(readyRow))) {
                     pendingAuthoritativeSubtitleDownloadId = null
                 }
             }
@@ -6819,9 +6868,14 @@ class PlayerViewModel(
         autoIndex
             ?.let(merged::getOrNull)
             ?.let(::mobileSubtitleIdentity)
-            ?.let { identity ->
-                mobileSubtitleTransactions.selectFromRefresh(owner, identity)
-            }
+            ?.let { identity -> selectAddedSubtitle(owner, identity) }
+    }
+
+    /** Turns on a subtitle the viewer just added, which counts as their pick. */
+    private fun selectAddedSubtitle(owner: MobileSubtitleRefreshOwner, identity: SubtitleIdentity): Boolean {
+        val state = _uiState.value
+        chosenSubtitles[state.contentId] = ChosenSubtitle(state.mediaFileId, identity)
+        return mobileSubtitleTransactions.selectFromRefresh(owner, identity)
     }
 
     /** Refresh the transcription quota; non-limited / failed lookups hide the counter (web parity). */

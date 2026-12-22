@@ -3608,9 +3608,12 @@ internal object TvDetailTrackSelectionSession {
             // picked again in the player, and that pick is the series choice
             // now. Auto shows (and Play resolves) whatever the server holds.
             audio = audio,
-            // A null player result means the mounted track could not be
-            // resolved to a stable server index (keep current), not Off.
-            subtitle = subtitle ?: previous?.subtitle,
+            // A null player result means the viewer picked nothing there, or
+            // the mounted track has no stable server index: the page keeps its
+            // own pick, which only means something on the file it was made for.
+            subtitle = subtitle ?: previous?.subtitle?.takeIf {
+                fileId == null || previous.trackFileId == null || previous.trackFileId == fileId
+            },
             trackFileId = fileId ?: previous?.trackFileId,
             positionSeconds = positionSeconds,
             durationSeconds = durationSeconds?.takeIf { it.isFinite() && it > 0.0 },
