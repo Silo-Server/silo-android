@@ -1433,19 +1433,18 @@ private fun searchStatusText(
  * TvRequestsScreen); a private duplicate here collided with it.
  */
 
+/** Only movies and series can be requested, so Audiobooks offers both, as All does. */
 private fun TvSearchMediaType.toRequestMediaType(): String = when (this) {
-    TvSearchMediaType.All -> RequestMediaType.All
+    TvSearchMediaType.All, TvSearchMediaType.Audiobooks -> RequestMediaType.All
     TvSearchMediaType.Movies -> RequestMediaType.Movie
     TvSearchMediaType.Series -> RequestMediaType.Series
-    TvSearchMediaType.Audiobooks -> RequestMediaType.Audiobook
 }
 
 private fun TvSearchMediaType.allowsRequestResult(item: RequestMediaResult): Boolean =
     when (this) {
-        TvSearchMediaType.All -> true
+        TvSearchMediaType.All, TvSearchMediaType.Audiobooks -> true
         TvSearchMediaType.Movies -> item.mediaType == RequestMediaType.Movie
         TvSearchMediaType.Series -> item.mediaType == RequestMediaType.Series
-        TvSearchMediaType.Audiobooks -> item.mediaType == RequestMediaType.Audiobook
     }
 
 /**
