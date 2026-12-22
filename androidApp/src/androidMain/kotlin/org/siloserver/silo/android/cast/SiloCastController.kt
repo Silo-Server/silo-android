@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -709,8 +710,8 @@ class SiloCastController(
         val session = move.destination.sessionId ?: return
         val generation = intentGeneration.get()
         val disconnectsAtMove = disconnectCount()
-        fun undisturbed() = generation == intentGeneration.get() && _state.value.launch == null &&
-            _state.value.destination?.deviceId == from.deviceId
+        fun undisturbed(now: SiloCastControllerState = _state.value) = generation == intentGeneration.get() && now.launch == null &&
+            now.destination?.deviceId == from.deviceId
         scope.launch {
             startBrowsing()
             val target = withTimeoutOrNull(FOLLOW_SCAN_MS) {
@@ -726,7 +727,9 @@ class SiloCastController(
                 targetName = target.pickerTitle,
                 title = title.title,
             )
-            _state.update { it.copy(launch = pending, error = null) }
+            // A Play from here can start at any moment, and keeps its own launch.
+            val taken = _state.updateAndGet { if (undisturbed(it)) it.copy(launch = pending, error = null) else it }
+            if (taken.launch?.id != pending.id) return@launch
             try {
                 ensureConnected(
                     target, disconnectsAtStart = disconnectsAtMove, launchId = pending.id, goodbye = true,
@@ -1184,8 +1187,14 @@ class SiloCastController(
         }
         reconnectJob?.cancel()
         reconnectJob = null
-        if (goodbye) runCatching { send(SiloCastMessage.Close()) }
-        closeConnectionLocked(launchId)
+        if (goodbye) {
+            runCatching { send(SiloCastMessage.Close()) }
+            // The write can take a while. A Play that started meanwhile keeps its launch, and connects anew.
+            closeConnectionLocked(launchId, keepPendingLaunch = true)
+            if (!stillWanted()) throw CancellationException("Superseded by a newer request.")
+        } else {
+            closeConnectionLocked(launchId)
+        }
         suppressReconnect = false
         _state.update {
             it.copy(
@@ -1913,10 +1922,10 @@ class SiloCastController(
         lastMessageError = null
     }
 
-    private fun closeConnectionLocked(launchId: String? = null) {
+    private fun closeConnectionLocked(launchId: String? = null, keepPendingLaunch: Boolean = false) {
         teardownTransportLocked()
         sessionIsAutoResumed = false
-        clearSessionState(launchId)
+        clearSessionState(launchId, keepPendingLaunch)
     }
 
     /** Resets what the UI shows of a session; the transport is torn down separately. */

@@ -765,6 +765,7 @@ internal object TvPlayerErrors {
     const val SERVER_UPGRADE_MEDIA3 = "This Silo server must be updated to support the Media3 playback protocol."
     const val VIEWER_CHANGED_AFTER_ADMISSION = "The metadata viewer changed after playback admission."
     const val WATCH_PARTY_VERSION_MISMATCH = "The server offered a different version than the Watch Party's."
+    const val REMOTE_VERSION_MISMATCH = "The server offered a different version than the other screen plays."
     const val SUPERSEDED = "Playback start was superseded."
     const val VIEWER_CHANGED_DURING_ADOPTION = "The metadata viewer changed during playback adoption."
     const val LOAD_FAILED_PREFIX = "Failed to load content: "
@@ -805,6 +806,7 @@ internal object TvPlayerErrors {
         SERVER_UPGRADE_MEDIA3 -> CommonR.string.player_error_serverUpgradeMedia3
         VIEWER_CHANGED_AFTER_ADMISSION -> CommonR.string.player_error_viewerChangedAfterAdmission
         WATCH_PARTY_VERSION_MISMATCH -> CommonR.string.player_watchParty_versionMismatch
+        REMOTE_VERSION_MISMATCH -> CommonR.string.remote_devices_failed
         SUPERSEDED -> CommonR.string.player_error_superseded
         VIEWER_CHANGED_DURING_ADOPTION -> CommonR.string.player_error_viewerChangedDuringAdoption
         TvPlayerViewModel.SHUFFLE_CONTINUE_FAILED -> CommonR.string.upNext_shuffleContinueFailed
@@ -2655,7 +2657,7 @@ class TvPlayerViewModel(
 
         // Watch Party holds only this player.
         sleepTimer.configure {
-            val group = remoteDevices?.takeIf { it.state.value.isGrouped(_uiState.value.sessionId) }
+            val group = remoteDevices?.takeIf { it.state.value.isGroupedOn(_uiState.value.contentId) }
             if (roomId != null) {
                 holdRoomPlayback(TvRoomHold.SleepTimer)
             } else if (group != null) {
@@ -5051,6 +5053,13 @@ class TvPlayerViewModel(
 
     internal val autoAdvances: Int get() = autoAdvanceCount
 
+    private val passOutGated: Boolean
+        // Threshold 0 (or less) = off: never gate, always allow auto-countdown.
+        get() = passOutThreshold.value.let { it > 0 && autoAdvanceCount >= it }
+
+    /** Next Up waits for a viewer, because nobody has touched this player for a while. */
+    internal val asksIfWatching: Boolean get() = _uiState.value.showNextUp && passOutGated
+
     /**
      * Position the in-flight quick-skip burst started from, or null when no
      * burst is pending.
@@ -6308,9 +6317,6 @@ class TvPlayerViewModel(
         if (skipAutomaticNextUp(videoEnded)) return
         autoAdvanceHandled = true
         pendingApproachingEndVideoEnded = null
-        // Threshold 0 (or less) = off: never gate, always allow auto-countdown.
-        val threshold = passOutThreshold.value
-        val passOutGated = threshold > 0 && autoAdvanceCount >= threshold
         val autoCountdown = autoPlayNextEnabled.value && !passOutGated
         val current = _uiState.value
         // Pre-end commits anchor the countdown to the remaining playback time

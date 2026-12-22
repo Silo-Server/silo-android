@@ -33,7 +33,13 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     data class Failure(val room: String, val reason: String, val leaving: Boolean = false)
 
     /** [session] is what the room played when it was asked to stop. */
-    private class Change(val operation: RemoteOperation, val on: Boolean, val session: String? = null) {
+    private class Change(
+        val operation: RemoteOperation,
+        val on: Boolean,
+        val session: String? = null,
+        /** The add this remove is to undo. The server can refuse that, and then the room still joins. */
+        val undoes: Change? = null,
+    ) {
         /** The server knows this request, so another one about the same room cannot overtake it. */
         var accepted = false
     }
@@ -60,7 +66,7 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
 
     /** When a busy room can be asked again. One whose request is out, or that waits for another room, has no time of its own. */
     val nextRetryAt: Long?
-        get() = busy.filterKeys { it in wishes && it !in changes }.values.map { it.retryAt }.filter { it > clock() }.minOrNull()
+        get() = busy.filterKeys { it in wishes && changes[it]?.on != wishes[it] }.values.map { it.retryAt }.filter { it > clock() }.minOrNull()
 
     fun asked(operationId: String, room: String) = changes[room]?.operation?.id == operationId
 
@@ -146,6 +152,12 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
             val arrived = change.on && room in playing
             if (!finished && !arrived && !(change.accepted && receipt == null)) continue
             changes.remove(room)
+            val undone = change.undoes?.takeIf { add -> roster.operations.any { it.id == add.operation.id && it.status == "pending" } }
+            if (undone != null && receipt?.status == "failed") {
+                changes[room] = undone
+                busy[room] = Busy(1, clock() + MAX_RETRY_MS)
+                continue
+            }
             settled = true
             val done = if (change.on) arrived else room !in playing
             if (done && !change.on && change.session != null) departed[room] = change.session
@@ -191,11 +203,17 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
         rooms.keys.forEach(changes::remove)
         val failed = mutableListOf<Failure>()
         for ((room, change) in rooms) {
-            if (wishes[room] != change.on || change.on == room in playing) continue
             val tries = (busy[room]?.tries ?: 0) + 1
+            fun later() = Busy(tries, clock() + (RETRY_MS shl (tries - 1).coerceAtMost(8)).coerceAtMost(MAX_RETRY_MS))
+            if (change.undoes != null && room !in playing) {
+                changes[room] = change.undoes
+                if (wishes[room] == false) busy[room] = later()
+                continue
+            }
+            if (wishes[room] != change.on || change.on == room in playing) continue
             when {
                 waitsForStream(room, change, reason) -> Unit
-                conflict && tries <= MAX_TRIES -> busy[room] = Busy(tries, clock() + (RETRY_MS shl (tries - 1)).coerceAtMost(MAX_RETRY_MS))
+                conflict && tries <= MAX_TRIES -> busy[room] = later()
                 change.operation.action == "move" && !change.on -> wishes.remove(room)
                 else -> failed += fail(room, reason, leaving = !change.on)
             }
@@ -236,7 +254,8 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
             return listOf(move)
         }
         if (!canGroup) return emptyList()
-        val freeing = playing.any { wishes[it] == false }
+        // Without a move the last old room keeps its stream, so nothing is left to wait for.
+        val freeing = playing.any { wishes[it] == false && (canMove || it != from.id) }
         return wishes.mapNotNull { (room, on) ->
             val change = changes[room]
             when {
@@ -247,7 +266,7 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
                 on && room in waiting && freeing -> null
                 // Something has to be playing for the others to join.
                 !on && room in playing && !canLeave(room, from) -> null
-                else -> operation(if (on) "add" else "remove", from, room).also { changes[room] = Change(it, on, sessions[room]) }
+                else -> operation(if (on) "add" else "remove", from, room).also { changes[room] = Change(it, on, sessions[room], undoes = change) }
             }
         }
     }

@@ -294,6 +294,51 @@ class RoomsPlanTest {
         assertEquals(emptyList(), send())
     }
 
+    @Test fun aRoomThatCannotBeTakenBackInTimeLeavesOnceItHasJoined() {
+        val refusals = listOf<(RemoteOperation) -> List<RoomsPlan.Failure>>(
+            { plan.rejected(it.id, conflict = true, reason = "conflict") },
+            { plan.rejected(it.id, conflict = false, reason = "failed") },
+            // The server took it first, and could not carry it out.
+            { hear(it); finish(it, "timeout") },
+        )
+        for (refuse in refusals) {
+            receipts.clear()
+            start()
+            plan.turn("bed", true)
+            val add = send().single()
+            plan.turn("bed", false)
+            val undo = send(answer = false).single()
+            assertEquals("remove", undo.action)
+            assertEquals(emptyList(), refuse(undo), "the row already says off")
+            plan.observe(roster())
+            assertEquals(setOf("phone"), plan.state.on, "the viewer's choice stands")
+            // The server had already started it.
+            finish(add)
+            assertEquals(setOf("phone"), plan.state.on)
+            now += 10_000
+            assertEquals("remove", send().single().action)
+        }
+    }
+
+    @Test fun withoutAMoveARoomThatGetsNoStreamSaysSoAndTheOldOnePlaysOn() {
+        start()
+        plan.turn("bed", true)
+        plan.turn("phone", false)
+        val failed = mutableListOf<RoomsPlan.Failure>()
+        repeat(5) {
+            plan.next(canMove = false, canGroup = true).forEach {
+                assertEquals("add", it.action)
+                hear(it)
+                failed += finish(it, "stream_limit_reached")
+            }
+            now += 10_000
+        }
+        assertEquals(listOf(RoomsPlan.Failure("bed", "stream_limit_reached")), failed)
+        assertEquals("stream_limit_reached", plan.state.failures["bed"]?.reason)
+        assertEquals(setOf("phone"), plan.state.on)
+        assertTrue(plan.state.joining.isEmpty())
+    }
+
     @Test fun aRoomThatWouldNotStopIsNotSaidToHaveNotStarted() {
         start("phone", "bed")
         plan.turn("bed", false)

@@ -971,7 +971,7 @@ fun TvAppNavigation(
     // they ask for this TV to start.
     val remoteWindow = androidx.compose.ui.platform.LocalWindowInfo.current
     LaunchedEffect(remoteDevices, remoteLifecycle) {
-        remoteLifecycle.whileRemoteAppVisible { canReceive ->
+        remoteLifecycle.whileRemoteAppVisible(remoteDevices.unfinished) { canReceive ->
             remoteDevices.foreground(
                 tv = true,
                 // Phones find this TV by the same name, and people know it by that one.

@@ -24,6 +24,8 @@ class LeaderCueTest {
         private val release: Double = 0.2,
         private val seek: Double = 0.8,
         private val obeysSpeed: Boolean = true,
+        /** What it claims to play at, whatever it does. */
+        private val saysSpeed: Double? = null,
     ) {
         private var since = test.currentTime
         private var readyAt = 0L
@@ -45,7 +47,7 @@ class LeaderCueTest {
                 speeds += asked ?: 1.0
                 if (obeysSpeed) speed = asked ?: 1.0
             },
-            speed = { speed },
+            speed = { saysSpeed ?: speed },
             play = { playing, _ -> if (playing) play() else pause() },
             seek = { to, _ -> seeks += to; jump(to); readyAt = test.currentTime + (seek * 1_000).toLong() },
             exit = {},
@@ -126,7 +128,16 @@ class LeaderCueTest {
     @Test fun aSoundPathThatKeepsItsSpeedIsFoundOut() = runTest {
         val leader = Screen(this, at = 100.4, moving = true)
         assertFalse(cue(Screen(this, at = 100.0, moving = true, obeysSpeed = false), leader, SyncTimings()).nudge(0.4))
-        assertTrue(currentTime < 2_000)
+        assertTrue(currentTime < 3_000)
+    }
+
+    @Test fun aSmallGapThatStaysAsItWasIsNotReportedAsClosed() = runTest {
+        for (gap in listOf(0.1, -0.1)) {
+            val leader = Screen(this, at = 100.0 + gap, moving = true)
+            val screen = Screen(this, at = 100.0, moving = true, saysSpeed = 1.01, obeysSpeed = false)
+            assertFalse(cue(screen, leader, SyncTimings()).nudge(gap), "it says it plays faster and does not")
+            assertTrue(cue(Screen(this, at = leader.position - gap, moving = true), leader, SyncTimings()).nudge(gap))
+        }
     }
 
     @Test fun aPlayerThatOnlySaysItChangedSpeedIsFoundOutByAGapThatStaysAndNotByNoise() = runTest {

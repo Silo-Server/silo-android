@@ -10,19 +10,24 @@ internal class SteadyGap {
     private val readings = ArrayDeque<Double>()
     private var waitingSince: Long? = null
 
+    /** The player was moved, or stands still. */
     fun clear() {
         readings.clear()
         waitingSince = null
     }
 
+    /** Only the leader's line is new. How long this player has been unsteady still counts. */
+    fun renew() = readings.clear()
+
     /** Null until enough readings agree. A player whose clock never settles gets its median in the end. */
     fun add(gap: Double, now: Long): Double? {
         val since = waitingSince ?: now.also { waitingSince = it }
-        if (now - since < PATIENCE_MS && readings.isNotEmpty() && abs(gap - readings.last()) > JUMP_SECONDS) readings.clear()
+        val patient = now - since < PATIENCE_MS
+        if (patient && readings.isNotEmpty() && abs(gap - readings.last()) > JUMP_SECONDS) readings.clear()
         readings.addLast(gap)
         if (readings.size > READINGS) readings.removeFirst()
         if (readings.size < READINGS) return null
-        waitingSince = now
+        if (patient) waitingSince = now
         return readings.sorted()[READINGS / 2]
     }
 

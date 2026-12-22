@@ -515,7 +515,11 @@ fun PlayerScreen(
     val inGroup = devices.isPlayingInGroup(uiState.sessionId)
     var fastForwardHoldActive by remember(inGroup, uiState.sessionId) { mutableStateOf(false) }
     val remoteEngine = remember(viewModel) {
-        RemoteEngine(paused = { viewModel.uiState.value.isPaused }, sourcePosition = viewModel::groupSourcePosition)
+        RemoteEngine(
+            paused = { viewModel.uiState.value.isPaused },
+            grouped = { devices.state.value.isGroupedOn(viewModel.uiState.value.contentId) },
+            sourcePosition = viewModel::groupSourcePosition,
+        )
     }
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
@@ -532,6 +536,8 @@ fun PlayerScreen(
             unsettledSeek = { viewModel.unsettledSeekTarget },
             seeking = { viewModel.isSeekPending },
             autoAdvances = { viewModel.autoAdvances },
+            asksIfWatching = { viewModel.asksIfWatching },
+            audio = { viewModel.audioOutput.value },
         )
     }
     RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
@@ -1217,7 +1223,7 @@ fun PlayerScreen(
             )
         }
         viewModel.onSubtitleMediaMountChanging()
-        backend.mount(mediaSpec, playWhenReady = !viewModel.uiState.value.isPaused)
+        backend.mount(mediaSpec, playWhenReady = remoteEngine.mountsPlaying())
         viewModel.onSubtitleMediaMountApplied(MobileSubtitleMount(uiState.mediaMountGeneration, uiState.subtitleRefreshNonce))
         viewModel.onSubtitleCuesMounted(uiState.subtitleCueRevisions)
         viewModel.onMediaMountApplied(uiState.mediaMountGeneration)
@@ -1301,7 +1307,7 @@ fun PlayerScreen(
     // programmatic write as a MediaSession/user room command.
     LaunchedEffect(mediaController, uiState.isPaused, playWhenReadyReconciliationGate) {
         val controller = mediaController ?: return@LaunchedEffect
-        val desired = !uiState.isPaused
+        val desired = !uiState.isPaused && !remoteEngine.held
         if (controller.playWhenReady != desired) {
             if (playWhenReadyReconciliationGate.requestProgrammaticChange(desired)) {
                 controller.playWhenReady = desired
@@ -1446,11 +1452,11 @@ fun PlayerScreen(
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
                     if (watchParty == null && provenance.shouldReconcile &&
-                        devices.transport(viewModel.uiState.value.sessionId, if (playWhenReady) "play" else "pause")
+                        devices.transport(viewModel.uiState.value.sessionId, remoteEngine.pressed(playWhenReady))
                     ) {
                         // A headset or lock-screen button asks the group. Keep the committed
                         // state until its scheduled play or pause arrives.
-                        val committed = !viewModel.uiState.value.isPaused
+                        val committed = !viewModel.uiState.value.isPaused && !remoteEngine.held
                         if (controller.playWhenReady != committed &&
                             playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
                         ) controller.playWhenReady = committed
@@ -2266,7 +2272,8 @@ fun PlayerScreen(
                 }
                 PlayerClockScope(viewModel) { clock ->
                     PlayerOverlay(
-                        state = uiState.withPlaybackClock(clock),
+                        // A player that waits for its group plays as far as its viewer is concerned.
+                        state = uiState.withPlaybackClock(clock).let { if (remoteEngine.held) it.copy(isPlaying = true) else it },
                         viewModel = viewModel,
                         roomSnapshot = roomSnapshot,
                         onRoomMarker = { seconds, kind -> watchParty?.requestSeek(seconds, kind) },

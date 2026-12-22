@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -137,7 +138,6 @@ import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
 import org.siloserver.silo.android.ui.util.averageTintFromThumbhash
 import org.siloserver.silo.android.ui.util.formatClockTime
 import org.siloserver.silo.common.remote.RemoteDevices
-import org.siloserver.silo.common.remote.RemoteFailurePill
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.remote.Room
@@ -148,6 +148,7 @@ import org.siloserver.silo.common.remote.rememberPosition
 import org.siloserver.silo.common.remote.rememberRoomsPicker
 import org.siloserver.silo.common.remote.statusText
 import org.siloserver.silo.common.remote.stopText
+import org.siloserver.silo.common.remote.text
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.model.settings.SeekIntervalPair
@@ -172,7 +173,8 @@ internal sealed interface RoomsHeader {
 
 /** How the header and the rooms share the window. Neither ever lies across a hinge. */
 internal sealed interface RoomsLayout {
-    data object Stacked : RoomsLayout
+    /** One column. [left] and [right] keep it on one side of a fold that leaves no room for two. */
+    data class Stacked(val left: Dp = 0.dp, val right: Dp = 0.dp) : RoomsLayout
     /** Side by side. [folded] when the window folds in [gap]. */
     data class Beside(val leading: Dp, val gap: Dp, val folded: Boolean, val header: RoomsHeader) : RoomsLayout
     /** Half open like a laptop: the header above the hinge, the rooms below it. */
@@ -191,7 +193,12 @@ internal fun roomsLayout(width: Dp, height: Dp, fold: WindowFold?, largeText: Bo
         return RoomsLayout.Above(top, gap, if (largeText) RoomsHeader.Compact else RoomsHeader.Stage(maxOf(80.dp, top - 250.dp)))
     }
     val folded = inside != null && minOf(inside.from, width - inside.from - inside.size) >= 260.dp
-    if (!folded && width < 600.dp && (width < 540.dp || width < height)) return RoomsLayout.Stacked
+    if (inside != null && !folded) {
+        val before = inside.from - Clearance
+        val after = width - inside.from - inside.size - Clearance
+        return if (before > after) RoomsLayout.Stacked(right = width - before) else RoomsLayout.Stacked(left = width - after)
+    }
+    if (!folded && width < 600.dp && (width < 540.dp || width < height)) return RoomsLayout.Stacked()
     val leading = when {
         inside == null || !folded -> minOf(400.dp, minOf(width, SheetWidth) * 0.46f)
         rtl -> width - inside.from - inside.size - Clearance
@@ -245,7 +252,7 @@ internal fun RoomsPickerSheet(
     val layout = roomsLayout(width, height, fold, largeText, rtl = LocalLayoutDirection.current == LayoutDirection.Rtl)
     // Folding only changes the layout. Scroll and wishes stay where they are.
     val scroll = rememberScrollState()
-    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = layout != RoomsLayout.Stacked)
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = layout !is RoomsLayout.Stacked)
     val scope = rememberCoroutineScope()
     /** Null while no set of rooms is being named, empty for a new one. */
     var saving by rememberSaveable { mutableStateOf<String?>(null) }
@@ -270,7 +277,9 @@ internal fun RoomsPickerSheet(
             when (layout) {
                 // A fixed height. Material drops an open sheet back to half whenever its content resizes,
                 // which the header does as the sheet opens.
-                RoomsLayout.Stacked -> Column(Modifier.fillMaxWidth().height(height * 0.92f)) {
+                is RoomsLayout.Stacked -> Column(
+                    Modifier.fillMaxWidth().height(height * 0.92f).absolutePadding(left = layout.left, right = layout.right),
+                ) {
                     val full = sheet.targetValue == SheetValue.Expanded && height > 700.dp && !largeText
                     Handle(sheet, close)
                     Header(if (full) RoomsHeader.Regular else RoomsHeader.Compact, playing, Modifier.padding(horizontal = Margin))
@@ -293,7 +302,6 @@ internal fun RoomsPickerSheet(
                     RoomList(playing, volume, list, scroll, Margin, Modifier.weight(1f))
                 }
             }
-            RemoteFailurePill(devices, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp))
         }
     }
     saving?.let { group ->
@@ -309,7 +317,7 @@ private class NowPlaying(
     val intervals: SeekIntervalPair,
 ) {
     val source get() = picker.source
-    val duration get() = devices.durationHere(source.contentId) ?: artwork.durations[source.fileId] ?: 0.0
+    val duration get() = devices.durationHere(source) ?: artwork.durations[source.fileId] ?: 0.0
 }
 
 private class RoomListActions(val onClose: (() -> Unit)?, val onSave: (groupId: String) -> Unit, val onStop: () -> Unit)
@@ -531,11 +539,14 @@ private fun RoomList(
     val touch = rememberRoomTouch()
     /** Counts taps on the last room that is on. Each one points at Stop. */
     var refusals by remember { mutableIntStateOf(0) }
+    val state by devices.state.collectAsState()
+    val failure = state.failure
+    LaunchedEffect(failure) { if (failure != null) scroll.animateScrollTo(0) }
     Column(
         modifier.fadeUnderHeader().verticalScroll(scroll).navigationBarsPadding()
             .padding(start = start, end = Margin, bottom = 12.dp),
     ) {
-        Title(actions.onClose)
+        Title(actions.onClose, failure?.text())
         picker.everywhere?.let { on ->
             RoomRow(Icons.Outlined.Devices, stringResource(CommonR.string.remote_devices_all), on = on) {
                 touch.switched(!on)
@@ -606,9 +617,15 @@ private fun SwitchedRoom(room: Room, playing: NowPlaying, touch: RoomTouch, onRe
 
 /** A sheet that rises from the bottom closes with a pull. A wide one also has a button for it. */
 @Composable
-private fun Title(onClose: (() -> Unit)?) {
+private fun Title(onClose: (() -> Unit)?, failure: String?) {
     Row(Modifier.fillMaxWidth().heightIn(min = if (onClose == null) 32.dp else 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
+        if (failure != null) {
+            // What went wrong with anything but a room, which says it on its own row.
+            Text(
+                failure, Modifier.weight(1f).padding(vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite }, Problem,
+                fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge,
+            )
+        } else Text(
             stringResource(CommonR.string.remote_devices_title), Modifier.weight(1f).semantics { heading() },
             color = if (onClose == null) Quiet else Paper, fontWeight = FontWeight.SemiBold,
             style = if (onClose == null) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleLarge,

@@ -22,7 +22,7 @@ class GroupTransportQueueTest {
         assertEquals("pause", queue.playbackIntent?.action)
         assertEquals("play", queue.toggleAction(phone, leader, paused = false))
         queue.offer(phone, leader, "seek", 60.0)
-        assertNull(queue.next(seen, settled = true, held = true), "screens are leaving")
+        assertNull(queue.next(seen, settled = true, held = { true }), "screens are leaving")
         assertNull(queue.playbackIntent)
         assertEquals(60.0, queue.next(seen, settled = true)?.position)
         queue.offer(phone, leader, "seek", 90.0)
@@ -132,7 +132,7 @@ class GroupTransportQueueTest {
         val queue = GroupTransportQueue()
         queue.offer(solo, solo, "pause", null)
         queue.offer(solo, solo, "seek", 40.0)
-        assertNull(queue.next(alone, settled = true, held = true))
+        assertNull(queue.next(alone, settled = true, held = { true }))
         // A TV joined and took the lead before the taps were sent.
         val joined = alone.copy(devices = listOf(solo.copy(groupId = "rooms"), tv))
         val pause = checkNotNull(queue.next(joined, settled = true))

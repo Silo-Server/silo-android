@@ -3,7 +3,7 @@ package org.siloserver.silo.common.remote
 import android.content.SharedPreferences
 
 /**
- * How long this device takes to open a title, to seek, and to start moving after Play, in seconds.
+ * How long this device takes to open a title, to seek, and to start moving, in seconds.
  * Learned while it plays in groups and kept between launches: most TVs open the app to join.
  */
 class SyncTimings(private val saved: SharedPreferences? = null) {
@@ -11,12 +11,18 @@ class SyncTimings(private val saved: SharedPreferences? = null) {
         private set
     var seek = read(SEEK, 1.0)
         private set
+    /** From letting go of a picture that only stood still for a moment. */
     var release = read(RELEASE, 0.1)
+        private set
+    /** From Play after a pause. */
+    var resume = read(RESUME, 0.1)
         private set
 
     fun learnStart(seconds: Double) { start = learn(START, start, seconds, MAX_START_SECONDS) }
     fun learnSeek(seconds: Double) { seek = learn(SEEK, seek, seconds, MAX_SEEK_SECONDS) }
     fun learnRelease(seconds: Double) { release = learn(RELEASE, release, seconds, MAX_RELEASE_SECONDS) }
+
+    fun learnResume(seconds: Double) { resume = learn(RESUME, resume, seconds, MAX_RESUME_SECONDS) }
 
     private fun read(key: String, first: Double) = saved?.getFloat(key, first.toFloat())?.toDouble() ?: first
 
@@ -32,8 +38,11 @@ class SyncTimings(private val saved: SharedPreferences? = null) {
         const val START = "start"
         const val SEEK = "seek"
         const val RELEASE = "release"
+        const val RESUME = "resume"
         const val MAX_START_SECONDS = 20.0
         const val MAX_SEEK_SECONDS = 10.0
         const val MAX_RELEASE_SECONDS = 1.0
+        /** One slow resume must not use up the half second between a Play and its moment. */
+        const val MAX_RESUME_SECONDS = 0.3
     }
 }

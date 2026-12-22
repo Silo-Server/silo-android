@@ -111,6 +111,7 @@ fun TvRoomsPickerHost(
     val intervals by seekIntervals.state.collectAsState()
     val content = picker.source.contentId
     val title by produceState(TvRoomsTitle(), content) {
+        value = TvRoomsTitle()
         val detail = content?.let { repository.getCachedItemDetail(it) ?: (repository.getItemDetail(it) as? ApiResult.Success)?.data }
         if (detail != null) value = detail.roomsTitle()
     }
@@ -165,7 +166,8 @@ internal fun TvRoomsPicker(picker: RoomsPicker, title: TvRoomsTitle, devices: Re
                 key(room.device.id) {
                     val elsewhere = room.status == Room.Status.Elsewhere
                     RoomRow(
-                        if (room.device.isTv) Icons.Outlined.Tv else Icons.Outlined.Smartphone, room.name(), room.statusText(picker),
+                        if (room.device.isTv) Icons.Outlined.Tv else Icons.Outlined.Smartphone,
+                        listOfNotNull(room.name(), room.suffix).joinToString(" · "), room.statusText(picker),
                         Modifier.then(if (room.device.id == target) Modifier.focusRequester(first) else Modifier),
                         on = room.on.takeUnless { elsewhere }, joining = room.status == Room.Status.Joining, failed = room.failure != null,
                         onHold = { held = room.takeUnless { elsewhere || it.on && picker.on.size == 1 } },
@@ -239,7 +241,7 @@ private fun Header(
         Text(title.heading, style = TvPlayerType.ConfirmTitle, maxLines = 3, overflow = TextOverflow.Ellipsis)
         val episode = listOfNotNull(title.code?.text(), title.episode).joinToString(" · ")
         if (episode.isNotEmpty()) Text(episode, style = TvPlayerType.Body, maxLines = 3, overflow = TextOverflow.Ellipsis)
-        val duration = devices.durationHere(source.contentId)
+        val duration = devices.durationHere(source)
         if (duration != null) Progress(devices, picker, duration)
         Row(Modifier.padding(top = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
             SkipButton(forward = false, seek.backSeconds) { devices.jump(source, -seek.backSeconds) }

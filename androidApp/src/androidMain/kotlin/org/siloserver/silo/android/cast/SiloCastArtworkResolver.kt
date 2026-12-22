@@ -68,7 +68,7 @@ internal suspend fun resolveCastArtwork(
         backdropThumbhash = backdrop?.thumbhash,
         title = castDisplayTitle(detail),
         isEpisode = episode,
-        heading = (detail.seriesTitle?.takeIf { episode } ?: detail.title).takeIf { it.isNotBlank() },
+        heading = (detail.seriesTitle?.takeIf { episode && it.isNotBlank() } ?: detail.title).takeIf { it.isNotBlank() },
         episodeCode = if (episode) detail.episodeCode() else null,
         episodeTitle = detail.title.takeIf { episode && it.isNotBlank() },
         durations = detail.versions.filter { it.duration > 0 }.associate { it.fileId.toString() to it.duration },

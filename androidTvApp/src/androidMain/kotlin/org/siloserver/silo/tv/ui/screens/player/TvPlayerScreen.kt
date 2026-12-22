@@ -721,7 +721,11 @@ fun TvPlayerScreen(
     }
     val stopPlaybackAndExit = { exitPlayer(true, null) }
     val remoteEngine = remember(viewModel) {
-        RemoteEngine(paused = { viewModel.uiState.value.isPaused }, sourcePosition = viewModel::roomSourcePositionForPlayer)
+        RemoteEngine(
+            paused = { viewModel.uiState.value.isPaused },
+            grouped = { devices.state.value.isGroupedOn(viewModel.uiState.value.contentId) },
+            sourcePosition = viewModel::roomSourcePositionForPlayer,
+        )
     }
     remoteEngine.Bind(videoBackend?.player, playWhenReadyReconciliationGate)
     val remoteOwner = remember(viewModel) {
@@ -731,12 +735,16 @@ fun TvPlayerScreen(
             interrupted = remoteEngine::interrupted,
             start = remoteEngine::start,
             hold = remoteEngine::hold,
+            speed = remoteEngine::speed,
             play = viewModel::applyGroupPlaying,
             seek = viewModel::applyGroupSeek,
             exit = { viewModel.remoteStop() },
             unsettledSeek = { viewModel.unsettledSeekTarget },
             seeking = { viewModel.isSeekPending },
             autoAdvances = { viewModel.autoAdvances },
+            asksIfWatching = { viewModel.asksIfWatching },
+            audio = { viewModel.audioOutput.value },
+            displaySettles = DisplayModeSwitchGuard::isSettling,
         )
     }
     RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
@@ -2105,11 +2113,11 @@ fun TvPlayerScreen(
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
                     if (watchParty == null && provenance.shouldReconcile &&
-                        devices.transport(viewModel.uiState.value.sessionId, if (playWhenReady) "play" else "pause")
+                        devices.transport(viewModel.uiState.value.sessionId, remoteEngine.pressed(playWhenReady))
                     ) {
                         // A headset or lock-screen button asks the group. Keep the committed
                         // state until its scheduled play or pause arrives.
-                        val committed = !viewModel.uiState.value.isPaused
+                        val committed = !viewModel.uiState.value.isPaused && !remoteEngine.held
                         if (controller.playWhenReady != committed &&
                             playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
                         ) controller.playWhenReady = committed
@@ -2466,7 +2474,7 @@ fun TvPlayerScreen(
                 mountedPlaybackKey(sessionId, url, plan, state.transportMountNonce),
             )
         }
-        backend.mount(mediaSpec, playWhenReady = !viewModel.uiState.value.isPaused)
+        backend.mount(mediaSpec, playWhenReady = remoteEngine.mountsPlaying())
         mountedTransportNonce = state.transportMountNonce
         viewModel.onTransportMountApplied(state.transportMountNonce)
         viewModel.onSubtitleCuesMounted(state.subtitleCueRevisions)
@@ -2542,6 +2550,7 @@ fun TvPlayerScreen(
         watchParty = watchParty,
         isPaused = state.isPaused,
         playWhenReadyReconciliationGate = playWhenReadyReconciliationGate,
+        isHeld = { remoteEngine.held },
         playbackSpeed = playbackSpeed,
         decodedAudioPresetsApplied = decodedAudioForSpeed && presetsDecodedAudioForSpeed,
     )
@@ -3262,6 +3271,8 @@ private fun TvPlayerCommandEffects(
     watchParty: TvWatchPartyScreenController?,
     isPaused: Boolean,
     playWhenReadyReconciliationGate: PlayWhenReadyReconciliationGate,
+    /** The picture waits for its Remote group, which starts it again. */
+    isHeld: () -> Boolean,
     playbackSpeed: Double,
     /** The applied presets ask for decoded audio; see [DecodedAudioRemountEffect]. */
     decodedAudioPresetsApplied: Boolean,
@@ -3358,7 +3369,7 @@ private fun TvPlayerCommandEffects(
     // pause icon or cancel the auto-hide timer.
     LaunchedEffect(mediaController, isPaused, playWhenReadyReconciliationGate) {
         val controller = mediaController ?: return@LaunchedEffect
-        val desired = !isPaused
+        val desired = !isPaused && !isHeld()
         if (controller.playWhenReady != desired) {
             if (playWhenReadyReconciliationGate.requestProgrammaticChange(desired)) {
                 controller.playWhenReady = desired

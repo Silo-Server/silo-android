@@ -415,7 +415,7 @@ class TvVideoPlaybackStarter(
                 unpublishedSessionId = null
                 return failure(
                     request.contentId,
-                    TvPlayerErrors.WATCH_PARTY_VERSION_MISMATCH,
+                    if (room != null) TvPlayerErrors.WATCH_PARTY_VERSION_MISMATCH else TvPlayerErrors.REMOTE_VERSION_MISMATCH,
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
                 )
             }

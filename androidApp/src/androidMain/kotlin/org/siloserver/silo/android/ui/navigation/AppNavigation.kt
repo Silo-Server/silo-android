@@ -828,7 +828,7 @@ fun AppNavigation(
     val remoteDevices: RemoteDevices = koinInject()
     val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(remoteDevices, remoteLifecycle) {
-        remoteLifecycle.whileRemoteAppVisible { canReceive ->
+        remoteLifecycle.whileRemoteAppVisible(remoteDevices.unfinished) { canReceive ->
             remoteDevices.foreground(
                 tv = false,
                 canOpen = {
