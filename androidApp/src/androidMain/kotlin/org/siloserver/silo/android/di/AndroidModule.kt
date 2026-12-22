@@ -544,7 +544,7 @@ val androidModule = module {
         )
     }
     viewModel { RecommendationsViewModel(get(), catalogLanguage = get(), mediaActions = get()) }
-    viewModel { SearchViewModel(get()) }
+    viewModel { SearchViewModel(get(), get<org.siloserver.silo.common.settings.PlayerSettingsStore>().showAudiobooksFlow) }
     single {
         org.siloserver.silo.common.settings.BrowsePrefsStore(
             context = get(),
