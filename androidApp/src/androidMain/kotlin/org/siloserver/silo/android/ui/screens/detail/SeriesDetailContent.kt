@@ -466,7 +466,9 @@ fun SeriesDetailContent(
                     playbackSelector()
                 },
             ) {
-                val episodeWatched = selectedEpisode?.userData?.played == true
+                // A folded episode has no watch state of its own: its video's row is marked, as in the rail.
+                val markedRow = foldedAnchor ?: selectedEpisode
+                val episodeWatched = markedRow?.userData?.played == true
                 HeroActionStack(
                     primaryLabel = computePlayLabel(
                         resources,
@@ -488,14 +490,14 @@ fun SeriesDetailContent(
                     onToggleFavorite = onFavoriteClick,
                     onToggleWatchlist = onWatchlistClick,
                     onToggleWatched = {
-                        selectedEpisode?.let { onEpisodeWatchedChange(it.contentId, !episodeWatched) }
+                        markedRow?.let { onEpisodeWatchedChange(it.contentId, !episodeWatched) }
                     },
                     watchedLabels = HeroToggleLabels(
                         caption = stringResource(CommonR.string.detail_watched),
                         turnOn = stringResource(CommonR.string.detail_more_markEpisodeWatched),
                         turnOff = stringResource(CommonR.string.detail_more_markEpisodeUnwatched),
                     ),
-                    watchedEnabled = selectedEpisode != null,
+                    watchedEnabled = markedRow != null,
                     overflow = { dismiss ->
                         val part = partTabs?.selected
                         val episodeId = part?.contentId ?: selectedEpisodeContentId
