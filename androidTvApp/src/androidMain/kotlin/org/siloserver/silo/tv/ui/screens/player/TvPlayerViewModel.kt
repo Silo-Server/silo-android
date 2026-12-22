@@ -4971,7 +4971,7 @@ class TvPlayerViewModel(
         if (roomId != null) return
         resetPassOutStreak()
         playIntentRevision++
-        _uiState.update { it.copy(isPaused = !it.isPaused) }
+        _uiState.update { it.withPaused(!it.isPaused) }
     }
 
     /**
@@ -4981,8 +4981,12 @@ class TvPlayerViewModel(
      * `mediaController.playWhenReady`.
      */
     fun setPaused(paused: Boolean) {
-        _uiState.update { if (it.isPaused == paused) it else it.copy(isPaused = paused) }
+        _uiState.update { if (it.isPaused == paused) it else it.withPaused(paused) }
     }
+
+    /** A preview left up when playback resumes would show the wrong place over moving video, so it goes unsought. */
+    private fun UiState.withPaused(paused: Boolean): UiState =
+        if (paused) copy(isPaused = true) else copy(isPaused = false, isScrubbing = false, scrubPreviewSec = 0.0)
 
     /**
      * A viewer's deadband-free seek: it resets the still-watching count.
@@ -7375,6 +7379,18 @@ class TvPlayerViewModel(
     fun updateScrubPreview(sec: Double) {
         _uiState.update {
             it.copy(scrubPreviewSec = clampTvScrubPreview(sec, it.duration))
+        }
+    }
+
+    /** Steps the preview by [deltaSec], opening it at the playback position when none is up. */
+    fun nudgeScrub(deltaSec: Double) {
+        _uiState.update {
+            val from = if (it.isScrubbing) it.scrubPreviewSec else it.position
+            it.copy(
+                isScrubbing = true,
+                scrubPreviewSec = clampTvScrubPreview(from + deltaSec, it.duration),
+                showControls = true,
+            )
         }
     }
 

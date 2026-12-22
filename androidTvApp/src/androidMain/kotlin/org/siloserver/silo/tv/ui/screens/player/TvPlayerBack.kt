@@ -2,7 +2,7 @@ package org.siloserver.silo.tv.ui.screens.player
 
 /** What one Back press does in the TV player. */
 internal enum class TvPlayerBackStep {
-    /** Something already took this press: a pill in the key bridge, or the buffering pill just now. */
+    /** Something already took this press: a pill or a scrub in the key bridge, or the buffering pill just now. */
     Answered,
     StopCleanSeek,
     CancelScrub,
