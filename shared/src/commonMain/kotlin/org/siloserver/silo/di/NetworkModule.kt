@@ -127,7 +127,22 @@ val networkModule = module {
     single { DiscoverV2Api(get(), get(), get()) }
     single { ShufflesV2Api(get(), get(), get()) }
     single { RecommendationApi(get(), get(), get(), get()) }
-    single<RequestsApi> { DefaultRequestsApi(get(), get(), get()) }
+    single<RequestsApi> {
+        DefaultRequestsApi(
+            client = get(),
+            gate = get(),
+            tokenManager = get(),
+            // A create, save, cancel or removal whose reply was lost must never be resent by the engine.
+            nonReplayingClient = createSiloClient(
+                tokenManager = get(),
+                deviceMetadataProvider = getOrNull(),
+                diagnosticsObserver = getOrNull(),
+                cleartextOriginConsent = getOrNull(),
+                retryOnConnectionFailure = false,
+                accessChangeSignals = get(),
+            ),
+        )
+    }
     single<MetadataAiApi> { DefaultMetadataAiApi(get(), get(), get()) }
     single<org.siloserver.silo.network.api.RatingsCapabilityApi> {
         org.siloserver.silo.network.api.DefaultRatingsCapabilityApi(get(), get(), get())
