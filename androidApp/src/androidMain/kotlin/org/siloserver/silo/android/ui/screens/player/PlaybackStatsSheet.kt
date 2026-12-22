@@ -11,18 +11,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.player.PlayerStatsSnapshot
+import org.siloserver.silo.common.player.PlaybackStatsContext
+import org.siloserver.silo.common.player.PlaybackStatsSection
+import org.siloserver.silo.common.player.sections
+import org.siloserver.silo.player.trackLanguageDisplayName
 
 @Composable
 fun PlaybackStatsSheet(
     isVisible: Boolean,
-    stats: PlayerStatsSnapshot,
+    sections: List<PlaybackStatsSection>,
     onDismiss: () -> Unit,
     // Back affordance: hands over to the settings menu (wired in PlayerOverlay).
     onBack: (() -> Unit)? = null,
@@ -40,14 +44,16 @@ fun PlaybackStatsSheet(
             backDescription = stringResource(CommonR.string.player_menu_backToSettings),
         )
         PlayerMenuScrollColumn(horizontalPadding = 12.dp) {
-            PlayerSectionHeader(stringResource(CommonR.string.player_stats_currentStream))
-            val rows = stats.mobileStatsRows()
-            PlayerGroup {
-                if (rows.isEmpty()) {
+            if (sections.isEmpty()) {
+                PlayerGroup {
                     StatsRow(label = stringResource(CommonR.string.player_stats_waiting), value = "", separator = false)
-                } else {
-                    rows.forEachIndexed { index, (label, value) ->
-                        StatsRow(label = label, value = value, separator = index > 0)
+                }
+            }
+            sections.forEach { section ->
+                PlayerSectionHeader(section.title)
+                PlayerGroup {
+                    section.rows.forEachIndexed { index, (label, value) ->
+                        StatsRow(label = label, value = value, separator = index > 0 && label.isNotEmpty())
                     }
                 }
             }
@@ -86,42 +92,31 @@ private fun StatsRow(label: String, value: String, separator: Boolean) {
     }
 }
 
+/** The stats as this phone knows them now; [PlaybackStatsSection]s only, so the sheet just draws. */
 @Composable
-internal fun PlayerStatsSnapshot.mobileStatsRows(): List<Pair<String, String>> = buildList {
-    backendDisplayName?.let { add(stringResource(CommonR.string.player_stats_backend) to it) }
-    backendRoute?.let { add(stringResource(CommonR.string.player_hud_route) to it) }
-    connectionPath?.let {
-        add(stringResource(CommonR.string.settingsManifest_playback_connection_path_label) to stringResource(it.label))
-    }
-    subtitleRendering?.let { add(stringResource(CommonR.string.player_stats_subtitles) to it) }
-    // The view model stores "Yes" or "No"; only the shown word is translated.
-    hardContainers?.let {
-        val value = when (it) {
-            "Yes" -> stringResource(CommonR.string.player_stats_yes)
-            "No" -> stringResource(CommonR.string.player_stats_no)
-            else -> it
-        }
-        add(stringResource(CommonR.string.player_stats_hardContainers) to value)
-    }
-    videoCodec?.let { add(stringResource(CommonR.string.player_stats_videoCodec) to it) }
-    resolution?.let { add(stringResource(CommonR.string.player_stats_resolution) to it) }
-    frameRate?.let {
-        add(stringResource(CommonR.string.player_stats_frameRate) to String.format(java.util.Locale.US, "%.3f fps", it))
-    }
-    hdrMode?.let { add(stringResource(CommonR.string.player_stats_hdrMode) to it) }
-    videoDecoderName?.let { add(stringResource(CommonR.string.player_stats_videoDecoder) to it) }
-    audioCodec?.let { add(stringResource(CommonR.string.player_stats_audioCodec) to it) }
-    audioDecoderName?.let { add(stringResource(CommonR.string.player_stats_audioDecoder) to it) }
-    // Media3's onBandwidthEstimate value — measured network throughput, not the
-    // media bitrate. Labelling it "Bitrate" reads as a ~19 Mbps stream claiming
-    // 151 Mbps on a fast LAN.
-    bitrateBps?.let { add(stringResource(CommonR.string.player_stats_estimatedBandwidth) to formatStatsBitrate(it)) }
-    if (droppedFrames > 0) add(stringResource(CommonR.string.player_stats_droppedFrames) to droppedFrames.toString())
-    if (audioUnderruns > 0) add(stringResource(CommonR.string.player_stats_audioUnderruns) to audioUnderruns.toString())
+internal fun PlayerViewModel.PlayerUiState.statsSections(speed: Double): List<PlaybackStatsSection> {
+    val strings = trackLabelStrings()
+    return stats.sections(
+        PlaybackStatsContext(
+            plan = playbackPlan,
+            isOffline = playsLocalFile,
+            container = container,
+            audioLanguage = trackLanguageDisplayName(
+                audioTracks.getOrNull(selectedAudioIndex)?.language,
+                strings.languageLocale,
+            ),
+            subtitles = subtitleTrackShortLabel(subtitleTracks.getOrNull(selectedSubtitleIndex), selectedSubtitleIndex, strings)
+                ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
+            speed = speed,
+            isPlaying = isPlaying,
+            isPaused = isPaused,
+            hasEnded = upNextVideoEnded,
+            bufferedAheadSeconds = (bufferedPosition - position).takeIf { streamUrl != null },
+        ),
+        LocalResources.current,
+    )
 }
 
-internal fun formatStatsBitrate(bps: Long): String = when {
-    bps >= 1_000_000 -> String.format(java.util.Locale.US, "%.1f Mbps", bps / 1_000_000.0)
-    bps >= 1_000 -> String.format(java.util.Locale.US, "%.0f Kbps", bps / 1_000.0)
-    else -> "$bps bps"
-}
+/** A download plays, not a stream. */
+internal val PlayerViewModel.PlayerUiState.playsLocalFile: Boolean
+    get() = streamUrl?.let { it.startsWith("file://") || it.startsWith("content://") } == true

@@ -11,7 +11,8 @@ import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.isCueing
-
+import org.siloserver.silo.player.trackLanguageDisplayName
+import org.siloserver.silo.common.player.PlaybackStatsContext
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
@@ -2937,6 +2938,19 @@ fun TvPlayerScreen(
                             speedControlsVisible = watchParty == null && !inGroup,
                             subtitlePresentation = subtitlePresentation,
                             stats = state.stats,
+                            statsContext = PlaybackStatsContext(
+                                container = state.container,
+                                audioLanguage = trackLanguageDisplayName(
+                                    state.playingAudioLanguage(),
+                                    LocaleFormat.interfaceLocale(),
+                                ),
+                                isPlaying = state.isPlaying,
+                                isPaused = state.isPaused,
+                                hasEnded = state.nextUpVideoEnded,
+                                bufferedAheadSeconds = mediaController?.let {
+                                    (it.bufferedPosition - it.currentPosition).coerceAtLeast(0L) / 1000.0
+                                },
+                            ),
                             playbackPlan = state.playbackPlan,
                             desiredAudioOrdinal = state.desiredAudioOrdinal,
                             desiredAudioConfirmed = state.desiredAudioConfirmed,
@@ -5189,4 +5203,11 @@ private fun liftSubtitlesClearOfControls(
         0
     }
     subtitleManager.liftTextCues(subtitleView, liftPx)
+}
+
+/** The playing audio track's language: the title's own track, which a transcode's stream may not name. */
+private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
+    val file = fileVersions.firstOrNull { it.fileId == (selectedFileId ?: mediaFileId) }
+    val ordinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex ?: 0
+    return file?.audioTracks?.getOrNull(ordinal)?.language ?: audioTracks.firstOrNull { it.isSelected }?.language
 }

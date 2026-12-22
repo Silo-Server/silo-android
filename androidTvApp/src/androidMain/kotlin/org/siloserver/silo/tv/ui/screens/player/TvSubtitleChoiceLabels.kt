@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.audioFormatShortName
 import android.content.res.Resources
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -214,26 +215,6 @@ internal fun meaningfulAudioTrackTitle(
 private val AUDIO_FILENAME_SUFFIXES = listOf(
     ".aac", ".ac3", ".eac3", ".dts", ".dtshd", ".flac", ".m4a", ".mp3", ".opus", ".wav",
 )
-
-/** Media3 audio mimes / codec ids → the short names users know. */
-internal fun audioFormatShortName(codecOrMime: String?): String? =
-    when (codecOrMime?.trim()?.lowercase(Locale.US)?.substringAfterLast('/')) {
-        null, "" -> null
-        "mp4a-latm", "aac", "mp4a" -> "AAC"
-        "ac3" -> "AC3"
-        "eac3" -> "E-AC3"
-        "eac3-joc" -> "Atmos"
-        "true-hd", "truehd" -> "TrueHD"
-        "vnd.dts", "dts" -> "DTS"
-        "vnd.dts.hd", "dts.hd" -> "DTS-HD"
-        "vnd.dts.uhd;profile=p2", "dts.uhd" -> "DTS:X"
-        "opus" -> "Opus"
-        "flac" -> "FLAC"
-        "mpeg", "mp3", "mpeg-l2" -> "MP3"
-        "vorbis" -> "Vorbis"
-        "raw", "pcm", "wav" -> "PCM"
-        else -> codecOrMime.substringAfterLast('/').uppercase(Locale.US).take(12)
-    }
 
 /** Channel count → familiar layout name. */
 private val AUDIO_LAYOUT_TOKENS = mapOf(1 to "Mono", 2 to "Stereo")

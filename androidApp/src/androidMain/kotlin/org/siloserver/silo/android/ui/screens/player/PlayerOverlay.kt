@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.player.playMethodLabel
+import androidx.compose.ui.platform.LocalResources
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.editionLabel
 import android.graphics.Rect
@@ -927,6 +929,7 @@ fun PlayerOverlay(
                 sleepTimerVisible = true
             },
             stats = state.stats,
+            playMethod = playMethodLabel(state.playbackPlan, state.playsLocalFile, LocalResources.current),
             onOpenPlaybackStats = {
                 settingsSheetVisible = false
                 statsSheetVisible = true
@@ -945,7 +948,7 @@ fun PlayerOverlay(
 
         PlaybackStatsSheet(
             isVisible = statsSheetVisible,
-            stats = state.stats,
+            sections = if (statsSheetVisible) state.statsSections(if (inRoom) 1.0 else playbackSpeed) else emptyList(),
             onDismiss = { statsSheetVisible = false },
             onBack = {
                 statsSheetVisible = false

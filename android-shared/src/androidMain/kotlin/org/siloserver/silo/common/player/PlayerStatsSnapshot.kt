@@ -34,6 +34,7 @@ data class PlayerStatsSnapshot(
     val colorTransfer: String? = null,
     val colorRange: String? = null,
     val audioCodec: String? = null,
+    val audioChannels: Int? = null,
     val resolution: String? = null,
     val frameRate: Float? = null,
     val hdrMode: String? = null,
@@ -131,7 +132,10 @@ fun reducePlayerStats(
         hdrMode = describeHdrMode(event.format, event.decoderMimeType),
     )
     is PlaybackAnalyticsListener.Event.AudioFormatChanged ->
-        current.copy(audioCodec = event.format.codecs ?: event.format.sampleMimeType)
+        current.copy(
+            audioCodec = event.format.codecs ?: event.format.sampleMimeType,
+            audioChannels = event.format.channelCount.takeIf { it > 0 } ?: current.audioChannels,
+        )
     is PlaybackAnalyticsListener.Event.DroppedFrames ->
         current.copy(droppedFrames = current.droppedFrames + event.count)
     is PlaybackAnalyticsListener.Event.AudioUnderrun ->
