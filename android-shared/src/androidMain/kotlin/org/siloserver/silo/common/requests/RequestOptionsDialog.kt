@@ -75,7 +75,7 @@ fun RequestOptionsDialog(state: RequestDetailUiState, viewModel: RequestDetailVi
                 Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (draft?.stale == true) {
+                if (draft?.stale == true || draft?.seasonsNeeded == true) {
                     Label(stringResource(R.string.requests_plan_expired))
                 }
                 if (draft != null) {
@@ -204,10 +204,9 @@ private fun VersionChoices(draft: RequestDraft, viewModel: RequestDetailViewMode
         if (!draft.titleOffer.upgrade && draft.availableSeasons.isNotEmpty()) {
             Choice(
                 stringResource(R.string.requests_plan_missingSeasons),
-                checked = draft.seasons.isEmpty(),
-            ) {
-                if (draft.seasons.isNotEmpty()) viewModel.chooseVersion(draft.version)
-            }
+                checked = draft.seasons.isEmpty() && !draft.seasonsNeeded,
+                onClick = viewModel::clearSeasons,
+            )
         }
         for (number in draft.availableSeasons) {
             Choice(RequestRowCopy.seasons(requestResources(), listOf(number)), checked = number in draft.seasons) { viewModel.toggleSeason(number) }

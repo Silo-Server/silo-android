@@ -675,18 +675,25 @@ class RequestDetailViewModel(
         }
     }
 
+    /**
+     * Switches the version and keeps the picked seasons it offers. When it
+     * offers none of them, the viewer has to choose seasons again.
+     */
     fun chooseVersion(version: String?) {
         val state = _uiState.value
         val draft = state.draft ?: return
         if (state.isSubmitting || (version == null && draft.titleOffer.explicitOnly)) return
         if (version != null && draft.versions.none { it.version == version }) return
-        optionsJob?.cancel()
-        _uiState.update {
-            it.copy(
-                draft = draft.copy(version = version, offer = draft.titleOffer, picks = emptyMap(), seasons = emptyList()),
-                optionsLoading = false, failure = null,
-            )
-        }
+        val next = draft.copy(version = version)
+        val kept = draft.seasons.filter { it in next.availableSeasons }
+        choosePlan(next, kept, seasonsNeeded = kept.isEmpty() && (draft.seasons.isNotEmpty() || draft.seasonsNeeded))
+    }
+
+    /** Names no season, which leaves the choice of missing ones to the server. */
+    fun clearSeasons() {
+        val state = _uiState.value
+        val draft = state.draft ?: return
+        if (!state.isSubmitting) choosePlan(draft, seasons = emptyList())
     }
 
     fun toggleSeason(number: Int) {
@@ -694,14 +701,18 @@ class RequestDetailViewModel(
         val draft = state.draft ?: return
         if (state.isSubmitting || number !in draft.availableSeasons) return
         val seasons = if (number in draft.seasons) draft.seasons - number else (draft.seasons + number).sorted()
-        if (seasons.size > 200) return
-        if (seasons.isEmpty()) {
-            chooseVersion(draft.version)
-            return
-        }
+        if (seasons.size <= 200) choosePlan(draft, seasons)
+    }
+
+    /** Shows [draft] for [seasons] without its earlier settings, and reads the offer for exactly those seasons. */
+    private fun choosePlan(draft: RequestDraft, seasons: List<Int>, seasonsNeeded: Boolean = false) {
         optionsJob?.cancel()
-        val next = draft.copy(seasons = seasons, picks = emptyMap(), offer = null)
-        _uiState.update { it.copy(draft = next, optionsLoading = true, failure = null) }
+        val next = draft.copy(
+            seasons = seasons, seasonsNeeded = seasonsNeeded, picks = emptyMap(),
+            offer = if (seasons.isEmpty()) draft.titleOffer else null,
+        )
+        _uiState.update { it.copy(draft = next, optionsLoading = seasons.isNotEmpty(), failure = null) }
+        if (seasons.isEmpty()) return
         optionsJob = viewModelScope.launch {
             val result = repository.options(mediaType, tmdbId, seasons)
             // Any other choice cancels this read; the listed requests may have changed meanwhile.

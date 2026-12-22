@@ -84,6 +84,8 @@ data class RequestDraft(
     val seasons: List<Int> = emptyList(),
     val picks: Map<String, String> = emptyMap(),
     val stale: Boolean = false,
+    /** The chosen version offers none of the picked seasons. Naming none would ask for every missing one, so the viewer chooses again. */
+    val seasonsNeeded: Boolean = false,
 ) {
     val versions get() = titleOffer.versions.filter { it.version in setOf("standard", "uhd", "both") }
     val selected get() = offer?.versions?.find { it.version == version }
@@ -97,7 +99,7 @@ data class RequestDraft(
         }
 
     /** Something was chosen since the offer loaded. */
-    val isTouched get() = version != null || seasons.isNotEmpty() || picks.isNotEmpty()
+    val isTouched get() = version != null || seasons.isNotEmpty() || seasonsNeeded || picks.isNotEmpty()
 
     fun value(field: RequestOption): String = picks[field.key] ?: field.default
 
@@ -109,6 +111,7 @@ data class RequestDraft(
         }
 
     fun applyTo(request: CreateMediaRequest): CreateMediaRequest? {
+        if (seasonsNeeded) return null
         val current = offer ?: return null
         if (editingId != null && fields.isEmpty()) return null
         if (!automatic && selected == null) return null

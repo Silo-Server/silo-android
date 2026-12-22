@@ -9,6 +9,7 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.AfterTest
@@ -80,6 +81,9 @@ class RequestSelectionRulesTest {
         /** Holds an options read for named seasons. */
         var seasonGate: CompletableDeferred<Unit>? = null
         val calls = mutableListOf<String>()
+        /** The `seasons` each options read for named seasons sent. */
+        val seasonReads = mutableListOf<String>()
+        val posted = mutableListOf<String>()
         fun count(call: String) = calls.count { it == call }
     }
 
@@ -122,6 +126,7 @@ class RequestSelectionRulesTest {
                         if (fails) respond("{}", HttpStatusCode.InternalServerError, json) else respond(body, headers = json)
                     }
                     request.method == HttpMethod.Get && request.url.parameters["seasons"] != null -> {
+                        server.seasonReads += request.url.parameters["seasons"]!!
                         server.seasonGate?.await()
                         respond(server.offer.replace(""""offer":"auto"""", """"offer":"scoped""""), headers = json)
                     }
@@ -134,6 +139,7 @@ class RequestSelectionRulesTest {
                         respond(server.edit, headers = json)
                     }
                     else -> {
+                        (request.body as? TextContent)?.let { server.posted += it.text }
                         server.postGate?.await()
                         respond(server.post.second, server.post.first, json)
                     }
@@ -728,6 +734,79 @@ class RequestSelectionRulesTest {
         assertEquals("scoped", draft?.offer?.offer)
         assertEquals(emptyList(), draft?.titleOffer?.selections)
         assertFalse(vm.uiState.value.optionsLoading)
+    }
+
+    @Test
+    fun changingTheVersionKeepsThePickedSeasonsItOffers() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { title = title(type = "series", seasons = """{"season_number":1},{"season_number":2}""") }
+        val vm = open(connect(server), type = "series")
+        vm.openOptions()
+        runCurrent()
+        vm.toggleSeason(1)
+        runCurrent()
+        vm.chooseVersion("uhd")
+        // The offer for the season isn't known yet.
+        assertFalse(vm.uiState.value.canConfirmOptions)
+        runCurrent()
+        assertEquals(listOf(1), vm.uiState.value.draft?.seasons)
+        assertEquals(listOf("1", "1"), server.seasonReads)
+        vm.confirmOptions()
+        runCurrent()
+        assertTrue(""""seasons":[1]""" in server.posted.single(), server.posted.single())
+    }
+
+    @Test
+    fun aVersionWithoutThePickedSeasonsNeedsANewChoice() = runTest(timeout = 10.seconds) {
+        fun version(name: String, vararg seasons: Int) =
+            """{"version":"$name","offer":"$name-offer","options":[],"available_seasons":[${seasons.joinToString(",")}]}"""
+        for (kind in listOf(""""upgrade":true""", """"upgrade":false""")) {
+            val server = Server().apply {
+                title = title(type = "series", seasons = """{"season_number":1},{"season_number":2},{"season_number":3}""")
+                offer = """{$kind,"offer":"auto","options":[],"versions":[${version("standard", 1, 2)},${version("uhd", 2, 3)},${version("both", 3)}]}"""
+            }
+            val vm = open(connect(server), type = "series")
+            vm.openOptions()
+            runCurrent()
+            vm.chooseVersion("standard")
+            vm.toggleSeason(1)
+            vm.toggleSeason(2)
+            runCurrent()
+
+            vm.chooseVersion("uhd")
+            runCurrent()
+            assertEquals(listOf(2), vm.uiState.value.draft?.seasons, kind)
+            assertTrue(vm.uiState.value.canConfirmOptions, kind)
+
+            // Neither this version nor going back turns the dropped seasons into all of them.
+            for (version in listOf("both", "uhd")) {
+                vm.chooseVersion(version)
+                runCurrent()
+                assertEquals(emptyList(), vm.uiState.value.draft?.seasons, kind)
+                assertFalse(vm.uiState.value.canConfirmOptions, "$kind $version")
+            }
+            vm.toggleSeason(3)
+            runCurrent()
+            assertTrue(vm.uiState.value.canConfirmOptions, kind)
+            viewModels.clear()
+        }
+    }
+
+    @Test
+    fun askingForMissingSeasonsNamesNone() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { title = title(type = "series", seasons = """{"season_number":1},{"season_number":2}""") }
+        val vm = open(connect(server), type = "series")
+        for (clear in listOf<() -> Unit>({ vm.toggleSeason(1) }, vm::clearSeasons)) {
+            vm.openOptions()
+            runCurrent()
+            vm.chooseVersion("uhd")
+            vm.toggleSeason(1)
+            runCurrent()
+            clear()
+            runCurrent()
+            assertEquals("uhd", vm.uiState.value.draft?.version)
+            assertEquals(emptyList(), vm.uiState.value.draft?.seasons)
+            assertTrue(vm.uiState.value.canConfirmOptions)
+        }
     }
 
     // Round 2, finding 7
