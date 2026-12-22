@@ -10,6 +10,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.dialog
 import androidx.navigation.compose.rememberNavController
 import org.junit.Rule
 import org.junit.Test
@@ -52,6 +53,7 @@ class TabSwitchTest {
                     BasicText(route)
                 }
             }
+            dialog(REMOTE) { BasicText("Remote") }
         }
     }
 
@@ -67,6 +69,9 @@ class TabSwitchTest {
     private fun shownWords(): String = composeRule.runOnIdle { shown.words }
 
     private fun route(): String? = composeRule.runOnIdle { navController.currentDestination?.route }
+
+    private fun routeBelow(): String? =
+        composeRule.runOnIdle { navController.previousBackStackEntry?.destination?.route }
 
     /** The picker replaces everything, then the chosen profile's Home does. */
     private fun choose(next: String) {
@@ -107,8 +112,24 @@ class TabSwitchTest {
 
         choose("Ben")
         tap(Tab.Libraries)
+        assertEquals(Tab.Home.route, routeBelow(), "Ben's own Home stays open")
         tap(Tab.Home)
         assertEquals(Tab.Home.route, route())
+    }
+
+    /** The TV remote is a dialog, which closes itself when a link opens a tab over it. */
+    @Test
+    fun aLinkToATabWhileTheRemoteIsOpenLeavesHomeOpen() {
+        composeRule.setContent { App() }
+        choose("Ana")
+        open(REMOTE)
+        tap(Tab.Downloads)
+        assertEquals(Tab.Home.route, routeBelow(), "the first tab since Silo started")
+
+        choose("Ben")
+        open(REMOTE)
+        tap(Tab.Downloads)
+        assertEquals(Tab.Home.route, routeBelow(), "the first tab after a change of person")
     }
 
     @Test
@@ -120,6 +141,20 @@ class TabSwitchTest {
         tap(Tab.Calendar)
         tap(Tab.Libraries)
         assertEquals("Ana's libraries", shownWords())
+    }
+
+    @Test
+    fun aTabKeepsItsOwnersPagesAfterARestore() {
+        val restoration = StateRestorationTester(composeRule)
+        restoration.setContent { App() }
+        choose("Ana")
+        tap(Tab.Libraries)
+        open(SEARCH)
+        tap(Tab.Calendar)
+
+        restoration.emulateSavedInstanceStateRestore()
+        tap(Tab.Libraries)
+        assertEquals(SEARCH, route())
     }
 
     /** Android can kill Silo between two people and bring its back stack back. */
@@ -141,5 +176,6 @@ class TabSwitchTest {
     private companion object {
         const val PICKER = "picker"
         const val SEARCH = "search"
+        const val REMOTE = "remote"
     }
 }

@@ -8,6 +8,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.navigation.FloatingWindow
 import androidx.navigation.NavHostController
 import java.io.Serializable
 
@@ -54,6 +55,9 @@ internal fun rememberTabSwitch(navController: NavHostController, person: () -> S
  * clearing those would close the Home on screen along with them.
  */
 private fun NavHostController.forgetKeptTabs() {
+    // A dialog (the TV remote) closes as soon as a page opens over it, so it is
+    // no page to return to: looking for it would close Home as well.
+    while (currentDestination is FloatingWindow && popBackStack()) Unit
     val shown = currentBackStackEntry ?: return
     Tab.entries.forEach { tab -> navigate(tab.route) { restoreState = true } }
     while (currentBackStackEntry?.id != shown.id && popBackStack()) Unit
