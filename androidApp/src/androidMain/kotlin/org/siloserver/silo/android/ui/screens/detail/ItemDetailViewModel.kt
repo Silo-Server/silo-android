@@ -233,6 +233,8 @@ class ItemDetailViewModel(
     private var pendingInitialEpisodeContentId: String? = initialEpisodeContentId
     /** A season to open on its first episode, whatever has been watched in it. */
     private var pendingFirstEpisodeOfSeason: Int? = null
+    /** The episode just played, selected again when the season after it cannot load. */
+    private var pendingPlayedEpisodeContentId: String? = null
 
     // A route that names its episode starts with it selected, so the series
     // hero opens on that episode instead of showing the series overview until
@@ -1077,8 +1079,9 @@ class ItemDetailViewModel(
             if (playback.isSettledBy(playedSeason)) unsettledReturn = null
             // Selected once the season's episodes are on the page. If they
             // cannot load, the page goes back to the episode just finished.
-            pendingInitialEpisodeContentId = target.contentId ?: playback.episode.contentId
+            pendingInitialEpisodeContentId = target.contentId
             pendingFirstEpisodeOfSeason = season.takeIf { target.contentId == null }
+            pendingPlayedEpisodeContentId = playback.episode.contentId
             openSeason(season)
             return
         }
@@ -1200,6 +1203,7 @@ class ItemDetailViewModel(
      */
     fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
         unsettledReturn = null
+        pendingPlayedEpisodeContentId = null
         openSeason(seasonNumber, unavailable)
     }
 
@@ -1372,13 +1376,13 @@ class ItemDetailViewModel(
         // An episode folded into a row's video (opened from search or an old
         // link) stays selected though it is no row of its own.
         if (episodes.any { it.contentId == current } || EpisodeRange.anchorOf(episodes, current) != null) return
-        val routedEpisode = pendingInitialEpisodeContentId?.let { requestedContentId ->
-            EpisodeRange.rowFor(episodes, requestedContentId)
-        }
+        val routedEpisode = listOfNotNull(pendingInitialEpisodeContentId, pendingPlayedEpisodeContentId)
+            .firstNotNullOfOrNull { EpisodeRange.rowFor(episodes, it) }
         // The route's target applies only to its initial season load. If stale
         // metadata names an episode outside that season, fall back normally
         // instead of unexpectedly selecting it after a later manual chip tap.
         pendingInitialEpisodeContentId = null
+        pendingPlayedEpisodeContentId = null
         val firstEpisode = episodes.first().takeIf { it.seasonNumber == pendingFirstEpisodeOfSeason }
         pendingFirstEpisodeOfSeason = null
         val preferred = routedEpisode ?: firstEpisode ?: episodes.firstOrNull {

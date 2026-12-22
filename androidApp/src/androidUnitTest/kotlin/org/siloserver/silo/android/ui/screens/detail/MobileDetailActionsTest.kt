@@ -653,11 +653,14 @@ class MobileDetailActionsTest {
 
     @Test
     fun aNextSeasonThatCannotLoadLeavesTheFinishedFinaleSelected() = runItemDetailTest {
-        val viewModel = seriesPageAfter(finishedInSeasonOne(2), seasonTwoCached = false)
-        advanceUntilIdle()
+        val nextEpisode = SeriesPlaybackReturn.Episode("season-2-episode-1", 2)
+        for (next in listOf(null, nextEpisode)) {
+            val viewModel = seriesPageAfter(finishedInSeasonOne(2).copy(next = next), seasonTwoCached = false)
+            advanceUntilIdle()
 
-        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
-        assertEquals("season-1-episode-2", viewModel.uiState.value.selectedEpisodeContentId)
+            assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
+            assertEquals("season-1-episode-2", viewModel.uiState.value.selectedEpisodeContentId)
+        }
     }
 
     @Test
