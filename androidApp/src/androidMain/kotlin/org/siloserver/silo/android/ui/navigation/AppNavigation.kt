@@ -336,6 +336,9 @@ fun AppNavigation(
             }
         }
     }
+    val switchTab = rememberTabSwitch(navController) {
+        serverRegistry.activeEntry.value?.let { Triple(it.id, it.accountId, it.profileId) }
+    }
     val diagnosticsViewModel = koinViewModel<DiagnosticsViewModel>()
     val diagnosticsState by diagnosticsViewModel.state.collectAsState()
     var activePlayerTargetProvider by remember {
@@ -614,7 +617,7 @@ fun AppNavigation(
         // could loop through a hidden tab.
         if (tabForRoute(route) != null) {
             // Tear the player down BEFORE the tab switch, and without
-            // saving it. tabSwitchNavOptions saves state so a tab keeps
+            // saving it. switchTab saves state so a tab keeps
             // its stack, which is right for a tab — but a saved player
             // entry keeps its ViewModelStore alive, so onCleared never
             // runs and the playback session it owns is never stopped.
@@ -639,9 +642,7 @@ fun AppNavigation(
                     saveState = false,
                 )
             }
-            navController.navigate(route) {
-                tabSwitchNavOptions(navController.bottomMostTabRoute())
-            }
+            switchTab(route)
         } else {
             val replaceCurrentPlayer = shouldReplaceCurrentPlayer(
                 currentDestinationRoute = navController.currentBackStackEntry
@@ -837,6 +838,7 @@ fun AppNavigation(
         LocalSharedTransitionScope provides this,
         LocalHeroSourceHandoff provides heroSourceHandoff,
         LocalProfileSwitch provides switchProfile,
+        LocalTabSwitch provides switchTab,
         LocalAddProfile provides addProfile,
         LocalAudiobookSession provides audiobookSession,
     ) {
