@@ -47,6 +47,7 @@ import org.siloserver.silo.model.watchtogether.Suggestion
 import org.siloserver.silo.repository.WatchTogetherRepository
 import org.siloserver.silo.tv.ui.focus.TvControlState
 import org.siloserver.silo.tv.ui.focus.TvRestoreFocusOnModalDismiss
+import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
@@ -210,7 +211,7 @@ fun TvWatchPartyLobbyScreen(
         val target = focus.requester(anchorKey)
         // At once: the new anchor is often on screen already, and waiting for the
         // first retry shows focus passing through whichever button took it.
-        if (follow) runCatching { target.requestFocus() }
+        if (follow) target.claimFocusOrReport(target = "watch_party_lobby_anchor", action = "follow")
         requestFocusUntilObserved(
             maxAttempts = 20,
             awaitAttempt = { delay(60) },
