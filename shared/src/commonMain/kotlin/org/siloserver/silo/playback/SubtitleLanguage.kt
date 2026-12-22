@@ -33,6 +33,20 @@ fun canonicalSubtitleLanguage(language: String?): String? {
 }
 
 /**
+ * Whether two codes name the same language, whatever their form: `eng` and
+ * `en`, `por` and `pt-BR`. Bokmål and Nynorsk count as Norwegian, which files
+ * and pickers use for either. A missing or undetermined language matches
+ * nothing.
+ */
+fun isSameLanguage(first: String?, second: String?): Boolean {
+    val language = spokenLanguageKey(first) ?: return false
+    return language == spokenLanguageKey(second)
+}
+
+private fun spokenLanguageKey(language: String?): String? =
+    canonicalSubtitleLanguage(language)?.let { if (it == "nb" || it == "nn") "no" else it }
+
+/**
  * ISO 639-2 (bibliographic and terminology) codes that have an ISO 639-1
  * equivalent. Media3 normalizes every mounted track language to 639-1 via
  * `Locale.getISOLanguages()`, while catalog metadata carries whatever ffprobe
