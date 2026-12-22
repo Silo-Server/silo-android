@@ -14,6 +14,7 @@ import org.siloserver.silo.common.episodegaps.seasonRunText
 import org.siloserver.silo.model.catalog.SeasonPickerEntry
 import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
@@ -138,6 +139,8 @@ import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.ui.RatingEntry
 import org.siloserver.silo.common.ui.WholeTokenRow
+import org.siloserver.silo.common.ui.detailCreditFacts
+import org.siloserver.silo.common.ui.detailDateFacts
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.DetailTitleLogo
 import org.siloserver.silo.common.ui.components.ThumbhashImage
@@ -2222,14 +2225,12 @@ private fun buildDetailFacts(
     detail: ItemDetail,
     runtimeMinutes: Int,
 ): List<Pair<String, String>> = buildList {
-    detail.releaseDate?.takeIf { it.isNotBlank() }?.let { add(stringResource(CommonR.string.detail_facts_releaseDate) to it) }
-    detail.firstAirDate?.takeIf { it.isNotBlank() }?.let { add(stringResource(CommonR.string.detail_facts_firstAired) to it) }
-    detail.lastAirDate?.takeIf { it.isNotBlank() }?.let { add(stringResource(CommonR.string.detail_facts_lastAired) to it) }
+    val formatLocale = currentFormatLocale()
+    (detailCreditFacts(detail) + detailDateFacts(detail, formatLocale)).forEach { fact ->
+        add(stringResource(fact.label) to fact.value)
+    }
     if (runtimeMinutes > 0) add(stringResource(CommonR.string.detail_facts_runtime) to runtimeText(localizedResources(), runtimeMinutes))
     detail.contentRating?.takeIf { it.isNotBlank() }?.let { add(stringResource(CommonR.string.detail_facts_rated) to it) }
-    if (detail.studios.isNotEmpty()) add(stringResource(CommonR.string.detail_studio) to detail.studios.joinToString(", "))
-    if (detail.networks.isNotEmpty()) add(stringResource(CommonR.string.detail_network) to detail.networks.joinToString(", "))
-    if (detail.countries.isNotEmpty()) add(stringResource(CommonR.string.detail_country) to detail.countries.joinToString(", "))
     // Genres are already carried by the hero facts line (HeroMetadata); iOS's
     // detail facts list omits them, so listing them here duplicated them.
 }
