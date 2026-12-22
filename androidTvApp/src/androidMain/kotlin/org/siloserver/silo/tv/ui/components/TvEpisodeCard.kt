@@ -96,6 +96,7 @@ fun TvEpisodeCard(
     val cardFocus = siloCardDefaults(shape = cardShape)
 
     var menuExpanded by remember(contentKey) { mutableStateOf(false) }
+    val openMenu = onLongClick ?: if (actions.isEmpty) null else { { menuExpanded = true } }
 
     Column(
         modifier = modifier.width(width),
@@ -111,7 +112,7 @@ fun TvEpisodeCard(
 
         Card(
             onClick = onClick,
-            onLongClick = onLongClick ?: if (actions.isEmpty) null else { { menuExpanded = true } },
+            onLongClick = openMenu,
             interactionSource = interactionSource,
             shape = CardDefaults.shape(shape = cardShape),
             scale = cardFocus.scale,
@@ -119,6 +120,7 @@ fun TvEpisodeCard(
             glow = cardFocus.glow,
             modifier = cardModifier
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .tvHeldSelect(enabled = openMenu != null)
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f),
         ) {

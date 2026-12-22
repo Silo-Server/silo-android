@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -113,6 +112,7 @@ fun TvMediaCardContextMenu(
     // popup immediately focuses its first row, so the matching key-up would
     // otherwise click that row as though it were a fresh selection. Swallow
     // the remainder of the opening press, then arm the menu for the next one.
+    // A fresh press arms it too: the card may have had the opening key-up.
     var awaitingOpeningPressRelease by remember(expanded) { mutableStateOf(expanded) }
     val firstRowFocus = remember { FocusRequester() }
     val popupMarginPx = with(LocalDensity.current) { 8.dp.roundToPx() }
@@ -149,13 +149,13 @@ fun TvMediaCardContextMenu(
                     .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
                     .padding(8.dp)
                     .onPreviewKeyEvent { event ->
-                        if (!awaitingOpeningPressRelease || event.key !in MenuSelectKeys) {
+                        if (!awaitingOpeningPressRelease || event.key !in TvSelectKeys) {
                             false
                         } else {
-                            if (event.type == KeyEventType.KeyUp) {
-                                awaitingOpeningPressRelease = false
-                            }
-                            true
+                            val released = event.type == KeyEventType.KeyUp
+                            val freshPress = !released && event.nativeKeyEvent.repeatCount == 0
+                            if (released || freshPress) awaitingOpeningPressRelease = false
+                            !freshPress
                         }
                     }
                     .then(rememberTvDialogInitialFocus(firstRowFocus)),
@@ -261,8 +261,6 @@ private fun TvMediaCardMenuRows(
         )
     }
 }
-
-private val MenuSelectKeys = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
 
 private class AboveAnchorPopupPositionProvider(
     private val marginPx: Int,
