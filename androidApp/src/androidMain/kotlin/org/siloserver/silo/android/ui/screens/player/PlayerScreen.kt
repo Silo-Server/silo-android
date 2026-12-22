@@ -2,11 +2,13 @@ package org.siloserver.silo.android.ui.screens.player
 
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
+import org.siloserver.silo.common.remote.Bind
+import org.siloserver.silo.common.remote.RemoteEngine
 import org.siloserver.silo.common.remote.RemotePlayerBinding
 import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.isPlayingInGroup
-import org.siloserver.silo.common.remote.rememberRemotePicker
+import org.siloserver.silo.common.remote.isCueing
 
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.uiText
@@ -512,9 +514,17 @@ fun PlayerScreen(
     val devices: RemoteDevices = koinInject()
     val inGroup = devices.isPlayingInGroup(uiState.sessionId)
     var fastForwardHoldActive by remember(inGroup, uiState.sessionId) { mutableStateOf(false) }
-    val openRemotePicker = rememberRemotePicker(devices, uiState.sessionId)
+    val remoteEngine = remember(viewModel) {
+        RemoteEngine(paused = { viewModel.uiState.value.isPaused }, sourcePosition = viewModel::groupSourcePosition)
+    }
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
+            position = remoteEngine::position,
+            ready = remoteEngine::ready,
+            start = remoteEngine::start,
+            hold = remoteEngine::hold,
+            speeds = viewModel::setRoomCorrectionRate,
+            speed = remoteEngine::speed,
             play = viewModel::applyGroupPlaying,
             seek = viewModel::applyGroupSeek,
             exit = { viewModel.remoteStop() },
@@ -803,6 +813,7 @@ fun PlayerScreen(
     // underlying player). Re-binds automatically when the engine swaps.
     val sessionPlayer by activePlayerHolder.player.collectAsState()
     val backendPlayer = sessionPlayer
+    remoteEngine.Bind(sessionPlayer, playWhenReadyReconciliationGate)
     val videoBackend = remember(backendPlayer, backendFactory) {
         backendPlayer?.let { player ->
             backendFactory.create(
@@ -1015,10 +1026,8 @@ fun PlayerScreen(
         audioOutput,
     ) {
         val controller = mediaController ?: return@LaunchedEffect
-        if (inRoom) {
+        if (inRoom || inGroup) {
             controller.setPlaybackSpeed((roomCorrectionRate ?: 1.0).toFloat())
-        } else if (inGroup) {
-            controller.setPlaybackSpeed(1.0f)
         } else if (fastForwardHoldActive) {
             controller.setPlaybackSpeed(2.0f)
         } else {
@@ -1985,7 +1994,8 @@ fun PlayerScreen(
     val spinnerVisible = rememberPlayerSpinnerVisible(
         uiState.isLoading ||
             uiState.isBuffering ||
-            sessionState is SessionState.Reconnecting,
+            sessionState is SessionState.Reconnecting ||
+            devices.isCueing(remotePlayback?.attempt),
     )
 
     // UI
@@ -2306,7 +2316,7 @@ fun PlayerScreen(
                             // No Cast in a party (D7).
                             if (!inRoom) {
                                 if (uiState.sessionId != null && !castState.isConnected) {
-                                    RemoteControls(devices, uiState.sessionId, onOpen = openRemotePicker)
+                                    RemoteControls(devices, uiState.sessionId)
                                 }
                                 SiloCastButton(
                                     modifier = discModifier,

@@ -172,7 +172,7 @@ fun SiloCastTargetPickerSheet(
             ) {
                 if (launchRequest == null) {
                     org.siloserver.silo.common.remote.RemoteControls(
-                        org.koin.compose.koinInject(), session = null, modifier = Modifier.fillMaxWidth(),
+                        org.koin.compose.koinInject(), session = null, modifier = Modifier.fillMaxWidth(), onOpen = onDismiss,
                     )
                 }
                 state.error?.let { error ->

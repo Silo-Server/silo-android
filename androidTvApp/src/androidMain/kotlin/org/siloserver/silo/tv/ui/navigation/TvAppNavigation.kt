@@ -967,6 +967,8 @@ fun TvAppNavigation(
     val remoteDevices: RemoteDevices = koinInject()
     val remoteContext = androidx.compose.ui.platform.LocalContext.current
     val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    // A dialog has a window of its own, and waits for somebody at this TV.
+    val remoteWindow = androidx.compose.ui.platform.LocalWindowInfo.current
     LaunchedEffect(remoteDevices, remoteLifecycle) {
         remoteLifecycle.whileRemoteAppVisible { canReceive ->
             remoteDevices.foreground(
@@ -974,7 +976,7 @@ fun TvAppNavigation(
                 // Phones find this TV by the same name, and people know it by that one.
                 name = org.siloserver.silo.common.pairing.TvDeviceName.current(remoteContext),
                 canOpen = {
-                    canReceive() && navController.currentDestination?.route?.let {
+                    canReceive() && remoteWindow.isWindowFocused && navController.currentDestination?.route?.let {
                         it !in preMainAuthRoutes && it !in TvProfilePromptPickerRoutes &&
                             it != TvRoute.Player.ROUTE && it != TvRoute.AudiobookPlayer.ROUTE &&
                             it != TvRoute.WatchPartyLobby.ROUTE && it != TvRoute.WatchPartyHub.ROUTE
@@ -2335,6 +2337,9 @@ fun TvAppNavigation(
             ),
         )
     }
+
+    // Above the player, which can close or open underneath it.
+    org.siloserver.silo.tv.ui.screens.player.TvRoomsPickerHost(remoteDevices)
 
     // Below the top navigation and the player's top row, above its transport.
     RemotePlaybackStatus(

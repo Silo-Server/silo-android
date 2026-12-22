@@ -19,6 +19,11 @@ data class SiloCastArtwork(
     /** The item's display title (see [castDisplayTitle]), for one the TV has not reported yet. */
     val title: String? = null,
     val isEpisode: Boolean = false,
+    /** The series or movie on its own line, with [episodeLine] below it for an episode. */
+    val heading: String? = null,
+    val episodeLine: String? = null,
+    /** Seconds by file ID. */
+    val durations: Map<String, Double> = emptyMap(),
 ) {
     // Keep the wide placeholder when the profile hides the only episode still.
     val wideForeground: Boolean get() = isEpisode || (posterUrl == null && backdropUrl != null)
@@ -61,6 +66,9 @@ internal suspend fun resolveCastArtwork(
         backdropThumbhash = backdrop?.thumbhash,
         title = castDisplayTitle(detail),
         isEpisode = episode,
+        heading = (detail.seriesTitle?.takeIf { episode } ?: detail.title).takeIf { it.isNotBlank() },
+        episodeLine = if (episode) (castEpisodeCode(detail) + detail.title).filter { it.isNotBlank() }.joinToString(" · ") else null,
+        durations = detail.versions.filter { it.duration > 0 }.associate { it.fileId.toString() to it.duration },
     )
 }
 
@@ -72,15 +80,18 @@ internal suspend fun resolveCastArtwork(
 internal fun castDisplayTitle(detail: ItemDetail): String? {
     val series = detail.seriesTitle?.takeIf { detail.type == "episode" && it.isNotBlank() }
         ?: return detail.title.takeIf { it.isNotBlank() }
+    return (listOf(series) + castEpisodeCode(detail)).joinToString(" · ")
+}
+
+private fun castEpisodeCode(detail: ItemDetail): List<String> {
     val season = detail.seasonNumber
     val episode = detail.episodeNumber
     // A date-labeled series (sports) names the game by its air date, as the TV does.
-    val code = if (season != null && episode != null) {
+    return if (season != null && episode != null) {
         listOf(EpisodeLabel.englishText(season, episode, detail.episodeLabels, detail.airDate, EpisodeCodeStyle.Spaced))
     } else {
         listOfNotNull(season?.let { "S$it" }, episode?.let { "E$it" })
     }
-    return (listOf(series) + code).joinToString(" · ")
 }
 
 private suspend fun CatalogRepository.detailOrNull(contentId: String): ItemDetail? =

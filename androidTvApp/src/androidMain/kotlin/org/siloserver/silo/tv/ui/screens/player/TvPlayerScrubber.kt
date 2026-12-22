@@ -621,7 +621,7 @@ private fun formatScrubberTime(seconds: Double): String = formatTimelineClock(se
 private fun formatRemainingTime(secondsRemaining: Double): String =
     "−${formatTimelineClock(secondsRemaining.coerceAtLeast(0.0))}"
 
-private fun formatTimelineClock(seconds: Double): String {
+internal fun formatTimelineClock(seconds: Double): String {
     if (seconds <= 0 || seconds.isNaN()) return LocaleFormat.clock(0, 0, 0)
     val total = seconds.toInt()
     val h = total / 3600

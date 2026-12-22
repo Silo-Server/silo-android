@@ -4,11 +4,13 @@ package org.siloserver.silo.tv.ui.screens.player
 
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
+import org.siloserver.silo.common.remote.Bind
+import org.siloserver.silo.common.remote.RemoteEngine
 import org.siloserver.silo.common.remote.RemotePlayerBinding
 import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.isPlayingInGroup
-import org.siloserver.silo.common.remote.rememberRemotePicker
+import org.siloserver.silo.common.remote.isCueing
 
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -231,7 +233,7 @@ private const val CONTROLS_AUTO_HIDE_MS = 5_000L
 // Pre-revision-9 relative seeks: 10s back, 30s forward, matching tvOS
 // (gobackward.10 / goforward.30). A server with the profile-wide
 // player.video_skip_* settings replaces them (see resolvedSkip*Ms below).
-private val LEGACY_TV_VIDEO_SEEK_INTERVALS = SeekIntervalPair(backSeconds = 10, forwardSeconds = 30)
+internal val LEGACY_TV_VIDEO_SEEK_INTERVALS = SeekIntervalPair(backSeconds = 10, forwardSeconds = 30)
 // How long the transient skip indicator stays up after the last D-pad skip.
 private const val SKIP_FEEDBACK_HIDE_MS = 1_200L
 private const val CLEAN_SEEK_HOLD_THRESHOLD_MS = 300L
@@ -718,9 +720,16 @@ fun TvPlayerScreen(
         }
     }
     val stopPlaybackAndExit = { exitPlayer(true, null) }
-    val openRemotePicker = rememberRemotePicker(devices, state.sessionId)
+    val remoteEngine = remember(viewModel) {
+        RemoteEngine(paused = { viewModel.uiState.value.isPaused }, sourcePosition = viewModel::roomSourcePositionForPlayer)
+    }
+    remoteEngine.Bind(videoBackend?.player, playWhenReadyReconciliationGate)
     val remoteOwner = remember(viewModel) {
         RemotePlayer(
+            position = remoteEngine::position,
+            ready = remoteEngine::ready,
+            start = remoteEngine::start,
+            hold = remoteEngine::hold,
             play = viewModel::applyGroupPlaying,
             seek = viewModel::applyGroupSeek,
             exit = { viewModel.remoteStop() },
@@ -2805,7 +2814,6 @@ fun TvPlayerScreen(
                     if (watchParty == null && !state.hudOpen && state.sessionId != null) {
                         RemoteControls(
                             devices, state.sessionId, Modifier.align(Alignment.TopEnd).padding(24.dp),
-                            onOpen = openRemotePicker,
                         )
                     }
                     TvPlayerClockScope(viewModel, roomPendingSeekSeconds) { clock ->
@@ -3105,7 +3113,9 @@ fun TvPlayerScreen(
             state.isLoading -> Unit
         }
 
-        val showRemoteStart = remoteStart != null && state.awaitingFirstFrame &&
+        // A screen that joins a group has its picture before the others reach it.
+        val cueing = devices.isCueing(remotePlayback?.attempt)
+        val showRemoteStart = remoteStart != null && (state.awaitingFirstFrame || cueing) &&
             state.error == null && !staleCastLaunch && !isInPictureInPictureMode
         if (showRemoteStart && remoteStart != null) {
             // A later episode in this player must never reuse the initial launch title.

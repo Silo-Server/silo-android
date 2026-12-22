@@ -5137,6 +5137,9 @@ class PlayerViewModel(
         return _uiState.value.playbackPlan?.timeline?.sourcePositionForPlayer(playerSec) ?: playerSec
     }
 
+    /** [sourceSecondsForPlayerMs], or null while the position still belongs to outgoing media. */
+    fun groupSourcePosition(positionMs: Long): Double? = if (isRoomMediaMounting()) null else sourceSecondsForPlayerMs(positionMs)
+
     /** True while media is loading or mounting, when Media3 callbacks describe outgoing media. */
     fun isRoomMediaMounting(): Boolean =
         loadJob?.isActive == true || awaitingMediaMountGeneration != null || positionReportsBlockedForPendingLoad

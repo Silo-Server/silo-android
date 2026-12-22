@@ -364,7 +364,7 @@ private fun RemoteTopBar(
             )
         }
         Spacer(modifier = Modifier.weight(1f))
-        org.siloserver.silo.common.remote.RemoteTvControls(koinInject(), playback?.sessionId)
+        playback?.sessionId?.let { org.siloserver.silo.common.remote.RemoteControls(koinInject(), it) }
         Box {
             IconButton(onClick = { menuExpanded = true }, modifier = Modifier.background(SiloOverlayPillSurface, CircleShape)) {
                 Icon(
@@ -961,7 +961,7 @@ private fun RemoteTransport(
 }
 
 @Composable
-private fun RemoteVolumeRow(
+internal fun RemoteVolumeRow(
     playback: SiloCastPlaybackState?,
     split: Boolean,
     deviceId: String?,
@@ -1047,7 +1047,7 @@ private fun RemoteVolumeRow(
 }
 
 @Composable
-private fun RemoteMuteToggle(playback: SiloCastPlaybackState?, controller: SiloCastController) {
+internal fun RemoteMuteToggle(playback: SiloCastPlaybackState?, controller: SiloCastController) {
     val muted = playback?.isMuted == true
     OutlinedButton(enabled = playback != null, onClick = { controller.setMuted(!muted) }) {
         Icon(
@@ -1065,7 +1065,7 @@ private fun RemoteMuteToggle(playback: SiloCastPlaybackState?, controller: SiloC
 }
 
 @Composable
-private fun remoteSliderColors() = SliderDefaults.colors(
+internal fun remoteSliderColors() = SliderDefaults.colors(
     thumbColor = RemoteOnSurface,
     activeTrackColor = RemoteOnSurface,
     inactiveTrackColor = RemoteChipFill,

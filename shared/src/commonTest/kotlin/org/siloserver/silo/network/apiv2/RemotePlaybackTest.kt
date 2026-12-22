@@ -39,7 +39,7 @@ class RemotePlaybackTest {
         assertEquals(15.5, join.copy(paused = true).projectedPosition(10_000L, 10_750L))
         assertEquals(15.5, join.copy(operationAction = "move").projectedPosition(10_000L, 10_750L))
         assertEquals(16.25, join.copy(operationAction = "next").projectedPosition(10_000L, 10_750L))
-        assertEquals(true, join.copy(operationAction = "next", action = "restore").playbackStart()?.joining)
+        assertEquals(listOf(true, true, false), listOf("add", "next", "move").map { join.copy(operationAction = it).playbackStart()?.joining })
         assertEquals(0L, join.remainingMs(21_000L))
         assertEquals(1_000L, join.remainingMs(20_000L))
         assertEquals(0L, join.remainingMs(22_000L))
@@ -69,20 +69,10 @@ class RemotePlaybackTest {
         val roster = RemoteSnapshot("a", 2, 4_000, listOf(follower, solo, leader))
         assertEquals(listOf(leader, solo), roster.controlSources(null))
         assertEquals(leader, roster.controlSources("first").single())
+        assertEquals(leader, roster.leaderOf(follower))
+        assertEquals(solo, roster.leaderOf(solo))
         assertEquals(22.5, leader.jumpPosition(-10, elapsedMs = 8_500))
         assertEquals(54.0, leader.copy(paused = true).jumpPosition(30, elapsedMs = 8_500))
         assertEquals(0.0, leader.copy(position = 0.0).jumpPosition(-10, elapsedMs = 150))
-    }
-
-    @Test
-    fun allTvsOnlyIncludesIdleReceiversAndNeverAddsAPhone() {
-        fun screen(id: String, platform: String = "android_tv", session: String? = null) =
-            RemoteDevice(id, id, platform, sessionId = session)
-        val roster = RemoteSnapshot(
-            "self", 7, 300,
-            listOf(screen("self"), screen("bedroom"), screen("busy", session = "playing"),
-                screen("phone", "android"), screen("bedroom"), screen("living", "tvos"), screen("study", "roku")),
-        )
-        assertEquals(listOf("bedroom", "living", "study"), roster.availableTvs().map { it.id })
     }
 }

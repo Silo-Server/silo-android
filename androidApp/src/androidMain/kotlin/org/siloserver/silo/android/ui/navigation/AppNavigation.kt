@@ -2621,6 +2621,11 @@ fun AppNavigation(
             Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 72.dp, start = 16.dp, end = 16.dp),
         )
 
+        // Above the player, which can close or open underneath it.
+        org.siloserver.silo.android.ui.screens.cast.RoomsPickerHost(
+            remoteDevices, siloCastController, immersive = currentRoute == Route.Player.ROUTE,
+        )
+
         WatchPartySoloGuardDialog(externalSoloGuard)
 
         // Runs the audiobook session's engine wiring while one is active,

@@ -7,6 +7,12 @@ const val REMOTE_DEVICES = "remote_devices_v1"
 const val REMOTE_MOVE = "playback_move_v1"
 const val REMOTE_GROUP = "playback_group_v1"
 
+/** The server takes the moment a position was read, so the network's delay stays out of it. */
+const val REMOTE_SAMPLE_TIME = "remote_sample_time_v1"
+
+/** This TV can refuse a `start` by itself, so an added TV is not asked first. */
+const val REMOTE_DIRECT_START = "direct_start"
+
 @Serializable
 data class RemotePresence(
     val name: String,
@@ -14,12 +20,15 @@ data class RemotePresence(
     @SerialName("session_id") val sessionId: String? = null,
     @SerialName("content_id") val contentId: String? = null,
     val position: Double? = null,
+    /** When [position] was read, in server time. Only for a server that offers [REMOTE_SAMPLE_TIME]. */
+    @SerialName("sampled_at_ms") val sampledAtMs: Long? = null,
     val paused: Boolean? = null,
     @SerialName("audio_track_id") val audioTrackId: String? = null,
     @SerialName("subtitle_track_id") val subtitleTrackId: String? = null,
     @SerialName("subtitles_off") val subtitlesOff: Boolean? = null,
     val revision: Long = 0,
     @SerialName("wait_ms") val waitMs: Int = 0,
+    val features: List<String>? = null,
 )
 
 @Serializable
@@ -79,6 +88,7 @@ data class RemoteResponse(
     @SerialName("command_id") val commandId: String,
     val result: String,
     val position: Double? = null,
+    @SerialName("sampled_at_ms") val sampledAtMs: Long? = null,
     @SerialName("session_id") val sessionId: String? = null,
 )
 
@@ -101,7 +111,11 @@ data class RemoteSnapshot(
             .map { leaders[it.groupId] ?: it }
     }
 
-    fun availableTvs() = devices.filter { it.id != selfId && it.idle && it.isTv }.distinctBy { it.id }
+    /** The screen a shared control names: the leader of a group, or the one screen that plays alone. */
+    fun leaderOf(source: RemoteDevice): RemoteDevice? = devices.find {
+        it.sessionId != null && if (source.groupId == null) it.id == source.id else it.leader && it.groupId == source.groupId
+    }
+
     val self get() = devices.firstOrNull { it.id == selfId }
 }
 
@@ -115,7 +129,7 @@ data class RemoteStart(
     val audio: Int?,
     val subtitle: Int?,
     val sourceName: String? = null,
-    /** The rest of the group already plays this episode. */
+    /** The rest of the group already plays this title, so this player is cued to come in beside it. */
     val joining: Boolean = false,
     /** Episodes this screen has played in a row with nobody touching it, this one included. */
     val autoAdvances: Int = 0,
@@ -177,7 +191,7 @@ data class RemoteCommand(
         if (subtitlesOff && subtitle != null) return null
         return RemoteStart(
             id, attempt, item, file, seconds, paused, audio, if (subtitlesOff) -1 else subtitle, sourceName,
-            joining = followsEpisode,
+            joining = joinsGroup,
         )
     }
 }
