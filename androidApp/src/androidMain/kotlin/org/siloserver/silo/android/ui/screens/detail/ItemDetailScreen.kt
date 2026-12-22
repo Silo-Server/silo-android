@@ -898,6 +898,9 @@ fun ItemDetailScreen(
                             onEpisodePlayClick = { contentId, resumePositionSeconds ->
                                 guardedPlay(contentId, null, false, null, null, resumePositionSeconds)
                             },
+                            onEpisodePlayFromBeginning = { contentId ->
+                                guardedPlay(contentId, null, false, null, null, fromBeginning = true)
+                            },
                             onEpisodeDetailClick = { viewModel.selectSeriesEpisode(it) },
                             onEpisodeWatchedChange = { episodeContentId, watched ->
                                 viewModel.setEpisodeWatched(episodeContentId, watched)

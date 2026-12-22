@@ -93,6 +93,7 @@ fun SeriesDetailContent(
     resumeStoppedAtLabel: String? = null,
     primaryProgress: Float?,
     onEpisodePlayClick: (String, Double?) -> Unit,
+    onEpisodePlayFromBeginning: (String) -> Unit,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: (String, Boolean) -> Unit,
     onSeasonSelected: (Int) -> Unit,
@@ -267,6 +268,41 @@ fun SeriesDetailContent(
         }
     }
 
+    // A card's Play asks like the main one when its episode has a saved position.
+    var cardResume by remember(detail.contentId) { mutableStateOf<CardResume?>(null) }
+    val onCardPlayClick: (String, Double?) -> Unit = { contentId, position ->
+        // The shown episode plays the version picked on the page, as the main Play does.
+        val isShownEpisode = contentId == selectedEpisode?.contentId
+        val asks = if (isShownEpisode) onPlayFromBeginning != null else position != null
+        when {
+            asks -> cardResume = CardResume(contentId, position)
+            isShownEpisode -> onPlayClick()
+            else -> onEpisodePlayClick(contentId, null)
+        }
+    }
+    cardResume?.let { choice ->
+        // Read now, not at the tap: a return from the player can move the page to another episode.
+        val isShownEpisode = choice.contentId == selectedEpisode?.contentId
+        ResumePlaybackDialog(
+            stoppedAtLabel = if (isShownEpisode) {
+                resumeStoppedAtLabel
+            } else {
+                choice.position?.let(::formatResumeStoppedAt)
+            },
+            onResume = {
+                if (isShownEpisode) onPlayClick() else onEpisodePlayClick(choice.contentId, choice.position)
+            },
+            onPlayFromBeginning = {
+                if (isShownEpisode && onPlayFromBeginning != null) {
+                    onPlayFromBeginning()
+                } else {
+                    onEpisodePlayFromBeginning(choice.contentId)
+                }
+            },
+            onDismiss = { cardResume = null },
+        )
+    }
+
     val feedState = rememberDetailListState()
     // A picked season can change the hero's height (one with nothing to play
     // has no Play or version card): the season row stays where it was tapped,
@@ -317,7 +353,7 @@ fun SeriesDetailContent(
                     episodesBySeason = episodesBySeason,
                     isLoadingEpisodes = isLoadingEpisodes || awaitsUnavailableSeasonGaps,
                     onSeasonSelected = onSeasonSelected,
-                    onEpisodePlayClick = onEpisodePlayClick,
+                    onEpisodePlayClick = onCardPlayClick,
                     onEpisodeDetailClick = onEpisodeDetailClick,
                     onEpisodeWatchedChange = onEpisodeWatchedChange,
                     // A folded episode has no card; its row is the current one.
@@ -641,6 +677,9 @@ internal fun seasonDownloadContentDescription(
         resources.getString(CommonR.string.detail_downloadSeason, label.displayLowercaseFirst())
     }
 }
+
+/** An episode card's Play waiting for Resume or Play from Beginning. */
+private data class CardResume(val contentId: String, val position: Double?)
 
 private const val HeroFeedItemKey = "detail-hero"
 private const val EpisodesFeedItemKey = "detail-episodes"
