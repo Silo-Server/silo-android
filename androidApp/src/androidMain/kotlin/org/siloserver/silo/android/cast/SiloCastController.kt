@@ -1628,9 +1628,9 @@ class SiloCastController(
     /**
      * Transport dropped without a goodbye: keep the target and retry with
      * 1–4 s backoff (up to 5 attempts) while the UI shows "Reconnecting…".
-     * The first retry after a connection that held comes at once. One that did
-     * not counts as another failed attempt, or a TV that hangs up after each
-     * hello would be dialled forever.
+     * After a connection that held, one more attempt comes before them, at
+     * once. A connection that did not hold counts as another failed attempt, or
+     * a TV that hangs up after each hello would be dialled forever.
      */
     private fun beginReconnect(deadSession: SiloCastConnection, reason: SiloCastText) {
         val target = _state.value.connectedTarget
@@ -1646,7 +1646,7 @@ class SiloCastController(
                 // opened.
                 if (session !== deadSession || suppressReconnect || reconnectJob != null) return@launch
                 val held = controlTransport?.greetedAtMs?.let { nowMs() - it >= CONNECTION_HELD_MS } == true
-                if (held) reconnectAttempts = 0
+                if (held) reconnectAttempts = -1
                 teardownTransportLocked()
                 // Quietly: a launch already sent may still start on the TV.
                 _state.update { it.copy(isReconnecting = true, isConnecting = false, launch = null) }
@@ -1654,7 +1654,7 @@ class SiloCastController(
                     try {
                         while (reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
                             val attempt = ++reconnectAttempts
-                            delay((if (held) attempt - 1 else attempt).coerceAtMost(4) * 1_000L)
+                            delay(attempt.coerceAtMost(4) * 1_000L)
                             if (suppressReconnect) return@launch
                             val reconnected = connectionMutex.withLock {
                                 if (session != null) return@launch

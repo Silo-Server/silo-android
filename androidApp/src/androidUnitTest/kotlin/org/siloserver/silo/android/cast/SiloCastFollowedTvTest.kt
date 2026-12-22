@@ -582,6 +582,27 @@ class SiloCastFollowedTvTest {
         }
     }
 
+    @Test fun aNetworkThatIsBackAfterTwelveSecondsBringsTheRemoteBack() {
+        val phone = Phone(dispatcher = StandardTestDispatcher(clock))
+        phone.controller.connect(bedroom.target)
+        pass(10.0)
+        bedroom.refuses = true
+        bedroom.drop()
+        pass(12.0)
+        assertEquals(5, bedroom.turnedAway)
+        assertTrue(phone.controller.state.value.isReconnecting)
+        bedroom.refuses = false
+        pass(3.0)
+        assertTrue(phone.controller.state.value.isConnected)
+
+        pass(10.0)
+        bedroom.refuses = true
+        bedroom.drop()
+        pass(30.0)
+        assertEquals(5 + 6, bedroom.turnedAway, "gone for good, it gives up")
+        assertEquals(SiloCastText.Res(CommonR.string.cast_remote_error_lostTv), phone.controller.state.value.error)
+    }
+
     @Test fun aConnectionThatHeldComesBackAtOnce() {
         val phone = Phone(dispatcher = StandardTestDispatcher(clock))
         fun secondsUntil(what: String, condition: () -> Boolean): Double {
@@ -600,7 +621,7 @@ class SiloCastFollowedTvTest {
         assertTrue(secondsUntil("it dials") { bedroom.dialled == 2 } < 1.0, "it held")
         secondsUntil("it connects again") { connected(2) }
         bedroom.drop()
-        assertTrue(secondsUntil("it dials once more") { bedroom.dialled == 3 } >= 2.0, "that one did not hold")
+        assertTrue(secondsUntil("it dials once more") { bedroom.dialled == 3 } >= 1.0, "that one did not hold")
         secondsUntil("it connects a third time") { connected(3) }
         pass(10.0)
         bedroom.drop()
