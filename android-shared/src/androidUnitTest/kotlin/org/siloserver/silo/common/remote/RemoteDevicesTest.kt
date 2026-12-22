@@ -193,6 +193,51 @@ class RemoteDevicesTest {
         assertFalse(player.frame.value.paused)
     }
 
+    @Test fun aRefusedControlTakesOnlyThoseForItsOwnPlaybackWithIt() = remote {
+        val other = idle.copy(sessionId = "k", contentId = "x", fileId = "3")
+        server.publish(devices = listOf(self, leader, other))
+        settle()
+        server.networkMs = 1_000
+        server.operationError = "conflict"
+        assertTrue(devices.transport("mine", "pause"))
+        advanceTimeBy(100)
+        assertTrue(devices.transport("mine", "seek", 300.0))
+        devices.toggle(other)
+        advanceTimeBy(600)
+        server.operationError = null
+        advanceTimeBy(3_000)
+        assertEquals(listOf("pause" to leader.id, "pause" to other.id), server.operations.map { it.action to it.sourceId })
+        assertNull(devices.state.value.transport)
+    }
+
+    @Test fun aServerThatVanishesDropsNothingAskedOfAnotherPlayback() = remote {
+        val other = idle.copy(sessionId = "k", contentId = "x", fileId = "3")
+        server.publish(devices = listOf(self, leader, other))
+        settle()
+        server.holdOperations = true
+        assertTrue(devices.transport("mine", "seek", 300.0))
+        settle()
+        server.hangs = true
+        devices.seek(other, 40.0)
+        assertTrue(devices.transport("mine", "pause"))
+        advanceTimeBy(3_000)
+        assertTrue(player.frame.value.paused, "the viewer stands in front of this one")
+        assertEquals(listOf("seek"), server.operations.map { it.action })
+        server.hangs = false
+        advanceTimeBy(90_000)
+        assertEquals(listOf(leader.id, other.id), server.operations.map { it.sourceId })
+        assertEquals(40.0, server.operations.last().position)
+
+        server.finish("seek", "completed")
+        settle()
+        server.hangs = true
+        devices.toggle(other)
+        assertTrue(devices.transport("mine", "play"))
+        advanceTimeBy(3_000)
+        assertFalse(player.frame.value.paused)
+        assertEquals("pause" to other.id, devices.state.value.transport?.let { it.action to it.sourceId }, "that one is still on its way")
+    }
+
     @Test fun aPhoneThatIsPutAwayIsNeitherStartedNorMoved() = remote(tv = false) {
         player.play(false)
         server.publish(devices = listOf(self.copy(paused = true), leader.copy(paused = true)))

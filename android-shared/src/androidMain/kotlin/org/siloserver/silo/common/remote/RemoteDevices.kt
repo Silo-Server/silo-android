@@ -272,6 +272,20 @@ internal class GroupTransportQueue {
         submittedSeek = null
     }
 
+    /** Forgets all that was asked of the playback [control] is for, and returns what of it was not sent yet. */
+    fun drop(control: RemoteOperation): List<RemoteOperation> {
+        val asked = (items + listOfNotNull(pendingPlayback, submittedSeek)).find { it.command.id == control.id } ?: return emptyList()
+        fun Item.goesToo() = matches(asked.self, asked.source)
+        pendingPlayback = pendingPlayback?.takeUnless { it.goesToo() }
+        submittedSeek = submittedSeek?.takeUnless { it.goesToo() }
+        val waited = items.filter { it.goesToo() }
+        items.removeAll(waited)
+        return waited.map { it.command }
+    }
+
+    /** [control] was sent, and its playback is still there. */
+    fun hasSent(control: RemoteOperation) = listOfNotNull(pendingPlayback, submittedSeek).any { it.command.id == control.id }
+
     /** What was asked for and not sent yet, oldest first. */
     fun waiting(): List<RemoteOperation> = items.map { it.command }
 
@@ -1190,7 +1204,10 @@ class RemoteDevices(
             if (next == null) work.launch {
                 wake.value++
                 withTimeoutOrNull(REACH_MS) { mutable.first { it.roster !== roster } }
-                    ?: transportQueue.waiting().filter(::isOwn).ifEmpty { null }?.let(::carryOutHere)
+                    ?: transportQueue.waiting().filter(::isOwn).let { own ->
+                        own.forEach(::giveUp)
+                        carryOutHere(own)
+                    }
             }
             return true
         }
@@ -1214,8 +1231,19 @@ class RemoteDevices(
             send(next, ::forgetRefusal, patienceMs = if (here) REACH_MS else null) { refusal ->
                 if (mutable.value.transport?.id != next.id) return@send
                 fail(RemoteFailure(refusal.reason))
-                carryOutHere(if (refusal.unreachable && here) listOf(next) + transportQueue.waiting() else emptyList())
+                val controls = listOf(next) + giveUp(next)
+                mutable.value.roster?.let { publishTransport(null, transportQueue.next(it, settled = true, held = ::holdsBack)) }
+                if (refusal.unreachable && here) carryOutHere(controls)
             }
+        }
+
+        /** Nothing more comes of [control], nor of what else was asked of its playback. Another one keeps its own. */
+        private fun giveUp(control: RemoteOperation): List<RemoteOperation> {
+            val waited = transportQueue.drop(control)
+            mutable.value = mutable.value.let {
+                it.copy(transport = it.transport?.takeIf(transportQueue::hasSent), intent = transportQueue.playbackIntent)
+            }
+            return waited
         }
 
         /** A control for the group this screen plays in. */
@@ -1226,12 +1254,10 @@ class RemoteDevices(
         }
 
         /**
-         * Nothing more comes of what was asked of the group. It may be out of reach, but the viewer in
-         * front of this screen pressed a button. Only the last Play or Pause counts, and the last seek.
+         * The group may be out of reach, but the viewer in front of this screen pressed a button. Only the
+         * last Play or Pause counts, and the last seek.
          */
         private fun carryOutHere(controls: List<RemoteOperation>) {
-            transportQueue.clear()
-            mutable.value = mutable.value.copy(transport = null, intent = null)
             controls.filter(::isOwn).associateBy { it.action == "seek" }.values.forEach(::carryOutHere)
         }
 
