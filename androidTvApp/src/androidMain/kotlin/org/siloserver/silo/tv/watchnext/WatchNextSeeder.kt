@@ -18,7 +18,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
+import org.siloserver.silo.common.player.SessionState
 import java.util.concurrent.TimeUnit
 
 /**
@@ -27,6 +34,7 @@ import java.util.concurrent.TimeUnit
  * - [seedNow] enqueues a one-shot sync (expedited on Android 12+) — call right after
  *   auth-success and profile-select so the launcher row reflects the
  *   user's actual continue-watching / next-up immediately.
+ * - [seedAfterPlayback] does the same each time playback ends.
  * - [enqueuePeriodic] keeps a 1h cadence refresh in place; uses KEEP so
  *   repeated calls don't reset the interval.
  * - [clear] wipes our rows from the WatchNextPrograms provider and
@@ -103,6 +111,23 @@ class WatchNextSeeder(
             )
         }
     }
+
+    /**
+     * Refreshes the row each time one of [sessions] ends, so the launcher
+     * offers what to watch next, not what just finished (silo-apple
+     * `topShelfContentDidChange`). A session turns Idle only once its stop call
+     * has returned, so the refresh reads the position that call saved.
+     *
+     * A phone's cast identity ([hasTemporaryScope]) never writes this row, and a
+     * seed under it would replace one this TV's own profile is waiting on.
+     */
+    fun seedAfterPlayback(sessions: List<Flow<SessionState>>, hasTemporaryScope: suspend () -> Boolean): Job =
+        scope.launch {
+            sessions.map { state ->
+                // drop: the first value is the state at launch, not an ending.
+                state.map { it == SessionState.Idle }.distinctUntilChanged().drop(1).filter { it }
+            }.merge().collect { if (!hasTemporaryScope()) seedNow() }
+        }
 
     fun enqueuePeriodic() {
         val request = PeriodicWorkRequestBuilder<WatchNextSyncWorker>(

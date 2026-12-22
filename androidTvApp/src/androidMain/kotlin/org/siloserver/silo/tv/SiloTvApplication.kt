@@ -100,6 +100,27 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "WorkManager.initialize failed (already initialised?)", it)
         }
+        // Refresh the launcher's Watch Next row whenever playback ends. Built off
+        // the main thread, since it creates the playback session managers.
+        // Guarded: without it the hourly refresh still runs.
+        kotlinx.coroutines.CoroutineScope(
+            kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+        ).launch {
+            runCatching {
+                val koin = koinApp.koin
+                koin.get<org.siloserver.silo.tv.watchnext.WatchNextSeeder>().seedAfterPlayback(
+                    sessions = listOf(
+                        koin.get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>().state,
+                        koin.get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>(
+                            org.siloserver.silo.common.di.AUDIOBOOK_PLAYBACK_SESSION_LIFECYCLE_QUALIFIER,
+                        ).state,
+                    ),
+                    hasTemporaryScope = koin.get<org.siloserver.silo.network.TokenManager>()::hasTemporaryScope,
+                )
+            }.onFailure {
+                android.util.Log.w("SiloTvApplication", "Watch Next playback refresh init failed: ${it::class.simpleName}")
+            }
+        }
         // Use the active server's local address at home (LocalRouteController).
         // Guarded — without it every request stays on the saved address.
         runCatching {
