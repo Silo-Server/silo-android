@@ -8,6 +8,7 @@ import org.siloserver.silo.model.request.RequestFollowEvent
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
 import org.siloserver.silo.model.request.RequestMediaResult
+import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.model.request.RequestState
 import org.siloserver.silo.model.request.RequestsDiscoverResponse
 import org.siloserver.silo.model.request.RequestsFeatureStatus
@@ -29,6 +30,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,7 +86,11 @@ class RequestsRepository(
 
     /** A title's newest known state, and the [titleClock] of the read or change it comes from. */
     private class KnownTitle(val asOf: Long, val state: RequestState)
-    private val titles = mutableMapOf<RequestDetailCache.Key, KnownTitle>()
+    /** Oldest first; see [know] for what leaves it. */
+    private val titles = LinkedHashMap<RequestDetailCache.Key, KnownTitle>()
+
+    /** When each title or list read still out began: it needs every title learned since. */
+    private val readsOut = mutableListOf<Long>()
 
     private val _titleStates = MutableSharedFlow<RequestTitleEvent>(
         extraBufferCapacity = 64,
@@ -164,10 +170,14 @@ class RequestsRepository(
         }
     }
 
-    /** Reads a title whose requests changed outside its own page. */
-    suspend fun refreshTitle(record: MediaRequest) {
-        titles[record.cacheKey()] = KnownTitle(++titleClock, UnreadRequestState)
-        detail(record.mediaType, record.tmdbId)
+    /**
+     * Reads a title again because something else, such as the user's own list,
+     * shows that its requests changed since it was last read. After a write
+     * from here [detail] is enough: the write itself marked the title unread.
+     */
+    suspend fun refreshTitle(title: RequestDetailCache.Key): ApiResult<RequestMediaDetail> {
+        know(title, UnreadRequestState)
+        return detail(title.mediaType, title.tmdbId)
     }
 
     /** The newest state known for a title, for a page whose own read failed. */
@@ -224,23 +234,28 @@ class RequestsRepository(
     suspend fun options(mediaType: String, tmdbId: Int, seasons: List<Int> = emptyList()): ApiResult<RequestOffer> =
         read({ watched { api.options(mediaType, tmdbId, seasons) } })
 
+    // Every create, edit, cancel and removal below runs through [write]. The
+    // caller reads the title afterwards with [detail], which tells the cards.
+
     suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> =
-        mutate({ watched { api.create(request) } }, ::publish)
+        write(RequestDetailCache.Key(request.mediaType, request.tmdbId), { api.create(request) }) {
+            publish(it, mayBeFirst = request.seasons == null)
+        }
 
     suspend fun pendingOptions(id: String): ApiResult<RequestOffer> =
         read({ watched { api.pendingOptions(id) } })
 
-    suspend fun updateOptions(id: String, settings: PendingRequestSettings): ApiResult<MediaRequest> =
-        mutate({ watched { api.updateOptions(id, settings) } }, ::publish)
+    suspend fun updateOptions(title: RequestDetailCache.Key, id: String, settings: PendingRequestSettings): ApiResult<MediaRequest> =
+        write(title, { api.updateOptions(id, settings) }, ::publish)
 
     suspend fun selectionFollow(id: String, follow: Boolean): ApiResult<Unit> =
         read({ watched { api.selectionFollow(id, follow) } })
 
-    suspend fun cancelSelection(id: String): ApiResult<MediaRequest> =
-        mutate({ watched { api.cancelSelection(id) } }, ::publish)
+    suspend fun cancelSelection(title: RequestDetailCache.Key, id: String): ApiResult<MediaRequest> =
+        write(title, { api.cancelSelection(id) }, ::publish)
 
-    suspend fun cancel(id: String): ApiResult<MediaRequest> =
-        mutate({ watched { api.cancel(id) } }, ::publish)
+    suspend fun cancel(title: RequestDetailCache.Key, id: String): ApiResult<MediaRequest> =
+        write(title, { api.cancel(id) }, ::publish)
 
     /**
      * Deletes one of the user's failed requests that delivered nothing
@@ -249,9 +264,8 @@ class RequestsRepository(
      */
     suspend fun removeFailed(record: MediaRequest): ApiResult<Unit> {
         val session = generation
-        val result = watched { api.removeFailed(record.id) }
-        val gone = result is ApiResult.Success || (result is ApiResult.Error && result.code == 404)
-        if (session == generation && gone) publishRemoval(record)
+        val result = write(record.cacheKey(), { api.removeFailed(record.id) }) { publishRemoval(record) }
+        if (session == generation && result is ApiResult.Error && result.code == 404) publishRemoval(record)
         return result
     }
 
@@ -268,7 +282,7 @@ class RequestsRepository(
 
     /** Warms the first rows' details so opening them lands on a finished page. */
     fun prefetch(records: List<MediaRequest>) {
-        cache.prefetch(records) { key -> readTitle(key) }
+        cache.prefetch(records) { key -> detail(key.mediaType, key.tmdbId) }
     }
 
     fun reset() {
@@ -308,17 +322,62 @@ class RequestsRepository(
         return result
     }
 
-    private fun publish(request: MediaRequest) {
+    /**
+     * A change to [title]'s requests, for the current session. From here on no
+     * read that began earlier speaks for the title: it is unread once the
+     * change landed or may have. Leaving before the answer counts as that too,
+     * and nobody is left to read the title, so its cards drop their state now.
+     */
+    private suspend fun <T> write(
+        title: RequestDetailCache.Key,
+        call: suspend () -> ApiResult<T>,
+        publish: (T) -> Unit,
+    ): ApiResult<T> {
+        val session = generation
+        val result = try {
+            mutate({ watched { call() } }, publish)
+        } catch (e: CancellationException) {
+            if (session == generation) {
+                know(title, UnreadRequestState)
+                announceTitle(title, UnreadRequestState)
+            }
+            throw e
+        }
+        if (session == generation && RequestMutationFailure.isUncertain(result)) know(title, UnreadRequestState)
+        return result
+    }
+
+    private fun publish(request: MediaRequest) = publish(request, mayBeFirst = false)
+
+    /**
+     * The answer speaks for the title only when it is the title's first
+     * request ([mayBeFirst]: a create for the whole title).
+     */
+    private fun publish(request: MediaRequest, mayBeFirst: Boolean) {
         ownMutations++
         val key = request.cacheKey()
-        // The answer speaks for the title only when this is its first request.
-        val isFirst = request.isActive && cache.requestState(key)?.isOpenToFirstRequest == true &&
+        val known = titles[key]?.state ?: cache.requestState(key)
+        val isFirst = mayBeFirst && request.isActive && known?.isOpenToFirstRequest == true &&
             cache.ownRecords(key).none { it.isActive && it.id != request.id }
         upsertMine(request)
         cache.storeOwnRecord(request)
-        titles[key] = KnownTitle(++titleClock, if (isFirst) request.toRequestState() else UnreadRequestState)
+        know(key, if (isFirst) request.toRequestState() else UnreadRequestState)
         if (isFirst) announceTitle(key, request.toRequestState())
         _lastUpdate.value = RequestEvent(request, ++eventSequence)
+    }
+
+    /**
+     * Remembers a title's [state], as of now unless it comes from a read that
+     * began at [asOf]. Past [TitleLimit] the oldest go, except those marked
+     * unread and those a read still out has to be patched with.
+     */
+    private fun know(key: RequestDetailCache.Key, state: RequestState, asOf: Long = ++titleClock) {
+        titles.remove(key)
+        titles[key] = KnownTitle(asOf, state)
+        if (titles.size <= TitleLimit) return
+        val oldestRead = readsOut.minOrNull() ?: titleClock
+        val expendable = titles.entries.filter { it.key != key && !it.value.state.isUnread && it.value.asOf <= oldestRead }.map { it.key }
+        expendable.take(titles.size - TitleLimit).forEach { titles.remove(it) }
     }
 
     private fun announceTitle(key: RequestDetailCache.Key, state: RequestState) {
@@ -331,7 +390,7 @@ class RequestsRepository(
         _mine.update { list -> list.filterNot { it.id == record.id } }
         cache.removeOwnRecord(record)
         val key = record.cacheKey()
-        titles[key]?.let { titles[key] = KnownTitle(++titleClock, it.state.without(record)) }
+        titles[key]?.let { know(key, it.state.without(record)) }
         _lastUpdate.value = RequestEvent(record, ++eventSequence, removed = true)
     }
 
@@ -361,7 +420,7 @@ class RequestsRepository(
     private suspend fun readTitle(key: RequestDetailCache.Key): ApiResult<RequestMediaDetail> {
         val session = generation
         val asOf = ++titleClock
-        val result = fetchDetail(key.mediaType, key.tmdbId)
+        val result = whileOut(asOf) { fetchDetail(key.mediaType, key.tmdbId) }
         if (session != generation || result !is ApiResult.Success) return result
         val fresh = result.data.copy(recommendations = result.data.recommendations.withTitlesAfter(asOf))
         val newer = titles[key]?.takeIf { it.asOf > asOf }
@@ -369,7 +428,7 @@ class RequestsRepository(
             val kept = cache.detail(key).takeUnless { newer.state.isUnread } ?: fresh
             return ApiResult.Success(kept.copy(request = newer.state))
         }
-        titles[key] = KnownTitle(asOf, fresh.request)
+        know(key, fresh.request, asOf)
         return ApiResult.Success(fresh)
     }
 
@@ -380,8 +439,18 @@ class RequestsRepository(
     ): ApiResult<T> {
         val session = generation
         val asOf = titleClock
-        val result = watched { call() }
+        val result = whileOut(asOf) { watched { call() } }
         return if (session == generation) result.map { data -> patch(data) { it.withTitlesAfter(asOf) } } else result
+    }
+
+    /** Runs a read that began at [asOf], keeping what [know] learns meanwhile. */
+    private inline fun <T> whileOut(asOf: Long, read: () -> T): T {
+        readsOut.add(asOf)
+        try {
+            return read()
+        } finally {
+            readsOut.remove(asOf)
+        }
     }
 
     private fun List<RequestMediaResult>.withTitlesAfter(asOf: Long): List<RequestMediaResult> =
@@ -420,6 +489,9 @@ class RequestsRepository(
     companion object {
         /** How long a complete read of [mine] answers for a page that only needs one title's record. */
         val MineFreshness: Duration = 30.seconds
+
+        /** Titles remembered at once, so a long browsing session can't grow without limit. */
+        private const val TitleLimit = 200
 
         private val SessionChanged = ApiResult.Error(0, "identity_changed", "The acting account or profile changed.")
 

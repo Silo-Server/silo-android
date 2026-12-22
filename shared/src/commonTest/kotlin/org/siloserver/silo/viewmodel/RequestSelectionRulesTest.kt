@@ -24,6 +24,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
@@ -32,7 +33,9 @@ import kotlinx.coroutines.test.setMain
 import org.koin.dsl.koinApplication
 import org.koin.dsl.module
 import org.siloserver.silo.model.feature.RequestsFeatureStore
+import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.RequestActionMessage
+import org.siloserver.silo.model.request.RequestMediaResult
 import org.siloserver.silo.model.request.RequestProgress
 import org.siloserver.silo.di.repositoryModule
 import org.siloserver.silo.network.SiloJson
@@ -64,15 +67,21 @@ class RequestSelectionRulesTest {
         var titleFails = false
         var mineFails = false
         var titleGate: CompletableDeferred<Unit>? = null
+        var mineGate: CompletableDeferred<Unit>? = null
+        var searchGate: CompletableDeferred<Unit>? = null
+        var postGate: CompletableDeferred<Unit>? = null
+        /** Holds an options read for named seasons. */
+        var seasonGate: CompletableDeferred<Unit>? = null
         val calls = mutableListOf<String>()
         fun count(call: String) = calls.count { it == call }
     }
 
     private class Parts(val repository: RequestsRepository, val store: RequestsFeatureStore)
 
-    private suspend fun TestScope.connect(server: Server, profile: String? = "p1"): Parts {
+    /** [immediate] resumes on the main thread at once, as `Main.immediate` does in the apps. */
+    private suspend fun TestScope.connect(server: Server, profile: String? = "p1", immediate: Boolean = false): Parts {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        Dispatchers.setMain(dispatcher)
+        Dispatchers.setMain(if (immediate) UnconfinedTestDispatcher(testScheduler) else dispatcher)
         val json = headersOf(HttpHeaders.ContentType, "application/json")
         val client = HttpClient(MockEngine(MockEngineConfig().apply {
             this.dispatcher = dispatcher
@@ -81,21 +90,37 @@ class RequestSelectionRulesTest {
                 server.calls += "${request.method.value} $path"
                 when {
                     path == "/status" -> respond(
-                        """{"requests_enabled":true,"allowed":true,"state":"available","request_options_supported":${server.selections},""" +
+                        """{"requests_enabled":true,"allowed":true,"state":"available","request_options_supported":${server.selections},"season_requests_supported":true,""" +
                             """"request_versions_supported":${server.selections},"request_selections_supported":${server.selections}}""",
                         headers = json,
                     )
-                    path == "/mine" -> if (server.mineFails) respond("{}", HttpStatusCode.InternalServerError, json) else
-                        respond("""{"items":[${server.mine}],"page":{"has_more":false}}""", headers = json)
-                    path == "/search" -> respond("""{"page":1,"total_pages":1,"total_results":1,"results":[${server.title}]}""", headers = json)
+                    path == "/mine" -> {
+                        server.mineGate?.await()
+                        if (server.mineFails) respond("{}", HttpStatusCode.InternalServerError, json) else
+                            respond("""{"items":[${server.mine}],"page":{"has_more":false}}""", headers = json)
+                    }
+                    path == "/search" -> {
+                        val body = server.title
+                        server.searchGate?.await()
+                        respond("""{"page":1,"total_pages":1,"total_results":1,"results":[$body]}""", headers = json)
+                    }
+                    path == "/discover" ->
+                        respond("""{"items":[{"key":"row","title":"Row","results":[${server.title}]}],"row_order":[{"key":"row"}]}""", headers = json)
                     path.startsWith("/detail/") -> {
                         val body = server.title
                         val fails = server.titleFails
                         server.titleGate?.await()
                         if (fails) respond("{}", HttpStatusCode.InternalServerError, json) else respond(body, headers = json)
                     }
+                    request.method == HttpMethod.Get && request.url.parameters["seasons"] != null -> {
+                        server.seasonGate?.await()
+                        respond(server.offer.replace(""""offer":"auto"""", """"offer":"scoped""""), headers = json)
+                    }
                     request.method == HttpMethod.Get -> respond(if (path.startsWith("/options/")) server.offer else server.edit, headers = json)
-                    else -> respond(server.post.second, server.post.first, json)
+                    else -> {
+                        server.postGate?.await()
+                        respond(server.post.second, server.post.first, json)
+                    }
                 }
             }
         })) { install(ContentNegotiation) { json(SiloJson) } }
@@ -114,8 +139,8 @@ class RequestSelectionRulesTest {
         return Parts(repository, store)
     }
 
-    private fun TestScope.open(parts: Parts): RequestDetailViewModel =
-        RequestDetailViewModel(parts.repository, "movie", 7, featureStore = parts.store)
+    private fun TestScope.open(parts: Parts, type: String = "movie"): RequestDetailViewModel =
+        RequestDetailViewModel(parts.repository, type, 7, featureStore = parts.store)
             .also { viewModels.put("detail", it); runCurrent() }
 
     private fun TestScope.hub(parts: Parts): RequestsViewModel =
@@ -125,6 +150,13 @@ class RequestSelectionRulesTest {
             it.submitSearch()
             runCurrent()
         }
+
+    private fun TestScope.myRequests(parts: Parts): MyRequestsViewModel =
+        MyRequestsViewModel(parts.repository, featureStore = parts.store).also { viewModels.put("mine", it); runCurrent() }
+
+    private fun RequestsViewModel.card() = uiState.value.searchResults.single()
+
+    private fun RequestMediaResult.showsNothing() = !request.requestable && RequestProgress.of(availability, request) == null
 
     private fun TestScope.timeOutCreate(vm: RequestDetailViewModel, version: String? = "uhd") {
         vm.openOptions()
@@ -329,7 +361,301 @@ class RequestSelectionRulesTest {
         assertTrue(vm.uiState.value.showsStatus)
     }
 
+    // Round 2, finding 1
+    @Test
+    fun aLostCancelWithholdsTheCardsWhenTheTitleCannotBeRead() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { title = title(PENDING); mine = record("r1", profile = "") }
+        val parts = connect(server)
+        val hub = hub(parts)
+        val mine = myRequests(parts)
+        server.titleFails = true
+        mine.cancel(mine.uiState.value.requests.single())
+        runCurrent()
+        assertEquals(RequestActionMessage.UnconfirmedCancel, mine.uiState.value.actionErrorMessage)
+        assertTrue(hub.card().showsNothing())
+    }
+
+    @Test
+    fun aLostCreateWithholdsTheCardsAndThePageWhenTheTitleCannotBeRead() = runTest(timeout = 10.seconds) {
+        val server = Server()
+        val parts = connect(server)
+        val hub = hub(parts)
+        val vm = open(parts)
+        server.titleFails = true
+        timeOutCreate(vm)
+        assertTrue(hub.card().showsNothing())
+        assertFalse(vm.uiState.value.detail!!.request.requestable)
+    }
+
+    @Test
+    fun leavingBeforeACreateAnswersWithholdsTheCards() = runTest(timeout = 10.seconds) {
+        val server = Server()
+        val parts = connect(server)
+        val hub = hub(parts)
+        val pages = ViewModelStore()
+        val vm = RequestDetailViewModel(parts.repository, "movie", 7, featureStore = parts.store).also { pages.put("detail", it) }
+        runCurrent()
+        server.postGate = CompletableDeferred()
+        timeOutCreate(vm)
+        pages.clear()
+        runCurrent()
+        assertTrue(hub.card().showsNothing())
+    }
+
+    @Test
+    fun anOlderFailedReadDoesNotClearANewerState() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { title = title(PENDING); mine = record("r1", profile = "") }
+        val parts = connect(server)
+        val hub = hub(parts)
+        val mine = myRequests(parts)
+        val gate = CompletableDeferred<Unit>()
+        server.titleGate = gate
+        server.titleFails = true
+        mine.cancel(mine.uiState.value.requests.single())
+        runCurrent()
+        server.titleGate = null
+        server.titleFails = false
+        server.title = title("""{"requestable":false,"status":"queued"}""")
+        parts.repository.detail("movie", 7)
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals("queued", hub.card().request.status)
+    }
+
+    // Round 2, finding 2
+    @Test
+    fun aLostCancelThatLandsAfterTheTitleReadReachesPageAndCards() = runTest(timeout = 10.seconds) {
+        for (rereadFails in listOf(false, true)) {
+            val server = Server().apply { title = title(PENDING); mine = record("r1"); offer = SELECTION }
+            val parts = connect(server)
+            val hub = hub(parts)
+            val vm = open(parts)
+            vm.openOptions()
+            runCurrent()
+            val list = CompletableDeferred<Unit>()
+            server.mineGate = list
+            vm.cancelSelection("r1")
+            runCurrent()
+            server.title = title()
+            server.titleFails = rereadFails
+            server.mine = record("r1", outcome = "cancelled", updated = "later")
+            list.complete(Unit)
+            runCurrent()
+            assertNull(vm.uiState.value.actionErrorMessage)
+            assertEquals(!rereadFails, vm.uiState.value.detail!!.request.requestable)
+            assertEquals(!rereadFails, hub.card().request.requestable)
+            assertEquals(rereadFails, hub.card().showsNothing())
+            viewModels.clear()
+        }
+    }
+
+    // Round 2, finding 3
+    @Test
+    fun aSeasonRequestNeverSpeaksForItsTitle() = runTest(timeout = 10.seconds) {
+        val server = Server()
+        val parts = connect(server)
+        val hub = hub(parts)
+        parts.repository.detail("movie", 7)
+        server.post = HttpStatusCode.OK to record("r1")
+        parts.repository.create(CreateMediaRequest(mediaType = "movie", tmdbId = 7, title = "Film", seasons = listOf(1)))
+        runCurrent()
+        assertNull(hub.card().request.requestId)
+    }
+
+    // Round 2, finding 4
+    @Test
+    fun discoverShowsBeforeASlowListAndKeepsWhatChangedMeanwhile() = runTest(timeout = 10.seconds) {
+        val server = Server()
+        val parts = connect(server)
+        val list = CompletableDeferred<Unit>()
+        server.mineGate = list
+        val hub = RequestsViewModel(parts.repository).also { viewModels.put("hub", it) }
+        runCurrent()
+        fun card() = hub.uiState.value.sections.singleOrNull()?.results?.singleOrNull()
+        val shownEarly = card()?.request?.requestable
+        server.title = title("""{"requestable":false,"status":"queued"}""")
+        parts.repository.detail("movie", 7)
+        list.complete(Unit)
+        runCurrent()
+        assertEquals("queued", card()?.request?.status)
+        assertEquals(true, shownEarly)
+    }
+
+    // Round 2, finding 5
+    @Test
+    fun aCreateWithoutNamedSeasonsIsConfirmedOnlyByTheSeasonsTheServerPicks() = runTest(timeout = 10.seconds) {
+        fun show(vararg seasons: String) = title(type = "series", seasons = seasons.joinToString(","))
+        val aired = """{"season_number":1,"episode_count":8,"air_date":"2001-01-01"}"""
+        val complete = """{"season_number":2,"episode_count":8,"air_date":"2002-01-01","availability":"available"}"""
+        val upcoming = """{"season_number":3,"episode_count":8,"air_date":"2999-01-01"}"""
+        val undated = """{"season_number":4}"""
+        for ((seasons, landed, confirmed) in listOf(
+            Triple(show(aired, complete, upcoming), "1", true),
+            Triple(show(aired, complete, upcoming), "3", false),
+            Triple(show(aired, undated), "1", false),
+        )) {
+            val server = Server().apply { title = seasons; offer = """{"offer":"auto","options":[]}""" }
+            val vm = open(connect(server), type = "series")
+            server.mine = record("r1", version = null, type = "series", seasons = landed)
+            timeOutCreate(vm, version = null)
+            assertEquals(1, server.count("POST "))
+            assertEquals(if (confirmed) null else notice, vm.uiState.value.actionErrorMessage, "$seasons $landed")
+            viewModels.clear()
+        }
+    }
+
+    // Round 2, finding 6
+    @Test
+    fun aRequestThatChangesLeavesTheChoiceInProgress() = runTest(timeout = 10.seconds) {
+        val choices = """"offer":"auto","options":[],"versions":[{"version":"uhd","offer":"uhd-offer","options":$QUALITY}]"""
+        val server = Server().apply {
+            mine = record("r1", version = "standard")
+            offer = """{$choices,"selections":[{"id":"r1","version":"standard","status":"pending","requested_by_viewer":true,"can_cancel":true}]}"""
+        }
+        val vm = open(connect(server))
+        for (reply in listOf(HttpStatusCode.GatewayTimeout to "{}", HttpStatusCode.OK to record("r1", version = "standard", outcome = "cancelled"))) {
+            server.mine = record("r1", version = "standard")
+            vm.openOptions()
+            runCurrent()
+            vm.chooseVersion("uhd")
+            vm.pickOption("p", "fast")
+            server.post = reply
+            server.mine = record("r1", version = "standard", outcome = "cancelled", updated = "later")
+            val before = server.offer
+            server.offer = """{$choices}"""
+            vm.cancelSelection("r1")
+            runCurrent()
+            val draft = vm.uiState.value.draft
+            assertEquals(emptyList(), draft?.titleOffer?.selections)
+            assertEquals("uhd", draft?.version)
+            assertEquals(mapOf("p" to "fast"), draft?.picks)
+            assertTrue(vm.uiState.value.canConfirmOptions)
+            vm.dismissOptions()
+            server.offer = before
+        }
+    }
+
+    @Test
+    fun seasonsStillLoadWhenAListedRequestChangesMeanwhile() = runTest(timeout = 10.seconds) {
+        val server = Server().apply {
+            title = title(type = "series", seasons = """{"season_number":1},{"season_number":2}""")
+            mine = record("r1", type = "series")
+            offer = """{"offer":"auto","options":[],"selections":[{"id":"r1","version":"uhd","status":"pending","requested_by_viewer":true,"can_cancel":true}]}"""
+        }
+        val vm = open(connect(server), type = "series")
+        vm.openOptions()
+        runCurrent()
+        val list = CompletableDeferred<Unit>()
+        server.mineGate = list
+        vm.cancelSelection("r1")
+        runCurrent()
+        val scoped = CompletableDeferred<Unit>()
+        server.seasonGate = scoped
+        vm.toggleSeason(2)
+        server.mine = record("r1", type = "series", outcome = "cancelled", updated = "later")
+        server.offer = """{"offer":"auto","options":[]}"""
+        list.complete(Unit)
+        runCurrent()
+        scoped.complete(Unit)
+        runCurrent()
+        val draft = vm.uiState.value.draft
+        assertEquals(listOf(2), draft?.seasons)
+        assertEquals("scoped", draft?.offer?.offer)
+        assertEquals(emptyList(), draft?.titleOffer?.selections)
+        assertFalse(vm.uiState.value.optionsLoading)
+    }
+
+    // Round 2, finding 7
+    @Test
+    fun aSlowListDoesNotHoldThePagesActions() = runTest(timeout = 10.seconds) {
+        val server = Server(selections = false).apply { post = HttpStatusCode.OK to record("r1", version = null, profile = "") }
+        val vm = open(connect(server))
+        server.title = title(PENDING)
+        server.mineGate = CompletableDeferred()
+        vm.submitRequest()
+        runCurrent()
+        assertFalse(vm.uiState.value.busy)
+        server.post = HttpStatusCode.GatewayTimeout to "{}"
+        vm.cancel()
+        runCurrent()
+        assertFalse(vm.uiState.value.busy)
+        viewModels.clear()
+        server.mineGate = null
+
+        val selecting = Server().apply { mine = record("r1"); offer = SELECTION; post = HttpStatusCode.OK to record("r1", outcome = "cancelled") }
+        val page = open(connect(selecting))
+        page.openOptions()
+        runCurrent()
+        selecting.mineGate = CompletableDeferred()
+        page.cancelSelection("r1")
+        runCurrent()
+        assertFalse(page.uiState.value.busy)
+    }
+
+    // Round 2, finding 8
+    @Test
+    fun aPageInTheBackStackFollowsItsTitle() = runTest(timeout = 10.seconds) {
+        val server = Server(selections = false).apply { title = title(PENDING); mine = record("r1", profile = "") }
+        val parts = connect(server, immediate = true)
+        val page = open(parts)
+        val mine = myRequests(parts)
+        server.post = HttpStatusCode.OK to record("r1", profile = "", outcome = "cancelled")
+        server.title = title()
+        server.mine = ""
+        mine.cancel(mine.uiState.value.requests.single())
+        runCurrent()
+        assertEquals(RequestPrimaryAction.Request, page.uiState.value.primaryAction)
+
+        // One left on "not confirmed" recovers with the next read made anywhere.
+        server.titleFails = true
+        page.submitRequest()
+        server.post = HttpStatusCode.GatewayTimeout to "{}"
+        page.load()
+        runCurrent()
+        assertFalse(page.uiState.value.detail!!.request.requestable)
+        server.titleFails = false
+        parts.repository.detail("movie", 7)
+        runCurrent()
+        assertTrue(page.uiState.value.detail!!.request.requestable)
+    }
+
+    // Round 2, finding 9
+    @Test
+    fun aPrefetchBringsBackAWithheldCard() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { title = title(PENDING); mine = record("r1", profile = "") }
+        val parts = connect(server)
+        val hub = hub(parts)
+        server.titleFails = true
+        val mine = myRequests(parts)
+        server.post = HttpStatusCode.OK to record("r1", profile = "", outcome = "cancelled")
+        mine.cancel(mine.uiState.value.requests.single())
+        runCurrent()
+        assertTrue(hub.card().showsNothing())
+        server.titleFails = false
+        server.title = title()
+        mine.refresh()
+        runCurrent()
+        assertTrue(hub.card().request.requestable)
+    }
+
+    // Round 2, finding 11
+    @Test
+    fun manyTitlesLaterASlowSearchStillGetsWhatChanged() = runTest(timeout = 10.seconds) {
+        val server = Server()
+        val parts = connect(server)
+        val results = CompletableDeferred<Unit>()
+        server.searchGate = results
+        val hub = hub(parts)
+        server.title = title("""{"requestable":false,"status":"queued"}""")
+        parts.repository.detail("movie", 7)
+        for (id in 1_000..1_300) parts.repository.detail("movie", id)
+        results.complete(Unit)
+        runCurrent()
+        assertEquals("queued", hub.card().request.status)
+    }
+
     private companion object {
+        const val PENDING = """{"requestable":false,"status":"pending","request_id":"r1"}"""
         const val UHD = """{"version":"uhd","offer":"uhd-offer","options":[]}"""
         const val STANDARD = """{"version":"standard","offer":"standard-offer","options":[]}"""
         const val QUALITY =
@@ -337,13 +663,14 @@ class RequestSelectionRulesTest {
         const val SELECTION =
             """{"upgrade":true,"offer":"","options":[],"selections":[{"id":"r1","version":"uhd","status":"pending","requested_by_viewer":true,"can_cancel":true}]}"""
 
-        fun title(request: String = """{"requestable":true}""") =
-            """{"media_type":"movie","tmdb_id":7,"title":"Film","request":$request}"""
+        fun title(request: String = """{"requestable":true}""", type: String = "movie", seasons: String = "") =
+            """{"media_type":"$type","tmdb_id":7,"title":"Film","request":$request,"seasons":[$seasons]}"""
 
         fun record(
             id: String, version: String? = "uhd", profile: String = "p1", status: String = "pending", outcome: String = "active",
             created: String = "2026-12-01T00:00:00Z", updated: String = created,
-        ) = """{"id":"$id","media_type":"movie","tmdb_id":7,"title":"Film","status":"$status","outcome":"$outcome",""" +
+            type: String = "movie", seasons: String = "",
+        ) = """{"id":"$id","media_type":"$type","seasons":[$seasons],"tmdb_id":7,"title":"Film","status":"$status","outcome":"$outcome",""" +
             (version?.let { """"requested_version":"$it",""" } ?: "") +
             """"requested_by_profile_id":"$profile","options":[{"label":"Quality profile","value_label":"Slow"}],""" +
             """"created_at":"$created","updated_at":"$updated"}"""

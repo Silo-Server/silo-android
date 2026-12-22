@@ -809,7 +809,7 @@ internal fun TvRequestItem.actions(
 
 /** [actions] is non-empty and [item] is a request card; the caller decides both. */
 @Composable
-private fun TvRequestActionDialog(
+internal fun TvRequestActionDialog(
     item: TvRequestItem,
     actions: List<TvRequestAction>,
     onDismiss: () -> Unit,
@@ -819,15 +819,17 @@ private fun TvRequestActionDialog(
         is TvRequestItem.Record -> item.record
         is TvRequestItem.Result -> return
     }
+    val selection = RequestRowCopy.selection(requestResources(), record)
     // Close comes first and takes focus, so a stray press doesn't send a
     // non-retryable action.
     TvDialog(
         title = record.title,
-        message = RequestRowCopy.joined(RequestRowCopy.selection(requestResources(), record), RequestProgress.of(record).longText.text()),
+        message = RequestRowCopy.joined(selection, RequestProgress.of(record).longText.text()),
         onDismissRequest = onDismiss,
         actions = listOf(TvDialogAction(label = stringResource(CommonR.string.requests_actionDialog_close), onClick = onDismiss)) + actions.map { action ->
             TvDialogAction(
                 label = action.title(),
+                about = selection,
                 onClick = { onAction(action, record) },
                 style = when (action) {
                     TvRequestAction.Cancel, TvRequestAction.Remove -> TvDialogActionStyle.Destructive

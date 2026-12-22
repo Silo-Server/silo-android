@@ -143,7 +143,7 @@ class RequestsRepositoryTest {
         val repo = RequestsRepository(api)
         repo.refreshMine()
 
-        val result = repo.cancel("a")
+        val result = repo.cancel(RequestDetailCache.Key(RequestMediaType.Movie, 1), "a")
 
         assertTrue(result is ApiResult.Success)
         assertEquals(listOf(cancelled, other), repo.mine.first())

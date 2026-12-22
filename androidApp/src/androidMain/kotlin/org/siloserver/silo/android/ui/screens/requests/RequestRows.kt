@@ -178,9 +178,15 @@ internal fun MyRequestRow(
 }
 
 @Composable
-private fun RoseMenuItem(label: String, about: String, icon: ImageVector, onClick: () -> Unit) {
+internal fun RoseMenuItem(label: String, about: String, icon: ImageVector, onClick: () -> Unit) {
     SiloDropdownMenuItem(
-        text = { Text(label, color = RequestColors.Rose, modifier = Modifier.describedFor(label, about)) },
+        text = {
+            Column {
+                Text(label, color = RequestColors.Rose)
+                // Which of the title's requests this is for.
+                if (about.isNotBlank()) Text(about, color = SiloSecondaryText, fontSize = 12.sp)
+            }
+        },
         leadingIcon = { Icon(icon, contentDescription = null, tint = RequestColors.Rose) },
         onClick = onClick,
     )

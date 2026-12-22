@@ -130,16 +130,18 @@ sealed interface UnconfirmedRequestAction {
     data class Create(
         val version: String?,
         val seasons: List<Int>?,
+        /** The seasons its record will name, none for a movie; null when that isn't known, and then no record confirms it. */
+        val expectedSeasons: Set<Int>?,
         val options: List<SavedRequestOption>,
         /** The user's requests before this one was sent; null when no complete read says. */
         val earlierIds: Set<String>?,
         val profileId: String?,
         override val held: Boolean = true,
     ) : UnconfirmedRequestAction {
-        override fun isSettledBy(records: List<MediaRequest>): Boolean = earlierIds != null && records.any {
+        override fun isSettledBy(records: List<MediaRequest>): Boolean = earlierIds != null && expectedSeasons != null && records.any {
             it.id !in earlierIds && it.requestedByProfileId == profileId.orEmpty() &&
                 it.requestedVersion == version && (version != null || it.resultLabels.isEmpty()) &&
-                (seasons == null || it.seasons.toSet() == seasons.toSet()) && it.options.containsAll(options)
+                it.seasons.toSet() == expectedSeasons && it.options.containsAll(options)
         }
 
         /** Whether asking for [version] of [seasons] (null: the automatic choice) could order the same copy twice. */

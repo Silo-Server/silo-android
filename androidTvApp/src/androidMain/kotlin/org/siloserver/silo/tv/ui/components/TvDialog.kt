@@ -34,6 +34,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -52,6 +54,8 @@ data class TvDialogAction(
     val label: String,
     val onClick: () -> Unit,
     val style: TvDialogActionStyle = TvDialogActionStyle.Default,
+    /** What the action is for, spoken after the label. */
+    val about: String = "",
 )
 
 /** The one TV dialog surface: an opaque card with a hairline over a deep scrim. */
@@ -171,6 +175,7 @@ fun TvDialogCard(
                         label = action.label,
                         onClick = action.onClick,
                         style = action.style,
+                        about = action.about,
                         modifier = Modifier
                             .then(if (index == initialFocusIndex) Modifier.focusRequester(initialFocus) else Modifier)
                             .onFocusChanged { state ->
@@ -199,6 +204,7 @@ fun TvDialogButton(
     modifier: Modifier = Modifier,
     style: TvDialogActionStyle = TvDialogActionStyle.Default,
     enabled: Boolean = true,
+    about: String = "",
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
@@ -222,6 +228,7 @@ fun TvDialogButton(
             )
             .clip(shape)
             .background(fill)
+            .then(if (about.isBlank()) Modifier else Modifier.semantics { contentDescription = "$label, $about" })
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,

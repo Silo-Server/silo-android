@@ -54,7 +54,24 @@ data class RequestSeason(
     @SerialName("season_number") val number: Int,
     val requested: Boolean = false,
     val availability: String = RequestAvailability.Missing,
+    @SerialName("air_date") val airDate: String = "",
+    @SerialName("episode_count") val episodeCount: Int? = null,
 )
+
+/**
+ * The seasons a request that names none stands for, as the server resolves it:
+ * every regular season that has started airing and isn't complete in the
+ * library. None for a movie; null when the title's season list doesn't say.
+ * [today] is the UTC date, `YYYY-MM-DD`.
+ */
+fun RequestMediaDetail.unnamedSeasons(today: String): Set<Int>? {
+    if (mediaType != RequestMediaType.Series) return emptySet()
+    if (seasons.isEmpty() || seasons.any { it.episodeCount == null }) return null
+    return seasons.filter {
+        it.number > 0 && it.episodeCount != 0 && it.airDate.isNotEmpty() && it.airDate <= today &&
+            it.availability != RequestAvailability.Available
+    }.map { it.number }.toSet()
+}
 
 /** Only the list of eligible seasons survives a scope change. Even an identical
  * field key in the new offer can refer to a different destination. */
@@ -78,6 +95,9 @@ data class RequestDraft(
             val offered = versions.find { it.version == version }?.availableSeasons.orEmpty()
             return if (titleOffer.upgrade || offered.isNotEmpty()) offered else seasonChoices
         }
+
+    /** Something was chosen since the offer loaded. */
+    val isTouched get() = version != null || seasons.isNotEmpty() || picks.isNotEmpty()
 
     fun value(field: RequestOption): String = picks[field.key] ?: field.default
 

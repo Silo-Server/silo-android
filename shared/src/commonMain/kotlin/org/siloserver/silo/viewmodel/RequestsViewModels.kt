@@ -21,6 +21,7 @@ import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
+import org.siloserver.silo.repository.cacheKey
 import kotlin.time.Duration
 import kotlin.time.TimeSource
 import kotlinx.coroutines.Job
@@ -123,44 +124,46 @@ class RequestsViewModel(
         }
     }
 
-    /** Loads discover and the user's requests; returns whether both read. */
+    /**
+     * Loads discover and the user's requests, showing each as it arrives: a
+     * slow list doesn't hold up discover, whose titles would miss what changed
+     * while they waited. Returns whether the user's requests read.
+     */
     suspend fun fetch(): Boolean {
         val generation = ++loadGeneration
         _uiState.update { it.copy(isLoading = it.sections.isEmpty() && it.myRequests.isEmpty(), error = null) }
-        val discover = viewModelScope.async { repository.discover() }
-        val mine = repository.refreshMine()
-        val sections = discover.await()
-        if (generation != loadGeneration) return false
-        val succeeded = sections is ApiResult.Success && mine is ApiResult.Success
-        if (succeeded) {
-            val records = repository.mine.value
-            val ordered = MyRequestsBucket.bucket(records).flatMap { it.second }
-            val layout = (sections as ApiResult.Success).data
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    hasLoaded = true,
-                    sections = discoverCarousels(layout),
-                    rowsBrowsable = layout.rowOrder.isNotEmpty(),
-                    myRequests = ordered,
-                    error = null,
-                )
-            }
-            repository.prefetch(ordered)
-        } else {
-            val failure: ApiResult<*> = if (sections is ApiResult.Success) mine else sections
-            _uiState.update {
-                // Keep prior content on a transient failure; only surface the
-                // error when there is nothing to show instead.
-                it.copy(
-                    isLoading = false,
-                    hasLoaded = true,
-                    error = failure.errorText(SharedString.RequestsLoadFailed)
-                        .takeIf { _ -> it.sections.isEmpty() && it.myRequests.isEmpty() },
-                )
+        val discover = viewModelScope.async {
+            repository.discover().also { result ->
+                if (result !is ApiResult.Success || generation != loadGeneration) return@also
+                val sections = discoverCarousels(result.data)
+                _uiState.update {
+                    it.copy(
+                        isLoading = it.isLoading && sections.isEmpty(),
+                        sections = sections,
+                        rowsBrowsable = result.data.rowOrder.isNotEmpty(),
+                    )
+                }
             }
         }
-        return succeeded
+        val mine = repository.refreshMine()
+        if (mine is ApiResult.Success && generation == loadGeneration) {
+            val ordered = MyRequestsBucket.bucket(repository.mine.value).flatMap { it.second }
+            _uiState.update { it.copy(isLoading = it.isLoading && ordered.isEmpty(), myRequests = ordered) }
+            repository.prefetch(ordered)
+        }
+        val failure = listOf(discover.await(), mine).firstOrNull { it !is ApiResult.Success }
+        if (generation != loadGeneration) return false
+        _uiState.update {
+            // Keep prior content on a transient failure; only surface the
+            // error when there is nothing to show instead.
+            it.copy(
+                isLoading = false,
+                hasLoaded = true,
+                error = failure?.errorText(SharedString.RequestsLoadFailed)
+                    ?.takeIf { _ -> it.sections.isEmpty() && it.myRequests.isEmpty() },
+            )
+        }
+        return mine is ApiResult.Success
     }
 
     /** Debounced TMDB search (300 ms), as the Apple hub does. */
@@ -519,14 +522,14 @@ class MyRequestsViewModel(
         _uiState.update { it.copy(cancellingId = record.id, actionErrorMessage = null) }
         viewModelScope.launch {
             val result = if (state.selectionsSupported && record.requestedByProfileId.isNotEmpty()) {
-                repository.cancelSelection(record.id)
+                repository.cancelSelection(record.cacheKey(), record.id)
             } else {
-                repository.cancel(record.id)
+                repository.cancel(record.cacheKey(), record.id)
             }
+            readTitleAfter(result, record)
             when {
                 result is ApiResult.Success -> {
                     _uiState.update { it.copy(cancellingId = null) }
-                    launch { repository.refreshTitle(result.data) }
                     if (refresh == null) fetch()
                 }
                 RequestMutationFailure.isUncertain(result) -> {
@@ -564,6 +567,7 @@ class MyRequestsViewModel(
         _uiState.update { it.copy(removingId = record.id, actionErrorMessage = null) }
         viewModelScope.launch {
             val result = repository.removeFailed(record)
+            if (result !is ApiResult.Success) readTitleAfter(result, record)
             // A confirmed removal has already left every list the repository
             // feeds (the TV hub included); anything else re-reads to show what happened.
             if (refresh == null) fetch() else if (result !is ApiResult.Success) refresh()
@@ -591,6 +595,12 @@ class MyRequestsViewModel(
         }
     }
 
+    /** Reads the title of [record] for its cards, once a write to it landed or may have. */
+    private fun readTitleAfter(result: ApiResult<*>, record: MediaRequest) {
+        if (result !is ApiResult.Success && !RequestMutationFailure.isUncertain(result)) return
+        viewModelScope.launch { repository.detail(record.mediaType, record.tmdbId) }
+    }
+
     /**
      * Holds Cancel on [record], and ends the hold when its lifetime runs out
      * even if no read settles it. A newer hold for the same request keeps its own clock.
@@ -605,7 +615,7 @@ class MyRequestsViewModel(
             cancelHolds.remove(record.id)
             publishCancelHolds()
             reread()
-            repository.refreshTitle(record)
+            repository.refreshTitle(record.cacheKey())
         }
     }
 
@@ -617,7 +627,7 @@ class MyRequestsViewModel(
         // The held cancel may have landed: the title's cards need its state now.
         for (held in settled) {
             cancelHolds.remove(held.record.id)
-            viewModelScope.launch { repository.refreshTitle(held.record) }
+            viewModelScope.launch { repository.refreshTitle(held.record.cacheKey()) }
         }
         publishCancelHolds()
     }
