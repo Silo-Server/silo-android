@@ -159,13 +159,16 @@ import org.siloserver.silo.tv.ui.components.TvDialogActionStyle
 import org.siloserver.silo.tv.ui.components.TvSignOutDialog
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
+import org.siloserver.silo.tv.ui.focus.TvControlState
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
+import org.siloserver.silo.tv.ui.focus.tvControlSemantics
 import org.siloserver.silo.tv.ui.screens.player.TvSubtitleAppearanceOptions
 import org.siloserver.silo.tv.ui.screens.player.tvLabelResources
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsSettingsPane
 import org.siloserver.silo.tv.ui.screens.settings.diagnostics.TvDiagnosticsViewModel
+import org.siloserver.silo.tv.ui.screens.settings.diagnostics.dimWhenDisabled
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.watchtogether.RoomSession
 
@@ -1751,6 +1754,10 @@ private fun TvPlaybackAdvancedPane(
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
 ) {
+    // These only shape HDR output, so they lock while HDR is off and keep their values.
+    val needsHdr = Modifier
+        .tvControlSemantics(TvControlState.structural(state.hdrEnabled))
+        .dimWhenDisabled(state.hdrEnabled)
     TvSettingsPaneList {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_playback_advanced)) {
@@ -1764,18 +1771,22 @@ private fun TvPlaybackAdvancedPane(
                     label = stringResource(CommonR.string.settingsManifest_player_hdr_enabled_label),
                     checked = state.hdrEnabled,
                     onCheckedChange = onHdrEnabledChanged,
-                    caption = stringResource(CommonR.string.settingsManifest_player_hdr_enabled_description),
+                    caption = stringResource(CommonR.string.settings_video_hdrFooter),
                 )
                 SettingsToggleRow(
                     label = stringResource(CommonR.string.settingsManifest_player_dolby_vision_enabled_label),
                     checked = state.dolbyVisionEnabled,
                     onCheckedChange = onDolbyVisionEnabledChanged,
+                    enabled = state.hdrEnabled,
+                    modifier = needsHdr,
                 )
                 if (state.dolbyVisionEnabled) {
                     SettingsToggleRow(
                         label = stringResource(CommonR.string.settings_video_dvProfile7Fallback),
                         checked = state.dvProfile7HDR10Fallback,
                         onCheckedChange = onDvProfile7HDR10FallbackChanged,
+                        enabled = state.hdrEnabled,
+                        modifier = needsHdr,
                     )
                 }
                 SettingsToggleRow(
@@ -1787,6 +1798,8 @@ private fun TvPlaybackAdvancedPane(
                     label = stringResource(CommonR.string.settings_video_forceHdrPassthrough),
                     checked = state.forceHdrPassthrough,
                     onCheckedChange = onForceHdrPassthroughChanged,
+                    enabled = state.hdrEnabled,
+                    modifier = needsHdr,
                     caption = stringResource(CommonR.string.settings_video_forceHdrWarning),
                 )
                 SettingsToggleRow(

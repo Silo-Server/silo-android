@@ -29,18 +29,21 @@ import org.siloserver.silo.common.player.video.resolveEpisodeAudioIntent
 import org.siloserver.silo.common.player.video.resolveEpisodeSubtitleIntent
 import org.siloserver.silo.common.player.video.resolvedPlaybackDelivery
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
+import org.siloserver.silo.common.player.video.startWithHdrFallback
 import org.siloserver.silo.common.player.video.terminalUserMessageRes
 import org.siloserver.silo.common.player.video.shouldReachServerForPlayback
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
+import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.applyResumeRewind
 import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.buildPlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.isExplicitStartOver
 import org.siloserver.silo.playback.firstPlaybackPart
+import org.siloserver.silo.player.DolbyVisionPolicy
 import org.siloserver.silo.model.playback.resolvePlaybackStartRequestPosition
 import org.siloserver.silo.model.playback.resolvePlaybackStartPosition
 import org.siloserver.silo.model.playback.videoQualityPreference
@@ -51,6 +54,7 @@ import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.tv.BuildConfig
+import org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -89,6 +93,25 @@ class TvVideoPlaybackStarter(
     } catch (_: Exception) {
         null
     }
+
+    private suspend fun detectCapabilities(
+        dolbyVision: DolbyVisionPolicy.Snapshot,
+        hdrEnabled: Boolean,
+    ): ClientCodecCapabilities = capabilityDetector.detect(
+        dolbyVision = dolbyVision,
+        forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first(),
+        hdrEnabled = hdrEnabled,
+    )
+
+    private fun playbackContextFor(
+        dolbyVision: DolbyVisionPolicy.Snapshot,
+        capabilities: ClientCodecCapabilities,
+    ): ClientPlaybackContext = capabilityDetector.detectPlaybackContext(
+        formFactor = "tv",
+        appVersion = BuildConfig.VERSION_NAME,
+        dolbyVision = dolbyVision,
+        capabilities = capabilities,
+    )
 
     override suspend fun start(request: VideoPlaybackStartRequest): VideoPlaybackStartResult {
         // Pre-play gate: don't launch a doomed server session when the origin is
@@ -137,8 +160,7 @@ class TvVideoPlaybackStarter(
                 }
                 val capsDeferred = async {
                     val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
-                    val forceHdr = playerSettingsStore.forceHdrPassthroughFlow.first()
-                    dv to capabilityDetector.detect(dolbyVision = dv, forceHdrPassthrough = forceHdr)
+                    dv to detectCapabilities(dv, hdrEnabled = playerSettingsStore.hdrEnabledFlow.first())
                 }
                 val (dv, caps) = capsDeferred.await()
                 ownership.await() to TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
@@ -257,12 +279,7 @@ class TvVideoPlaybackStarter(
                 )
 
             val capabilities = precomputedCapabilities
-            val playbackContext = capabilityDetector.detectPlaybackContext(
-                formFactor = "tv",
-                appVersion = BuildConfig.VERSION_NAME,
-                dolbyVision = dolbyVision,
-                capabilities = capabilities,
-            )
+            val playbackContext = playbackContextFor(dolbyVision, capabilities)
             // With no language set, or Original language, look for the item's
             // original language (a series' for an episode) before the default
             // track. Read from the detail cache only; unknown leaves the
@@ -323,40 +340,49 @@ class TvVideoPlaybackStarter(
             if (!ownerCurrent() || profileId != expectedMetadataOwner.profileId || serverUrl != expectedMetadataOwner.serverUrl) {
                 return failure(request.contentId, TvPlayerErrors.VIEWER_CHANGED_BEFORE_ADMISSION, diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST)
             }
+            // Unless the version is pinned, the server may play another one, and
+            // the one this device can play may be the HDR version.
+            val playableVersions = if (allowAlternateVersions == false) listOf(version) else watchDetail.versions
             val v3Start = when (
-                val r = playbackSessionManager.startVideoSessionV3(
-                    fileId = version.fileId,
-                    profileId = profileId,
+                val r = startWithHdrFallback(
                     capabilities = capabilities,
-                    clientPlaybackContext = playbackContext,
-                    // An explicit request wins; otherwise the audio the viewer
-                    // chose in the previous episode travels here. Without this
-                    // the carry-over resolved a track and then threw it away,
-                    // and a dubbed household was returned to the server default
-                    // at every automatic transition.
-                    audioTrackIndex = startAudioTrackIndex,
-                    subtitleTrackIndex = serverSubtitleTrackIndex,
-                    qualityPreference = playbackQualityIntent,
-                    startPosition = startRequestPosition,
-                    // The bandwidth half of the quality choice. The server
-                    // applies the cap only from what the request carries, so
-                    // sending the resolution alone lets a capped preset stream
-                    // at the bandwidth the user explicitly declined.
-                    maxBitrateKbps = maxBitrateKbps,
-                    deferPublication = true,
-                    expectedMetadataOwner = expectedMetadataOwner,
-                    allowAlternateVersions = allowAlternateVersions,
-                    // Watch Party playback stays on the saved address, admission included, unless its attempt
-                    // asks Silo Direct: the shared start decides that, for the request as for the stream.
-                    allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
-                    pausedTimeout = true,
-                    headerAuthenticatedMedia = true,
-                    watchPartyPreparation = room?.preparation,
-                    remoteAttempt = request.remoteAttempt,
-                    // A room member's start has no preparation without an up-next
-                    // transition; it is a Watch Party start all the same.
-                    watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
-                )
+                    videoMayBeHdr = playableVersions.any(TvPlaybackFormatting::isHdrOrDolbyVision),
+                    hdrCapabilities = { detectCapabilities(dolbyVision, hdrEnabled = true) },
+                ) { reported ->
+                    playbackSessionManager.startVideoSessionV3(
+                        fileId = version.fileId,
+                        profileId = profileId,
+                        capabilities = reported,
+                        clientPlaybackContext = if (reported === capabilities) playbackContext else playbackContextFor(dolbyVision, reported),
+                        // An explicit request wins; otherwise the audio the viewer
+                        // chose in the previous episode travels here. Without this
+                        // the carry-over resolved a track and then threw it away,
+                        // and a dubbed household was returned to the server default
+                        // at every automatic transition.
+                        audioTrackIndex = startAudioTrackIndex,
+                        subtitleTrackIndex = serverSubtitleTrackIndex,
+                        qualityPreference = playbackQualityIntent,
+                        startPosition = startRequestPosition,
+                        // The bandwidth half of the quality choice. The server
+                        // applies the cap only from what the request carries, so
+                        // sending the resolution alone lets a capped preset stream
+                        // at the bandwidth the user explicitly declined.
+                        maxBitrateKbps = maxBitrateKbps,
+                        deferPublication = true,
+                        expectedMetadataOwner = expectedMetadataOwner,
+                        allowAlternateVersions = allowAlternateVersions,
+                        // Watch Party playback stays on the saved address, admission included, unless its attempt
+                        // asks Silo Direct: the shared start decides that, for the request as for the stream.
+                        allowsLocalRoute = request.roomId.isNullOrBlank() && room == null,
+                        pausedTimeout = true,
+                        headerAuthenticatedMedia = true,
+                        watchPartyPreparation = room?.preparation,
+                        remoteAttempt = request.remoteAttempt,
+                        // A room member's start has no preparation without an up-next
+                        // transition; it is a Watch Party start all the same.
+                        watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
+                    )
+                }
             ) {
                 is ApiResult.Success -> r.data
                 is ApiResult.Error -> return failure(

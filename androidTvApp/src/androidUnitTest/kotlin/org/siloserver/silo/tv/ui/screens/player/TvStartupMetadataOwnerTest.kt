@@ -171,7 +171,7 @@ class TvStartupMetadataOwnerTest {
     }
 }
 
-private class StartupPlaybackJournal : PlaybackJournalStore {
+internal class StartupPlaybackJournal : PlaybackJournalStore {
     var entries = emptyList<PlaybackJournalEntry>()
     override suspend fun read() = entries
     override suspend fun write(entries: List<PlaybackJournalEntry>) {
@@ -179,7 +179,7 @@ private class StartupPlaybackJournal : PlaybackJournalStore {
     }
 }
 
-private class FakeTokenManager : TokenManager {
+internal class FakeTokenManager : TokenManager {
     var metadataOwner: org.siloserver.silo.network.AuthScopeSnapshot? = org.siloserver.silo.network.AuthScopeSnapshot("server", "profile", "https://silo.test", null, identityGeneration = 1, isIdentityGenerationStamped = true, credentialEpoch = 1)
     var beforeSnapshot: suspend () -> Unit = {}
     override suspend fun snapshotCurrentScope(): org.siloserver.silo.network.AuthScopeSnapshot? {

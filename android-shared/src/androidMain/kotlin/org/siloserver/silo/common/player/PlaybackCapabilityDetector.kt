@@ -352,11 +352,15 @@ class PlaybackCapabilityDetector(
      * parameter. Off by default; skips the panel probe entirely when on, so
      * a panel that under-reports a type it actually renders correctly
      * doesn't push the server into an unnecessary transcode.
+     * @param hdrEnabled the user's HDR setting. Off reports no HDR or Dolby
+     * Vision output, whatever the other two say, so the server plans SDR. The
+     * display record in [detectPlaybackContext] keeps the panel's real facts.
      */
     fun detect(
         ffmpegAvailable: Boolean = FfmpegAudioSupport.isAvailable(),
         dolbyVision: DolbyVisionPolicy.Snapshot = DolbyVisionPolicy.Snapshot(),
         forceHdrPassthrough: Boolean = false,
+        hdrEnabled: Boolean = true,
     ): ClientCodecCapabilities {
         val audioRoute = audioCapabilityManager.playbackRouteSnapshot()
         val codecProbe = MediaCodecCapabilitiesProbe.probe()
@@ -365,10 +369,14 @@ class PlaybackCapabilityDetector(
         // which has no watchable base layer) so the server plans base-layer /
         // HDR10 delivery and local direct-play checks agree. Single decision
         // source: DolbyVisionPolicy (Apple parity, silo-apple e9bd775).
-        val intersectedHdr = TvPlaybackOutputPolicy.effectiveHdrCapabilities(
-            codec = codecProbe.hdr,
-            display = displayProbe.hdr,
-        ).withDolbyVisionPolicy(dolbyVision)
+        val intersectedHdr = if (hdrEnabled) {
+            TvPlaybackOutputPolicy.effectiveHdrCapabilities(
+                codec = codecProbe.hdr,
+                display = displayProbe.hdr,
+            ).withDolbyVisionPolicy(dolbyVision)
+        } else {
+            HdrCapabilities()
+        }
         lastDisplayProbe = displayProbe
 
         val platformAudio = detectPlatformSoftwareAudioCodecs()
