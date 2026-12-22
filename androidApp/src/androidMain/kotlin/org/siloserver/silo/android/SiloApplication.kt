@@ -165,6 +165,8 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
                 api = koinApp.koin.get(),
                 accessChanges = koinApp.koin.get(),
                 identityTransitions = koinApp.koin.get(),
+                network = koinApp.koin.get(),
+                routeComparisons = koinApp.koin.get(),
             ).start(androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle)
         }.onFailure {
             android.util.Log.w("SiloApplication", "Silo Direct starter init failed: ${it::class.simpleName}")

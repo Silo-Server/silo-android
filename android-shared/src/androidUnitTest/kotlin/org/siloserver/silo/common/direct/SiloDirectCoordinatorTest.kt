@@ -18,6 +18,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -32,6 +33,7 @@ import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.SiloDirectException
 import org.siloserver.silo.common.BuildConfig
+import org.siloserver.silo.common.profiles.InMemoryPrefs
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.AuthApi
@@ -908,7 +910,23 @@ class SiloDirectCoordinatorTest {
         assertFalse(clients.single().closed)
     }
 
-    // The settings row and the Direct-unavailable stop
+    // The device limit in Settings and the Direct-unavailable stop
+
+    @Test
+    fun `Settings hears of the device limit, and of no other refusal`() = runTest {
+        val direct = started()
+        SiloDirect.install(direct)
+        try {
+            for ((code, reached) in listOf("direct_node_key_conflict" to false, "direct_device_limit" to true)) {
+                server.enrollAnswer = EnrollAnswer.Problem(code)
+                clients.single().out.emit(status(enroll.copy(id = code, enrollId = code)))
+                runCurrent()
+                assertEquals(reached, SiloDirect.deviceLimitReached.first(), code)
+            }
+        } finally {
+            SiloDirect.install(null)
+        }
+    }
 
     @Test
     fun `an enrollment refusal is remembered for the account until a ticket is accepted`() = runTest {
@@ -2041,13 +2059,28 @@ class SiloDirectCoordinatorTest {
         assertTrue(assertIs<DirectProbeOpening.Unavailable>(unread.await()).heldUnread)
     }
 
+    /** Where the speed tests keep what they compared. */
+    private val comparisons = InMemoryPrefs().let { prefs -> DirectRouteComparisonStore(nowEpochMs = { 1_000 }) { prefs } }
+
+    @Test
+    fun `an account lacks a comparison until one is recorded for it on that network`() = runTest {
+        val direct = started()
+        val speedTests = SiloDirectSpeedTests({ direct }, comparisons, bearer = { "bearer" })
+        assertTrue(speedTests.lacksRouteComparison(own, "home"))
+        speedTests.recordRouteComparison(own, "home", DirectRouteComparison(100, 100, false, 1_000))
+        assertFalse(speedTests.lacksRouteComparison(own, "home"))
+        assertTrue(speedTests.lacksRouteComparison(own, "office"))
+        assertTrue(speedTests.lacksRouteComparison(own.copy(accountId = "local-2"), "home"))
+        assertFalse(SiloDirectSpeedTests({ null }, comparisons, bearer = { "bearer" }).lacksRouteComparison(own, "office"), "no Silo Direct")
+    }
+
     @Test
     fun `a speed probe with no media authorization is not opened, and that is not no path`() = runTest {
         val direct = started()
-        assertEquals(DirectProbeOpening.Failed, SiloDirectSpeedTests(coordinator = { direct }, bearer = { null }).openProbe(own, 500))
+        assertEquals(DirectProbeOpening.Failed, SiloDirectSpeedTests({ direct }, comparisons, bearer = { null }).openProbe(own, 500))
         assertEquals(
             DirectProbeOpening.Failed,
-            SiloDirectSpeedTests(coordinator = { direct }, bearer = { error("no token") }).openProbe(own, 500),
+            SiloDirectSpeedTests({ direct }, comparisons, bearer = { error("no token") }).openProbe(own, 500),
         )
         assertTrue(clients.single().calls.none { it.startsWith("openProbe") })
     }
@@ -2070,11 +2103,11 @@ class SiloDirectCoordinatorTest {
     @Test
     fun `a Direct leg's reading goes only to the client that opened its probe`() = runTest {
         val direct = started()
-        val speedTests = SiloDirectSpeedTests(coordinator = { direct }, bearer = { "bearer" })
+        val speedTests = SiloDirectSpeedTests({ direct }, comparisons, bearer = { "bearer" })
         val directReading = probeReading.copy(transport = org.siloserver.direct.Reading.Transport.DIRECT)
         val first = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
         assertTrue(speedTests.recordDirect(first.binding, directReading), "the client took it")
-        assertFalse(SiloDirectSpeedTests(coordinator = { null }, bearer = { "bearer" }).recordDirect(first.binding, directReading))
+        assertFalse(SiloDirectSpeedTests({ null }, comparisons, bearer = { "bearer" }).recordDirect(first.binding, directReading))
         assertEquals(listOf("reading  80000"), clients.single().calls.filter { it.startsWith("reading") })
 
         // The client is replaced during the leg: the new one serves the same account, and gets nothing.

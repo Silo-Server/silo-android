@@ -18,6 +18,7 @@ import org.siloserver.direct.Reading
 import org.siloserver.silo.common.direct.DirectBinding
 import org.siloserver.silo.common.direct.DirectProbeOpening
 import org.siloserver.silo.common.direct.DirectProbeUrl
+import org.siloserver.silo.common.direct.DirectRouteComparison
 import org.siloserver.silo.common.direct.DirectSpeedComparison
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.BandwidthProbeResponseV2
@@ -28,17 +29,19 @@ import org.siloserver.silo.network.apiv2.probeRetryAfterSeconds
 /*
  * The Silo Direct side of the connection speed test (contract v1 step 10): a
  * **Test speed** whose account has a Direct client measures the direct
- * connection after the regular one, and every finished test goes to the
- * bundle as a reading.
+ * connection after the regular one, and so does an automatic test on a
+ * network where nothing compared the two lately. What both measured is the
+ * comparison later starts go by, and every finished test goes to the bundle
+ * as a reading.
  */
 
 /**
- * The `size` of a Direct leg. One tap stays under the account's probe limit
+ * The `size` of a **Test speed**'s Direct leg. One tap stays under the account's probe limit
  * of 2,000,000,000 bytes per 10 minutes: the regular leg asks for at most
  * 1,000,000,000 (the accurate test, or the baseline's 200,000,000 and its
  * four 200,000,000-byte comparison downloads), and this leg for half that,
- * the contract's cap per leg. An automatic quick test (100,000,000) in the
- * same 10 minutes still fits.
+ * the contract's cap per leg. An automatic test (100,000,000 for each path it
+ * measures) in the same 10 minutes still fits.
  */
 const val DIRECT_LEG_BYTES = 500_000_000L
 
@@ -63,7 +66,16 @@ interface DirectSpeedTests {
     /** Whether a **Test speed** made as [scope] runs a Direct leg. Asks the bundle nothing. */
     suspend fun runsDirectLeg(scope: AuthScopeSnapshot): Boolean
 
-    /** Opens the Direct leg's probe of [sizeBytes] for a **Test speed** made as [scope]. */
+    /** Whether Silo Direct runs and no comparison of the two paths stands for [scope]'s account on [network] ([org.siloserver.silo.common.direct.comparisonNetworkKey]). */
+    fun lacksRouteComparison(scope: AuthScopeSnapshot, network: String): Boolean = false
+
+    /** Whether an automatic test made as [scope] has a direct path to measure; when it [waits], one still coming up counts. Wakes no engine. */
+    suspend fun hasDirectPath(scope: AuthScopeSnapshot, waits: Boolean): Boolean = false
+
+    /** Keeps what a test made as [scope] measured on both paths over [network], for later starts. */
+    fun recordRouteComparison(scope: AuthScopeSnapshot, network: String, comparison: DirectRouteComparison) = Unit
+
+    /** Opens the Direct leg's probe of [sizeBytes] for a test made as [scope]. */
     suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long): DirectProbeOpening
 
     /** Hands [reading], a finished regular test made as [scope], to the client of that identity when one exists. */

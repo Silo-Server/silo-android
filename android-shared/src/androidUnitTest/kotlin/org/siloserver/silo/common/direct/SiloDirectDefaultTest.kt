@@ -48,7 +48,11 @@ class SiloDirectDefaultTest {
         server = server,
         log = { logs += it },
         now = { currentTime },
+        regularIsMuchFaster = { it in muchFaster },
     )
+
+    /** The saved accounts whose regular path measured much faster on the network in use. */
+    private val muchFaster = mutableSetOf<String>()
 
     /** A coordinator with its client made and [first] as the client's status. */
     private fun TestScope.started(first: DirectStatus = idle): SiloDirectCoordinator = coordinator().also {
@@ -1070,6 +1074,97 @@ class SiloDirectDefaultTest {
         client.emit(idle)
         assertEquals("regular" to search, timed { direct.mediaTransport(own) })
         assertTrue("direct search: began (start)" in logs, "$logs")
+    }
+
+    // The much faster path
+
+    @Test
+    fun `where regular measured much faster a start names it at once and asks nothing`() = runTest {
+        muchFaster += "local-1"
+        for (status in listOf(idle, searching, direct)) {
+            clients.clear()
+            val coordinator = started(status)
+            assertEquals("regular" to 0L, timed { coordinator.mediaTransport(own) }, "$status")
+            assertEquals("regular" to 0L, timed { coordinator.mediaTransport(own, waitForDirect = false) }, "a replan the viewer asked for")
+            assertEquals(0, client.asked)
+            assertTrue(client.intents.isEmpty())
+        }
+        assertTrue("direct wait: none (regular_much_faster)" in logs, "$logs")
+    }
+
+    @Test
+    fun `a recovery asks the client however the paths measured`() = runTest {
+        muchFaster += "local-1"
+        val coordinator = started(direct)
+        assertEquals("direct" to 0L, timed { coordinator.mediaTransport(own, waitForDirect = false, recovery = true) })
+        assertEquals(1, client.asked)
+    }
+
+    @Test
+    fun `where regular measured much faster a start does not wait for the first capability read`() = runTest {
+        muchFaster += "local-1"
+        server.gate = CompletableDeferred()
+        val coordinator = coordinator().also { it.update(account); runCurrent() }
+        assertEquals("NotEligible" to 0L, timed { coordinator.mediaTransport(own) }, "sent without a transport, which is regular")
+    }
+
+    @Test
+    fun `Direct only and another account go by their own rule`() = runTest {
+        muchFaster += "local-1"
+        val directOnly = onDirectOnly(direct)
+        assertEquals("direct" to 0L, timed { directOnly.mediaTransport(own) })
+
+        muchFaster.clear()
+        muchFaster += "local-2"
+        clients.clear()
+        val coordinator = started(direct)
+        assertEquals("direct" to 0L, timed { coordinator.mediaTransport(own) })
+    }
+
+    @Test
+    fun `an automatic test finds a path that is up or still coming, and wakes nothing for it`() = runTest {
+        val up = started(direct)
+        assertTrue(up.hasDirectPathToMeasure(own, waits = false))
+        assertFalse(up.hasDirectPathToMeasure(own.copy(accountId = "local-2"), waits = true))
+        up.localRoute("entry-1")
+        runCurrent()
+        assertFalse(up.hasDirectPathToMeasure(own, waits = true))
+
+        clients.clear()
+        val coming = started(starting)
+        assertFalse(coming.hasDirectPathToMeasure(own, waits = false))
+        val found = async { coming.hasDirectPathToMeasure(own, waits = true) }
+        advanceTimeBy(3_000)
+        assertFalse(found.isCompleted)
+        client.emit(direct)
+        assertTrue(found.await())
+
+        clients.clear()
+        val parked = started(idle)
+        val began = currentTime
+        assertFalse(parked.hasDirectPathToMeasure(own, waits = true))
+        assertEquals(search, currentTime - began, "the wait a start gets, at most")
+        assertTrue(client.intents.isEmpty())
+        // It began no search: the next start wakes the engine and waits its full time.
+        client.onPlay = searching
+        assertEquals("regular" to search, timed { parked.mediaTransport(own) })
+        assertEquals(listOf(Intent.PLAY), client.intents)
+
+        clients.clear()
+        val blocked = started(status("off", "regular", "udp_blocked", facts = listOf("udp_blocked")))
+        val asked = currentTime
+        assertFalse(blocked.hasDirectPathToMeasure(own, waits = true))
+        assertEquals(asked, currentTime, "nothing to wait for")
+
+        // What is left of a search under way, and nothing once it found nothing.
+        clients.clear()
+        val looking = started(searching)
+        advanceTimeBy(5_000)
+        for (left in listOf(search - 5_000, 0L)) {
+            val from = currentTime
+            assertFalse(looking.hasDirectPathToMeasure(own, waits = true))
+            assertEquals(left, currentTime - from)
+        }
     }
 
     // What counts as "found nothing"

@@ -77,7 +77,7 @@ internal fun directHostNotReady(document: String): Boolean {
     return (api["state"] as? JsonPrimitive)?.content != "available"
 }
 
-/** The `playback.connection_path` setting's value; anything but `direct_only` is automatic. */
+/** The connection path [setting] names; anything but `direct_only` is automatic. */
 fun connectionPathOf(setting: String?): ConnectionPath =
     if (setting == ConnectionPath.DIRECT_ONLY.wire) ConnectionPath.DIRECT_ONLY else ConnectionPath.AUTOMATIC
 

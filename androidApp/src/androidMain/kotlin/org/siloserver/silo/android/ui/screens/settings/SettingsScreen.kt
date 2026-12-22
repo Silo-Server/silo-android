@@ -212,7 +212,6 @@ fun SettingsScreen(
             PhoneSettingsOverview(
                 state = state,
                 visibleCategories = visibleCategories,
-                connectionPathShown = connectionPathShown(viewModel),
                 onBackClick = onBackClick,
                 onSwitchProfile = onSwitchProfile,
                 onCategorySelected = { category ->
@@ -245,7 +244,6 @@ fun SettingsScreen(
 private fun PhoneSettingsOverview(
     state: SettingsUiState,
     visibleCategories: List<MobileSettingsCategory>,
-    connectionPathShown: Boolean,
     onBackClick: (() -> Unit)?,
     onSwitchProfile: () -> Unit,
     onCategorySelected: (MobileSettingsCategory) -> Unit,
@@ -257,7 +255,7 @@ private fun PhoneSettingsOverview(
     val search = SettingsSearch(query)
 
     val filteredCategories = visibleCategories.filter { category ->
-        matchesCategory(category, search, connectionPathShown)
+        matchesCategory(category, search)
     }
     val matchesSignOut = search.matches(
         *searchTerms(CommonR.string.settings_search_terms_signOut, "sign out", "account"),
@@ -384,8 +382,7 @@ private fun TabletTwoPaneSettings(
     } else {
         visibleCategories.first()
     }
-    val connectionPathShown = connectionPathShown(viewModel)
-    val filteredCategories = visibleCategories.filter { matchesCategory(it, search, connectionPathShown) }
+    val filteredCategories = visibleCategories.filter { matchesCategory(it, search) }
 
     Row(modifier = Modifier.fillMaxSize()) {
         // Persistent left category rail
@@ -548,16 +545,10 @@ private fun TabletTwoPaneSettings(
     }
 }
 
-/** Whether Playback shows the Silo Direct Connection path row for the active account. */
-@Composable
-private fun connectionPathShown(viewModel: SettingsViewModel): Boolean =
-    viewModel.connectionPath?.state?.collectAsState()?.value?.visible == true
-
 @Composable
 private fun matchesCategory(
     category: MobileSettingsCategory,
     search: SettingsSearch,
-    connectionPathShown: Boolean,
 ): Boolean =
     search.matches(stringResource(category.titleRes), stringResource(category.subtitleRes)) || when (category) {
         MobileSettingsCategory.General -> search.matches(
@@ -583,12 +574,6 @@ private fun matchesCategory(
                 "connection speed", "audio", "next episode", "skip", "intros", "recaps",
                 "credits", "still watching", "picture-in-picture", "hdr", "dolby vision",
                 "passthrough", "advanced", "reset",
-            ),
-        ) || search.matches(
-            *connectionPathSearchTerms(
-                shown = connectionPathShown,
-                label = stringResource(CommonR.string.settingsManifest_playback_connection_path_label),
-                directOnlyLabel = stringResource(CommonR.string.settingsManifest_playback_connection_path_option_direct_only),
             ),
         )
         MobileSettingsCategory.Subtitles -> search.matches(
@@ -627,15 +612,6 @@ internal class SettingsSearch(query: String) {
     fun matches(vararg terms: String): Boolean =
         needle.isEmpty() || terms.any { it.contains(needle, ignoreCase = true) }
 }
-
-/**
- * What finds Playback for the Silo Direct Connection path row: its English
- * names, and its label and "Direct only" option in the app's language. Nothing
- * while Playback does not show the row: a search must not lead to a page that
- * then has nothing to show for it.
- */
-internal fun connectionPathSearchTerms(shown: Boolean, label: String, directOnlyLabel: String): Array<String> =
-    if (shown) arrayOf("connection path", "direct", "direct only", label, directOnlyLabel) else emptyArray()
 
 @Composable
 private fun searchTerms(@StringRes id: Int, vararg english: String): Array<String> =

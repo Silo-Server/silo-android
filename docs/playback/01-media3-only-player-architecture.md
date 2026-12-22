@@ -437,6 +437,26 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   test due again; without a target any current reading proves it. A check that
   fails or is refused waits for the next one. **Test speed** runs even with a
   current reading. Leaving the foreground stops it.
+- **Regular against Silo Direct.** A start takes Direct when there is a path,
+  except where Direct measured under 100 Mbps, in a result that is not a lower
+  bound, and the regular path at least twice as fast. Then a
+  start, or a replan the viewer asked for, names regular at once, without
+  asking the Direct client or waiting for a path. **Test speed** measures both
+  paths. So does an automatic test where the account has a direct path up, is
+  off the Local route and holds no current comparison for the network, even
+  with a reading that proves the link: the regular path and then the direct
+  one, each a quick test with no target, where a leg whose bytes run out
+  before its time is a lower bound. A path still coming up is waited for only
+  after the ordinary test had its turn. The server's `retest_after` holds a
+  comparison as it does any automatic test. One that ran to its end, whatever
+  it measured, is not repeated on that network for an hour. One that
+  playback held off or cut short runs after the playback and its quiet
+  period. `DirectRouteComparisonStore` keeps the result on the device, per
+  saved account and network, for the 16 newest networks: 24 hours when regular
+  won, 7 days otherwise. A network is named by its transport, interface and
+  router addresses, which stay the same after a reconnect. Two networks whose
+  routers share an address read as one. Whether the connection changed under a
+  test is told by Android's network handle instead, which is new each time.
 - **When not.** Never on a metered or cellular network, by the rule that picks
   the phone's cellular pair (`usesCellularQuality`, which ignores a VPN's own
   metered flag), and never while local media plays or loads. The process's one Media3 player

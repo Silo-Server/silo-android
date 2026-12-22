@@ -66,8 +66,11 @@ class SequencedPlaybackDirectTransportTest {
             asked += scope
             return answer
         }
-        override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot): MediaTransportAdvice {
+        /** Whether each of [askedWithoutWait] was a recovery the app started itself. */
+        val recoveries = mutableListOf<Boolean>()
+        override suspend fun adviseWithoutWait(scope: AuthScopeSnapshot, recovery: Boolean): MediaTransportAdvice {
             askedWithoutWait += scope
+            recoveries += recovery
             return advise(scope)
         }
         /** Per [adviseWithoutDirect] call: whether the start had already waited for its identity. */
@@ -382,6 +385,20 @@ class SequencedPlaybackDirectTransportTest {
             assertEquals(lost, resent)
             assertEquals("direct", resent.transport())
             assertEquals(3, advisor.asked.size)
+        } finally { c.close() }
+    }
+
+    @Test fun aRecoveryWhoseClientIsGoneAsksAsARecovery() = runTest {
+        val binding = Binding("start")
+        val advisor = Advisor(MediaTransportAdvice.Send(MEDIA_TRANSPORT_DIRECT, binding))
+        val server = Server().apply { startDecision = decision("direct"); replanDecision = decision("direct") }
+        val (runtime, c) = runtime(server, advisor)
+        try {
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            assertIs<ApiResult.Success<*>>(runtime.replan("session-1", replanRequest("track", TRACK_CHANGE_V3_OPERATION)))
+            binding.isLive = false
+            assertIs<ApiResult.Success<*>>(runtime.replan("session-1", replanRequest("recovery", FAILURE_RECOVERY_V3_OPERATION)))
+            assertEquals(listOf(false, true), advisor.recoveries)
         } finally { c.close() }
     }
 

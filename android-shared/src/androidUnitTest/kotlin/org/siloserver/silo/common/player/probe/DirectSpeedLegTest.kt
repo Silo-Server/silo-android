@@ -13,10 +13,12 @@ import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.siloserver.direct.Reading
+import org.siloserver.silo.common.direct.comparisonNetworkKey
 import org.siloserver.silo.common.direct.DirectBinding
 import org.siloserver.silo.common.direct.DirectClient
 import org.siloserver.silo.common.direct.DirectProbeOpening
 import org.siloserver.silo.common.direct.DirectProbeUrl
+import org.siloserver.silo.common.direct.DirectRouteComparison
 import org.siloserver.silo.common.direct.DirectSpeedComparison
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
@@ -35,7 +37,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The Silo Direct leg of **Test speed** and the readings each test hands the bundle. */
+/** The Silo Direct leg of **Test speed** and of an automatic comparison, and the readings each test hands the bundle. */
 class DirectSpeedLegTest {
     private class Network : PlaybackNetworkEvidenceProvider {
         val state = MutableStateFlow(WIFI)
@@ -44,7 +46,7 @@ class DirectSpeedLegTest {
     }
 
     /**
-     * One body: 1 MB every 100 ms (80 Mbps), ending after [endAfterMs] or cut
+     * One body: [chunk] bytes every 100 ms (80 Mbps by default), ending after [endAfterMs] or cut
      * (a failed read, as the gateway cutting it) after [cutAfterMs] when
      * given, on [protocol].
      */
@@ -54,6 +56,7 @@ class DirectSpeedLegTest {
         val receipt: String? = null,
         val endAfterMs: Long? = null,
         val cutAfterMs: Long? = null,
+        val chunk: Int = 1_000_000,
     ) {
         fun response(): BandwidthProbeResponseV2 {
             val start = test.currentTime
@@ -61,7 +64,7 @@ class DirectSpeedLegTest {
                 delay(100)
                 val elapsed = test.currentTime - start
                 if (cutAfterMs != null && elapsed > cutAfterMs) throw ProbeDownloadFailed()
-                if (endAfterMs != null && elapsed > endAfterMs) -1 else 1_000_000
+                if (endAfterMs != null && elapsed > endAfterMs) -1 else chunk
             }
         }
     }
@@ -75,7 +78,8 @@ class DirectSpeedLegTest {
         var directReport = ProbeReport.STORED
         /** Runs inside each report, while it is in flight. */
         var duringReport: suspend () -> Unit = {}
-        override suspend fun target() = BandwidthProbeTargetLookup.Found(TARGET)
+        var target = TARGET
+        override suspend fun target() = BandwidthProbeTargetLookup.Found(target)
         override suspend fun download(
             target: BandwidthProbeTarget,
             mode: SpeedTestMode,
@@ -93,7 +97,9 @@ class DirectSpeedLegTest {
             events += "report " + if (direct) "direct" else "regular"
             return if (direct) directReport else ProbeReport.STORED
         }
-        override suspend fun storedReading(target: BandwidthProbeTarget) = StoredReadingLookup.Found(null, null)
+        var stored = StoredReadingLookup.Found(null, null)
+        var reads = 0
+        override suspend fun storedReading(target: BandwidthProbeTarget) = stored.also { reads++ }
     }
 
     private class Direct(val events: MutableList<String>) : DirectSpeedTests {
@@ -108,6 +114,16 @@ class DirectSpeedLegTest {
         override suspend fun runsDirectLeg(scope: AuthScopeSnapshot): Boolean {
             events += "runsDirectLeg"
             return runs
+        }
+        /** Nothing compared the two paths on the network in use lately. */
+        var lacksComparison = false
+        /** Whether a direct path is up for an automatic test, or comes up for one that waits. */
+        var path: suspend (waits: Boolean) -> Boolean = { true }
+        val comparisons = mutableListOf<Pair<String, DirectRouteComparison>>()
+        override fun lacksRouteComparison(scope: AuthScopeSnapshot, network: String) = lacksComparison
+        override suspend fun hasDirectPath(scope: AuthScopeSnapshot, waits: Boolean) = path(waits)
+        override fun recordRouteComparison(scope: AuthScopeSnapshot, network: String, comparison: DirectRouteComparison) {
+            comparisons += network to comparison
         }
         override suspend fun openProbe(scope: AuthScopeSnapshot, sizeBytes: Long): DirectProbeOpening {
             events += "openProbe"
@@ -295,13 +311,303 @@ class DirectSpeedLegTest {
     }
 
     @Test
-    fun `the automatic test records its reading and asks the bundle nothing that wakes the engine`() = runTest {
+    fun `an automatic test with nothing to compare measures the regular path and asks the bundle nothing`() = runTest {
         val harness = Harness(this)
         harness.scheduler.onForeground()
         advanceTimeBy(PROBE_START_DELAY_MS + 3_200)
         runCurrent()
         assertEquals(listOf("regular download QUICK", "report regular", "record REGULAR QUICK"), harness.events)
         assertEquals(Reading.Source.QUICK, harness.direct.readings.single().source)
+    }
+
+    // The automatic comparison
+
+    /** A harness whose server holds a reading that proves the link, on a network where nothing compared the paths. */
+    private fun TestScope.uncompared() = Harness(this).also {
+        it.direct.lacksComparison = true
+        it.server.stored = StoredReadingLookup.Found(BandwidthEstimate(300_000, "wifi", WALL), null)
+    }
+
+    /** Silo comes to the foreground, and [ms] pass. */
+    private fun TestScope.foreground(harness: Harness, ms: Long = COMPARISON_MS) {
+        harness.scheduler.onForeground()
+        advanceTimeBy(ms)
+        runCurrent()
+    }
+
+    @Test
+    fun `an automatic test compares the paths where nothing did lately, neither stopping at the target`() = runTest {
+        val harness = uncompared()
+        // Both paths reach this target in their first counted window.
+        harness.server.target = BandwidthProbeTarget(TARGET.url, TARGET.scope, targetKbps = 50_000)
+        harness.server.body = Body(this, chunk = 2_000_000)
+        foreground(harness)
+
+        assertEquals(
+            listOf(
+                "regular download QUICK", "report regular", "record REGULAR QUICK",
+                "openProbe", "direct download", "report direct", "record DIRECT QUICK",
+            ),
+            harness.events,
+        )
+        assertEquals(listOf(SpeedTestMode.QUICK.requestBytes), harness.direct.probeSizes)
+        assertEquals(listOf(160_000, 80_000), harness.server.reports.map { it.kbps })
+        assertTrue(harness.server.reports.all { it.manual == null && it.lowerBound == null })
+        val (network, compared) = harness.direct.comparisons.single()
+        assertEquals(comparisonNetworkKey(WIFI), network)
+        assertEquals(DirectRouteComparison(160_000, 80_000, false, WALL + COMPARISON_MS), compared)
+        assertTrue(compared.prefersRegular)
+    }
+
+    @Test
+    fun `Test speed records the comparison too, and a direct leg that ran out of bytes is a lower bound in it`() = runTest {
+        val harness = Harness(this)
+        harness.scheduler.runNow()
+        assertEquals(false, harness.direct.comparisons.single().second.directIsLowerBound)
+
+        harness.directBody = Body(this, protocol = ProbeHttpProtocol.H1, receipt = "direct-receipt", endAfterMs = 3_000)
+        harness.server.body = Body(this, chunk = 4_000_000)
+        harness.scheduler.runNow()
+        assertEquals(true, harness.direct.comparisons.last().second.directIsLowerBound)
+        assertFalse(harness.direct.comparisons.last().second.prefersRegular)
+    }
+
+    /** Silo leaves the foreground and comes back, and [ms] pass. */
+    private fun TestScope.returnToSilo(harness: Harness, ms: Long = COMPARISON_MS) {
+        harness.scheduler.onBackground()
+        runCurrent()
+        foreground(harness, ms)
+    }
+
+    private val Harness.directLegs get() = events.count { it == "openProbe" }
+
+    @Test
+    fun `a comparison that measured nothing is not repeated at once, and is an hour later or on another network`() = runTest {
+        val harness = uncompared()
+        harness.directAnswer = { BandwidthProbeResult.TooLittleData }
+        foreground(harness)
+        assertEquals(1, harness.directLegs)
+        assertTrue(harness.direct.comparisons.isEmpty())
+
+        returnToSilo(harness)
+        assertEquals(1, harness.directLegs)
+        assertEquals(1, harness.server.modes.size, "the reading in hand proves the link")
+        advanceTimeBy(COMPARISON_RETRY_MS)
+        returnToSilo(harness)
+        assertEquals(2, harness.directLegs)
+
+        harness.network.state.value = WIFI.copy(networkId = 2)
+        advanceTimeBy(COMPARISON_MS)
+        runCurrent()
+        assertEquals(3, harness.directLegs)
+    }
+
+    @Test
+    fun `a reconnect to the same network does not run a comparison again`() = runTest {
+        val harness = uncompared()
+        harness.directAnswer = { BandwidthProbeResult.TooLittleData }
+        harness.network.state.value = WIFI.copy(linkKey = "wlan0|192.168.1.1")
+        foreground(harness)
+        assertEquals(1, harness.directLegs)
+
+        harness.network.state.value = WIFI.copy(networkId = 2, linkKey = "wlan0|192.168.1.1")
+        advanceTimeBy(COMPARISON_MS)
+        runCurrent()
+        assertEquals(1, harness.directLegs)
+    }
+
+    @Test
+    fun `a comparison cut short in either leg, or whose regular leg failed, does not start the hour`() = runTest {
+        val regularLeg = PROBE_START_DELAY_MS + 1_000
+        val directLeg = PROBE_START_DELAY_MS + 4_000
+        val stops = mapOf<String, (Harness) -> Unit>(
+            "background" to { it.scheduler.onBackground() },
+            "network change" to { it.network.state.value = WIFI.copy(networkId = 2) },
+        )
+        for ((name, stop) in stops) for (at in listOf(regularLeg, directLeg)) {
+            val case = "$name at $at ms"
+            val harness = uncompared()
+            foreground(harness, at)
+            assertEquals(at == directLeg, "direct download" in harness.events, case)
+            stop(harness)
+            runCurrent()
+            harness.scheduler.onBackground()
+            runCurrent()
+            assertTrue(harness.direct.comparisons.isEmpty(), case)
+
+            // The same connection again.
+            harness.network.state.value = WIFI
+            runCurrent()
+            foreground(harness)
+            assertEquals(1, harness.direct.comparisons.size, case)
+        }
+
+        val failed = uncompared()
+        failed.server.body = Body(this, endAfterMs = 0)
+        foreground(failed)
+        assertTrue("openProbe" !in failed.events, "${failed.events}")
+        failed.server.body = Body(this)
+        returnToSilo(failed)
+        assertEquals(1, failed.direct.comparisons.size, "the regular leg failed")
+    }
+
+    @Test
+    fun `a comparison that playback cut short runs after it, with no return to the foreground`() = runTest {
+        for (at in listOf(PROBE_START_DELAY_MS + 1_000, PROBE_START_DELAY_MS + 4_000)) for (plays in listOf(10_000L, 600_000L, null)) {
+            val case = "at $at ms, playing $plays ms"
+            val harness = uncompared()
+            foreground(harness, at)
+            harness.scheduler.playbackStarting()
+            runCurrent()
+            if (plays != null) {
+                harness.mediaActive.value = true
+                advanceTimeBy(plays)
+                assertTrue(harness.direct.comparisons.isEmpty(), case)
+                harness.mediaActive.value = false
+            }
+            runCurrent()
+            val regular = harness.server.modes.size
+            if (plays != 600_000L) {
+                advanceTimeBy(PLAYBACK_START_QUIET_MS - (plays ?: 0) - 1)
+                assertEquals(regular, harness.server.modes.size, "$case: the quiet period")
+            }
+            advanceTimeBy(1 + COMPARISON_MS)
+            runCurrent()
+            assertEquals(1, harness.direct.comparisons.size, case)
+        }
+    }
+
+    @Test
+    fun `a comparison that playback held off runs after it`() = runTest {
+        val harness = uncompared()
+        harness.scheduler.playbackStarting()
+        harness.mediaActive.value = true
+        runCurrent()
+        foreground(harness, PLAYBACK_START_QUIET_MS)
+        assertTrue(harness.events.isEmpty())
+        harness.mediaActive.value = false
+        runCurrent()
+        advanceTimeBy(COMPARISON_MS)
+        runCurrent()
+        assertEquals(1, harness.direct.comparisons.size)
+    }
+
+    @Test
+    fun `playback that ends with nothing to compare reads and tests nothing`() = runTest {
+        val harness = uncompared()
+        harness.direct.lacksComparison = false
+        foreground(harness)
+        val reads = harness.server.reads
+        harness.mediaActive.value = true
+        runCurrent()
+        harness.mediaActive.value = false
+        advanceTimeBy(PLAYBACK_START_QUIET_MS + COMPARISON_MS)
+        runCurrent()
+        assertEquals(reads, harness.server.reads)
+        assertTrue(harness.events.isEmpty())
+    }
+
+    @Test
+    fun `the server's hold on tests holds a comparison, which runs once it is over`() = runTest {
+        val harness = uncompared()
+        harness.server.stored = harness.server.stored.copy(retestAfterEpochMs = WALL + 600_000)
+        foreground(harness, 300_000)
+        // Playback in between does not lift it.
+        harness.mediaActive.value = true
+        runCurrent()
+        harness.mediaActive.value = false
+        advanceTimeBy(299_999)
+        assertTrue(harness.events.isEmpty(), "${harness.events}")
+        advanceTimeBy(1 + COMPARISON_MS)
+        runCurrent()
+        assertEquals(1, harness.direct.comparisons.size)
+    }
+
+    @Test
+    fun `a path still coming up holds no ordinary test back, and is compared once it is there`() = runTest {
+        val harness = uncompared()
+        harness.server.stored = StoredReadingLookup.Found(null, null)
+        harness.server.target = BandwidthProbeTarget(TARGET.url, TARGET.scope, targetKbps = 50_000)
+        harness.direct.path = { waits -> if (waits) delay(4_000); waits }
+        foreground(harness, PROBE_START_DELAY_MS + 1_100)
+        // The ordinary test: it stopped at the target, a lower bound.
+        assertEquals(listOf(50_000), harness.server.reports.map { it.kbps })
+        assertEquals(true, harness.server.reports.single().lowerBound)
+
+        advanceTimeBy(4_000 + COMPARISON_MS)
+        runCurrent()
+        assertEquals(listOf(SpeedTestMode.QUICK, SpeedTestMode.QUICK), harness.server.modes)
+        assertEquals(1, harness.direct.comparisons.size)
+    }
+
+    @Test
+    fun `leaving the foreground as the ordinary test reports ends the wait for a comparison`() = runTest {
+        val harness = uncompared()
+        harness.server.stored = StoredReadingLookup.Found(null, null)
+        harness.direct.path = { waits -> waits }
+        harness.server.duringReport = { harness.scheduler.onBackground() }
+        foreground(harness, 2 * COMPARISON_MS)
+        assertEquals(listOf("regular download QUICK", "report regular", "record REGULAR QUICK"), harness.events)
+    }
+
+    @Test
+    fun `without a direct path the automatic test is what it was, and the hour does not start`() = runTest {
+        val harness = uncompared()
+        harness.direct.path = { false }
+        foreground(harness)
+        assertTrue(harness.events.isEmpty(), "a current reading proves the link")
+
+        // No reading: the ordinary quick test runs.
+        harness.server.stored = StoredReadingLookup.Found(null, null)
+        returnToSilo(harness)
+        assertEquals(listOf("regular download QUICK", "report regular", "record REGULAR QUICK"), harness.events)
+
+        harness.direct.path = { true }
+        returnToSilo(harness)
+        assertEquals(1, harness.direct.comparisons.size)
+    }
+
+    @Test
+    fun `an automatic leg whose bytes run out before its time is a lower bound`() = runTest {
+        val harness = uncompared()
+        // 100 MB in 2.4 s from the first byte, about 330 Mbps, against a regular path three times as fast.
+        harness.server.body = Body(this, chunk = 12_000_000, endAfterMs = 900)
+        harness.directBody = Body(this, protocol = ProbeHttpProtocol.H1, receipt = "direct-receipt", chunk = 4_000_000, endAfterMs = 2_500)
+        foreground(harness)
+        val compared = harness.direct.comparisons.single().second
+        assertEquals(320_000, compared.directKbps)
+        assertTrue(compared.directIsLowerBound)
+        assertFalse(compared.prefersRegular)
+        assertEquals(listOf(true, true), harness.server.reports.map { it.lowerBound })
+    }
+
+    @Test
+    fun `no automatic comparison where automatic tests may not run, or on the Local route`() = runTest {
+        val cases = mapOf<String, (Harness) -> Unit>(
+            "automatic tests off" to { it.server.target = BandwidthProbeTarget(TARGET.url, TARGET.scope, automatic = false) },
+            "metered" to { it.network.state.value = WIFI.copy(metered = true) },
+            "media playing" to { it.mediaActive.value = true },
+            "playback just started" to { it.scheduler.playbackStarting() },
+            "Local route" to { it.localRoute.value = LOCAL_ROUTE },
+        )
+        for ((name, arrange) in cases) {
+            val harness = uncompared()
+            arrange(harness)
+            runCurrent()
+            foreground(harness)
+            assertTrue(harness.events.isEmpty(), "$name: ${harness.events}")
+        }
+    }
+
+    @Test
+    fun `playback that starts while the path comes up holds the comparison off`() = runTest {
+        val harness = uncompared()
+        harness.direct.path = { waits -> if (waits) delay(5_000); waits }
+        foreground(harness, PROBE_START_DELAY_MS + 1_000)
+        harness.scheduler.playbackStarting()
+        advanceTimeBy(COMPARISON_MS)
+        runCurrent()
+        assertTrue(harness.events.isEmpty(), "${harness.events}")
     }
 
     @Test
@@ -944,6 +1250,9 @@ class DirectSpeedLegTest {
 
     private companion object {
         const val WALL = 1_760_000_000_000L
+
+        /** An automatic comparison: the start delay, then two quick tests of 3 s from a first byte at 100 ms. */
+        const val COMPARISON_MS = PROBE_START_DELAY_MS + 2 * 3_100L
 
         /** The key of the client that serves the tests, its account's. */
         const val ACCOUNT = "account-1"

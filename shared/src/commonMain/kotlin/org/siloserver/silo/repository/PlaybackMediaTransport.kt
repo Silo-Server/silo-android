@@ -28,9 +28,11 @@ fun interface PlaybackMediaTransport {
     /**
      * [advise] for a request that must not wait for Silo Direct: a retry the
      * app makes itself or a replan it starts on its own. The answer is the
-     * one the client gives now.
+     * one the client gives now. [recovery]: a replan the app starts on its
+     * own, which is no new choice of path, so how fast the paths measured
+     * does not enter into it.
      */
-    suspend fun adviseWithoutWait(scope: AuthScopeSnapshot): MediaTransportAdvice = advise(scope)
+    suspend fun adviseWithoutWait(scope: AuthScopeSnapshot, recovery: Boolean = false): MediaTransportAdvice = advise(scope)
 
     /**
      * The advice for a start that [scope] sends to a server that cannot

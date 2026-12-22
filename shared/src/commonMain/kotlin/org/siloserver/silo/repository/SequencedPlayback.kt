@@ -863,7 +863,7 @@ class SequencedPlayback(
                 if (context == null) known.started else context.renderedTransport ?: MEDIA_TRANSPORT_REGULAR
             else -> {
                 // No replan waits for Direct: it takes Direct when the path is up and never holds a playing stream.
-                val chosen = when (val advice = mediaTransport.adviseWithoutWait(captured)) {
+                val chosen = when (val advice = mediaTransport.adviseWithoutWait(captured, recovery = !userIntent)) {
                     // No client for this identity: this attempt still names its transport, and regular needs none.
                     MediaTransportAdvice.NotEligible, MediaTransportAdvice.LocalOnly -> MEDIA_TRANSPORT_REGULAR
                     MediaTransportAdvice.Stop -> return@withLock directUnavailable()
