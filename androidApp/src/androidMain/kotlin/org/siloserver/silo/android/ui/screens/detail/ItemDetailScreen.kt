@@ -955,7 +955,7 @@ fun ItemDetailScreen(
                             },
                             onFavoriteClick = { viewModel.toggleFavorite() },
                             onWatchlistClick = { viewModel.toggleWatchlist() },
-                            onToggleWatched = { viewModel.toggleWatched() },
+                            onToggleSeriesWatched = { viewModel.toggleWatched() },
                             onPersonClick = onPersonClick,
                             onSimilarItemClick = onSimilarItemClick,
                             onPlayExtra = { extra ->

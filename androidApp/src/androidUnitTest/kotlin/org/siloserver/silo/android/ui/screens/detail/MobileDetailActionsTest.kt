@@ -582,6 +582,32 @@ class MobileDetailActionsTest {
     }
 
     @Test
+    fun markingTheLastUnwatchedEpisodeAlsoUpdatesTheSeriesWatchedState() = runItemDetailTest {
+        val repository = RecordingPersonalDataRepository(
+            mutableListOf({ ApiResult.Success(Unit) }),
+            engineDispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val client = dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
+            if (request.url.encodedPath.endsWith("/items/series-1")) {
+                respond(
+                    """{"content_id":"series-1","type":"series","title":"Series","cast":[],"crew":[],"versions":[],"subtitles":[],"user_data":{"played":true}}""",
+                    HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            } else {
+                respond("", HttpStatusCode.ServiceUnavailable)
+            }
+        }
+        val viewModel = itemDetailViewModel(repository, CatalogRepository(CatalogApi(client)), contentId = "series-1")
+        viewModel.seedSeriesDetail()
+
+        viewModel.setEpisodeWatched("season-1-episode-1", true)
+        advanceUntilIdle()
+
+        assertEquals(listOf("/api/v2/watched/season-1-episode-1"), repository.watchedPaths)
+        assertEquals(true, viewModel.uiState.value.detail?.userData?.played)
+    }
+
+    @Test
     fun episodePageHeroRepaintsAfterLongPressWatchedChange() = runItemDetailTest {
         val repository = RecordingPersonalDataRepository(
             mutableListOf({ ApiResult.Success(Unit) }),

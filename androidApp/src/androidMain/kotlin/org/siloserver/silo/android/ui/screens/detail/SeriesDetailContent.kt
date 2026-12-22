@@ -112,7 +112,8 @@ fun SeriesDetailContent(
     onShuffleSeason: ((Season) -> Unit)? = null,
     onFavoriteClick: () -> Unit,
     onWatchlistClick: () -> Unit,
-    onToggleWatched: () -> Unit,
+    /** Marks every episode of the series; the hero's Watched button marks the shown episode. */
+    onToggleSeriesWatched: () -> Unit,
     onPersonClick: (String) -> Unit,
     onSimilarItemClick: (String) -> Unit,
     onPlayExtra: (ItemExtra) -> Unit = {},
@@ -465,6 +466,7 @@ fun SeriesDetailContent(
                     playbackSelector()
                 },
             ) {
+                val episodeWatched = selectedEpisode?.userData?.played == true
                 HeroActionStack(
                     primaryLabel = computePlayLabel(
                         resources,
@@ -482,10 +484,18 @@ fun SeriesDetailContent(
                     primaryProgress = primaryProgress,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,
-                    isWatched = detail.userData?.played == true,
+                    isWatched = episodeWatched,
                     onToggleFavorite = onFavoriteClick,
                     onToggleWatchlist = onWatchlistClick,
-                    onToggleWatched = onToggleWatched,
+                    onToggleWatched = {
+                        selectedEpisode?.let { onEpisodeWatchedChange(it.contentId, !episodeWatched) }
+                    },
+                    watchedLabels = HeroToggleLabels(
+                        caption = stringResource(CommonR.string.detail_watched),
+                        turnOn = stringResource(CommonR.string.detail_more_markEpisodeWatched),
+                        turnOff = stringResource(CommonR.string.detail_more_markEpisodeUnwatched),
+                    ),
+                    watchedEnabled = selectedEpisode != null,
                     overflow = { dismiss ->
                         val part = partTabs?.selected
                         val episodeId = part?.contentId ?: selectedEpisodeContentId
@@ -543,6 +553,21 @@ fun SeriesDetailContent(
                                 },
                             )
                         }
+                        val seriesWatched = detail.userData?.played == true
+                        WatchedActionRow(
+                            text = stringResource(
+                                if (seriesWatched) {
+                                    CommonR.string.detail_more_markSeriesUnwatched
+                                } else {
+                                    CommonR.string.detail_more_markSeriesWatched
+                                },
+                            ),
+                            isWatched = seriesWatched,
+                            onClick = {
+                                dismiss()
+                                onToggleSeriesWatched()
+                            },
+                        )
                         if (seasonPartyAction != null) DetailPartyActionRow(seasonPartyAction, dismiss)
                         TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss)
                         ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)

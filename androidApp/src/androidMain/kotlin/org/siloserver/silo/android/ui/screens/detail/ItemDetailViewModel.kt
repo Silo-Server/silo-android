@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.port.PersonalWriteIntent
 import org.siloserver.silo.repository.withMembership
 import org.siloserver.silo.model.catalog.withoutNotInterested
 import org.siloserver.silo.playback.hasResumePoint
@@ -2221,13 +2222,35 @@ class ItemDetailViewModel(
                     succeededEpisodeWatchedGenerations[episodeContentId] = generation
                     _uiState.value.detail
                         ?.takeIf { it.type == "series" }
-                        ?.let { refreshSeasonsQuietly(it.contentId) }
+                        ?.let {
+                            refreshSeasonsQuietly(it.contentId)
+                            refreshSeriesWatched(it.contentId, writeIntent)
+                        }
                 }
                 else -> if (episodeWatchedMutationGenerations[episodeContentId] == generation) {
                     failedEpisodeWatchedGenerations[episodeContentId] = generation
                     updateEpisodeUserData(episodeContentId) { it.withoutPlayed(watched, previous) }
                 }
             }
+        }
+    }
+
+    private var seriesWatchedJob: Job? = null
+
+    /**
+     * Re-reads whether the whole series is watched, which an episode's change
+     * can flip. A series change made meanwhile is newer and keeps its state.
+     */
+    private fun refreshSeriesWatched(seriesId: String, episodeWrite: PersonalWriteIntent) {
+        val generation = watchedMutationGeneration
+        seriesWatchedJob?.cancel()
+        seriesWatchedJob = viewModelScope.launch {
+            val result = catalogRepository.getItemDetail(seriesId, libraryId = libraryId, fresh = true)
+            if (result !is ApiResult.Success || generation != watchedMutationGeneration ||
+                !personalDataRepository.isCurrent(episodeWrite)
+            ) return@launch
+            val played = result.data.userData?.played == true
+            updateOwnUserData { (it ?: LeafItemUserData()).copy(played = played) }
         }
     }
 
