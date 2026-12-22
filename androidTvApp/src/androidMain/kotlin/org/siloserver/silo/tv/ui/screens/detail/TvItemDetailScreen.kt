@@ -136,6 +136,7 @@ import org.siloserver.silo.common.ui.openYoutubeTrailer
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
 import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
+import org.siloserver.silo.model.catalog.EpisodeCardCaption
 import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.pendingEpisodeTranslationLanguage
 import org.siloserver.silo.model.audiobook.AudiobookNarration
@@ -2475,8 +2476,77 @@ private fun HeroActionRow(
     }
 
     if (moreOpen) {
+        // The row holding the shown episode's watch state: a later episode of a
+        // multi-episode video has none of its own. While another season loads,
+        // the old season's episode is still in the hero and gets no entry.
+        val shownEpisode = nextUp?.let { EpisodeRange.rowIdFor(state.episodes, it.contentId) }?.let { rowId ->
+            state.episodes.firstOrNull { it.contentId == rowId && it.seasonNumber == state.selectedSeason }
+        }
+        fun watchedOption(key: String, title: String, subtitle: String?, watched: Boolean, onToggle: () -> Unit) =
+            TvDialogOption(
+                key = key,
+                title = title,
+                subtitle = subtitle,
+                // Actions take icons, not checks: a check means "selected".
+                icon = if (watched) Icons.Rounded.RemoveDone else Icons.Rounded.CheckCircleOutline,
+                onClick = {
+                    moreOpen = false
+                    onToggle()
+                },
+            )
+        fun episodeCountLabel(count: Int): String? = count.takeIf { it > 0 }?.let {
+            resources.getQuantityString(CommonR.plurals.detail_episodeCount, it, it, LocaleFormat.integer(it))
+        }
         val options = buildList {
-            // Shuffle leads the menu, as on the web.
+            // Watched leads the menu, the shown episode first, as on tvOS.
+            shownEpisode?.let { episode ->
+                val episodeWatched = episode.userData?.played == true
+                add(
+                    watchedOption(
+                        key = "episode-watched",
+                        title = resources.getString(
+                            if (episodeWatched) {
+                                CommonR.string.detail_more_markEpisodeUnwatched
+                            } else {
+                                CommonR.string.detail_more_markEpisodeWatched
+                            },
+                        ),
+                        subtitle = EpisodeCardCaption.title(episode, detail.episodeLabels).text(resources),
+                        watched = episodeWatched,
+                        onToggle = { viewModel.onSetEpisodeWatched(episode.contentId, !episodeWatched) },
+                    ),
+                )
+            }
+            watchedSeason?.let { season ->
+                val seasonWatched = season.userData?.played == true
+                add(
+                    watchedOption(
+                        key = "season-watched",
+                        title = resources.getStringWithNames(
+                            if (seasonWatched) {
+                                CommonR.string.detail_more_markNamedSeasonUnwatched
+                            } else {
+                                CommonR.string.detail_more_markNamedSeasonWatched
+                            },
+                            tvSeasonPickerLabel(resources, season),
+                        ),
+                        subtitle = episodeCountLabel(season.episodeCount),
+                        watched = seasonWatched,
+                        onToggle = { viewModel.onSetSeasonWatched(season, !seasonWatched) },
+                    ),
+                )
+            }
+            add(
+                watchedOption(
+                    key = "watched",
+                    title = resources.getString(
+                        if (state.isWatched) watchedUnmarkLabel(detail) else watchedMarkLabel(detail),
+                    ),
+                    subtitle = if (detail.type == "series") episodeCountLabel(state.seasons.sumOf { it.episodeCount }) else null,
+                    watched = state.isWatched,
+                    onToggle = viewModel::onToggleWatched,
+                ),
+            )
             if (onShuffleSeries != null) {
                 add(
                     TvDialogOption(
@@ -2526,7 +2596,6 @@ private fun HeroActionRow(
                     title = resources.getString(
                         if (state.isFavorite) CommonR.string.detail_more_removeFavorite else CommonR.string.detail_more_addFavorite,
                     ),
-                    // Actions take icons, not checks: a check means "selected".
                     icon = if (state.isFavorite) Icons.Rounded.HeartBroken else Icons.Rounded.FavoriteBorder,
                     onClick = {
                         moreOpen = false
@@ -2534,40 +2603,6 @@ private fun HeroActionRow(
                     },
                 ),
             )
-            add(
-                TvDialogOption(
-                    key = "watched",
-                    title = resources.getString(
-                        if (state.isWatched) watchedUnmarkLabel(detail) else watchedMarkLabel(detail),
-                    ),
-                    icon = if (state.isWatched) Icons.Rounded.RemoveDone else Icons.Rounded.CheckCircleOutline,
-                    onClick = {
-                        moreOpen = false
-                        viewModel.onToggleWatched()
-                    },
-                ),
-            )
-            watchedSeason?.let { season ->
-                val seasonWatched = season.userData?.played == true
-                add(
-                    TvDialogOption(
-                        key = "season-watched",
-                        title = resources.getStringWithNames(
-                            if (seasonWatched) {
-                                CommonR.string.detail_more_markNamedSeasonUnwatched
-                            } else {
-                                CommonR.string.detail_more_markNamedSeasonWatched
-                            },
-                            tvSeasonPickerLabel(resources, season),
-                        ),
-                        icon = if (seasonWatched) Icons.Rounded.RemoveDone else Icons.Rounded.CheckCircleOutline,
-                        onClick = {
-                            moreOpen = false
-                            viewModel.onSetSeasonWatched(season, !seasonWatched)
-                        },
-                    ),
-                )
-            }
             if (detail.type == "movie" || detail.type == "series") {
                 add(
                     TvDialogOption(
@@ -2634,8 +2669,9 @@ private fun HeroActionRow(
             title = stringResource(CommonR.string.detail_more_title),
             options = options,
             onDismiss = { moreOpen = false },
-            // Shuffle is first and takes focus over a selected toggle below it.
-            initialFocusKey = options.firstOrNull()?.key?.takeIf { it.startsWith("shuffle-") },
+            // The first entry when the menu opened: one that appears above it
+            // later, once a season loads, must not take focus mid-press.
+            initialFocusKey = remember { options.first().key },
         )
     }
 
