@@ -3072,6 +3072,9 @@ fun TvPlayerScreen(
             hudMenuClearance = if (state.hudOpen) tvPlayerMenuTitleClearance(hudMenu, playbackDetail) else 0.dp,
             showNextUp = state.showNextUp,
             nextEpisode = state.nextEpisode,
+            nextUpLookup = state.nextUpLookup,
+            finishedTitle = if (state.contentType == "episode") state.seriesTitle else state.title,
+            finishedIsEpisode = state.contentType == "episode",
             shuffle = state.shuffle,
             nextUpVideoEnded = state.nextUpVideoEnded,
             nextUpCountdownSeconds = state.nextUpCountdownSeconds,
@@ -3793,6 +3796,11 @@ private fun TvRoomIndicator(
 @Composable
 private fun TvPlayerNextUpOverlay(
     nextEpisode: NextEpisodeState?,
+    /** What [nextEpisode]'s absence means. */
+    lookup: TvNextUpLookup,
+    /** The series, or the movie, that has just played. */
+    finishedTitle: String?,
+    finishedIsEpisode: Boolean,
     videoEnded: Boolean,
     countdownSeconds: Int?,
     countdownTotalSeconds: Int,
@@ -3941,9 +3949,10 @@ private fun TvPlayerNextUpOverlay(
                                 )
                             }
                         }
+                        val lookingUp = nextEpisode == null && lookup == TvNextUpLookup.Loading
                         val eyebrow = stringResource(
                             when {
-                                nextEpisode == null -> if (videoEnded) {
+                                nextEpisode == null && !lookingUp -> if (videoEnded) {
                                     CommonR.string.upNext_headingFinished
                                 } else {
                                     CommonR.string.upNext_headingNothing
@@ -4122,21 +4131,34 @@ private fun TvPlayerNextUpOverlay(
                                 }
                             }
                         } else {
-                            // Finished / no-next-episode state.
-                            androidx.tv.material3.Text(
-                                text = stringResource(
-                                    if (videoEnded) CommonR.string.upNext_endOfPlayback else CommonR.string.upNext_almostFinished,
-                                ),
-                                color = Color.White,
-                                style = androidx.tv.material3.MaterialTheme.typography.headlineSmall,
-                            )
-                            androidx.tv.material3.Text(
-                                text = stringResource(
-                                    if (shuffle != null) CommonR.string.upNext_shuffleDone else CommonR.string.upNext_noNext,
-                                ),
-                                color = Color.White.copy(alpha = 0.62f),
-                                style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
-                            )
+                            if (lookingUp) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = TvPlayerChrome.Paper,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                    androidx.tv.material3.Text(
+                                        text = stringResource(
+                                            if (shuffle != null) CommonR.string.upNext_picking else CommonR.string.upNext_finding,
+                                        ),
+                                        color = Color.White,
+                                        style = androidx.tv.material3.MaterialTheme.typography.headlineSmall,
+                                    )
+                                }
+                            } else {
+                                TvNextUpFinishedText(
+                                    lookup = lookup,
+                                    finishedTitle = finishedTitle,
+                                    finishedIsEpisode = finishedIsEpisode,
+                                    videoEnded = videoEnded,
+                                    shuffling = shuffle != null,
+                                    hasOnDeck = onDeckItems.isNotEmpty(),
+                                )
+                            }
                             if (!videoEnded) {
                                 TvDialogActionRow(
                                     title = stringResource(CommonR.string.upNext_keepWatching),
@@ -4173,6 +4195,45 @@ private fun TvPlayerNextUpOverlay(
             }
         }
         }
+    }
+}
+
+/** Up Next's heading and message with nothing to play, worded as on Apple TV. */
+@Composable
+private fun TvNextUpFinishedText(
+    lookup: TvNextUpLookup,
+    finishedTitle: String?,
+    finishedIsEpisode: Boolean,
+    videoEnded: Boolean,
+    shuffling: Boolean,
+    hasOnDeck: Boolean,
+) {
+    val lookupFailed = lookup == TvNextUpLookup.Failed
+    val nothingNext = lookup == TvNextUpLookup.NothingNext
+    val title = finishedTitle?.takeIf { it.isNotBlank() && videoEnded && nothingNext && !shuffling }
+    androidx.tv.material3.Text(
+        text = when {
+            title != null -> stringResourceWithNames(CommonR.string.upNext_finishedTitle, title)
+            videoEnded -> stringResource(CommonR.string.upNext_endOfPlayback)
+            else -> stringResource(CommonR.string.upNext_almostFinished)
+        },
+        color = Color.White,
+        style = androidx.tv.material3.MaterialTheme.typography.headlineSmall,
+        maxLines = 2,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+    )
+    val message = when {
+        shuffling -> if (lookupFailed) CommonR.string.upNext_shuffleContinueFailed else CommonR.string.upNext_shuffleDone
+        lookupFailed -> if (hasOnDeck) CommonR.string.upNext_lookupFailed else CommonR.string.upNext_lookupFailedAlone
+        finishedIsEpisode && nothingNext -> if (hasOnDeck) CommonR.string.upNext_noNextOnDeck else CommonR.string.upNext_noNext
+        else -> CommonR.string.upNext_pickFromOnDeck.takeIf { hasOnDeck }
+    }
+    message?.let {
+        androidx.tv.material3.Text(
+            text = stringResource(it),
+            color = Color.White.copy(alpha = 0.62f),
+            style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
@@ -4689,6 +4750,9 @@ private fun TvPlayerOverlays(
     hudMenuClearance: Dp = 0.dp,
     showNextUp: Boolean,
     nextEpisode: NextEpisodeState?,
+    nextUpLookup: TvNextUpLookup,
+    finishedTitle: String?,
+    finishedIsEpisode: Boolean,
     nextUpVideoEnded: Boolean,
     nextUpCountdownSeconds: Int?,
     nextUpCountdownTotalSeconds: Int,
@@ -4871,6 +4935,9 @@ private fun TvPlayerOverlays(
             if (showNextUp) {
                 TvPlayerNextUpOverlay(
                     nextEpisode = nextEpisode,
+                    lookup = nextUpLookup,
+                    finishedTitle = finishedTitle,
+                    finishedIsEpisode = finishedIsEpisode,
                     videoEnded = nextUpVideoEnded,
                     countdownSeconds = nextUpCountdownSeconds,
                     countdownTotalSeconds = nextUpCountdownTotalSeconds,
