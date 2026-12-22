@@ -36,7 +36,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class RequestsUiState(
-    /** The first load, with nothing to show yet. */
+    /** The first load, until all of it has answered, or a later one with nothing to show. */
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val hasLoaded: Boolean = false,
@@ -125,20 +125,21 @@ class RequestsViewModel(
     }
 
     /**
-     * Loads discover and the user's requests, showing each as it arrives: a
-     * slow list doesn't hold up discover, whose titles would miss what changed
-     * while they waited. Returns whether the user's requests read.
+     * Loads discover and the user's requests, storing each as it arrives so
+     * discover's titles don't miss what changes while a slow list is out. The
+     * first load shows neither until both have answered: the user's requests
+     * sit above discover and would push its cards down. Later loads keep what
+     * is shown. Returns whether the user's requests read.
      */
     suspend fun fetch(): Boolean {
         val generation = ++loadGeneration
-        _uiState.update { it.copy(isLoading = it.sections.isEmpty() && it.myRequests.isEmpty(), error = null) }
+        _uiState.update { it.copy(isLoading = !it.hasLoaded || (it.sections.isEmpty() && it.myRequests.isEmpty()), error = null) }
         val discover = viewModelScope.async {
             repository.discover().also { result ->
                 if (result !is ApiResult.Success || generation != loadGeneration) return@also
                 val sections = discoverCarousels(result.data)
                 _uiState.update {
                     it.copy(
-                        isLoading = it.isLoading && sections.isEmpty(),
                         sections = sections,
                         rowsBrowsable = result.data.rowOrder.isNotEmpty(),
                     )
@@ -148,7 +149,7 @@ class RequestsViewModel(
         val mine = repository.refreshMine()
         if (mine is ApiResult.Success && generation == loadGeneration) {
             val ordered = MyRequestsBucket.bucket(repository.mine.value).flatMap { it.second }
-            _uiState.update { it.copy(isLoading = it.isLoading && ordered.isEmpty(), myRequests = ordered) }
+            _uiState.update { it.copy(myRequests = ordered) }
             repository.prefetch(ordered)
         }
         val failure = listOf(discover.await(), mine).firstOrNull { it !is ApiResult.Success }

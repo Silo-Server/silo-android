@@ -68,6 +68,11 @@ class RequestSelectionRulesTest {
         var mineFails = false
         var titleGate: CompletableDeferred<Unit>? = null
         var mineGate: CompletableDeferred<Unit>? = null
+        var discoverGate: CompletableDeferred<Unit>? = null
+        var offerFails = false
+        var editGate: CompletableDeferred<Unit>? = null
+        /** Holds an options read for the whole title. */
+        var offerGate: CompletableDeferred<Unit>? = null
         var searchGate: CompletableDeferred<Unit>? = null
         var postGate: CompletableDeferred<Unit>? = null
         /** Holds an options read for named seasons. */
@@ -104,8 +109,10 @@ class RequestSelectionRulesTest {
                         server.searchGate?.await()
                         respond("""{"page":1,"total_pages":1,"total_results":1,"results":[$body]}""", headers = json)
                     }
-                    path == "/discover" ->
+                    path == "/discover" -> {
+                        server.discoverGate?.await()
                         respond("""{"items":[{"key":"row","title":"Row","results":[${server.title}]}],"row_order":[{"key":"row"}]}""", headers = json)
+                    }
                     path.startsWith("/detail/") -> {
                         val body = server.title
                         val fails = server.titleFails
@@ -116,7 +123,14 @@ class RequestSelectionRulesTest {
                         server.seasonGate?.await()
                         respond(server.offer.replace(""""offer":"auto"""", """"offer":"scoped""""), headers = json)
                     }
-                    request.method == HttpMethod.Get -> respond(if (path.startsWith("/options/")) server.offer else server.edit, headers = json)
+                    request.method == HttpMethod.Get && path.startsWith("/options/") -> {
+                        server.offerGate?.await()
+                        if (server.offerFails) respond("{}", HttpStatusCode.InternalServerError, json) else respond(server.offer, headers = json)
+                    }
+                    request.method == HttpMethod.Get -> {
+                        server.editGate?.await()
+                        respond(server.edit, headers = json)
+                    }
                     else -> {
                         server.postGate?.await()
                         respond(server.post.second, server.post.first, json)
@@ -464,21 +478,167 @@ class RequestSelectionRulesTest {
 
     // Round 2, finding 4
     @Test
-    fun discoverShowsBeforeASlowListAndKeepsWhatChangedMeanwhile() = runTest(timeout = 10.seconds) {
-        val server = Server()
+    fun theFirstLoadWaitsForBothReadsAndDiscoverKeepsWhatChangedMeanwhile() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { mine = record("r1") }
         val parts = connect(server)
         val list = CompletableDeferred<Unit>()
         server.mineGate = list
         val hub = RequestsViewModel(parts.repository).also { viewModels.put("hub", it) }
         runCurrent()
         fun card() = hub.uiState.value.sections.singleOrNull()?.results?.singleOrNull()
-        val shownEarly = card()?.request?.requestable
+        // Stored early, so changes patch it, but not shown until the list is there too.
+        assertEquals(true, card()?.request?.requestable)
+        assertTrue(hub.uiState.value.isLoading)
+        hub.load()
+        runCurrent()
+        assertTrue(hub.uiState.value.isLoading)
         server.title = title("""{"requestable":false,"status":"queued"}""")
         parts.repository.detail("movie", 7)
         list.complete(Unit)
         runCurrent()
         assertEquals("queued", card()?.request?.status)
-        assertEquals(true, shownEarly)
+        assertEquals(1, hub.uiState.value.myRequests.size)
+        assertFalse(hub.uiState.value.isLoading)
+
+        server.mineGate = CompletableDeferred()
+        hub.refresh()
+        runCurrent()
+        assertFalse(hub.uiState.value.isLoading)
+        assertEquals("queued", card()?.request?.status)
+    }
+
+    @Test
+    fun theFirstLoadWaitsForDiscoverWhenTheListAnswersFirst() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { mine = record("r1"); discoverGate = CompletableDeferred() }
+        val hub = RequestsViewModel(connect(server).repository).also { viewModels.put("hub", it) }
+        runCurrent()
+        assertEquals(1, hub.uiState.value.myRequests.size)
+        assertTrue(hub.uiState.value.isLoading)
+        server.discoverGate?.complete(Unit)
+        runCurrent()
+        assertFalse(hub.uiState.value.isLoading)
+    }
+
+    @Test
+    fun aFailedOfferRefreshSaysSoOnlyWhereItStillApplies() = runTest(timeout = 10.seconds) {
+        val server = Server().apply {
+            title = title(type = "series", seasons = """{"season_number":1},{"season_number":2}""")
+            mine = record("r1", type = "series")
+            offer = """{"offer":"auto","options":[],"selections":[""" +
+                """{"id":"r1","version":"uhd","status":"pending","requested_by_viewer":true,"can_cancel":true},""" +
+                """{"id":"r2","version":"standard","status":"pending"}]}"""
+            post = HttpStatusCode.NoContent to ""
+        }
+        val vm = open(connect(server), type = "series")
+
+        /** Follows a listed request, does [meanwhile] while the offer is read again, then fails that read. */
+        fun refreshFailsAfter(meanwhile: () -> Unit) {
+            vm.dismissOptions()
+            server.offerFails = false
+            server.offerGate = null
+            vm.openOptions()
+            runCurrent()
+            val read = CompletableDeferred<Unit>()
+            server.offerFails = true
+            server.offerGate = read
+            vm.toggleSelectionFollow("r2")
+            runCurrent()
+            assertFalse(vm.uiState.value.busy)
+            meanwhile()
+            runCurrent()
+            read.complete(Unit)
+            runCurrent()
+        }
+
+        refreshFailsAfter {}
+        assertTrue(vm.uiState.value.failure is RequestActionMessage.Failed)
+
+        refreshFailsAfter { vm.dismissOptions() }
+        // Reopening clears the earlier failure, so this one could only be new.
+        assertNull(vm.uiState.value.failure)
+
+        val scoped = CompletableDeferred<Unit>()
+        server.seasonGate = scoped
+        refreshFailsAfter { vm.toggleSeason(2) }
+        assertNull(vm.uiState.value.failure)
+        assertTrue(vm.uiState.value.optionsLoading)
+        scoped.complete(Unit)
+        runCurrent()
+        assertFalse(vm.uiState.value.optionsLoading)
+        assertEquals("scoped", vm.uiState.value.draft?.offer?.offer)
+
+        val settings = CompletableDeferred<Unit>()
+        server.editGate = settings
+        refreshFailsAfter { vm.editOptions("r1") }
+        assertNull(vm.uiState.value.failure)
+        assertTrue(vm.uiState.value.optionsLoading)
+        settings.complete(Unit)
+        runCurrent()
+        assertEquals("r1", vm.uiState.value.draft?.editingId)
+    }
+
+    @Test
+    fun theListSettlesALostCancelWhileTheTitleCannotBeRead() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { title = title(PENDING); mine = record("r1"); offer = SELECTION }
+        val vm = open(connect(server))
+        vm.openOptions()
+        runCurrent()
+        server.titleFails = true
+        server.mine = record("r1", outcome = "cancelled", updated = "later")
+        vm.cancelSelection("r1")
+        runCurrent()
+        assertNull(vm.uiState.value.actionErrorMessage)
+        assertFalse(vm.uiState.value.isCancelHeld("r1"))
+    }
+
+    @Test
+    fun aTitleReadThatEndsWithTheSessionOrIsCancelledReadsNoList() = runTest(timeout = 10.seconds) {
+        val server = Server().apply { mine = record("r1") }
+        val parts = connect(server)
+        val vm = open(parts)
+        val title = CompletableDeferred<Unit>()
+        server.titleGate = title
+        vm.load()
+        runCurrent()
+        val before = server.count("GET /mine")
+        parts.repository.reset()
+        title.complete(Unit)
+        runCurrent()
+        assertEquals(before, server.count("GET /mine"))
+
+        server.titleGate = CompletableDeferred()
+        vm.load()
+        runCurrent()
+        viewModels.clear()
+        runCurrent()
+        assertEquals(before, server.count("GET /mine"))
+    }
+
+    @Test
+    fun aLostCancelOffersNothingForThatRequestUntilTheListAnswers() = runTest(timeout = 10.seconds) {
+        val server = Server().apply {
+            mine = record("r1") + "," + record("r2", version = "standard")
+            offer = """{"upgrade":true,"offer":"","options":[],"selections":[""" +
+                """{"id":"r1","version":"uhd","status":"pending","requested_by_viewer":true,"can_cancel":true},""" +
+                """{"id":"r2","version":"standard","status":"pending","requested_by_viewer":true,"can_cancel":true}]}"""
+        }
+        val vm = open(connect(server))
+        vm.openOptions()
+        runCurrent()
+        assertTrue(vm.uiState.value.canEdit("r1"))
+        val list = CompletableDeferred<Unit>()
+        server.mineGate = list
+        vm.cancelSelection("r1")
+        runCurrent()
+        assertFalse(vm.uiState.value.busy)
+        assertTrue(vm.uiState.value.isCancelHeld("r1"))
+        assertFalse(vm.uiState.value.canEdit("r1"))
+        assertFalse(vm.uiState.value.isCancelHeld("r2"))
+        assertTrue(vm.uiState.value.canEdit("r2"))
+        server.mine = record("r1", updated = "later") + "," + record("r2", version = "standard")
+        list.complete(Unit)
+        runCurrent()
+        assertTrue(vm.uiState.value.canEdit("r1"))
     }
 
     // Round 2, finding 5

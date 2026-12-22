@@ -133,8 +133,12 @@ data class RequestDetailUiState(
     /** Whether a cancel of request [id] may still land. */
     fun isCancelHeld(id: String): Boolean = unconfirmed.any { it is UnconfirmedRequestAction.Cancel && it.hold.requestId == id }
 
+    /** The dialog is open on the title's offer, not on a saved request's settings. */
+    internal val showsOffer: Boolean get() = optionsOpen && draft != null && draft.editingId == null
+
     fun canEdit(id: String): Boolean =
-        settingsSupported && draft?.titleOffer?.selections?.any { it.id == id && it.requestedByViewer && it.status == RequestStatus.Pending } == true &&
+        settingsSupported && !isCancelHeld(id) &&
+            draft?.titleOffer?.selections?.any { it.id == id && it.requestedByViewer && it.status == RequestStatus.Pending } == true &&
             records.any { it.id == id && it.status == RequestStatus.Pending && it.isActive && it.targets.isEmpty() }
 
     val primaryAction: RequestPrimaryAction
@@ -426,14 +430,18 @@ class RequestDetailViewModel(
     /**
      * Reads the title, then the user's records for it. Returns once the title
      * has answered: their list can be many pages long, and nothing on the page
-     * waits for it. [ownMaxAge] lets a recent read of the list stand in;
-     * settling an uncertain action passes zero so it sees the server's latest.
+     * waits for it. A title that can't be read doesn't keep the list from
+     * settling an uncertain action. [ownMaxAge] lets a recent read of the list
+     * stand in; settling an uncertain action passes zero so it sees the
+     * server's latest.
      */
     private suspend fun fetch(ownMaxAge: Duration = RequestsRepository.MineFreshness) {
         _uiState.update { it.copy(isLoading = it.detail == null, error = null) }
         val title = repository.detail(mediaType, tmdbId)
         showTitle(title)
-        if (title is ApiResult.Success) viewModelScope.launch { readOwnRecords(ownMaxAge) }
+        // The next session's list isn't this page's to read.
+        if (title is ApiResult.Error && title.error == "identity_changed") return
+        viewModelScope.launch { readOwnRecords(ownMaxAge) }
     }
 
     /** The page after a read of its title; a failed one shows the newest state known. */
@@ -558,15 +566,20 @@ class RequestDetailViewModel(
      * once one of them changed. A choice in progress stays as it is and only
      * the listed requests change: if its plan no longer holds, the server
      * refuses it and [submit] asks for a fresh one. [report] says so when the
-     * read fails; otherwise the dialog keeps what it has.
+     * read fails, unless the dialog has moved on; otherwise it keeps what it has.
      */
     private fun refreshOffer(report: Boolean = false) {
-        if (!_uiState.value.run { optionsOpen && draft != null && draft.editingId == null }) return
+        if (!_uiState.value.showsOffer) return
         offerRefreshJob?.cancel()
         offerRefreshJob = viewModelScope.launch {
             val result = repository.options(mediaType, tmdbId)
             if (result !is ApiResult.Success) {
-                if (report) optionsFailed(result)
+                if (report) {
+                    _uiState.update {
+                        if (it.busy || !it.showsOffer) it
+                        else it.copy(failure = RequestActionMessage.failure(result, SharedString.RequestSubmitFailed))
+                    }
+                }
                 return@launch
             }
             _uiState.update { state ->
