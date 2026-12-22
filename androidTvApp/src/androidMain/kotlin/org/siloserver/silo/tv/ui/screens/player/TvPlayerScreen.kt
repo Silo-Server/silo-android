@@ -1295,6 +1295,7 @@ fun TvPlayerScreen(
                 hudOpen = state.hudOpen,
                 partyPanelOpen = showPartyPanel,
                 showControls = state.showControls,
+                awaitingFirstFrame = state.awaitingFirstFrame,
                 paused = state.isPaused,
                 inWatchParty = watchParty != null,
                 // As it is at the press, like the rest: the composition can
