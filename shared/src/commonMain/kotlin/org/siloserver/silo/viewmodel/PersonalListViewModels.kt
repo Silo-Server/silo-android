@@ -127,8 +127,9 @@ abstract class PersonalListViewModel(
         query = newQuery
         // The old query's rows must not stand in for the new one — not while
         // it loads, and not if it fails (the grid would silently keep showing
-        // cards that do not match the selected sort/filters).
-        _uiState.update { it.copy(query = newQuery, items = emptyList(), total = 0, hasMore = false) }
+        // cards that do not match the selected sort/filters). Loading starts in
+        // the same update, or the cleared list would show as an empty one first.
+        _uiState.update { it.copy(query = newQuery, items = emptyList(), total = 0, hasMore = false, isLoading = true) }
         load(reset = true)
     }
 
