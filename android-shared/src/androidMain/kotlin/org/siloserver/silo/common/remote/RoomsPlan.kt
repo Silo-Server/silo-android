@@ -94,6 +94,9 @@ internal class RoomsPlan(private val clock: () -> Long, private val newId: () ->
     /** The requests that are still under way, by room. */
     val underWay: Map<String, String> get() = changes.mapValues { it.value.operation.id }
 
+    /** Rooms the title can still arrive in, also when the viewer has changed their mind since. */
+    val arriving: Set<String> get() = changes.filterValues { it.on || it.undoes != null }.keys
+
     /** Control the playback [source] belongs to. Wishes about another one are dropped. */
     fun control(source: RemoteDevice, roster: RemoteSnapshot) {
         if (source.id !in playing) {

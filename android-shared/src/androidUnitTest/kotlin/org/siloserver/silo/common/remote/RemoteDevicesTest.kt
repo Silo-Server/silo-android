@@ -1005,6 +1005,21 @@ class RemoteDevicesTest {
         }
     }
 
+    @Test fun everySeekGivesASlowLeaderItsFullTimeToLoad() = remote {
+        server.publish(devices = listOf(self.copy(leader = true), leader.copy(leader = false)))
+        settle()
+        player.landsAfterMs = 600_000
+        for (target in listOf(500.0, 700.0, 900.0)) {
+            advanceTimeBy(12_000)
+            server.publish(commands = listOf(command("seek", session = "mine").copy(position = target)))
+        }
+        advanceTimeBy(20_000)
+        fun lately() = server.heard.count { it.atMs > serverNow() - 5_000 }
+        assertTrue(lately() >= 10, "${lately()} reports in five seconds while it loads")
+        advanceTimeBy(15_000)
+        assertTrue(lately() <= 2, "but not for ever")
+    }
+
     @Test fun aLeaderThatLoadsItsStreamAgainKeepsSayingWhereItStands() = remote {
         server.publish(devices = listOf(self.copy(leader = true), leader.copy(leader = false)))
         advanceTimeBy(5_000)
@@ -1253,14 +1268,22 @@ class RemoteDevicesTest {
         advanceTimeBy(500)
         assertEquals(false, server.synced.last().paused)
 
-        // Without its sound it stands still for the others only when it is alone.
+        // One without sound is not over, in a group or alone. A TV it is sent to has to play it.
         player.interrupted = true
         advanceTimeBy(12_000)
         assertEquals(false, server.synced.last().paused)
         server.publish(devices = listOf(self.copy(groupId = null), idle))
-        advanceTimeBy(1_000)
-        assertEquals(true, server.synced.last().paused)
+        advanceTimeBy(12_000)
+        assertEquals(false, server.synced.last().paused)
+        assertTrue(abs(server.synced.last().position!! - player.position()) < 0.001)
         player.interrupted = false
+
+        // Some streams end before the length they promise. For the others the film is over all the same.
+        player.show { it.copy(position = 3_590.0) }
+        player.ended = true
+        advanceTimeBy(1_000)
+        assertEquals(3_600.0, server.synced.last().position)
+        player.ended = false
 
         // The other way round this screen is a little behind, and still plays its last moments.
         player.show { it.copy(position = 3_599.0) }
@@ -1442,6 +1465,28 @@ class RemoteDevicesTest {
             assertEquals(emptyList(), stops())
             assertNull(devices.state.value.stopping)
         }
+        // They do so after the first screen has given it up.
+        remote {
+            server.publish(devices = listOf(self.idleCopy(), source, idle))
+            player.close()
+            settle()
+            server.holdOperations = true
+            devices.control(source)
+            devices.playOnly(idle.id)
+            settle()
+            server.publish(devices = listOf(self.idleCopy(), source.idleCopy(), idle))
+            settle()
+            server.refusesStops = true
+            devices.stopEverywhere()
+            settle()
+            server.refusesStops = false
+            server.operations.removeAll { it.action == "stop_all" }
+            server.publish(devices = listOf(self.idleCopy(), source.copy(sessionId = "again", position = 0.0), idle))
+            server.finish("move", "failed", "source_changed")
+            advanceTimeBy(5_000)
+            assertEquals(emptyList(), stops())
+            assertNull(devices.state.value.stopping)
+        }
         // The move came to nothing, and the server started the source again.
         remote {
             stopWhileItMoves(source)
@@ -1471,6 +1516,23 @@ class RemoteDevicesTest {
             settle()
             assertNull(devices.state.value.stopping)
         }
+    }
+
+    @Test fun aScreenThatJustStartedItsStreamAgainIsNotSilentlyLeftPlaying() = remote {
+        val source = RemoteDevice("tv", "Office", "tvos", "office", "m", "1", 5.0)
+        server.publish(devices = listOf(self.idleCopy(), source, idle))
+        player.close()
+        settle()
+        devices.control(source)
+        server.refusesStops = true
+        devices.stopEverywhere()
+        advanceTimeBy(200)
+        assertNull(devices.state.value.failure)
+        server.publish(devices = listOf(self.idleCopy(), source.copy(sessionId = "restarted"), idle))
+        advanceTimeBy(2_000)
+        assertNull(devices.state.value.stopping)
+        assertEquals(true, devices.state.value.failure?.everywhere, "the viewer has to press once more")
+        assertEquals(setOf<String?>("office"), server.operations.filter { it.action == "stop_all" }.map { it.sessionId }.toSet())
     }
 
     @Test fun aRoomSwitchedOnAfterStopEverywhereTakesTheStopBack() = remote {

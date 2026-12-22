@@ -320,9 +320,17 @@ private class Refusal(val reason: String, val conflict: Boolean, val unreachable
  * Stop everywhere is for this title on these screens, however long the server needs. It never stops
  * anything else. [changes] are the requests that can still bring the title to one of them.
  */
-private class Ending(val content: String?, val rooms: Set<String>, val changes: Set<String>, val until: Long, playing: List<RemoteDevice>) {
-    /** Started again by a person, the same title is something else. */
-    private val sessions = playing.associate { it.id to it.sessionId }
+private class Ending(
+    val content: String?,
+    val rooms: Set<String>,
+    val changes: Set<String>,
+    val until: Long,
+    /**
+     * What each room played at that moment, or null when it had given the title up already. Started again
+     * by a person, the same title is something else. Rooms it can still arrive in are not listed.
+     */
+    private val sessions: Map<String, String?>,
+) {
     val stopped = mutableSetOf<String?>()
 
     /** The screens that lead what was to be stopped, wherever that went. */
@@ -921,7 +929,9 @@ class RemoteDevices(
         private fun presence(): RemotePresence {
             val frame = playedHere()?.takeIf { it.session != leftBehind } ?: return base
             val report = reports.next(read(frame))
-            return frame.copy(position = report.position, paused = !report.playing).presence(base).copy(sampledAtMs = report.serverMs)
+            // A stream can end before the length it promises. The others go by that length.
+            val position = if (report.playing || frame.paused) report.position else maxOf(report.position, frame.duration)
+            return frame.copy(position = position, paused = !report.playing).presence(base).copy(sampledAtMs = report.serverMs)
         }
 
         /** What plays here, also while it has no picture for a moment. */
@@ -1048,9 +1058,8 @@ class RemoteDevices(
         private fun read(frame: RemoteOutput): Report {
             val now = SystemClock.elapsedRealtime()
             val offset = clock.estimate.offsetMs?.takeIf { sampleTime }
-            // Nobody paused it, but it plays nothing more. In a group [standstill] answers for a silent one.
-            val over = standstill.silentLine == null &&
-                player?.let { it.ended() || it.interrupted() && !mutable.value.isGroupedOn(frame.content) } == true
+            // Nobody paused it, but it plays nothing more.
+            val over = standstill.silentLine == null && player?.ended?.invoke() == true
             fun report(position: Double, age: Long = 0) = Report(position, now - age, offset?.plus(now - age), playing = !frame.paused && !over)
             standstill.silentLine?.let { return report(it.at(now)) }
             val here = place()
@@ -1114,10 +1123,11 @@ class RemoteDevices(
             val rooms = plan.state
             val source = rooms.source ?: return
             val moves = plan.underWay
+            val involved = rooms.playing + source.id + moves.keys
             val asked = Ending(
-                source.contentId, rooms.playing + source.id + moves.keys, moves.values.toSet(),
+                source.contentId, involved, moves.values.toSet(),
                 until = SystemClock.elapsedRealtime() + STOP_PATIENCE_MS,
-                playing = mutable.value.roster?.devices.orEmpty().filter { it.id in rooms.playing },
+                sessions = (involved - plan.arriving).associateWith { room -> mutable.value.roster?.devices?.find { it.id == room }?.sessionId },
             )
             dismissFailure()
             endings.removeAll { it.content == asked.content }
@@ -1148,6 +1158,9 @@ class RemoteDevices(
                     mutable.value.roster?.let(asked::playing)?.let { return@launch stop(it, asked) }
                     endings -= asked
                     showStopping()
+                    // Without a move its stream has only just started again. The viewer has to press once more.
+                    val playsOn = mutable.value.roster?.devices?.any { it.id in asked.rooms && it.sessionId != null && it.contentId == asked.content }
+                    if (asked.changes.isEmpty() && playsOn == true) fail(RemoteFailure(refusal.reason, everywhere = true))
                 }
             }
         }
@@ -1506,6 +1519,7 @@ class RemoteDevices(
                     val silent = standstill.silentLine != null
                     val roomLeft = target + PARK_SECONDS + timings.seek < source.duration
                     standstill.jumped(jump)
+                    reports.restart()
                     if (!source.paused && !silent && owner.visible() && followed() != null && roomLeft) park(owner, jump)
                     else owner.seek(target, true)
                 }

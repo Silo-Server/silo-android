@@ -109,6 +109,9 @@ internal class Reports {
         return new
     }
 
+    /** A seek begins something new, however long the player has been loading. */
+    fun restart() { owedAt = 0L }
+
     /**
      * Whether the others need a new report. It takes two looks in a row to say that the last one is off
      * by more than [tolerance], because a single reading can be. After a jump a few more follow, so that
