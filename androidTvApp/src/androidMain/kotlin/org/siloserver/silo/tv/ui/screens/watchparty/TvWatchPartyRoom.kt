@@ -129,8 +129,13 @@ internal const val PARTY_KEY_SUGGEST_CARD = "suggest-card"
 internal fun tvPartySuggestionKey(id: String) = "s:$id"
 
 /** The control that owns focus on entry and when focus is lost: the primary action, else the next best. */
-internal fun tvPartyAnchorKey(room: RoomSnapshot, features: WatchPartyFeatures?, suggestions: List<Suggestion>): String {
-    val primary = watchPartyPrimaryAction(room, features, suggestions)
+internal fun tvPartyAnchorKey(
+    room: RoomSnapshot,
+    features: WatchPartyFeatures?,
+    suggestions: List<Suggestion>,
+    selectionUnavailable: Boolean,
+): String {
+    val primary = watchPartyPrimaryAction(room, features, suggestions, selectionUnavailable)
     return when {
         primary != WatchPartyPrimaryAction.None -> PARTY_KEY_PRIMARY
         watchPartySecondaryAction(room, primary) != null -> PARTY_KEY_SECONDARY
@@ -182,13 +187,14 @@ internal fun TvWatchPartyRoomView(
     val reconnecting = !connected && connection.epoch != 0L
     val (tone, connectionLabel) = watchPartyConnectionLabel(room, connected, reconnecting)
     val connectionText = connectionLabel.text()
-    val primary = watchPartyPrimaryAction(room, features, suggestions)
+    val unavailable = staged?.unavailable == true
+    val primary = watchPartyPrimaryAction(room, features, suggestions, unavailable)
     val secondary = watchPartySecondaryAction(room, primary)
-    val hero = watchPartyLobbyHero(room, suggestions)
+    val hero = watchPartyLobbyHero(room, suggestions, unavailable)
     val hint = watchPartyLobbyHint(room, suggestions)?.text()
     val voting = room.selectionMode == RoomSelectionMode.Vote && room.confirmedLobby
     val winner = if (room.selectionMode == RoomSelectionMode.Vote) roomVoteWinner(suggestions) else null
-    val warning = watchPartyLobbyBanner(room, selectionUnavailable = false, reconnecting = false)?.text()
+    val warning = watchPartyLobbyBanner(room, selectionUnavailable = unavailable, reconnecting = false)?.text()
     val resume = room.resumePositionSeconds?.takeIf { it > 0 && !voting && primary is WatchPartyPrimaryAction.Start }
     val startState = TvControlState.transient(
         connected && if (room.selectionMode == RoomSelectionMode.Vote) eligibility.canPromote else eligibility.canStart,
@@ -410,14 +416,17 @@ private fun HeroText(
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         TvPartyEyebrow(hero.eyebrow.text())
         val title = hero.title?.text() ?: staged?.title ?: stringResource(CommonR.string.watchParty_hero_loading)
-        val size = if (!hero.isVoteQuestion && hero.title == null && title.length > LONG_TITLE_CHARS) titleSize * 0.8f else titleSize
+        val muted = selected && !hero.isVoteQuestion && (staged == null || staged.unavailable)
+        // A name, or the words standing in for a refused one, steps down so the warning below still fits.
+        val isName = !hero.isVoteQuestion && (hero.title == null || staged?.unavailable == true)
+        val size = if (isName && title.length > LONG_TITLE_CHARS) titleSize * 0.8f else titleSize
         Text(
             text = title,
             fontSize = size,
             lineHeight = size * 1.06f,
             fontWeight = FontWeight.Bold,
             letterSpacing = (-0.5).sp,
-            color = if (staged == null && selected && hero.title == null) SiloSecondaryText else SiloOnSurface,
+            color = if (muted) SiloSecondaryText else SiloOnSurface,
             maxLines = if (hero.isVoteQuestion) 1 else 2,
             overflow = TextOverflow.Ellipsis,
         )

@@ -148,7 +148,16 @@ fun TvWatchPartyLobbyScreen(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val latestActionableIds by rememberUpdatedState(actionableIds)
     val latestSuggestionIds by rememberUpdatedState(suggestions.map { it.id })
-    val anchorKey = room?.let { tvPartyAnchorKey(it, state.features, suggestions) } ?: PARTY_KEY_BACK
+    val staged = rememberTvStagedPreview(
+        contentId = room?.selectedContentId,
+        fileId = room?.selectedFileId,
+        libraryId = room?.selectedLibraryId,
+        suggestions = suggestions,
+        refreshKey = room?.phase,
+    )
+    val anchorKey = room
+        ?.let { tvPartyAnchorKey(it, state.features, suggestions, staged?.unavailable == true) }
+        ?: PARTY_KEY_BACK
     val latestAnchorKey by rememberUpdatedState(anchorKey)
 
     // Remember which card had focus, so a card that vanishes under focus
@@ -189,11 +198,14 @@ fun TvWatchPartyLobbyScreen(
     // lands); while the viewer still sits on the old one, focus follows.
     var initialFocusClaimed by rememberSaveable { mutableStateOf(false) }
     var previousAnchor by remember { mutableStateOf<String?>(null) }
+    // Read while composing: when the old anchor's button goes away (the title
+    // turns out to be refused), its focus is gone before the effect runs.
+    val satOnOldAnchor = remember(anchorKey) { focus.isFocused(previousAnchor) }
     LaunchedEffect(room != null, anchorKey, modalOpen) {
         if (room == null || modalOpen) return@LaunchedEffect
         val previous = previousAnchor
         previousAnchor = anchorKey
-        val follow = previous != null && previous != anchorKey && focus.isFocused(previous)
+        val follow = previous != null && previous != anchorKey && (satOnOldAnchor || focus.isFocused(previous))
         if (initialFocusClaimed && !follow) return@LaunchedEffect
         val target = focus.requester(anchorKey)
         requestFocusUntilObserved(
@@ -247,13 +259,6 @@ fun TvWatchPartyLobbyScreen(
             showStopped = false
         }
     }
-    val staged = rememberTvStagedPreview(
-        contentId = room?.selectedContentId,
-        fileId = room?.selectedFileId,
-        libraryId = room?.selectedLibraryId,
-        suggestions = suggestions,
-        refreshKey = room?.phase,
-    )
     val stagedId = room?.selectedContentId?.takeIf { it.isNotBlank() }
     val memberState by produceState<ItemMemberState?>(initialValue = null, stagedId) {
         value = null
