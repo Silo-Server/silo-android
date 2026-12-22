@@ -28,7 +28,6 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.theme.SiloDestructive
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 
 /** Rename and Delete, for a collection the active profile made. */
@@ -105,8 +104,9 @@ internal fun ManageCollectionDialog(state: CollectionDetailUiState, viewModel: C
             }
         }
         CollectionDialog.Delete -> SiloDialog(
-            title = stringResourceWithNames(CommonR.string.profiles_delete_confirmTitle, state.title.orEmpty()),
-            message = state.dialogError?.text(),
+            // The named "Delete X?" strings say "profile" in some languages.
+            title = stringResource(CommonR.string.profiles_delete_action),
+            message = listOfNotNull(state.title, state.dialogError?.text()).joinToString("\n\n"),
             onDismissRequest = viewModel::closeDialog,
             icon = Icons.Outlined.Delete,
             iconTint = SiloDestructive,

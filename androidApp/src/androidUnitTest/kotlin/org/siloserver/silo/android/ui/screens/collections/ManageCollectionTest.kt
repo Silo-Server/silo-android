@@ -145,6 +145,49 @@ class ManageCollectionTest {
         }
     }
 
+    @Test
+    fun refreshFindsTheOwnerWhenTheFirstReadFailed() {
+        val server = Server().apply { listFails = true }
+        manageTest(server) { viewModel ->
+            assertFalse(viewModel.uiState.value.canManage)
+            server.listFails = false
+            viewModel.refresh()
+            await(viewModel) { !it.isRefreshing }
+            assertTrue(viewModel.uiState.value.canManage)
+            assertEquals("Films", viewModel.uiState.value.title)
+        }
+    }
+
+    @Test
+    fun savingAnUntouchedNameKeepsARenameMadeElsewhere() {
+        val server = Server()
+        manageTest(server) { viewModel ->
+            server.name = "Family"
+            server.version = 2
+            viewModel.openDialog(CollectionDialog.Rename)
+            await(viewModel) { it.editorReady }
+            assertEquals("Family", viewModel.uiState.value.draftName)
+            viewModel.rename()
+            await(viewModel) { it.dialog == null }
+            assertEquals("Family", viewModel.uiState.value.title)
+            assertTrue(server.writes.isEmpty())
+        }
+    }
+
+    @Test
+    fun renamingACollectionDeletedMeanwhileLeavesThePage() {
+        val server = Server()
+        manageTest(server) { viewModel ->
+            viewModel.openDialog(CollectionDialog.Rename)
+            await(viewModel) { it.editorReady }
+            server.gone = true
+            viewModel.setDraftName("Rainy days")
+            viewModel.rename()
+            await(viewModel) { it.deleted }
+            assertNull(viewModel.uiState.value.dialog)
+        }
+    }
+
     /** One collection on a server that checks If-Match, as the v2 routes do. */
     private class Server(val creator: String = "viewer") {
         var name = "Films"
@@ -152,6 +195,7 @@ class ManageCollectionTest {
         var gone = false
         var refuse = false
         var loseResponse = false
+        var listFails = false
         val writes = mutableListOf<String>()
 
         fun json() = """{"id":"mine","name":"$name","creator_profile_id":"$creator","profile_id":"$creator","is_shared":${creator != "viewer"}}"""
@@ -164,6 +208,8 @@ class ManageCollectionTest {
                 )
                 val path = request.url.encodedPath
                 when {
+                    path == "/api/v2/collections" && listFails ->
+                        respond("""{"title":"Unavailable","status":503}""", HttpStatusCode.ServiceUnavailable, headers)
                     path == "/api/v2/collections" -> respond("""{"items":[${json()}]}""", headers = headers)
                     path == "/api/v2/catalog" ->
                         respond("""{"items":[],"page":{"has_more":false,"next_cursor":null},"total":0}""", headers = headers)
@@ -214,7 +260,7 @@ class ManageCollectionTest {
             )
             store.put("detail", viewModel)
             viewModel.initialize("mine")
-            await(viewModel) { !it.isLoading && it.title != null }
+            await(viewModel) { !it.isLoading && (it.title != null || server.listFails) }
             block(viewModel)
         } finally {
             store.clear()

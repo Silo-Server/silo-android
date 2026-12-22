@@ -61,6 +61,7 @@ class CollectionDetailViewModel(
     private var continuation: CollectionContinuation? = null
     private var dialogJob: kotlinx.coroutines.Job? = null
     private var editor: CollectionEditor<Collection>? = null
+    private var draftEdited = false
     private var collectionId: String = ""
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
@@ -100,23 +101,7 @@ class CollectionDetailViewModel(
         pagingJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, isLoadingMore = false, error = null, canManage = false) }
 
-            // Load collection metadata from the list
-            when (val collectionsResult = collectionRepository.listCollections()) {
-                is ApiResult.Success -> {
-                    val collection = collectionsResult.data.collections.find { it.id == collectionId }
-                    val canManage = collection != null && collectionRepository.isOwn(collection)
-                    _uiState.update {
-                        it.copy(
-                            collection = collection,
-                            title = collection?.name,
-                            canManage = canManage,
-                        )
-                    }
-                }
-                is ApiResult.Error, is ApiResult.NetworkError -> {
-                    // Non-fatal: we can still show items
-                }
-            }
+            loadMetadata()
 
             // Load items
             when (val result = collectionRepository.getItems(collectionId, limit = pageSize).map { continuation = it.continuation; it.catalog }) {
@@ -141,6 +126,21 @@ class CollectionDetailViewModel(
                     }
                 }
             }
+        }
+    }
+
+    /** The name and ownership, from the list. Non-fatal: the items can still show without them. */
+    private suspend fun loadMetadata() {
+        val result = collectionRepository.listCollections()
+        if (result !is ApiResult.Success) return
+        val collection = result.data.collections.find { it.id == collectionId }
+        val canManage = collection != null && collectionRepository.isOwn(collection)
+        _uiState.update {
+            it.copy(
+                collection = collection,
+                title = collection?.name,
+                canManage = canManage,
+            )
         }
     }
 
@@ -280,6 +280,7 @@ class CollectionDetailViewModel(
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, isLoadingMore = false) }
+            if (_uiState.value.collection == null) loadMetadata()
             when (val result = collectionRepository.getItems(collectionId, limit = pageSize).map { continuation = it.continuation; it.catalog }) {
                 is ApiResult.Success -> {
                     _uiState.update {
@@ -319,6 +320,7 @@ class CollectionDetailViewModel(
     fun openDialog(dialog: CollectionDialog) {
         val state = _uiState.value
         if (!state.canManage || state.dialog != null) return
+        draftEdited = false
         _uiState.update { it.copy(dialog = dialog, draftName = it.title.orEmpty()) }
         loadEditor()
     }
@@ -331,7 +333,10 @@ class CollectionDetailViewModel(
         _uiState.update { it.copy(dialog = null, editorReady = false, dialogError = null) }
     }
 
-    fun setDraftName(name: String) = _uiState.update { it.copy(draftName = name) }
+    fun setDraftName(name: String) {
+        draftEdited = true
+        _uiState.update { it.copy(draftName = name) }
+    }
 
     /** Reads the version a write must match. Keeps the typed name when retried after a conflict. */
     fun loadEditor() {
@@ -345,7 +350,12 @@ class CollectionDetailViewModel(
             when {
                 result is ApiResult.Success -> {
                     editor = result.data
-                    _uiState.update { it.copy(editorReady = true) }
+                    // It may have been renamed elsewhere. An untouched draft follows, so saving
+                    // it can't put the old name back; a typed one stays.
+                    val name = result.data.value.name
+                    _uiState.update {
+                        it.copy(title = name, draftName = if (draftEdited) it.draftName else name, editorReady = true)
+                    }
                 }
                 dialog == CollectionDialog.Delete && result.isGone() -> finishDelete()
                 else -> _uiState.update { it.copy(dialogError = result.errorText(CommonR.string.collections_error_load)) }
@@ -372,7 +382,7 @@ class CollectionDetailViewModel(
         if (_uiState.value.isSaving) return
         write(CommonR.string.collections_error_delete) {
             collectionRepository.deleteCollection(collectionId, current)
-                .also { if (it is ApiResult.Success || it.isGone()) finishDelete() }
+                .also { if (it is ApiResult.Success) finishDelete() }
         }
     }
 
@@ -380,6 +390,7 @@ class CollectionDetailViewModel(
         _uiState.update { it.copy(isSaving = true, dialogError = null) }
         dialogJob = viewModelScope.launch {
             val result = send()
+            if (result.isGone()) finishDelete()
             if (_uiState.value.dialog == null) return@launch
             val reload = result.needsFreshRead()
             if (reload) editor = null
