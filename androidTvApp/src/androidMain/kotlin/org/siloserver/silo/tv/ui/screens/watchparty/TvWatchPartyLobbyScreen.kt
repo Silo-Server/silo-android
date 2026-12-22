@@ -208,6 +208,9 @@ fun TvWatchPartyLobbyScreen(
         val follow = previous != null && previous != anchorKey && (satOnOldAnchor || focus.isFocused(previous))
         if (initialFocusClaimed && !follow) return@LaunchedEffect
         val target = focus.requester(anchorKey)
+        // At once: the new anchor is often on screen already, and waiting for the
+        // first retry shows focus passing through whichever button took it.
+        if (follow) runCatching { target.requestFocus() }
         requestFocusUntilObserved(
             maxAttempts = 20,
             awaitAttempt = { delay(60) },
