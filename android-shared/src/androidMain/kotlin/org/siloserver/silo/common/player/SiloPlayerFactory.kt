@@ -367,6 +367,7 @@ class SiloPlayerFactory(
                 AppPackedAudioOutputProvider(
                     delegate = audioOutputProvider,
                     allows = appPackedPassthrough::allowsPacking,
+                    passthroughSwitch = appPackedPassthrough,
                     generateSessionId = {
                         (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
                     },

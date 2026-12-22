@@ -280,12 +280,46 @@ class HdmiAudioSinkReportTest {
 
         context.sendBroadcast(pluggedIntent().putExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 0))
         main.idle()
-        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
+        // The settled mapping decides; a drop alone may be a mode switch.
+        assertTrue(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
         main.idleFor(settle)
         assertFalse(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
         context.sendBroadcast(pluggedIntent())
         main.idleFor(settle)
         assertTrue(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
+    }
+
+    @Test
+    fun aModeSwitchDropKeepsPackingThroughoutTheSettleWindow() {
+        forceSurround()
+        val audio = shadowOf(context.getSystemService(Context.AUDIO_SERVICE) as AudioManager)
+        val hdmi = AudioDeviceInfoBuilder.newBuilder().setType(AudioDeviceInfo.TYPE_HDMI).build()
+        audio.setOutputDevices(listOf(hdmi))
+        val plugged = pluggedIntent(8, AudioFormat.ENCODING_AC3, AudioFormat.ENCODING_DTS)
+        context.sendStickyBroadcast(plugged)
+        val switch = AppPackedPassthroughSwitch(initial = true)
+        val manager = AudioCapabilityManager(context, appPackedPassthrough = switch)
+        val main = shadowOf(Looper.getMainLooper())
+        val settle = Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS)
+        main.idleFor(settle)
+        val generation = manager.outputRouteGeneration.value
+        fun assertPacks() {
+            assertTrue(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
+            assertTrue(switch.allowsPacking(AppPackedStreams.Kind.DTS))
+        }
+        assertPacks()
+
+        context.sendStickyBroadcast(Intent(plugged).putExtra(AudioManager.EXTRA_AUDIO_PLUG_STATE, 0))
+        audio.removeOutputDevice(hdmi, true)
+        main.idleFor(Duration.ofMillis(200))
+        assertPacks()
+        audio.addOutputDevice(hdmi, true)
+        context.sendStickyBroadcast(plugged)
+        main.idleFor(Duration.ofMillis(200))
+        assertPacks()
+        main.idleFor(settle)
+        assertPacks()
+        assertEquals(generation, manager.outputRouteGeneration.value)
     }
 
     @Test
@@ -305,9 +339,8 @@ class HdmiAudioSinkReportTest {
         assertTrue("dts_hd" in manager.capabilities.value.passthroughCodecs)
 
         context.sendStickyBroadcast(pluggedIntent(8, AudioFormat.ENCODING_AC3))
-        main.idle()
-        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.DTS))
         main.idleFor(settle)
+        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.DTS))
         assertFalse("dts_hd" in manager.capabilities.value.passthroughCodecs)
     }
 
