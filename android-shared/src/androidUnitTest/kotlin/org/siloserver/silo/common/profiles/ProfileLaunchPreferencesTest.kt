@@ -65,7 +65,7 @@ class ProfileLaunchPreferencesTest {
         val tracker = ProfileAwayTracker(store, ActivePlayerHolder(), isCasting = { casting })
 
         tracker.onBackground()
-        assertNull(store.state.value.backgroundedAtMs)
+        assertFalse(store.requiresSelectionAfterBackground(), "casting still uses the profile")
 
         casting = false
         tracker.onRemotePlaybackChanged()

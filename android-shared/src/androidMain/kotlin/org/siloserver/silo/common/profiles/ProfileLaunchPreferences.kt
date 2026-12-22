@@ -72,8 +72,15 @@ enum class ProfileLaunchBehavior(
  */
 data class ProfileLaunchState(
     val behavior: ProfileLaunchBehavior = ProfileLaunchBehavior.Automatic,
-    /** Epoch ms when Silo last went to the background unused; null while in use. */
+    /** Epoch ms when Silo last went to the background, kept until someone is back; null while in use. */
     val backgroundedAtMs: Long? = null,
+    /**
+     * Playback goes on using the profile after [backgroundedAtMs], so none of
+     * that time counts yet. Never saved: the use ends with this process,
+     * however it ends, and the next one counts from the start (silo-apple
+     * `isUsedWhileAway`).
+     */
+    val isUsedWhileAway: Boolean = false,
     /**
      * Android TV only: a new TV offers the first profile picked on it as the
      * one to open automatically. True until that offer is answered or a choice is made in
@@ -91,7 +98,7 @@ data class ProfileLaunchState(
 
     /** Warm return. Needs a recorded background, so a brief pause never locks. */
     fun requiresSelectionAfterBackground(nowMs: Long): Boolean {
-        if (backgroundedAtMs == null) return false
+        if (backgroundedAtMs == null || isUsedWhileAway) return false
         return behavior == ProfileLaunchBehavior.EveryTime || hasExpiredAwayInterval(nowMs)
     }
 
@@ -111,12 +118,40 @@ data class ProfileLaunchState(
             return since + timeout
         }
 
+    /**
+     * When the Watch Next row next needs a look: as the away interval runs
+     * out. While playback holds the interval, that look finds the row still
+     * allowed, so the one after it is a full interval later: this process,
+     * and the hold with it, may be gone by then.
+     */
+    fun expiryCheckDueAtMs(nowMs: Long): Long? {
+        val expiresAt = awayExpiresAtMs ?: return null
+        val timeout = behavior.awayTimeoutMs ?: return null
+        return if (isUsedWhileAway && expiresAt <= nowMs) nowMs + timeout else expiresAt
+    }
+
     /** Automatic never keeps an away interval. Choosing a behavior answers the offer. */
-    fun withBehavior(behavior: ProfileLaunchBehavior): ProfileLaunchState = copy(
-        behavior = behavior,
-        backgroundedAtMs = if (behavior == ProfileLaunchBehavior.Automatic) null else backgroundedAtMs,
-        rememberOfferPending = false,
-    )
+    fun withBehavior(behavior: ProfileLaunchBehavior): ProfileLaunchState {
+        val next = copy(behavior = behavior, rememberOfferPending = false)
+        return if (behavior == ProfileLaunchBehavior.Automatic) next.withoutAwayInterval() else next
+    }
+
+    /** Silo is in use again. */
+    fun withoutAwayInterval(): ProfileLaunchState = copy(backgroundedAtMs = null, isUsedWhileAway = false)
+
+    /**
+     * Silo is hidden at [atMs], and [stillInUse] says whether playback keeps
+     * using the profile. The first time starts the interval. After that,
+     * playback that starts holds it without losing its start, playback that
+     * stops starts a new one, and an interval that ran out stays that way.
+     */
+    fun away(atMs: Long, stillInUse: Boolean): ProfileLaunchState = when {
+        behavior == ProfileLaunchBehavior.Automatic -> withoutAwayInterval()
+        backgroundedAtMs == null -> copy(backgroundedAtMs = atMs, isUsedWhileAway = stillInUse)
+        stillInUse -> if (hasExpiredAwayInterval(atMs)) this else copy(isUsedWhileAway = true)
+        isUsedWhileAway -> copy(backgroundedAtMs = atMs, isUsedWhileAway = false)
+        else -> this
+    }
 
     /** The answer to the offer: remember opens the picked profile automatically from now on. */
     fun answeringRememberOffer(remember: Boolean): ProfileLaunchState = when {
@@ -143,6 +178,7 @@ data class ProfileLaunchState(
         if (behavior == ProfileLaunchBehavior.Automatic) copy(backgroundedAtMs = null) else copy(backgroundedAtMs = atMs)
 
     private fun hasExpiredAwayInterval(nowMs: Long): Boolean {
+        if (isUsedWhileAway) return false
         val since = backgroundedAtMs ?: return false
         val timeout = behavior.awayTimeoutMs ?: return false
         // A clock behind the recorded start (a device that booted before its time
@@ -229,8 +265,24 @@ class ProfileLaunchPreferences(
     /** Start the away clock. A no-op under Automatic. */
     fun markBackgrounded() = update { it.markedBackgrounded(clock()) }
 
+    /**
+     * Silo is hidden, or playback started or stopped while it is; see
+     * [ProfileLaunchState.away]. Returns when to look at the interval again
+     * if this changed it, null otherwise.
+     */
+    @Synchronized
+    fun markAway(stillInUse: Boolean): Long? {
+        val now = clock()
+        val before = state.value
+        update { it.away(now, stillInUse) }
+        return if (state.value == before) null else expiryCheckDueAt()
+    }
+
+    /** See [ProfileLaunchState.expiryCheckDueAtMs]. */
+    fun expiryCheckDueAt(): Long? = state.value.expiryCheckDueAtMs(clock())
+
     /** End the away interval: Silo is in use again with a chosen profile. */
-    fun clearBackgroundedAt() = update { it.copy(backgroundedAtMs = null) }
+    fun clearBackgroundedAt() = update { it.withoutAwayInterval() }
 
     /** Records [tile] as the one Automatic reopens. */
     @Synchronized

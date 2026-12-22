@@ -32,7 +32,7 @@ class WatchNextProfileExpiryReceiver : BroadcastReceiver() {
         // choice cannot land between this check and the wipe, and the seed
         // that choice starts waits for the wipe to finish.
         if (preferences.allowsWatchNext()) {
-            preferences.state.value.awayExpiresAtMs?.let(seeder::scheduleProfileExpiryCheck)
+            preferences.expiryCheckDueAt()?.let(seeder::scheduleProfileExpiryCheck)
             return
         }
         val pending = goAsync()

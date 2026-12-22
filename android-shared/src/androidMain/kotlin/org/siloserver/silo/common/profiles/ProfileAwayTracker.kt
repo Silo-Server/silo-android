@@ -16,8 +16,9 @@ import org.siloserver.silo.common.player.ActivePlayerHolder
  *
  * @param onLeave runs each time Silo leaves the foreground, with the current
  *   state (the TV empties its Watch Next row under Every Time).
- * @param onAwayIntervalStarted runs with the time a timed away interval runs
- *   out, once it starts (the TV schedules its Watch Next expiry check).
+ * @param onAwayIntervalStarted runs with the time to look at a timed away
+ *   interval again, once it starts or changes (the TV schedules its Watch Next
+ *   expiry check).
  * @param isCasting whether this device is playing to another screen (the
  *   phone's Cast session); that is still use of the profile.
  */
@@ -42,7 +43,7 @@ class ProfileAwayTracker(
     private var watchedPlayer: Player? = null
 
     // Playback that stops while Silo is hidden starts the away clock then;
-    // playback that resumes stops it. This also catches the video player's
+    // playback that resumes holds it. This also catches the video player's
     // own pause, which reaches the session after onStop has run.
     private val playbackListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -112,15 +113,10 @@ class ProfileAwayTracker(
     }
 
     private fun markAwayStart() {
-        if (keepsProfileActive()) {
-            preferences.clearBackgroundedAt()
-            return
-        }
-        // Keep the earliest start: later player events (a stop after the
-        // pause) must not restart a clock that is already running.
-        if (preferences.state.value.backgroundedAtMs != null) return
-        preferences.markBackgrounded()
-        // Automatic records no interval, and the untimed Every Time has no expiry.
-        preferences.state.value.awayExpiresAtMs?.let(onAwayIntervalStarted)
+        // The start is saved even while playback holds the clock: Android can
+        // end this process at any time, and the next one has only that to tell
+        // how long nobody was here. Automatic records no interval, and the
+        // untimed Every Time has no expiry.
+        preferences.markAway(stillInUse = keepsProfileActive())?.let(onAwayIntervalStarted)
     }
 }
