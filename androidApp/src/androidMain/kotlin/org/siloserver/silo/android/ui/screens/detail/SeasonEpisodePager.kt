@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
@@ -60,6 +61,8 @@ internal fun SeasonEpisodePager(
     onEpisodePlayClick: ((String, Double?) -> Unit)?,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: ((String, Boolean) -> Unit)? = null,
+    /** The Watch Party action for an episode's menu, when one applies. */
+    episodePartyAction: (EpisodeListItem) -> DetailPartyAction? = { null },
     highlightContentId: String? = null,
     showsSeasonSelector: Boolean = true,
     selectsCenteredEpisode: Boolean = false,
@@ -86,6 +89,7 @@ internal fun SeasonEpisodePager(
                     onEpisodePlayClick = onEpisodePlayClick,
                     onEpisodeDetailClick = onEpisodeDetailClick,
                     onEpisodeWatchedChange = onEpisodeWatchedChange,
+                    episodePartyAction = episodePartyAction,
                     highlightContentId = highlightContentId,
                     selectsCenteredEpisode = selectsCenteredEpisode,
                     tapToFocusEpisode = tapToFocusEpisode,
@@ -187,6 +191,7 @@ internal fun SeasonEpisodePager(
                     onEpisodePlayClick = onEpisodePlayClick,
                     onEpisodeDetailClick = onEpisodeDetailClick,
                     onEpisodeWatchedChange = onEpisodeWatchedChange,
+                    episodePartyAction = episodePartyAction,
                     highlightContentId = highlightContentId,
                     selectsCenteredEpisode = selectsCenteredEpisode,
                     tapToFocusEpisode = tapToFocusEpisode,
@@ -228,6 +233,7 @@ private fun SeasonEpisodePage(
     onEpisodePlayClick: ((String, Double?) -> Unit)?,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: ((String, Boolean) -> Unit)?,
+    episodePartyAction: (EpisodeListItem) -> DetailPartyAction?,
     highlightContentId: String?,
     selectsCenteredEpisode: Boolean,
     tapToFocusEpisode: Boolean,
@@ -252,6 +258,7 @@ private fun SeasonEpisodePage(
                 onEpisodePlayClick = onEpisodePlayClick,
                 onEpisodeDetailClick = onEpisodeDetailClick,
                 onEpisodeWatchedChange = onEpisodeWatchedChange,
+                episodePartyAction = episodePartyAction,
                 highlightContentId = highlightContentId,
                 selectsCenteredEpisode = selectsCenteredEpisode,
                 tapToFocusEpisode = tapToFocusEpisode,
