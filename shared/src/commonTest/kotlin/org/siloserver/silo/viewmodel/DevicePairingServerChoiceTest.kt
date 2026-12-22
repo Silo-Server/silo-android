@@ -116,11 +116,19 @@ class DevicePairingServerChoiceTest {
     /** Servers whose provider can't re-check the session the account read renews. */
     private val providerDownFor = mutableSetOf<String>()
 
+    /** Accounts whose saved session the server refuses. */
+    private val refusedAccounts = mutableSetOf<String>()
+
     private fun servers(vararg list: DeviceApprovalServer) = object : DeviceApprovalServers {
         override suspend fun list() = list.toList()
         override fun scope(server: DeviceApprovalServer, accountId: String?) =
             AuthScopeSnapshot(server.id, null, server.url, null, accountId = accountId)
         override suspend fun accountName(server: DeviceApprovalServer, accountId: String?): String? {
+            if (accountId in refusedAccounts) {
+                throw org.siloserver.silo.network.SiloAuthUnavailableException(
+                    org.siloserver.silo.network.SiloAuthUnavailableException.CREDENTIALS_REPUDIATED,
+                )
+            }
             if (accountId != null) return accounts[accountId]
             events += "account:${server.id}"
             if (server.id in providerDownFor) {
@@ -323,6 +331,20 @@ class DevicePairingServerChoiceTest {
         vm.approve()
         assertEquals(listOf<String?>("sam-local"), api.approvedAs)
         assertEquals(listOf(null, "sam-local"), api.lookedUpAs.take(2))
+    }
+
+    /** The code itself needs no account, so only reading the name shows the refusal. */
+    @Test
+    fun aRefusedAccountAsksToSignInAndNeverApproves() = runTest {
+        refusedAccounts += "sam-local"
+        val api = ScopedApi(mapOf("48217730" to "a"))
+        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home, cabin))
+
+        vm.useAccount("sam-local")
+        assertEquals(DevicePairingError.SignInFirst, vm.uiState.value.accountError)
+        assertTrue(vm.uiState.value.accountUnconfirmed)
+        vm.approve()
+        assertEquals(emptyList(), api.approvedOn)
     }
 
     @Test

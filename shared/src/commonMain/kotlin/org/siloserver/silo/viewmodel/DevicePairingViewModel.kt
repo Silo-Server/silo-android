@@ -49,8 +49,9 @@ interface DeviceApprovalServers {
      * before each lookup through that [scope], renewing its access
      * token first when it has expired or is about to: the approver refreshes
      * before looking up and approving (TV sign-in spec). Throws
-     * [SiloAuthUnavailableException.PROVIDER_UNAVAILABLE] when that renewal
-     * was refused because the sign-in provider couldn't re-check the session.
+     * [SiloAuthUnavailableException]: [SiloAuthUnavailableException.PROVIDER_UNAVAILABLE]
+     * when that renewal was refused because the sign-in provider couldn't
+     * re-check the session, any other reason when the account must sign in again.
      */
     suspend fun accountName(server: DeviceApprovalServer, accountId: String? = null): String? = null
 }
@@ -142,7 +143,8 @@ data class DevicePairingUiState(
     /**
      * Why the selected server's account couldn't be read, when the reason is
      * known: the sign-in provider couldn't re-check the session
-     * ([DevicePairingError.ProviderUnavailable]). Null otherwise.
+     * ([DevicePairingError.ProviderUnavailable]), or the server refused it
+     * ([DevicePairingError.SignInFirst]). Null otherwise.
      */
     val accountError: DevicePairingError? = null,
     /** The chosen server answered "no such code": offer the others. */
@@ -545,13 +547,19 @@ class DevicePairingViewModel(
         val server = _uiState.value.selectedServer ?: return
         val account = _uiState.value.approvingAccountId
         _uiState.update { it.copy(checkingAccount = true) }
-        var providerUnavailable = false
+        var problem: DevicePairingError? = null
         val name = try {
             servers?.accountName(server, account)
         } catch (cancelled: CancellationException) {
             throw cancelled
-        } catch (e: Exception) {
-            providerUnavailable = SiloAuthUnavailableException.isProviderUnavailable(e)
+        } catch (e: SiloAuthUnavailableException) {
+            problem = if (SiloAuthUnavailableException.isProviderUnavailable(e)) {
+                DevicePairingError.ProviderUnavailable
+            } else {
+                DevicePairingError.SignInFirst
+            }
+            null
+        } catch (_: Exception) {
             null
         }
         _uiState.update {
@@ -560,7 +568,7 @@ class DevicePairingViewModel(
             it.copy(
                 checkingAccount = false,
                 accountName = name,
-                accountError = DevicePairingError.ProviderUnavailable.takeIf { providerUnavailable },
+                accountError = problem,
             )
         }
     }
