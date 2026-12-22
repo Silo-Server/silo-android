@@ -181,7 +181,8 @@ class TvSettingsViewModel(
         /** True after a reset the server did not confirm, until the next attempt. */
         val learnedLimitResetFailed: Boolean = false,
         val hdrEnabled: Boolean = true,
-        val matchContentFrameRate: Boolean = false,
+        /** Null when the viewer hasn't chosen: the TV's own setting decides. */
+        val matchContentFrameRate: Boolean? = null,
         val dolbyVisionEnabled: Boolean = true,
         val showAudiobooksTab: Boolean = true,
         val themeMusicEnabled: Boolean = false,
