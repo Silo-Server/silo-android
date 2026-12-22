@@ -831,7 +831,7 @@ class TvItemDetailViewModel(
     }
 
     private suspend fun seedCachedDetail() {
-        val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it) } ?: return
+        val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
         if (isTvHiddenMediaType(cached.type)) return
         _uiState.update {
             it.copy(
@@ -1225,7 +1225,7 @@ class TvItemDetailViewModel(
         quietDetailJob = viewModelScope.launch {
             // Local overlay first: the player's final position write is already
             // on disk, so the label corrects before the server round-trip.
-            val overlaid = withLocalProgress(current)
+            val overlaid = withLocalProgress(current, live = false)
                 .let { refreshed -> playbackReturn?.let(refreshed::withPlaybackReturn) ?: refreshed }
             if (overlaid != current) {
                 _uiState.update { it.copy(detail = overlaid) }
@@ -2641,8 +2641,13 @@ class TvItemDetailViewModel(
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 
-    private suspend fun withLocalProgress(detail: ItemDetail): ItemDetail =
-        applyLocalPlaybackProgress(detail, userItemState.localPlaybackProgress(detail.contentId))
+    /** [live] false: [detail] is a stored copy or the one on screen, not an answer the server just gave. */
+    private suspend fun withLocalProgress(detail: ItemDetail, live: Boolean = true): ItemDetail =
+        if (isAudiobookItemType(detail.type)) {
+            detail.copy(userData = personalDataRepository.audiobookUserData(detail.contentId, detail.userData, live))
+        } else {
+            applyLocalPlaybackProgress(detail, userItemState.localPlaybackProgress(detail.contentId))
+        }
 
     private suspend fun withLocalProgress(episodes: List<EpisodeListItem>): List<EpisodeListItem> {
         if (episodes.isEmpty()) return episodes

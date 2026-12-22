@@ -283,6 +283,7 @@ val androidTvModule = module {
             capabilityDetector = get(),
             bookmarksStore = get(),
             userItemStatePort = get(),
+            personalDataRepository = get(),
             outboxSyncScheduler = get(),
             finalPlaybackPositionWriter = get(),
             serverRegistry = get(),

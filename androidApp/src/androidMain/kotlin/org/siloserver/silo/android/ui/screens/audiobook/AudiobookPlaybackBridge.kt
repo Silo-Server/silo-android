@@ -158,6 +158,7 @@ fun AudiobookPlaybackBridge(session: ActiveAudiobook) {
                 viewModel.onPositionChanged(
                     c.currentPosition / 1000.0,
                     c.currentMediaItem?.localConfiguration?.uri?.toString(),
+                    isLoaded = c.playbackState == Player.STATE_READY || c.playbackState == Player.STATE_ENDED,
                 )
             }
             delay(250)

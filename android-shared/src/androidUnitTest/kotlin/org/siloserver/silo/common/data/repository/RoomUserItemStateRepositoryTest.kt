@@ -102,7 +102,7 @@ class RoomUserItemStateRepositoryTest {
 
         assertEquals(0, db.dirtyOperationDao().count())
         assertNull(repo.localPlaybackProgress("book"))
-        assertEquals(50.0, repo.localPositionForContent("book"))
+        assertEquals(50.0, repo.localPositionForContent("book")?.positionSeconds)
     }
 
     @Test
@@ -112,10 +112,9 @@ class RoomUserItemStateRepositoryTest {
 
         // The server has it, or may have it: online its answer stands.
         assertNull(repo.localPlaybackProgress("c1"))
-        assertNull(repo.localPositionForContent("c1", includeSent = false))
         // Offline it is still the newest position this device knows.
         assertEquals(456.0, repo.localPlaybackProgress("c1", includeSent = true)?.positionSeconds)
-        assertEquals(456.0, repo.localPositionForContent("c1", includeSent = true))
+        assertEquals(456.0, repo.localPositionForContent("c1")?.positionSeconds)
 
         repo.recordDownload("c1", fileId = 7, positionSeconds = 470.0, durationSeconds = 3600.0)
         assertEquals(470.0, repo.localPlaybackProgress("c1")?.positionSeconds)

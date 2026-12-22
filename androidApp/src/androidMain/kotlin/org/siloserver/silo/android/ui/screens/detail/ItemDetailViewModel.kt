@@ -32,6 +32,7 @@ import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.isAccessRefusal
+import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.metadata.DescriptionTranslationController
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
@@ -816,7 +817,7 @@ class ItemDetailViewModel(
             val railRevision = trailers.revision
             // Local overlay first: the player's final position write is already
             // on disk, so the label corrects before the server round-trip.
-            val overlaid = withLocalProgress(current)
+            val overlaid = withLocalProgress(current, live = false)
             if (overlaid != current) {
                 _uiState.update { it.copy(detail = trailers.keepNewerRail(overlaid, railRevision)) }
             }
@@ -854,7 +855,7 @@ class ItemDetailViewModel(
     }
 
     private suspend fun seedCachedDetail() {
-        val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it) } ?: return
+        val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
         _uiState.update {
             it.copy(
                 isLoading = true,
@@ -1557,8 +1558,13 @@ class ItemDetailViewModel(
         }
     }
 
-    private suspend fun withLocalProgress(detail: ItemDetail): ItemDetail =
-        applyLocalPlaybackProgress(detail, userItemState.localPlaybackProgress(detail.contentId))
+    /** [live] false: [detail] is a stored copy or the one on screen, not an answer the server just gave. */
+    private suspend fun withLocalProgress(detail: ItemDetail, live: Boolean = true): ItemDetail =
+        if (isAudiobookItemType(detail.type)) {
+            detail.copy(userData = personalDataRepository.audiobookUserData(detail.contentId, detail.userData, live))
+        } else {
+            applyLocalPlaybackProgress(detail, userItemState.localPlaybackProgress(detail.contentId))
+        }
 
     private suspend fun withLocalProgress(episodes: List<EpisodeListItem>): List<EpisodeListItem> {
         if (episodes.isEmpty()) return episodes
