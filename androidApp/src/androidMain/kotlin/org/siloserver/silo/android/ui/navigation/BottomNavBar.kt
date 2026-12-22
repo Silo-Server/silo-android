@@ -104,7 +104,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import androidx.navigation.NavHostController
-import androidx.navigation.NavOptionsBuilder
 import kotlin.math.min
 import kotlin.math.roundToInt
 import org.siloserver.silo.common.R as CommonR
@@ -210,21 +209,6 @@ internal fun NavHostController.bottomMostTabRoute(): String? {
 
 /** The route's tab, if it is one. */
 internal fun tabForRoute(route: String): Tab? = Tab.entries.firstOrNull { it.route == route }
-
-/**
- * Standard tab-switch options: replace the current tab rather than stack it,
- * preserving each tab's own state.
- *
- * External links to a tab use these too, so `silo://downloads` behaves exactly
- * like tapping Downloads — one definition of what entering a tab means, rather
- * than two that drift.
- */
-internal fun NavOptionsBuilder.tabSwitchNavOptions(anchorRoute: String?) {
-    anchorRoute?.let { popUpTo(it) { saveState = true } }
-    launchSingleTop = true
-    restoreState = true
-}
-
 
 private val PillHeight = 60.dp
 // The tab items' inset inside the capsule.
