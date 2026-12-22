@@ -2500,6 +2500,7 @@ fun AppNavigation(
 
     }
     val membershipRepository: org.siloserver.silo.repository.PersonalDataRepository = koinInject()
+    org.siloserver.silo.common.ui.FailedChangeToasts(membershipRepository, koinInject())
     org.siloserver.silo.common.ui.MembershipNoticeHost(
         actions = membershipRepository.memberships,
         deferred = currentEntry?.destination?.route == Route.Player.ROUTE ||
