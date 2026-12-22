@@ -1554,6 +1554,41 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun turningAutoPlayOffStopsTheUpNextCountdownAndTurningItOnStartsItAgain() = runTest(dispatcher) {
+        val server = FakeShuffleServer(dispatcher)
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope, server.api)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            startShuffledEpisode(starter, viewModel)
+            viewModel.awaitState { it.nextEpisode != null }
+            viewModel.onApproachingEnd(videoEnded = true)
+            testScheduler.advanceTimeBy(3_500)
+            runCurrent()
+            assertEquals(PlayerViewModel.UP_NEXT_COUNTDOWN_SECONDS - 3, viewModel.uiState.value.upNextCountdownSeconds)
+
+            viewModel.onSetAutoPlayNext(false)
+            runCurrent()
+            assertNull(viewModel.uiState.value.upNextCountdownSeconds)
+            testScheduler.advanceTimeBy(30_000)
+            runCurrent()
+            // The card stays for the viewer to choose, and nothing plays.
+            assertTrue(viewModel.uiState.value.showUpNext)
+            assertEquals(1, starter.startedRequestCount)
+
+            viewModel.onSetAutoPlayNext(true)
+            runCurrent()
+            assertEquals(PlayerViewModel.UP_NEXT_COUNTDOWN_SECONDS, viewModel.uiState.value.upNextCountdownSeconds)
+            testScheduler.advanceTimeBy(PlayerViewModel.UP_NEXT_COUNTDOWN_SECONDS * 1_000L + 500)
+            starter.awaitRequestCount(2)
+            assertEquals("movie-b", starter.request(1).contentId)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun aReplacementLoadDuringThePartChangeStopKeepsThePartChangeFromLoading() = runTest(dispatcher) {
         val server = FakeShuffleServer()
         val starter = DeferredNonCooperativeStarter()
@@ -2411,7 +2446,7 @@ private class FakePlayerSettingsStore(
     override val introSkipModeFlow: Flow<IntroSkipMode> = flowOf(introMode)
     override val bufferingQualityModeFlow: Flow<BufferingQualityMode> = flowOf(BufferingQualityMode.Default)
     override val autoSkipCreditsFlow: Flow<Boolean> = flowOf(false)
-    override val autoPlayNextFlow: Flow<Boolean> = flowOf(true)
+    override val autoPlayNextFlow = MutableStateFlow(true)
     override val themeMusicEnabledFlow: Flow<Boolean> = flowOf(false)
     override val themeMusicLoopFlow: Flow<Boolean> = flowOf(false)
     override val hdrEnabledFlow: Flow<Boolean> = flowOf(true)
@@ -2447,7 +2482,9 @@ private class FakePlayerSettingsStore(
     override suspend fun setIntroSkipMode(value: IntroSkipMode) = Unit
     override suspend fun setBufferingQualityMode(value: BufferingQualityMode) = Unit
     override suspend fun setAutoSkipCredits(value: Boolean) = Unit
-    override suspend fun setAutoPlayNext(value: Boolean) = Unit
+    override suspend fun setAutoPlayNext(value: Boolean) {
+        autoPlayNextFlow.value = value
+    }
     override suspend fun setThemeMusicEnabled(value: Boolean) = Unit
     override suspend fun setThemeMusicLoop(value: Boolean) = Unit
     override suspend fun setHdrEnabled(value: Boolean) = Unit
