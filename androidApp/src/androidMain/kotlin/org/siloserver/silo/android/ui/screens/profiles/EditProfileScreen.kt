@@ -209,11 +209,7 @@ fun EditProfileScreen(
                 // -- Subtitle mode --
                 DropdownField(
                     label = stringResource(CommonR.string.profiles_form_subtitles),
-                    selected = subtitleModeLabel(
-                        state.subtitleMode?.replace("_", " ")
-                            ?.replaceFirstChar { it.uppercaseChar() }
-                            ?: "Off",
-                    ),
+                    selected = subtitleModeLabel(subtitleModeOption(state.subtitleMode)),
                     options = SUBTITLE_MODES,
                     optionLabel = { subtitleModeLabel(it) },
                     onSelected = viewModel::onSubtitleModeSelected,
