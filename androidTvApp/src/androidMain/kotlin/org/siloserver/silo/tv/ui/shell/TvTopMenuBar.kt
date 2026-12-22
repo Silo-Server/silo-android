@@ -457,10 +457,9 @@ fun TvTopMenuBar(
                 translationY = -size.height * (1f - visibility)
                 alpha = visibility * dimAlpha
             }
-            // No background band of its own: the SHELL draws a fixed top
-            // scrim behind the bar, so the focus dim below only affects the
-            // labels — content stays legibly scrimmed even while the bar is
-            // dimmed (QA 2026-07-08).
+            // No background band of its own. Over hero art the page draws a
+            // fade behind the bar (TvRootHeroBackdrop), outside this layer, so
+            // the focus dim affects only the labels.
             .focusGroup()
             .focusProperties {
                 // Suppression must remove the bar from focus search, not merely

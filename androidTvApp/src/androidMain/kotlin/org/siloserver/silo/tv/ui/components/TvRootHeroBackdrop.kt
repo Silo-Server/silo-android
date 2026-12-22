@@ -14,6 +14,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
@@ -44,6 +47,7 @@ import androidx.tv.material3.MaterialTheme
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.section.SectionItem
+import org.siloserver.silo.tv.ui.theme.TvSkyline
 import kotlin.math.floor
 
 /**
@@ -53,8 +57,8 @@ import kotlin.math.floor
  * the leading edge and the bottom by a two-axis corner mask into a color
  * sampled from the art itself, which is carried (dimmed) diagonally
  * topEnd → bottomStart across the page so the metadata and rows sit on the same
- * tint. The shell owns the single shared top-navigation shadow so this artwork
- * does not double-darken Home relative to other root pages.
+ * tint. A fade under the top menu keeps its labels readable over bright art;
+ * pages without art draw none.
  *
  * Driven by whichever row card holds focus — pass that item's marquee
  * [content]; when null the page renders flat on the app background.
@@ -182,6 +186,9 @@ fun TvRootHeroBackdrop(
             )
         }
 
+        // Under a framed cover, which sits clear of the menu.
+        if (content != null) TopMenuFade()
+
         // Above the fade: a framed cover is drawn whole, and the fade would
         // wash out its leading and bottom edges. Over an empty art slot the
         // fade paints the page's own wash, so it leaves nothing behind here.
@@ -207,6 +214,17 @@ fun TvRootHeroBackdrop(
             }
         }
     }
+}
+
+/**
+ * Darkens the art behind the top menu, as tvOS's `topChromeScrim` does. The
+ * tvOS ramp leaves the labels at about 2:1 over white art, so this holds a
+ * stronger shade through the menu row. It then eases out over a longer
+ * distance, so its lower edge doesn't show as a band.
+ */
+@Composable
+private fun TopMenuFade() {
+    Box(modifier = Modifier.fillMaxWidth().height(TopFadeHeight).background(TopFadeBrush))
 }
 
 /**
@@ -568,6 +586,22 @@ private val CoverCornerRadius = 7.dp
 private val CoverShadowElevation = 18.dp
 private const val TintOnlyDitherAlpha = 0.28f
 private const val EmptyWashDitherAlpha = 0.34f
+
+private val TopFadeHeight = 150.dp
+private const val TopFadeAlpha = 0.7f
+private val TopFadeBrush: Brush = run {
+    val menuEnd = (TvSkyline.barTopInset + TvSkyline.barHeight) / TopFadeHeight
+    fun stop(fractionBelowMenu: Float, strength: Float) =
+        menuEnd + (1f - menuEnd) * fractionBelowMenu to Color.Black.copy(alpha = TopFadeAlpha * strength)
+    Brush.verticalGradient(
+        0f to Color.Black.copy(alpha = TopFadeAlpha),
+        stop(0f, 1f),
+        stop(0.25f, 0.84f),
+        stop(0.5f, 0.5f),
+        stop(0.75f, 0.16f),
+        stop(1f, 0f),
+    )
+}
 
 /**
  * One stop of the wash: an opaque gamma-encoded colour, in floating point. A
