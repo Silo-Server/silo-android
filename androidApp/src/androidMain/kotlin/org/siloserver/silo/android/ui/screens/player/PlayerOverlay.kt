@@ -861,6 +861,8 @@ fun PlayerOverlay(
             )
         }
 
+        val subtitlesFollowSystemCaptions by viewModel.subtitleBrightnessState.matchesDevice.collectAsState()
+
         // Glass-style playback settings sheet (speed / aspect / HDR / auto-skip / auto-play)
         PlayerSettingsSheet(
             isVisible = settingsSheetVisible,
@@ -905,7 +907,11 @@ fun PlayerOverlay(
             } else null,
             onRotate = onRotate,
             onLockTouches = onLockTouches,
-            subtitleStyleLabel = subtitleStyleSummary(viewModel.subtitleAppearance.collectAsState().value),
+            subtitleStyleLabel = if (subtitlesFollowSystemCaptions) {
+                stringResource(CommonR.string.player_subtitles_usingDevice)
+            } else {
+                subtitleStyleSummary(viewModel.subtitleAppearance.collectAsState().value)
+            },
             onOpenSubtitleStyle = {
                 settingsSheetVisible = false
                 subtitleStyleVisible = true
@@ -970,11 +976,12 @@ fun PlayerOverlay(
                     brightness = brightness.brightness.collectAsState().value,
                     activeRange = brightness.activeDynamicRange.collectAsState().value,
                     deviceOverride = brightness.deviceOverride.collectAsState().value,
-                    enabled = !brightness.matchesDevice.collectAsState().value,
+                    enabled = !subtitlesFollowSystemCaptions,
                     onChange = brightness::setBrightness,
                     onDeviceOverrideChanged = brightness::setDeviceOverride,
                 )
             },
+            followsSystemCaptions = subtitlesFollowSystemCaptions,
             onDismiss = { subtitleStyleVisible = false },
             onBack = {
                 subtitleStyleVisible = false

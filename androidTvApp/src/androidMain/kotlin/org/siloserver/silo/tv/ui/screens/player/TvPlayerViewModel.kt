@@ -8430,8 +8430,14 @@ class TvPlayerViewModel(
      */
     val dolbyVisionSwitchInFlight: StateFlow<Boolean> = _dolbyVisionSwitchInFlight.asStateFlow()
 
-    fun onSetSubtitleAppearance(value: SubtitleAppearance) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleAppearance(value) }
+    /**
+     * Commits a subtitle-appearance change as a transform of the saved style.
+     * [subtitleAppearance] is the style on screen, which with Use system
+     * captions on is the device's; saving a copy of it would replace the
+     * viewer's own.
+     */
+    fun onEditSubtitleAppearance(transform: (SubtitleAppearance) -> SubtitleAppearance) {
+        viewModelScope.launch { playerSettingsStore.updateSubtitleAppearance(transform) }
     }
 
     /**

@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -83,10 +84,14 @@ fun SubtitleStyleSheet(
     tabletopPaneHeight: Dp? = null,
     // Null hides the group, for a server that predates subtitle brightness.
     brightness: SubtitleBrightnessControls? = null,
+    // Use system captions takes everything but the font and position from the
+    // device, so the controls it overrides are locked.
+    followsSystemCaptions: Boolean = false,
 ) {
     if (!isVisible) return
 
     val controller = rememberPlayerMenuController(onDismiss)
+    val stylingEnabled = !followsSystemCaptions
 
     PlayerMenu(controller = controller, tabletopPaneHeight = tabletopPaneHeight) {
         PlayerPanelHeader(
@@ -96,16 +101,21 @@ fun SubtitleStyleSheet(
             backDescription = stringResource(CommonR.string.player_menu_backToSettings),
         )
         PlayerMenuScrollColumn(horizontalPadding = 18.dp) {
+            if (followsSystemCaptions) {
+                PlayerFootnote(stringResource(CommonR.string.player_subtitles_systemCaptionsNote))
+            }
             if (brightness != null) SubtitleBrightnessGroup(brightness)
 
             val sizeIndex = FONT_SIZES.indexOfFirst { it.first == appearance.fontSize }
             PlayerFieldLabel(
                 stringResource(CommonR.string.player_subtitles_style_size),
                 FONT_SIZES.getOrNull(sizeIndex)?.let { stringResource(it.third) },
+                enabled = stylingEnabled,
             )
             PlayerChoiceSegments(
                 options = FONT_SIZES.map { stringResource(it.second) },
                 selectedIndex = sizeIndex,
+                enabled = stylingEnabled,
                 onSelect = { index -> onUpdate { it.copy(fontSize = FONT_SIZES[index].first).sanitized() } },
             )
 
@@ -124,10 +134,12 @@ fun SubtitleStyleSheet(
             PlayerFieldLabel(
                 stringResource(CommonR.string.player_subtitles_style_textColor),
                 TEXT_COLORS.getOrNull(textColorIndex)?.let { stringResource(it.second) },
+                enabled = stylingEnabled,
             )
             PlayerSwatchRow(
                 colors = TEXT_COLORS.map { hexToComposeColor(it.first) to stringResource(it.second) },
                 selectedIndex = textColorIndex,
+                enabled = stylingEnabled,
                 onSelect = { index -> onUpdate { it.copy(fontColor = TEXT_COLORS[index].first).sanitized() } },
             )
 
@@ -136,6 +148,7 @@ fun SubtitleStyleSheet(
                     label = stringResource(CommonR.string.player_subtitles_style_textOpacity),
                     value = appearance.textOpacity,
                     min = 1,
+                    enabled = stylingEnabled,
                     onChange = { value -> onUpdate { it.copy(textOpacity = value).sanitized() } },
                 )
             }
@@ -144,10 +157,12 @@ fun SubtitleStyleSheet(
             PlayerFieldLabel(
                 stringResource(CommonR.string.player_subtitles_style_background),
                 BACKGROUND_STYLES.getOrNull(backgroundIndex)?.let { stringResource(it.second) },
+                enabled = stylingEnabled,
             )
             PlayerChoiceSegments(
                 options = BACKGROUND_STYLES.map { stringResource(it.second) },
                 selectedIndex = backgroundIndex,
+                enabled = stylingEnabled,
                 onSelect = { index ->
                     onUpdate { it.copy(backgroundStyle = BACKGROUND_STYLES[index].first).sanitized() }
                 },
@@ -159,10 +174,12 @@ fun SubtitleStyleSheet(
             PlayerFieldLabel(
                 stringResource(CommonR.string.player_subtitles_style_backgroundColor),
                 BACKGROUND_COLORS.getOrNull(backgroundColorIndex)?.let { stringResource(it.second) },
+                enabled = stylingEnabled,
             )
             PlayerSwatchRow(
                 colors = BACKGROUND_COLORS.map { hexToComposeColor(it.first) to stringResource(it.second) },
                 selectedIndex = backgroundColorIndex,
+                enabled = stylingEnabled,
                 onSelect = { index ->
                     onUpdate { it.copy(backgroundColor = BACKGROUND_COLORS[index].first).sanitized() }
                 },
@@ -172,6 +189,7 @@ fun SubtitleStyleSheet(
                 label = stringResource(CommonR.string.player_subtitles_style_backgroundOpacity),
                 value = appearance.backgroundOpacity,
                 min = 0,
+                enabled = stylingEnabled,
                 onChange = { value -> onUpdate { it.copy(backgroundOpacity = value).sanitized() } },
             )
 
@@ -180,6 +198,7 @@ fun SubtitleStyleSheet(
                 PlayerSwitchRow(
                     label = stringResource(CommonR.string.player_subtitles_style_textOutline),
                     checked = appearance.textOutline,
+                    enabled = stylingEnabled,
                     onCheckedChange = { value -> onUpdate { it.copy(textOutline = value).sanitized() } },
                 )
             }
@@ -190,10 +209,12 @@ fun SubtitleStyleSheet(
                 PlayerFieldLabel(
                     stringResource(CommonR.string.player_subtitles_style_outlineColor),
                     BACKGROUND_COLORS.getOrNull(outlineIndex)?.let { stringResource(it.second) },
+                    enabled = stylingEnabled,
                 )
                 PlayerSwatchRow(
                     colors = BACKGROUND_COLORS.map { hexToComposeColor(it.first) to stringResource(it.second) },
                     selectedIndex = outlineIndex,
+                    enabled = stylingEnabled,
                     onSelect = { index ->
                         onUpdate { it.copy(textOutlineColor = BACKGROUND_COLORS[index].first).sanitized() }
                     },
@@ -313,7 +334,9 @@ private fun PercentField(
     }
 
     Row(
-        modifier = Modifier.padding(start = 4.dp, end = 4.dp, top = 14.dp),
+        modifier = Modifier
+            .alpha(if (enabled) 1f else 0.4f)
+            .padding(start = 4.dp, end = 4.dp, top = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(text = label, style = PlayerType.FieldLabel, modifier = Modifier.weight(1f))

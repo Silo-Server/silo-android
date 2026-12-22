@@ -401,10 +401,12 @@ internal fun PlayerChoiceSegments(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.4f)
             .clip(RoundedCornerShape(12.dp))
             .background(PlayerChrome.Raised)
             .padding(3.dp),
@@ -426,7 +428,12 @@ internal fun PlayerChoiceSegments(
                             Modifier
                         },
                     )
-                    .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(index) }),
+                    .selectable(
+                        selected = selected,
+                        enabled = enabled,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(index) },
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -755,10 +762,11 @@ internal fun PlayerFooterButton(
 
 /** "Size ........ Large": the label over a control, with its current value. */
 @Composable
-internal fun PlayerFieldLabel(label: String, value: String?, modifier: Modifier = Modifier) {
+internal fun PlayerFieldLabel(label: String, value: String?, modifier: Modifier = Modifier, enabled: Boolean = true) {
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.4f)
             .padding(start = 4.dp, end = 4.dp, top = 14.dp, bottom = 7.dp),
     ) {
         Text(text = label, style = PlayerType.FieldLabel, modifier = Modifier.weight(1f))
@@ -775,11 +783,14 @@ internal fun PlayerSwatchRow(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     // Nine swatches need about 330dp; a narrow docked panel has less, so the
     // row scrolls rather than clip the last colors.
     Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.4f)
+            .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         colors.forEachIndexed { index, (color, name) ->
@@ -788,7 +799,12 @@ internal fun PlayerSwatchRow(
                 modifier = Modifier
                     .size(34.dp)
                     .clip(CircleShape)
-                    .selectable(selected = selected, role = Role.RadioButton, onClick = { onSelect(index) })
+                    .selectable(
+                        selected = selected,
+                        enabled = enabled,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(index) },
+                    )
                     .then(
                         if (selected) Modifier.border(2.dp, PlayerChrome.Paper, CircleShape) else Modifier,
                     )

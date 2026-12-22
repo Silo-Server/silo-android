@@ -2864,7 +2864,8 @@ fun TvPlayerScreen(
                                 state.committedSubtitleIdentity !is SubtitleIdentity.ServerBurnIn,
                             onSubtitleDelayChanged = viewModel::onSubtitleDelayChanged,
                             subtitleAppearance = subtitleAppearance,
-                            onSubtitleAppearanceChanged = viewModel::onSetSubtitleAppearance,
+                            onEditSubtitleAppearance = viewModel::onEditSubtitleAppearance,
+                            subtitlesFollowSystemCaptions = subtitlesMatchDevice,
                             subtitleTextOpacitySupported = subtitleTextOpacitySupported,
                             subtitleBrightness = if (subtitleBrightnessSupported) {
                                 TvHudSubtitleBrightness(
@@ -3376,9 +3377,7 @@ private fun TvSiloCastPlayerRegistration(
             },
             setSubtitleSyncMs = viewModel::onSubtitleDelayChanged,
             setSubtitlePosition = { value ->
-                viewModel.onSetSubtitleAppearance(
-                    latestSiloCastSubtitleAppearance.copy(position = value.toSiloCastSubtitlePosition()),
-                )
+                viewModel.onEditSubtitleAppearance { it.copy(position = value.toSiloCastSubtitlePosition()) }
             },
             setVolume = { volume ->
                 latestSiloCastMediaController?.let { controller ->
