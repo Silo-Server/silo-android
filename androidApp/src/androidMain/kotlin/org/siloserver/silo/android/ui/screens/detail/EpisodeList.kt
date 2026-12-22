@@ -112,6 +112,11 @@ fun EpisodeList(
         val currentOnSelect by rememberUpdatedState(onEpisodeDetailClick)
         var wasScrolling by remember { mutableStateOf(false) }
         val railHasCurrentEpisode = episodes.any { it.contentId == highlightContentId }
+        val partSelection = LocalEpisodePartSelection.current ?: remember { EpisodePartSelection() }
+        val spoilers = LocalEpisodeSpoilerPrefs.current
+        val railHasPartTabs = episodes.any {
+            EpisodeRange.partTabs(it, spoilers.hidesOverview(EpisodeSpoilers.isUnwatched(it.userData)), 0) != null
+        }
 
         // Gaps arriving after the episodes move the current card, so centre it once more then.
         LaunchedEffect(episodes.map(EpisodeListItem::contentId), highlightContentId, gapRail != null) {
@@ -181,6 +186,8 @@ fun EpisodeList(
                     },
                     isCurrent = episode.contentId == highlightContentId,
                     reservesNowViewing = railHasCurrentEpisode,
+                    partSelection = partSelection,
+                    reservesPartTabs = railHasPartTabs,
                     cardWidth = cardWidth,
                 )
             }
@@ -208,6 +215,9 @@ private fun EpisodeRailCard(
     isCurrent: Boolean,
     /** The rail marks a current episode, so every card keeps room for the tag. */
     reservesNowViewing: Boolean,
+    partSelection: EpisodePartSelection,
+    /** A card in the rail has episode tabs, so every card keeps room for them. */
+    reservesPartTabs: Boolean,
     cardWidth: Dp,
 ) {
     val menu = remember { CardMenuState() }
@@ -215,8 +225,10 @@ private fun EpisodeRailCard(
     val stillShape = RoundedCornerShape(8.dp)
     val spoilers = LocalEpisodeSpoilerPrefs.current
     val unwatched = EpisodeSpoilers.isUnwatched(episode.userData)
-    val visibleOverview = episode.overview
-        ?.takeIf { it.isNotBlank() && !spoilers.hidesOverview(unwatched) }
+    val hidesOverview = spoilers.hidesOverview(unwatched)
+    val partTabs = partSelection.tabs(episode, hidesOverview)
+    val rowOverview = episode.overview?.takeIf { it.isNotBlank() && !hidesOverview }
+    val visibleOverview = if (partTabs != null) partTabs.overview(rowOverview) else rowOverview
     val progress = episodeProgressFraction(
         positionSeconds = episode.userData?.positionSeconds,
         durationSeconds = episode.userData?.durationSeconds,
@@ -326,10 +338,15 @@ private fun EpisodeRailCard(
                 airDate = formatCardDate(episode.airDate, currentFormatLocale()) ?: episode.airDate,
                 runtimeMinutes = episode.runtime,
             )?.text()
+            val rowMachineTranslated = hasMachineTranslatedOverview(episode.machineTranslatedFields)
             val showsTranslationLabel = visibleOverview != null &&
-                hasMachineTranslatedOverview(episode.machineTranslatedFields)
+                (partTabs?.isMachineTranslated(rowMachineTranslated) ?: rowMachineTranslated)
+            // The job fills the row's own description, which the first tab shows.
+            val isTranslating = !hidesOverview && (partTabs?.selectedIndex ?: 0) == 0 &&
+                !episode.pendingTranslationLanguage.isNullOrBlank() &&
+                LocalSeasonTranslating.current
             val rangeCount = EpisodeRange.countOrNull(episode)
-            if (metadata != null || showsTranslationLabel || rangeCount != null || reservesLines) {
+            if (metadata != null || showsTranslationLabel || isTranslating || rangeCount != null || reservesLines) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -352,10 +369,19 @@ private fun EpisodeRailCard(
                             iconSize = 11.dp,
                         )
                     }
-                    if (showsTranslationLabel) {
+                    if (isTranslating) {
+                        TranslatingDescriptionLabel(compact = true)
+                    } else if (showsTranslationLabel) {
                         DetailMachineTranslatedLabel(compact = true, iconSize = 11.dp)
                     }
                 }
+            }
+            if (partTabs != null) {
+                EpisodePartTabs(
+                    parts = partTabs.parts,
+                    selectedIndex = partTabs.selectedIndex,
+                    onSelect = { partSelection.select(episode.contentId, it) },
+                )
             }
             // Spoiler protection leaves the description out; the title and
             // metadata still identify the episode.
@@ -369,9 +395,10 @@ private fun EpisodeRailCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (partTabs == null && reservesPartTabs && reservesLines) EpisodePartTabsSpace()
         }
         CardActionMenu(menu) {
-            val part = LocalPart.current?.takeIf { isCurrent }
+            val part = partTabs?.selected
             val code = episodeCode(localizedResources(), episode.seasonNumber, part?.episodeNumber ?: episode.episodeNumber)
             val title = listOfNotNull(code, part?.title ?: episode.title).joinToString(" · ")
             if (onWatchedChange != null) WatchedActionRow(

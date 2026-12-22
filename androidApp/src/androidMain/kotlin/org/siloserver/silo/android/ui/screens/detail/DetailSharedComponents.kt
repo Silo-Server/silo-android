@@ -228,8 +228,6 @@ fun AdaptiveDetailHero(
     coverAspectRatio: Float? = null,
     /** A line under the title, such as a folded episode's "Part of …" link. */
     belowTitle: (@Composable () -> Unit)? = null,
-    /** Compact phones only: drawn just above the overview, such as episode tabs. */
-    aboveOverview: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -279,7 +277,6 @@ fun AdaptiveDetailHero(
                 displayTitle = displayTitle,
                 coverAspectRatio = coverAspectRatio,
                 belowTitle = belowTitle,
-                aboveOverview = aboveOverview,
                 actions = actions,
             )
         }
@@ -708,8 +705,6 @@ fun DetailHero(
     coverAspectRatio: Float? = null,
     /** See [AdaptiveDetailHero]. */
     belowTitle: (@Composable () -> Unit)? = null,
-    /** See [AdaptiveDetailHero]. */
-    aboveOverview: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -768,7 +763,6 @@ fun DetailHero(
                 }
             }
             actions()
-            aboveOverview?.invoke()
             if (reserveOverviewSpace || !overviewText.isNullOrBlank()) {
                 OverviewBlock(
                     text = overviewText.orEmpty(),
