@@ -43,6 +43,7 @@ import org.siloserver.silo.android.ui.components.MediaCard
 import org.siloserver.silo.android.ui.components.MediaCardPlaceholder
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
+import org.siloserver.silo.android.ui.components.cardCaption
 import org.siloserver.silo.android.ui.components.rememberBrowseItemCardActions
 import org.siloserver.silo.android.ui.navigation.LocalHeroSourceHandoff
 import org.siloserver.silo.common.cards.LocalCardPresentation
@@ -76,7 +77,7 @@ fun CatalogGrid(
     isLoadingMore: Boolean,
     hasMore: Boolean,
     onItemClick: (String) -> Unit,
-    /** Per-card caption overriding the year (e.g. date for date sorts). */
+    /** Per-card caption overriding the year (e.g. date for date sorts); an episode keeps its own caption. */
     cardSubtitle: ((BrowseItem) -> String?)? = null,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier,
@@ -307,14 +308,16 @@ private fun CatalogGridCard(
     val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
     val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
     val hideDetailArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, selectBackdrop = true, positionSeconds = positionSeconds)
+    val caption = item.cardCaption()
     MediaCard(
         hideArtwork = hideArtwork,
         hideDetailArtwork = hideDetailArtwork,
-        title = item.title,
+        title = caption.title,
         posterUrl = item.posterUrl,
         posterThumbhash = item.posterThumbhash,
         year = item.year,
-        subtitle = cardSubtitle?.invoke(item),
+        subtitle = caption.line ?: cardSubtitle?.invoke(item),
+        subtitleMaxLines = if (caption.line != null) 1 else Int.MAX_VALUE,
         type = item.type,
         userState = userState,
         onClick = {

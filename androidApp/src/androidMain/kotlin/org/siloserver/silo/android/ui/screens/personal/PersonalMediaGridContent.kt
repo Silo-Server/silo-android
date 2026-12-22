@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.personal
 
 import org.siloserver.silo.android.ui.components.cardArtworkAspectRatio
+import org.siloserver.silo.android.ui.components.cardCaption
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.model.settings.EpisodeSpoilers
@@ -368,6 +369,7 @@ fun MediaGridItem(
     val overlayState = LocalCardOverlayUiState.current
     val menu = remember { CardMenuState() }
     val heroHandoff = LocalHeroSourceHandoff.current
+    val caption = item.cardCaption()
 
     androidx.compose.foundation.layout.Column(
         modifier = modifier.cardMenuClickable(
@@ -391,7 +393,7 @@ fun MediaGridItem(
                 hidden = hideArtwork,
                 url = item.posterUrl,
                 thumbhash = item.posterThumbhash,
-                contentDescription = item.title,
+                contentDescription = caption.title,
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -403,7 +405,7 @@ fun MediaGridItem(
         }
 
         androidx.compose.material3.Text(
-            text = item.title,
+            text = caption.title,
             fontSize = 14.sp,
             fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onSurface,
@@ -412,12 +414,15 @@ fun MediaGridItem(
             overflow = TextOverflow.Ellipsis,
         )
 
-        if (item.year > 0) {
+        val line = caption.line ?: item.year.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }
+        if (line != null) {
             androidx.compose.material3.Text(
-                text = LocaleFormat.integer(item.year, currentNumberLocale()),
+                text = line,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Normal,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
 

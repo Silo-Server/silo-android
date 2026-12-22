@@ -90,6 +90,7 @@ import org.siloserver.silo.tv.ui.theme.rememberTvGridBringIntoViewSpec
 import org.siloserver.silo.tv.ui.theme.siloCardDefaults
 import org.siloserver.silo.tv.ui.theme.tvPresetGridColumns
 import org.siloserver.silo.tv.ui.components.TvSectionHeader
+import org.siloserver.silo.tv.ui.components.tvCardCaption
 import androidx.compose.foundation.layout.offset
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
@@ -735,8 +736,11 @@ private fun LibraryGrid(
                             }
                         }
                     }
+                    val caption = item.tvCardCaption()
                     TvMediaCard(
-                        title = item.title,
+                        title = caption.title,
+                        caption = caption.line,
+                        captionMaxLines = 1,
                         posterUrl = item.posterUrl,
                         posterThumbhash = item.posterThumbhash,
                         year = item.year.takeIf { it > 0 },
