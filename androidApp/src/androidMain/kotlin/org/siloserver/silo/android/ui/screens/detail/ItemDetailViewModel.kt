@@ -514,16 +514,15 @@ class ItemDetailViewModel(
 
     /** Series-level "Download series" — uses the server's batch endpoint
      *  (one POST → N records sharing a batchId). */
-    fun onSeriesDownloadTapped(downloadQuality: DownloadQuality? = null) {
+    fun onSeriesDownloadTapped() {
         val detail = _uiState.value.detail ?: return
-        viewModelScope.launch {
-            reportDownloadStart(
-                downloadEnqueuer.startSeries(
-                    seriesContentId = detail.contentId,
-                    downloadQualityOverride = downloadQuality,
-                ),
-            )
-        }
+        viewModelScope.launch { reportDownloadStart(downloadEnqueuer.startSeries(detail.contentId)) }
+    }
+
+    /** "Download Season N": the same batch endpoint, for one season (0 is Specials). */
+    fun onSeasonDownloadTapped(seasonNumber: Int) {
+        val detail = _uiState.value.detail ?: return
+        viewModelScope.launch { reportDownloadStart(downloadEnqueuer.startSeason(detail.contentId, seasonNumber)) }
     }
 
     init {
