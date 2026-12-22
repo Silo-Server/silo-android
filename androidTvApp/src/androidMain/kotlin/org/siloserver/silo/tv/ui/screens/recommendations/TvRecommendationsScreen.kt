@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
+import org.siloserver.silo.tv.ui.components.TvMediaCardActions
 import org.siloserver.silo.tv.ui.components.TvRowStyle
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
@@ -282,10 +283,17 @@ fun TvRecommendationsScreen(
                 firstRowContainerRequester = firstRowContainerFocusRequester,
                 onInitialContentFocus = onInitialContentFocus,
                 onContentUpFallbackChanged = onContentUpFallbackChanged,
-                // Discover returns plain section rows: posters throughout, no
-                // progress bars, and the VM exposes no watched/favorite toggles.
+                // Discover returns plain section rows: posters throughout and
+                // no progress bars.
                 styleForSection = { TvRowStyle.Poster },
                 showProgressForSection = { false },
+                cardActions = { _, item ->
+                    TvMediaCardActions(
+                        onSetWatched = { viewModel.setWatched(item.contentId, it) },
+                        onToggleFavorite = { viewModel.toggleFavorite(item.contentId, it) },
+                        onToggleWatchlist = { viewModel.toggleWatchlist(item.contentId, it) },
+                    )
+                },
             )
         }
 
