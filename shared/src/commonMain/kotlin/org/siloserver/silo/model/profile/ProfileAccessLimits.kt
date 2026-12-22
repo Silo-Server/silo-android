@@ -173,34 +173,46 @@ fun UpdateProfileRequest.withAccessLimits(
     )
 }
 
+/** A choice for one of a profile's limits. [value] is what the server stores; null is no limit. */
+data class ProfileLimitOption(val value: String?, val label: UiText)
+
 /**
- * [known] ratings, with an unrecognized [current] one first, so the picker
+ * The limits offered, as on iOS and the web: the US tiers with the national age
+ * steps between them. A label names everything its tier admits, because the
+ * server lets a US limit through as a whole tier: R also admits TV-MA and NC-17.
+ */
+private val CONTENT_RATING_OPTIONS = listOf(
+    ProfileLimitOption(null, UiText.Key(SharedString.ProfileAnyRating)),
+    ProfileLimitOption("G", UiText.Key(SharedString.ProfileRatingG)),
+    ProfileLimitOption("6", UiText.Raw("6 / FSK 6")),
+    ProfileLimitOption("PG", UiText.Key(SharedString.ProfileRatingPg)),
+    ProfileLimitOption("12", UiText.Raw("12 / 12A / FSK 12")),
+    ProfileLimitOption("PG-13", UiText.Key(SharedString.ProfileRatingPg13)),
+    ProfileLimitOption("15", UiText.Raw("15 / MA 15+")),
+    ProfileLimitOption("16", UiText.Raw("16")),
+    ProfileLimitOption("R", UiText.Key(SharedString.ProfileRatingR)),
+)
+
+/**
+ * The ratings to offer, with an unrecognized [current] one last, so the picker
  * shows the stored value instead of saving over it.
  */
-fun contentRatingOptions(known: List<String>, current: String?): List<String> =
-    if (current == null || current in known) known else listOf(current) + known
+fun contentRatingOptions(current: String?): List<ProfileLimitOption> =
+    if (current == null || CONTENT_RATING_OPTIONS.any { it.value == current }) {
+        CONTENT_RATING_OPTIONS
+    } else {
+        CONTENT_RATING_OPTIONS + ProfileLimitOption(current, UiText.Raw(current))
+    }
 
-/** The rating ladder's last step: no ceiling (a null rating). */
-val ANY_RATING_TEXT: UiText = UiText.Key(SharedString.ProfileAnyRating)
+fun contentRatingLabel(rating: String?): UiText =
+    contentRatingOptions(rating).first { it.value == rating }.label
 
-/**
- * Whether [rating] sits under [ceiling] on the [known] scale, so the rating
- * ladder shows it as allowed too. With no ceiling every known rating is
- * allowed. A rating off the scale (another client's value) is never under or
- * over anything.
- */
-fun ratingIsUnderCeiling(rating: String, ceiling: String?, known: List<String>): Boolean {
-    val position = known.indexOf(rating)
-    if (position < 0) return false
-    return ceiling == null || position < known.indexOf(ceiling)
-}
-
-/** The line under the rating ladder that says what the ceiling allows. */
+/** The line under the rating that says what the ceiling allows. */
 fun ratingCeilingCaption(ceiling: String?): UiText =
     if (ceiling == null) {
         UiText.Key(SharedString.ProfileCeilingAny)
     } else {
-        UiText.Key(SharedString.ProfileCeiling, listOf(ceiling))
+        UiText.Key(SharedString.ProfileCeiling, listOf(contentRatingLabel(ceiling)))
     }
 
 /** The libraries a profile form can assign, as the form shows them. */

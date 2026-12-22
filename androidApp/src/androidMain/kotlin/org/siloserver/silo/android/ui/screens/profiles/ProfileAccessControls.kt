@@ -3,7 +3,6 @@ package org.siloserver.silo.android.ui.screens.profiles
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,8 +13,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -35,8 +32,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -46,18 +41,17 @@ import org.siloserver.silo.android.ui.screens.libraries.libraryIcon
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.personal.UserLibrary
-import org.siloserver.silo.model.profile.ANY_RATING_TEXT
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.ProfileAccessLimits
+import org.siloserver.silo.model.profile.contentRatingLabel
 import org.siloserver.silo.model.profile.contentRatingOptions
 import org.siloserver.silo.model.profile.ratingCeilingCaption
-import org.siloserver.silo.model.profile.ratingIsUnderCeiling
 
 private val PanelShape = RoundedCornerShape(16.dp)
 
 /**
- * A profile's limits, in one panel under the Child switch: the rating ceiling
- * as a ladder, then which libraries the profile sees. Shown for every profile,
+ * A profile's limits, in one panel under the Child switch: the rating ceiling,
+ * then which libraries the profile sees. Shown for every profile,
  * as in the web editor; Child only fills in kid-safe defaults.
  */
 @Composable
@@ -77,11 +71,12 @@ internal fun ProfileAccessControls(
             .padding(16.dp)
             .animateContentSize(),
     ) {
-        PanelLabel(stringResource(CommonR.string.profiles_access_maxRating))
-        RatingLadder(
-            ratings = contentRatingOptions(CONTENT_RATINGS, access.maxContentRating),
-            ceiling = access.maxContentRating,
-            onSelected = onContentRatingSelected,
+        DropdownField(
+            label = stringResource(CommonR.string.newProfile_rating),
+            selected = contentRatingLabel(access.maxContentRating).text(),
+            options = contentRatingOptions(access.maxContentRating),
+            optionLabel = { it.label.text() },
+            onSelected = { onContentRatingSelected(it.value) },
         )
         Spacer(modifier = Modifier.height(10.dp))
         HintText(ratingCeilingCaption(access.maxContentRating).text())
@@ -133,77 +128,6 @@ internal fun ProfileAccessControls(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-/**
- * The ratings as one connected scale, ending in Any (no ceiling). The ceiling
- * is solid, the ratings under it are tinted to show they're allowed too, and
- * the ones above stay empty.
- */
-@Composable
-private fun RatingLadder(
-    ratings: List<String>,
-    ceiling: String?,
-    onSelected: (String?) -> Unit,
-) {
-    val steps: List<String?> = ratings + null
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp)
-            .selectableGroup(),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        steps.forEachIndexed { index, rating ->
-            val isCeiling = rating == ceiling
-            val isAllowed = rating != null && ratingIsUnderCeiling(rating, ceiling, CONTENT_RATINGS)
-            val shape = RoundedCornerShape(
-                topStart = if (index == 0) 12.dp else 4.dp,
-                bottomStart = if (index == 0) 12.dp else 4.dp,
-                topEnd = if (index == steps.lastIndex) 12.dp else 4.dp,
-                bottomEnd = if (index == steps.lastIndex) 12.dp else 4.dp,
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(shape)
-                    .background(
-                        when {
-                            isCeiling -> AuthColors.Primary
-                            isAllowed -> AuthColors.Primary.copy(alpha = 0.16f)
-                            else -> AuthColors.Background
-                        },
-                    )
-                    .border(1.dp, if (isCeiling || isAllowed) Color.Transparent else AuthColors.FieldBorder, shape)
-                    .selectable(
-                        selected = isCeiling,
-                        role = Role.RadioButton,
-                        onClick = { onSelected(rating) },
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                // Steps down from 12sp when a translated "Any" is wider than
-                // its step ("Cualquiera"), instead of being cut.
-                BasicText(
-                    text = rating ?: ANY_RATING_TEXT.text(),
-                    style = LocalTextStyle.current.merge(
-                        TextStyle(
-                            fontSize = 12.sp,
-                            fontWeight = if (isCeiling) FontWeight.SemiBold else FontWeight.Medium,
-                            color = when {
-                                isCeiling -> AuthColors.Background
-                                isAllowed -> AuthColors.OnSurface
-                                else -> AuthColors.OnSurfaceVariant
-                            },
-                        ),
-                    ),
-                    maxLines = 1,
-                    autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp, stepSize = 0.5.sp),
-                )
             }
         }
     }

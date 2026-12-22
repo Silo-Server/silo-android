@@ -34,6 +34,10 @@ internal val SharedString.resId: Int
         SharedString.PasswordNotChanged -> R.string.signIn_passwordChange_error_notChanged
         SharedString.ProfileChooseLibrary -> R.string.profiles_access_error_chooseLibrary
         SharedString.ProfileAnyRating -> R.string.profiles_access_anyRating
+        SharedString.ProfileRatingG -> R.string.newProfile_rating_g
+        SharedString.ProfileRatingPg -> R.string.newProfile_rating_pg
+        SharedString.ProfileRatingPg13 -> R.string.newProfile_rating_pg13
+        SharedString.ProfileRatingR -> R.string.newProfile_rating_r
         SharedString.ProfileCeilingAny -> R.string.profiles_access_ceilingAny
         SharedString.ProfileCeiling -> R.string.profiles_access_ceiling
         SharedString.ProfileLibrariesFailed -> R.string.newProfile_librariesFailed
