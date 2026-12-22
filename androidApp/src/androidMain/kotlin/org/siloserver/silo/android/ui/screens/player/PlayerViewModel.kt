@@ -1787,6 +1787,13 @@ class PlayerViewModel(
                 .distinctUntilChanged()
                 .collect { org.siloserver.silo.common.player.ActivePlaybackFile.set(it) }
         }
+        // Up Next follows Auto-play while it shows, whether the viewer changes
+        // it there, in the settings sheet or on another device.
+        viewModelScope.launch {
+            autoPlayNextEnabled.drop(1).collect { enabled ->
+                if (enabled) startUpNextCountdownOnCard() else cancelUpNextCountdown()
+            }
+        }
         // Provider search results belong to one file. Clear them when the
         // player moves to another (next episode, file-changing replan), even
         // with the sheet open.
@@ -7102,22 +7109,31 @@ class PlayerViewModel(
         // after N unattended advances the (N+1)th card appears without a countdown.
         val gated = autoPlayGuard.shouldGate()
         val autoCountdown = autoPlayNextEnabled.value && !gated
-        val current = _uiState.value
-        // Pre-end commits anchor the countdown to the remaining playback time
-        // (see startUpNextCountdown); only an at-end commit uses the wall clock.
-        val initialCountdown = when {
-            !autoCountdown -> null
-            videoEnded -> UP_NEXT_COUNTDOWN_SECONDS
-            else -> kotlin.math.ceil((current.duration - current.position).coerceAtLeast(0.0)).toInt()
-        }
         _uiState.update {
             it.copy(
                 showUpNext = true,
                 upNextVideoEnded = videoEnded,
-                upNextCountdownSeconds = initialCountdown,
+                upNextCountdownSeconds = if (autoCountdown) it.upNextCountdownStart(videoEnded) else null,
             )
         }
         if (autoCountdown) startUpNextCountdown()
+    }
+
+    /**
+     * Where a countdown starts. Before the end it is the remaining playback
+     * time (see [startUpNextCountdown]); only at the end is it a fixed wait.
+     */
+    private fun PlayerUiState.upNextCountdownStart(videoEnded: Boolean): Int =
+        if (videoEnded) UP_NEXT_COUNTDOWN_SECONDS else kotlin.math.ceil((duration - position).coerceAtLeast(0.0)).toInt()
+
+    /** Auto-play was turned on: start the countdown if Up Next is showing something to play. */
+    private fun startUpNextCountdownOnCard() {
+        val state = _uiState.value
+        if (!state.showUpNext || state.nextEpisode == null || upNextCountdownJob?.isActive == true) return
+        if (remoteTransportSuppressed || nextUpTransitionGate.isActive || shuffleAdvanceJob?.isActive == true) return
+        if (autoPlayGuard.shouldGate()) return
+        _uiState.update { it.copy(upNextCountdownSeconds = it.upNextCountdownStart(it.upNextVideoEnded)) }
+        startUpNextCountdown()
     }
 
     private fun startUpNextCountdown() {
@@ -7499,6 +7515,9 @@ class PlayerViewModel(
     }
 
     fun onSetAutoPlayNext(value: Boolean) {
+        autoPlayGuard.recordUserAction() // deliberate interaction resets the pass-out streak
+        // Stop at once: the countdown must not run out while the setting saves.
+        if (!value) cancelUpNextCountdown()
         viewModelScope.launch {
             playerSettingsStore.setNextEpisodeMode(if (value) NextEpisodeMode.AutoPlay else NextEpisodeMode.Ask)
         }

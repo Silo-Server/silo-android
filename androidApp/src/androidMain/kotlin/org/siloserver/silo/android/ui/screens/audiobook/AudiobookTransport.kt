@@ -44,6 +44,7 @@ fun AudiobookTransport(
     isPlaying: Boolean,
     enabled: Boolean,
     hasChapters: Boolean,
+    hasNextChapter: Boolean,
     skipBackSeconds: Int,
     skipForwardSeconds: Int,
     onPrevChapter: () -> Unit,
@@ -149,13 +150,13 @@ fun AudiobookTransport(
                 if (hasChapters) {
                     IconButton(
                         onClick = onNextChapter,
-                        enabled = enabled,
+                        enabled = enabled && hasNextChapter,
                         modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             Icons.Filled.SkipNext,
                             contentDescription = stringResource(CommonR.string.audiobook_transport_nextChapter),
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (hasNextChapter) 1f else 0.38f),
                             modifier = Modifier.size(24.dp),
                         )
                     }

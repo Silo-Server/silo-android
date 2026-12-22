@@ -64,6 +64,16 @@ class SelectedVersionMetadataTest {
     }
 
     @Test
+    fun audioLabelNeverUsesACodecDescriptionAsTheName() {
+        fun label(title: String?, language: String? = "fr") =
+            formatAudioLabel(resources, AudioTrack(language = language, title = title, channelLayout = "5.1"))
+
+        assertEquals("French \u00B7 5.1", label("ATSC A/52B (AC-3, E-AC-3)"))
+        assertEquals("French \u00B7 Atmos \u00B7 5.1", label("TrueHD Atmos 7.1"))
+        assertEquals("5.1", label("DCA (DTS Coherent Acoustics)", language = null))
+    }
+
+    @Test
     fun trackHeadlineKeepsWhatTheTitleAddsAndDropsCodecNames() {
         val cases = listOf(
             Triple("eng", "AAC (Advanced Audio Coding)", "English"),

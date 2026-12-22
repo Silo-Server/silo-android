@@ -842,7 +842,7 @@ val androidModule = module {
  * The account signed in on [scope]'s server, read with that server's own
  * credentials (renewing its access token first when it is expiring). Null
  * when it can't be read; throws when the provider couldn't re-check the
- * session, so a card that can say so does.
+ * session or the server refused it, so a card that can say so does.
  */
 private suspend fun accountNameOn(
     authRepository: org.siloserver.silo.repository.AuthRepository,
@@ -850,12 +850,15 @@ private suspend fun accountNameOn(
 ): String? = when (val me = authRepository.getCurrentUser(scope)) {
     is org.siloserver.silo.network.ApiResult.Success -> me.data.username
     is org.siloserver.silo.network.ApiResult.NetworkError ->
-        if (org.siloserver.silo.network.SiloAuthUnavailableException.isProviderUnavailable(me.exception)) {
-            throw me.exception
+        if (me.exception is org.siloserver.silo.network.SiloAuthUnavailableException) throw me.exception else null
+    is org.siloserver.silo.network.ApiResult.Error ->
+        if (me.code == 401) {
+            throw org.siloserver.silo.network.SiloAuthUnavailableException(
+                org.siloserver.silo.network.SiloAuthUnavailableException.CREDENTIALS_REPUDIATED,
+            )
         } else {
             null
         }
-    is org.siloserver.silo.network.ApiResult.Error -> null
 }
 
 /**

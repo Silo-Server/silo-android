@@ -33,6 +33,7 @@ import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.tv.profiles.noAccountOpenButAnotherSignedIn
 import org.siloserver.silo.tv.profiles.onlyOpenTileIsActive
@@ -1512,7 +1513,10 @@ fun TvAppNavigation(
                                 itemType = itemType,
                                 contentId = playContentId,
                                 fileId = null,
-                                resumePositionSeconds = resumePositionSeconds,
+                                // A card's position can predate listening done on this
+                                // TV; the audiobook player picks the newest one itself.
+                                resumePositionSeconds = resumePositionSeconds
+                                    .takeUnless { isAudiobookItemType(itemType) },
                                 libraryId = libraryId,
                             ),
                             contentId = playContentId,

@@ -22,15 +22,15 @@ class PhoneArtworkLayoutTest {
         // Three 118dp columns in portrait.
         assertEquals(ArtworkWidths(poster = 355), phone.widths(ArtworkSurface.BROWSE, 1f))
         // MediaCard and BackdropCard rails at the standard card size.
-        assertEquals(ArtworkWidths(poster = 360, backdrop = 840), phone.widths(ArtworkSurface.HOME, 1f))
-        assertEquals(ArtworkWidths(poster = 360), phone.widths(ArtworkSurface.SIMILAR, 1f))
+        assertEquals(ArtworkWidths(poster = 420, backdrop = 840), phone.widths(ArtworkSurface.HOME, 1f))
+        assertEquals(ArtworkWidths(poster = 420), phone.widths(ArtworkSurface.SIMILAR, 1f))
     }
 
     @Test
     fun cardsAndGridCellsGrowWithTheCardSizePreference() = runTest {
         val large = layout(411, 914, 3f, posterScale = 1.2f)
         assertEquals(1.2f, large.cardScale())
-        assertEquals(ArtworkWidths(poster = 432, backdrop = 1008), large.widths(ArtworkSurface.HOME, large.cardScale()))
+        assertEquals(ArtworkWidths(poster = 504, backdrop = 1008), large.widths(ArtworkSurface.HOME, large.cardScale()))
         // Larger posters drop the grid to two 183.5dp columns in portrait.
         assertEquals(ArtworkWidths(poster = 551), large.widths(ArtworkSurface.BROWSE, large.cardScale()))
         // Episode cards and the detail page don't scale.

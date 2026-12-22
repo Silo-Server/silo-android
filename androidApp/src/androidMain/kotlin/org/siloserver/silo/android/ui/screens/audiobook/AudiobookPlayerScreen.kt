@@ -61,6 +61,7 @@ fun AudiobookPlayerScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val currentChapterIndex by viewModel.currentChapterIndex.collectAsState()
+    val hasNextChapter by viewModel.hasNextChapter.collectAsState()
 
     // Apple's AudioCoverPalette: the cover's quadrant colors tint the
     // backdrop and its most vivid one becomes the controls' accent.
@@ -200,6 +201,7 @@ fun AudiobookPlayerScreen(
                 // After a failure Play stays live: it starts playback again.
                 enabled = state.streamUrl != null || state.canRetryPlayback,
                 hasChapters = state.chapters.isNotEmpty(),
+                hasNextChapter = hasNextChapter,
                 skipBackSeconds = state.skipBackSeconds,
                 skipForwardSeconds = state.skipForwardSeconds,
                 onPrevChapter = { viewModel.skipToPreviousChapter() },

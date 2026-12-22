@@ -10,9 +10,9 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
+import org.siloserver.silo.player.meaningfulAudioTitle
 import org.siloserver.silo.player.subtitleTrackLabelParts
 import org.siloserver.silo.player.trackLanguageDisplayName
-import org.siloserver.silo.player.trackLanguageEnglishName
 
 /**
  * The catalog words a track label is built from, resolved in composition by
@@ -65,20 +65,12 @@ internal data class TrackPresentation(
  * Audio tracks are titled by language, not by whatever the muxer wrote into
  * the track title. Container titles are very often a codec description
  * ("ATSC A/52B (AC-3, E-AC-3)"), which says nothing a viewer can choose by;
- * the codec is shown in plain words in the detail line instead. A title that
- * does describe the track ("Director's commentary") is kept as the first
- * detail.
+ * the codec is shown in plain words in the detail line instead. What a title
+ * adds to that ("Director's commentary", "Atmos") is kept as the first detail.
  */
 internal fun audioTrackPresentation(track: AudioTrack, index: Int, strings: TrackLabelStrings): TrackPresentation {
     val language = trackLanguageDisplayName(track.language, strings.languageLocale)
-    // A title that only names the language, as the server writes it ("English") or as shown.
-    val englishLanguage = trackLanguageEnglishName(track.language)
-    val descriptor = track.title
-        ?.trim()
-        ?.takeIf {
-            it.isNotBlank() && !isCodecDescription(it) &&
-                !it.equals(language, ignoreCase = true) && !it.equals(englishLanguage, ignoreCase = true)
-        }
+    val descriptor = meaningfulAudioTitle(track.title, track.language, strings.languageLocale)
     val title = language ?: descriptor ?: strings.audioNumbered(index + 1)
     val detail = listOfNotNull(
         descriptor.takeIf { language != null },
@@ -158,11 +150,3 @@ internal fun audioChannelsDisplayName(channels: Int?, strings: TrackLabelStrings
     8 -> "7.1"
     else -> "$channels ch"
 }
-
-private val codecDescription = Regex(
-    """(?i)\b(atsc|a/52|e-?ac-?3|ac-?3|aac|dts(-hd)?|truehd|flac|pcm|lpcm|opus|mp3|vorbis|alac|dolby|surround|stereo|mono|atmos|\d\.\d|\d+\s?ch)\b""",
-)
-private val descriptiveWords = Regex("""(?i)\b(commentary|description|descriptive|director|dub|dubbed|original|isolated|score|karaoke)\b""")
-
-private fun isCodecDescription(title: String): Boolean =
-    codecDescription.containsMatchIn(title) && !descriptiveWords.containsMatchIn(title)

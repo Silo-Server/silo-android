@@ -71,6 +71,7 @@ import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
 import org.siloserver.silo.player.DolbyVisionDetection
+import org.siloserver.silo.player.meaningfulAudioTitle
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.trackLanguageEnglishName
 import org.siloserver.silo.playback.autoVersion
@@ -688,7 +689,7 @@ fun formatVersionMenuLabel(resources: Resources, version: FileVersion): String {
 fun formatAudioLabel(resources: Resources, track: AudioTrack?): String {
     if (track == null) return resources.getString(CommonR.string.detail_auto)
     val parts = mutableListOf<String>()
-    trackHeadline(track.language, track.title)?.let { parts.add(it) }
+    audioHeadline(track)?.let { parts.add(it) }
     track.channelLayout?.let { parts.add(it) }
         ?: track.channels?.let { parts.add(resources.getString(CommonR.string.detail_channels, LocaleFormat.integer(it))) }
     return parts.joinToString(" \u00B7 ").ifBlank { resources.getString(CommonR.string.detail_track, LocaleFormat.integer(1)) }
@@ -702,16 +703,30 @@ fun formatSubtitleLabel(resources: Resources, track: SubtitleTrack?): String {
     return parts.joinToString(" \u00B7 ").ifBlank { resources.getString(CommonR.string.detail_trackFallback) }
 }
 
+/** An audio track's language, then what its title adds ([meaningfulAudioTitle]). Null when neither says anything. */
+private fun audioHeadline(track: AudioTrack): String? = listOfNotNull(
+    trackLanguageName(track.language),
+    meaningfulAudioTitle(track.title, track.language, LocaleFormat.interfaceLocale()),
+).joinToString(" \u00B7 ").ifEmpty { null }
+
+private fun trackLanguageCode(language: String?): String? =
+    language?.trim()?.takeUnless { it.isEmpty() || it.equals("und", ignoreCase = true) }
+
+/** The language as a row names it: "English", or the raw code when it has no name. */
+internal fun trackLanguageName(language: String?): String? {
+    val code = trackLanguageCode(language)
+    return trackLanguageDisplayName(code, LocaleFormat.interfaceLocale()) ?: code?.uppercase()
+}
+
 /**
- * How a track is named in the pickers: its language, then what its title
- * adds ("SDH", "Director's Commentary"). Codec names are stripped from the
- * title ("AAC (Advanced Audio Coding)", "Commentary (AC3)", "SUBRIP"), as is
- * the language itself, and the title is dropped only when nothing else
- * remains — as on TV and Apple. Null when neither says anything.
+ * How a subtitle track is named in the picker: its language, then what its
+ * title adds ("SDH", "Signs"). Codec names ("SUBRIP") and the language itself
+ * are stripped from the title, which is dropped only when nothing else
+ * remains, as on TV and Apple. Null when neither says anything.
  */
 internal fun trackHeadline(language: String?, title: String?): String? {
-    val code = language?.trim()?.takeUnless { it.isEmpty() || it.equals("und", ignoreCase = true) }
-    val name = trackLanguageDisplayName(code, LocaleFormat.interfaceLocale()) ?: code?.uppercase()
+    val code = trackLanguageCode(language)
+    val name = trackLanguageName(language)
     // Titles name the language in English ("English SDH"), whatever the interface shows.
     val extra = title?.let { meaningfulTrackTitle(it, listOfNotNull(name, trackLanguageEnglishName(code), code).distinct()) }
     return listOfNotNull(name, extra).joinToString(" \u00B7 ").takeIf { it.isNotBlank() }
@@ -868,7 +883,7 @@ private fun formatCompactAudioLayout(resources: Resources, track: AudioTrack): S
 }
 
 private fun formatAudioTitle(resources: Resources, track: AudioTrack, index: Int): String {
-    return trackHeadline(track.language, track.title) ?: track.title
+    return audioHeadline(track)
         ?: resources.getString(CommonR.string.detail_audioTrackNumber, LocaleFormat.integer(index + 1))
 }
 
