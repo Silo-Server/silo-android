@@ -124,6 +124,7 @@ fun PlayerOverlay(
     tabletopPaneHeight: Dp? = null,
     onNextUpVideoBoundsChanged: (Rect) -> Unit,
     brightnessFraction: Float,
+    currentBrightness: () -> Float,
     onSetBrightness: (Float) -> Unit,
     // The loading spinner is up (PlayerScreen owns its timing). It fills the
     // play disc while the controls show and stands alone while they don't.
@@ -403,6 +404,8 @@ fun PlayerOverlay(
                 // Paused, 2x has nothing to speed up: a hold leaves the touch free for a drag, as on iOS.
                 onFastForwardHold = onFastForwardHold.takeIf { speedEnabled && !state.isPaused },
                 onPinchVideoGravity = stepVideoGravity,
+                currentBrightness = currentBrightness,
+                onSetBrightness = onSetBrightness,
                 onDismiss = handleBack,
                 // Only allow swipe-down-to-dismiss once playback is established —
                 // during the initial load a stray volume swipe must not close the

@@ -395,19 +395,19 @@ fun PlayerScreen(
     val originalWindowBrightness = remember(activity) {
         activity?.window?.attributes?.screenBrightness
     }
+    // The player's own level once it has set one, else the system's.
+    fun currentBrightness(): Float = (
+        activity?.window?.attributes?.screenBrightness
+            ?.takeIf { it >= 0f }
+            ?: runCatching {
+                Settings.System.getInt(
+                    context.contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS,
+                ) / 255f
+            }.getOrDefault(0.5f)
+        ).coerceIn(0f, 1f)
     var playerBrightnessFraction by remember(activity, originalWindowBrightness) {
-        mutableFloatStateOf(
-            (
-                originalWindowBrightness
-                    ?.takeIf { it >= 0f }
-                    ?: runCatching {
-                        Settings.System.getInt(
-                            context.contentResolver,
-                            Settings.System.SCREEN_BRIGHTNESS,
-                        ) / 255f
-                    }.getOrDefault(0.5f)
-                ).coerceIn(0f, 1f),
-        )
+        mutableFloatStateOf(currentBrightness())
     }
 
     DisposableEffect(activity, originalWindowBrightness) {
@@ -2328,8 +2328,9 @@ fun PlayerScreen(
                             with(density) { layout.controlsHeightPx.toDp() }
                         },
                         brightnessFraction = playerBrightnessFraction,
+                        currentBrightness = ::currentBrightness,
                         onSetBrightness = { fraction ->
-                            val appliedBrightness = fraction.coerceIn(0.02f, 1f)
+                            val appliedBrightness = fraction.coerceIn(MIN_PLAYER_BRIGHTNESS, 1f)
                             playerBrightnessFraction = appliedBrightness
                             activity?.window?.let { window ->
                                 val attributes = window.attributes

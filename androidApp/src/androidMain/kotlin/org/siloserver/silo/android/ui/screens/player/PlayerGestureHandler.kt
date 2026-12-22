@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -85,7 +86,9 @@ import kotlin.math.roundToInt
  * - Hold: temporary 2x playback while held
  * - Two-finger pinch: step video gravity — pinch-out steps Fit -> Fill ->
  *   Stretch, pinch-in steps back, clamped at both ends (iOS parity)
- * - Vertical swipe in the left edge zone: reserved; system brightness remains authoritative
+ * - Vertical swipe in the left edge zone: screen brightness, for this window only,
+ *   with the same HUD and travel as volume. The system level never changes and
+ *   returns when the player closes
  * - Vertical swipe in the right edge zone: volume adjustment, anchored to the
  *   level at touch-down, shown in a level HUD at the top (clear of the thumb)
  *   and ticked on every volume step
@@ -118,6 +121,9 @@ fun PlayerGestureHandler(
     // Called once per completed pinch: true = pinch-out (step toward
     // fill/stretch), false = pinch-in (step back toward fit).
     onPinchVideoGravity: (Boolean) -> Unit = {},
+    // The level on screen now, read as a left-edge drag starts.
+    currentBrightness: () -> Float = { 0.5f },
+    onSetBrightness: (Float) -> Unit = {},
     onDismiss: () -> Unit = {},
     // Swipe-down-to-dismiss is suppressed until playback is actually established.
     // During the initial open the media is still loading, and a downward edge
@@ -132,6 +138,8 @@ fun PlayerGestureHandler(
 
     val currentSeekEnabled by rememberUpdatedState(seekEnabled)
     val currentFastForwardHold by rememberUpdatedState(onFastForwardHold)
+    val latestBrightness by rememberUpdatedState(currentBrightness)
+    val latestSetBrightness by rememberUpdatedState(onSetBrightness)
     val currentSkipBackSeconds by rememberUpdatedState(skipBackSeconds)
     val currentSkipForwardSeconds by rememberUpdatedState(skipForwardSeconds)
     // The tap detector is created once (keyed on Unit): read the latest skip
@@ -164,15 +172,16 @@ fun PlayerGestureHandler(
         }
     }
 
-    // Volume HUD: shown while a right-edge drag is live, lingering briefly
-    // after release so the final level can be read.
-    var volumeDragActive by remember { mutableStateOf(false) }
-    var volumeHudVisible by remember { mutableStateOf(false) }
-    var volumeHudLevel by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(volumeDragActive) {
-        if (!volumeDragActive) {
-            delay(VolumeHudLingerMs)
-            volumeHudVisible = false
+    // Level HUD: shown while an edge drag changes brightness or volume,
+    // lingering briefly after release so the final level can be read.
+    var levelDragActive by remember { mutableStateOf(false) }
+    var levelHudVisible by remember { mutableStateOf(false) }
+    var levelHudMode by remember { mutableStateOf(VerticalDragMode.Volume) }
+    var levelHudLevel by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(levelDragActive) {
+        if (!levelDragActive) {
+            delay(LevelHudLingerMs)
+            levelHudVisible = false
         }
     }
 
@@ -288,19 +297,29 @@ fun PlayerGestureHandler(
                 )
             }
             .pointerInput(Unit) {
-                // The start x picks the mode once: the left 88dp edge is
-                // reserved so Android brightness stays authoritative, the
-                // right edge controls volume, and the center is a dismiss
-                // candidate judged on release.
+                // The start x picks the mode once: the left 88dp edge
+                // controls brightness, the right edge volume, and the center
+                // is a dismiss candidate judged on release.
                 var mode = VerticalDragMode.None
                 var totalDrag = Offset.Zero
                 var volumeStartIndex = 0
                 var volumeIndex = 0
+                var brightnessStart = 0f
+                var brightnessStep = 0
                 val edgeZonePx = EdgeZoneWidthDp.dp.toPx()
                 val dismissThresholdPx = DismissDragThresholdDp.dp.toPx()
+                fun showLevel(level: Float) {
+                    levelHudMode = mode
+                    levelHudLevel = level
+                    levelDragActive = true
+                    levelHudVisible = true
+                }
+                // The whole drag (not each event) maps onto the level's range,
+                // so slow drags still move it and fast ones cannot jump.
+                fun fullRangePx() = minOf(size.height * LevelFullRangeHeightFraction, LevelFullRangeMaxDp.dp.toPx())
                 fun endDrag() {
                     mode = VerticalDragMode.None
-                    volumeDragActive = false
+                    levelDragActive = false
                     dismissProgress = 0f
                     dismissArmed = false
                 }
@@ -317,6 +336,10 @@ fun PlayerGestureHandler(
                             volumeStartIndex = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                             volumeIndex = volumeStartIndex
                         }
+                        if (mode == VerticalDragMode.Brightness) {
+                            brightnessStart = latestBrightness()
+                            brightnessStep = brightnessHapticStep(brightnessStart)
+                        }
                     },
                     onDragEnd = {
                         if (currentDismissEnabled && mode == VerticalDragMode.DismissCandidate &&
@@ -331,31 +354,34 @@ fun PlayerGestureHandler(
                         change.consume()
                         totalDrag += change.position - change.previousPosition
                         when (mode) {
+                            VerticalDragMode.Brightness -> {
+                                val level = brightnessForDrag(brightnessStart, -totalDrag.y, fullRangePx())
+                                latestSetBrightness(level)
+                                val step = brightnessHapticStep(level)
+                                if (step != brightnessStep) {
+                                    view.performGestureHaptic(
+                                        if (step == 0 || step == BrightnessHapticSteps) GestureHaptic.LevelLimit else GestureHaptic.LevelStep,
+                                    )
+                                    brightnessStep = step
+                                }
+                                showLevel(level)
+                            }
                             VerticalDragMode.Volume -> {
-                                // Map the whole drag (not each event) onto the
-                                // volume range, so slow drags still move it and
-                                // fast ones cannot jump.
-                                val fullRangePx = minOf(
-                                    size.height * VolumeFullRangeHeightFraction,
-                                    VolumeFullRangeMaxDp.dp.toPx(),
-                                )
                                 val maxIndex = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                                 val newIndex = setVolumeForDrag(
                                     audioManager = audioManager,
                                     startIndex = volumeStartIndex,
                                     maxIndex = maxIndex,
                                     dragUpPx = -totalDrag.y,
-                                    fullRangePx = fullRangePx,
+                                    fullRangePx = fullRangePx(),
                                 )
                                 if (newIndex != volumeIndex) {
                                     view.performGestureHaptic(
-                                        if (newIndex == 0 || newIndex == maxIndex) GestureHaptic.VolumeLimit else GestureHaptic.VolumeStep,
+                                        if (newIndex == 0 || newIndex == maxIndex) GestureHaptic.LevelLimit else GestureHaptic.LevelStep,
                                     )
                                     volumeIndex = newIndex
                                 }
-                                volumeHudLevel = if (maxIndex > 0) newIndex.toFloat() / maxIndex else 0f
-                                volumeDragActive = true
-                                volumeHudVisible = true
+                                showLevel(if (maxIndex > 0) newIndex.toFloat() / maxIndex else 0f)
                             }
                             VerticalDragMode.DismissCandidate -> if (currentDismissEnabled) {
                                 val dy = totalDrag.y
@@ -376,18 +402,18 @@ fun PlayerGestureHandler(
             },
     ) {
         AnimatedVisibility(
-            visible = volumeHudVisible,
+            visible = levelHudVisible,
             enter = fadeIn(animationSpec = tween(durationMillis = 120)),
             exit = fadeOut(animationSpec = tween(durationMillis = 200)),
             modifier = Modifier
-                // Top center: the right-edge drag puts a thumb over anything
-                // drawn on that side. Shares the slot with the dismiss hint,
-                // which never shows during a volume drag.
+                // Top center: an edge drag puts a thumb over anything drawn on
+                // that side. Shares the slot with the dismiss hint, which never
+                // shows during an edge drag.
                 .align(Alignment.TopCenter)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(top = 24.dp),
         ) {
-            VolumeHud(level = volumeHudLevel)
+            LevelHud(brightness = levelHudMode == VerticalDragMode.Brightness, level = levelHudLevel)
         }
 
         // Fades in over the first part of the drag so a short, stray swipe
@@ -459,9 +485,9 @@ private fun SkipFlashBadge(forward: Boolean, seconds: Int) {
     }
 }
 
-/** Horizontal level pill for the right-edge volume drag. */
+/** Horizontal level pill for the brightness and volume edge drags. */
 @Composable
-private fun VolumeHud(level: Float) {
+private fun LevelHud(brightness: Boolean, level: Float) {
     val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
@@ -472,6 +498,7 @@ private fun VolumeHud(level: Float) {
     ) {
         Icon(
             imageVector = when {
+                brightness -> Icons.Rounded.Brightness6
                 level <= 0f -> Icons.AutoMirrored.Filled.VolumeOff
                 level < 0.5f -> Icons.AutoMirrored.Filled.VolumeDown
                 else -> Icons.AutoMirrored.Filled.VolumeUp
@@ -587,9 +614,9 @@ private const val SkipFlashHoldMs = 700L
 
 private data class SkipFlash(val forward: Boolean, val seconds: Int, val nonce: Long)
 
-internal enum class VerticalDragMode { None, Volume, DismissCandidate }
+internal enum class VerticalDragMode { None, Brightness, Volume, DismissCandidate }
 
-/** Edge-zone width for the reserved left edge and right-edge volume drag. */
+/** Edge-zone width for the brightness (left) and volume (right) drags. */
 private const val EdgeZoneWidthDp = 88
 
 internal fun verticalDragMode(
@@ -597,7 +624,7 @@ internal fun verticalDragMode(
     width: Float,
     edgeZonePx: Float,
 ): VerticalDragMode = when {
-    startX < edgeZonePx -> VerticalDragMode.None
+    startX < edgeZonePx -> VerticalDragMode.Brightness
     startX > width - edgeZonePx -> VerticalDragMode.Volume
     else -> VerticalDragMode.DismissCandidate
 }
@@ -618,14 +645,26 @@ internal fun isDismissDrag(dx: Float, dy: Float, thresholdPx: Float): Boolean =
     dy > thresholdPx && abs(dx) < dy * DismissMaxHorizontalRatio
 
 /**
- * A drag of this much of the player height (capped at [VolumeFullRangeMaxDp])
- * sweeps the full volume range.
+ * A drag of this much of the player height (capped at [LevelFullRangeMaxDp])
+ * sweeps the full brightness or volume range.
  */
-private const val VolumeFullRangeHeightFraction = 0.6f
-private const val VolumeFullRangeMaxDp = 280
+private const val LevelFullRangeHeightFraction = 0.6f
+private const val LevelFullRangeMaxDp = 280
 
-/** How long the volume HUD stays up after the finger lifts. */
-private const val VolumeHudLingerMs = 700L
+/** How long the level HUD stays up after the finger lifts. */
+private const val LevelHudLingerMs = 700L
+
+/** The player never dims itself to black. */
+internal const val MIN_PLAYER_BRIGHTNESS = 0.02f
+
+/** Haptic ticks across the brightness range, as on iOS. */
+private const val BrightnessHapticSteps = 16
+
+private fun brightnessHapticStep(level: Float): Int = (level * BrightnessHapticSteps).roundToInt()
+
+/** The brightness a drag of [dragUpPx] (positive = up) reaches from [start], where [fullRangePx] spans the whole range. */
+internal fun brightnessForDrag(start: Float, dragUpPx: Float, fullRangePx: Float): Float =
+    if (fullRangePx <= 0f) start else (start + dragUpPx / fullRangePx).coerceIn(MIN_PLAYER_BRIGHTNESS, 1f)
 
 /**
  * The volume index a drag of [dragUpPx] (positive = up) reaches from
@@ -666,8 +705,8 @@ private fun setVolumeForDrag(
 }
 
 private enum class GestureHaptic {
-    VolumeStep,
-    VolumeLimit,
+    LevelStep,
+    LevelLimit,
     Skip,
     HoldStart,
     PinchStep,
@@ -682,9 +721,9 @@ private enum class GestureHaptic {
 private fun View.performGestureHaptic(haptic: GestureHaptic) {
     val modern = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
     val constant = when (haptic) {
-        GestureHaptic.VolumeStep ->
+        GestureHaptic.LevelStep ->
             if (modern) HapticFeedbackConstants.SEGMENT_FREQUENT_TICK else HapticFeedbackConstants.CLOCK_TICK
-        GestureHaptic.VolumeLimit -> HapticFeedbackConstants.CONTEXT_CLICK
+        GestureHaptic.LevelLimit -> HapticFeedbackConstants.CONTEXT_CLICK
         GestureHaptic.Skip -> HapticFeedbackConstants.VIRTUAL_KEY
         GestureHaptic.HoldStart -> HapticFeedbackConstants.LONG_PRESS
         GestureHaptic.PinchStep -> HapticFeedbackConstants.CONTEXT_CLICK
