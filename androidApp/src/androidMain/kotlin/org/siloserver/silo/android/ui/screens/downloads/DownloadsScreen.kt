@@ -117,7 +117,7 @@ fun DownloadsScreen(
     // is a top-level entry — selecting a series selects all its episodes.
     var isSelecting by remember { mutableStateOf(false) }
     var selectedEntryIds by remember { mutableStateOf(emptySet<String>()) }
-    var pendingBulkDelete by remember { mutableStateOf<Pair<List<String>, Long>?>(null) }
+    var pendingDelete by remember { mutableStateOf<PendingDelete?>(null) }
     val topLevelEntries = state.sections.flatMap { it.entries }
     val selectedEntries = topLevelEntries.filter { it.id in selectedEntryIds }
     val selectedRecordIds = selectedEntries.flatMap { it.recordIds }
@@ -266,9 +266,13 @@ fun DownloadsScreen(
                                     }
                                 }
                             },
-                            onDeleteSingle = { item -> viewModel.removeDownload(item.id) },
-                            onDeleteEntry = { entry -> viewModel.removeEntry(entry) },
-                            onDeleteSection = { sec -> viewModel.removeSection(sec) },
+                            onDeleteSingle = { item ->
+                                // A failed download has no saved file to lose, so it goes at once, as on iOS.
+                                if (item.isFailed) viewModel.removeDownload(item.id)
+                                else pendingDelete = PendingDelete(listOf(item.id), unfinished = item.takeIf { !it.isComplete })
+                            },
+                            onDeleteEntry = { entry -> pendingDelete = PendingDelete(entry.recordIds) },
+                            onDeleteSection = { sec -> pendingDelete = PendingDelete(sec.recordIds) },
                             selecting = isSelecting,
                             selectedIds = selectedEntryIds,
                             onToggleSelect = { entry ->
@@ -292,7 +296,7 @@ fun DownloadsScreen(
 
                 if (isSelecting && selectedEntryIds.isNotEmpty()) {
                     Button(
-                        onClick = { pendingBulkDelete = selectedRecordIds to selectedBytes },
+                        onClick = { pendingDelete = PendingDelete(selectedRecordIds, endsSelection = true) },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(
@@ -309,19 +313,20 @@ fun DownloadsScreen(
         }
     }
 
-    pendingBulkDelete?.let { (ids, _) ->
-        SiloConfirmDialog(
-            title = stringResource(CommonR.string.downloads_bulk_title),
-            // English never prints the count, but Croatian and Ukrainian do: their
-            // `one` form also covers 21, 31, ..., so the count goes in as an argument.
-            body = pluralStringResource(CommonR.plurals.downloads_bulk_body, ids.size, ids.size),
-            confirmLabel = pluralStringResource(CommonR.plurals.downloads_bulk_confirm, ids.size, ids.size, LocaleFormat.integer(ids.size)),
+    pendingDelete?.let { pending ->
+        DeleteDownloadsDialog(
+            pending = pending,
             onConfirm = {
-                viewModel.removeDownloadIds(ids)
-                pendingBulkDelete = null
-                exitSelectMode()
+                // The list can change while the question is up: skip what has left it,
+                // and keep a running download that has finished since.
+                val deletable = state.sections.flatMap { it.entries }.flatMap { it.items() }
+                    .filter { pending.unfinished == null || !it.isComplete }
+                    .mapTo(mutableSetOf()) { it.id }
+                viewModel.removeDownloadIds(pending.ids.filter { it in deletable })
+                pendingDelete = null
+                if (pending.endsSelection) exitSelectMode()
             },
-            onDismiss = { pendingBulkDelete = null },
+            onDismiss = { pendingDelete = null },
         )
     }
 
@@ -352,6 +357,52 @@ fun DownloadsScreen(
                     ),
                 )
             },
+        )
+    }
+}
+
+/** A delete the user has asked for and not yet confirmed. */
+private data class PendingDelete(
+    val ids: List<String>,
+    /** Set when this stops one download that is still running. */
+    val unfinished: DownloadItem? = null,
+    val endsSelection: Boolean = false,
+)
+
+/**
+ * Asks before a delete that costs a saved file or a running transfer: fetching
+ * it again is slow, and impossible offline.
+ */
+@Composable
+private fun DeleteDownloadsDialog(
+    pending: PendingDelete,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (pending.unfinished != null) {
+        val bytes = pending.unfinished.fileSizeBytes
+        SiloConfirmDialog(
+            title = if (bytes > 0) {
+                stringResource(CommonR.string.downloads_cancelPrompt_discard, formatBytes(bytes, currentFormatLocale()))
+            } else {
+                stringResource(CommonR.string.detail_cancelDownload_title)
+            },
+            body = stringResource(CommonR.string.detail_cancelDownload_body),
+            confirmLabel = stringResource(CommonR.string.detail_cancelDownload_discard),
+            dismissLabel = stringResource(CommonR.string.detail_cancelDownload_keep),
+            onConfirm = onConfirm,
+            onDismiss = onDismiss,
+        )
+    } else {
+        val count = pending.ids.size
+        SiloConfirmDialog(
+            title = stringResource(CommonR.string.downloads_bulk_title),
+            // English never prints the count, but Croatian and Ukrainian do: their
+            // `one` form also covers 21, 31, ..., so the count goes in as an argument.
+            body = pluralStringResource(CommonR.plurals.downloads_bulk_body, count, count),
+            confirmLabel = pluralStringResource(CommonR.plurals.downloads_bulk_confirm, count, count, LocaleFormat.integer(count)),
+            onConfirm = onConfirm,
+            onDismiss = onDismiss,
         )
     }
 }
