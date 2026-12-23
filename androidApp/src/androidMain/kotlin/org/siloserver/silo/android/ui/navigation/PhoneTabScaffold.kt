@@ -14,6 +14,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,12 +27,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.navigation.FloatingWindow
 import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavBackStackEntry
@@ -120,14 +123,20 @@ internal fun NavGraphBuilder.tabPage(
 ) = composable(route, arguments) { entry -> PageInTab(navController, entry) { content(entry) } }
 
 @Composable
-internal fun PageInTab(navController: NavHostController, entry: NavBackStackEntry, content: @Composable () -> Unit) {
+internal fun PageInTab(
+    navController: NavHostController,
+    entry: NavBackStackEntry,
+    /** For the page as the viewer sees it, with its bar but without the sidebar's strip. */
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
     // Kept for the page's life: it still draws while it leaves the stack.
     val tab = remember(entry.id) { navController.tabOfPage(entry) }
-    if (tab == null) return content()
+    if (tab == null) return Box(modifier) { content() }
     // The page is what the bar's glass shows. Its background is part of it, so
     // the glass never samples a gap.
     val hazeState = rememberHazeState()
-    PhoneTabScaffold(navController, entry, tab, hazeState) {
+    PhoneTabScaffold(navController, entry, tab, hazeState, modifier) {
         Box(Modifier.fillMaxSize().hazeSource(hazeState).background(MaterialTheme.colorScheme.background)) { content() }
     }
 }
@@ -137,7 +146,9 @@ internal fun NavHostController.isOpen(entry: NavBackStackEntry): Boolean = curre
 
 /**
  * A page of the phone shell with the floating tab bar over its lower edge. The
- * bar carries the now-playing card: Remote Control, or else the audiobook.
+ * bar carries the now-playing card: Remote Control, or else the audiobook. In a
+ * window with the tablet sidebar ([LocalSidebar]) the page leaves its strip
+ * clear instead, and only the card floats over it.
  *
  * Every page draws its own bar, so a title pulled down to close uncovers the
  * page below complete with its bar. A page still takes taps while it fades out.
@@ -157,6 +168,7 @@ internal fun PhoneTabScaffold(
     entry: NavBackStackEntry,
     currentTab: Tab,
     hazeState: HazeState,
+    modifier: Modifier = Modifier,
     scroll: TabBarScroll = rememberTabBarScroll(),
     tabs: List<Tab> = Tab.entries,
     /** Drawn over the bar and measured with it, so it cannot cover a page's last item. */
@@ -166,7 +178,10 @@ internal fun PhoneTabScaffold(
     val switchTab = LocalTabSwitch.current
     val accountIsChanging = LocalAccountIsChanging.current
     fun takesTaps() = navController.isOpen(entry) && !accountIsChanging()
+    val sidebar = LocalSidebar.current?.takeIf { it.isShown }
+    // One layout for both, so folding or unfolding keeps the page as it is.
     Scaffold(
+        modifier = (if (sidebar != null) Modifier.leaveSidebarClear(sidebar.width()).consumeWindowInsets(sidebarInset()) else Modifier).then(modifier),
         bottomBar = {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 aboveBar()
@@ -185,7 +200,7 @@ internal fun PhoneTabScaffold(
                             else -> navController.popBackStack(currentTab.route, inclusive = false)
                         }
                     },
-                    tabs = tabs,
+                    tabs = if (sidebar == null) tabs else emptyList(),
                     accessory = nowPlayingAccessory { route ->
                         if (takesTaps()) navController.navigate(route) { launchSingleTop = true }
                     },
@@ -213,7 +228,7 @@ internal fun PhoneTabScaffold(
             LocalBottomNavScrolledToTop provides scroll.scrolledToTop,
             LocalBottomNavPageMovedItself provides scroll.pageMovedItself,
             LocalTabHeaderCollapse provides scroll.header,
-            LocalTabReselections provides scroll.reselections,
+            LocalTabReselections provides (sidebar?.reselections ?: scroll.reselections),
         ) {
             Box(
                 modifier = Modifier
@@ -226,6 +241,13 @@ internal fun PhoneTabScaffold(
             )
         }
     }
+}
+
+/** Nothing is drawn or touched in the strip, so the sidebar behind the page shows and works there. */
+private fun Modifier.leaveSidebarClear(width: State<Dp>): Modifier = layout { measurable, constraints ->
+    val strip = width.value.roundToPx()
+    val placeable = measurable.measure(constraints.offset(horizontal = -strip))
+    layout(placeable.width + strip, placeable.height) { placeable.placeRelative(strip, 0) }
 }
 
 /** What holds the tab bar's now-playing slot. The TV remote takes the audiobook's place while it is in use. */

@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeState
 import org.siloserver.silo.android.R
+import org.siloserver.silo.android.ui.navigation.LocalSidebar
 import org.siloserver.silo.model.profile.Profile
 
 /**
@@ -43,7 +44,8 @@ fun MainAppTopBar(
     onSignOutClick: (removeServer: Boolean) -> Unit,
     sectionMenu: (@Composable () -> Unit)? = null,
     leadingContent: @Composable () -> Unit = {
-        SiloWordmark()
+        // An open sidebar shows it, as on iPad.
+        if (LocalSidebar.current?.isOpen != true) SiloWordmark()
     },
 ) {
     val statusBarPadding = WindowInsets.statusBars.asPaddingValues()

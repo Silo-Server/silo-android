@@ -71,6 +71,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import org.siloserver.silo.android.ui.components.LocalDownloadedContentIds
 import org.siloserver.silo.android.ui.components.rememberDownloadedContentIds
@@ -270,7 +271,7 @@ private val AudiobookSessionEndingRoutes: Set<String> = setOf(
 )
 
 /** Page-to-page cross-fade duration (ms). Snappier than Compose Nav's 700ms default. */
-private const val PageFadeDurationMs = 200
+internal const val PageFadeDurationMs = 200
 
 /** Longest the Profile Selection cover stays up while Who's Watching replaces the previous profile's screens. */
 private const val PROFILE_COVER_MAX_MS = 2_000L
@@ -295,7 +296,7 @@ internal fun currentPlayerTargetOrNull(
 }
 
 /** First-run routes, drawn transparent over the shared [MarqueeBackdrop]. */
-private val MarqueeRoutes = setOf(
+internal val MarqueeRoutes = setOf(
     Route.ServerSetup.route,
     Route.ServerSetupPrefilled.ROUTE,
     Route.Login.route,
@@ -431,6 +432,14 @@ fun AppNavigation(
     val switchTab = rememberTabSwitch(navController, onSwitched = { from, to -> lastTabSwitch = Pair(from, to) }) {
         serverRegistry.activeEntry.value?.let { Triple(it.id, it.accountId, it.profileId) }
     }
+    val sidebar = rememberSidebar(
+        awaitAccountChange = {
+            // The switcher can move to an account, on the profile it had last,
+            // before that profile's PIN is asked. Leaving it may start a change.
+            snapshotFlow { switcherOpenOver == null }.first { it }
+            accountChange.withLock {}
+        },
+    )
     val diagnosticsViewModel = koinViewModel<DiagnosticsViewModel>()
     val diagnosticsState by diagnosticsViewModel.state.collectAsState()
     var activePlayerTargetProvider by remember {
@@ -1095,6 +1104,7 @@ fun AppNavigation(
         LocalTabSwitch provides switchTab,
         LocalAccountIsChanging provides accountIsChanging,
         LocalSignOut provides signOutViewModel::signOut,
+        LocalSidebar provides sidebar,
         LocalAudiobookSession provides audiobookSession,
         LocalTabBarMotion provides tabBarMotion,
         LocalGlassBackdrop provides glassBackdrop,
@@ -1112,7 +1122,7 @@ fun AppNavigation(
     // The pages without the bars over them, which the remote bar's glass shows.
     // It can't sample glassContent, which it is drawn in.
     val pageGlass = rememberHazeState()
-    Box(modifier = Modifier.fillMaxSize().hazeSource(pageGlass)) {
+    Box(modifier = Modifier.fillMaxSize().coveredBySidebar(sidebar).hazeSource(pageGlass)) {
     // The first-run screens draw over one shared brand-light backdrop that
     // lives outside the destinations, so it keeps moving while they fade.
     AnimatedVisibility(
@@ -1123,6 +1133,7 @@ fun AppNavigation(
         MarqueeBackdrop()
     }
     val detailPull = rememberDetailPullNavigation(navController)
+    val layoutDirection = LocalLayoutDirection.current
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -1172,7 +1183,11 @@ fun AppNavigation(
         predictivePopExitTransition = { swipeEdge ->
             when {
                 switchesTabs() || detailPull?.owns(initialState) == true -> ExitTransition.None
-                leavesDetailPage() -> slideOutWithBackSwipe(swipeEdge)
+                // A page beside the sidebar would slide across it, so it fades instead.
+                leavesDetailPage() && !(
+                    sidebar.isShown && slidesTowardStart(swipeEdge, layoutDirection) &&
+                        navController.sharesTabBar(below = targetState, above = initialState)
+                    ) -> slideOutWithBackSwipe(swipeEdge)
                 else -> fadeOut(tween(PageFadeDurationMs))
             }
         },
@@ -2699,6 +2714,10 @@ fun AppNavigation(
         }
 
     }
+    if (sidebar.isShown) {
+        // Composed after the pages, which open the first one: currentEntry only knows it a frame later.
+        SiloSidebar(sidebar, navController, currentEntry ?: navController.currentBackStackEntry)
+    }
     }
     val membershipRepository: org.siloserver.silo.repository.PersonalDataRepository = koinInject()
     org.siloserver.silo.common.ui.FailedChangeToasts(membershipRepository, koinInject())
@@ -2776,10 +2795,13 @@ fun AppNavigation(
                 onStop = { googleCastManager.disconnect() },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .padding(start = if (showsTabBar && sidebar.isShown) sidebar.width().value else 0.dp)
                     .navigationBarsPadding()
-                    .padding(bottom = if (showsTabBar) 80.dp else 0.dp),
+                    .padding(bottom = if (showsTabBar && !sidebar.isShown) 80.dp else 0.dp),
             )
         }
+
+        if (sidebar.isShown) SidebarOverPage(sidebar, navController, currentEntry, pageGlass)
 
         // Below the player's top bar, and above its centered controls.
         RemotePlaybackStatus(

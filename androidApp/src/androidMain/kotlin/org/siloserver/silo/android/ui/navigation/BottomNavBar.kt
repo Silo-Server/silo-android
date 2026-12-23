@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -310,7 +311,8 @@ fun SiloBottomNavBar(
     minimizedToCurrentTab: Boolean = false,
     // Caller decides which tabs to render — used to hide the Downloads tab
     // when the user has no downloads in flight or on disk. Defaults to all
-    // tabs for backwards-compat.
+    // tabs for backwards-compat. None leaves out the capsule: the tabs are in
+    // the sidebar, and only the accessory card floats here.
     tabs: List<Tab> = Tab.entries.toList(),
     /** What holds the accessory slot, if anything. It rests above the capsule,
      *  and moves into the row beside the minimized control (iOS inline tab
@@ -350,18 +352,22 @@ fun SiloBottomNavBar(
 
         Layout(
             content = {
-                TabCapsule(
-                    currentTab = currentTab,
-                    onTabSelected = onTabSelected,
-                    hazeState = hazeState,
-                    minimized = minimizedToCurrentTab,
-                    progress = minimizeProgress,
-                    tabs = tabs,
-                    // Mobile shrinks toward the start edge; the expanded
-                    // foldable/tablet bar stays centred in both states.
-                    centered = isExpandedWindow,
-                    expandedWidth = barWidth,
-                )
+                if (tabs.isEmpty()) {
+                    Spacer(Modifier)
+                } else {
+                    TabCapsule(
+                        currentTab = currentTab,
+                        onTabSelected = onTabSelected,
+                        hazeState = hazeState,
+                        minimized = minimizedToCurrentTab,
+                        progress = minimizeProgress,
+                        tabs = tabs,
+                        // Mobile shrinks toward the start edge; the expanded
+                        // foldable/tablet bar stays centred in both states.
+                        centered = isExpandedWindow,
+                        expandedWidth = barWidth,
+                    )
+                }
                 // After the tabs, so it stays above the lens's backdrop.
                 if (shownAccessory != null) {
                     AccessoryCard(
@@ -379,7 +385,7 @@ fun SiloBottomNavBar(
             },
         ) { measurables, constraints ->
             val width = constraints.maxWidth
-            val rowHeight = BarHeight.roundToPx()
+            val rowHeight = if (tabs.isEmpty()) 0 else BarHeight.roundToPx()
             val row = measurables[0].measure(Constraints.fixed(width, rowHeight))
             val card = measurables.getOrNull(1)?.measure(Constraints(maxWidth = width))
             val q = inlineProgress.value

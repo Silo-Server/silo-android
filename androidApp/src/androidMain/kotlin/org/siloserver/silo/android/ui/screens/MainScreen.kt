@@ -44,6 +44,7 @@ import org.siloserver.silo.android.ui.components.TabTopBarActions
 import org.siloserver.silo.android.ui.metadata.LocalManagement
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import org.siloserver.silo.android.ui.navigation.LocalSidebar
 import org.siloserver.silo.android.ui.navigation.PhoneTabScaffold
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.Tab
@@ -158,6 +159,18 @@ fun MainScreen(
         librariesViewModel.uiState.collectAsState().value
     } else {
         null
+    }
+
+    // The tablet sidebar marks the open library and can ask for another.
+    val sidebar = LocalSidebar.current
+    if (sidebar != null && librariesViewModel != null) {
+        LaunchedEffect(sidebar, librariesState?.selectedLibraryId) { sidebar.openLibraryId = librariesState?.selectedLibraryId }
+        LaunchedEffect(sidebar, sidebar.requestedLibraryId) {
+            val requested = sidebar.requestedLibraryId ?: return@LaunchedEffect
+            librariesViewModel.selectLibrary(requested)
+            sidebar.openLibraryId = requested
+            sidebar.requestedLibraryId = null
+        }
     }
 
     val tabBar = rememberTabBarScroll(pinsHeaderOnTablets = currentTab == Tab.Libraries)
@@ -321,8 +334,9 @@ fun MainScreen(
         // wait on the suspending refreshes below.
         ratingSourcesStore.reset()
         launch { ratingSourcesStore.refresh() }
-        requestsFeatureStore.reset()
-        requestsFeatureStore.refresh()
+        requestsFeatureStore.refreshFor(
+            Triple(activeEntry?.id, activeEntry?.accountId, activeEntry?.profileId ?: headerState.activeProfile?.id),
+        )
         metadataAiFeatureStore.reset()
         metadataAiFeatureStore.refresh()
         shuffleFeatureStore.reset()
