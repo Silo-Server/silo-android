@@ -1135,7 +1135,7 @@ class ItemDetailViewModel(
      *  episode detail (the episode's own season stays selected; no series
      *  download roll-up — that's a series-page concern). */
     private fun loadEpisodeSiblings(seriesId: String, seasonNumber: Int, episode: ItemDetail) {
-        _uiState.update { it.copy(selectedSeasonNumber = seasonNumber) }
+        _uiState.update { it.copy(selectedSeasonNumber = seasonNumber, seasonsLoadFailed = false) }
         loadEpisodes(seriesId, seasonNumber)
         viewModelScope.launch {
             when (val result = catalogRepository.getSeasons(seriesId, libraryId = libraryId)) {
