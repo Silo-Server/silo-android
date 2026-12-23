@@ -5072,7 +5072,9 @@ class TvPlayerViewModel(
 
     /** Whether the player has the original file, and [executeSeekTarget] would seek in it right away. */
     private fun canSeekAtOnce(targetSourceSec: Double): Boolean {
-        if (transportMountGate.suppressPositionReports || seekRecoveryQueue.hasInFlight) return false
+        // A recovery mounts at the position it started from, and would undo a jump made before that.
+        val recovering = recoveryJob?.isActive == true || seekRecoveryQueue.hasInFlight
+        if (recovering || transportMountGate.suppressPositionReports) return false
         val state = _uiState.value
         val plan = state.playbackPlan ?: return true
         return plan.delivery == PlaybackDelivery.ORIGINAL_HTTP &&
