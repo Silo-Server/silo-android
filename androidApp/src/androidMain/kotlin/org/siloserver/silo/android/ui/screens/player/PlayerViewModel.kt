@@ -2188,8 +2188,7 @@ class PlayerViewModel(
         if (room != null) beginRoomLoad(room)
         // A fresh load resets any in-flight intro countdown / cancellation memory.
         // The previous item's observers stop first: they would keep feeding
-        // its ranges to the controllers while the load runs, and a download
-        // starts no intro observer to replace the old one.
+        // its ranges to the controllers while the load runs.
         introObserverJob?.cancel()
         segmentObserverJob?.cancel()
         introAutoSkipController.reset()
@@ -2246,7 +2245,7 @@ class PlayerViewModel(
                 )
                 if (!ownsLoad(loadOwner)) return@launch
                 if (localPlaybackStarted) {
-                    startIntroAutoSkipObserver(offerIntro = false)
+                    startIntroAutoSkipObserver()
                     return@launch
                 }
 
@@ -2806,12 +2805,8 @@ class PlayerViewModel(
         scheduleControlsHide()
     }
 
-    /**
-     * Starts the skip pills for the playback just published. [offerIntro] is
-     * false for a downloaded file, which has never offered the intro pill;
-     * its recap and credits pill still runs, as it did before it was timed.
-     */
-    private fun startIntroAutoSkipObserver(offerIntro: Boolean = true) {
+    /** Starts the skip pills for the playback just published, streamed or downloaded. */
+    private fun startIntroAutoSkipObserver() {
         // In a Watch Party an intro never skips on its own: the mode is pinned
         // to Ask, so the controller only offers the pill and the screen sends
         // its Skip as a room seek (or hides it from members who cannot seek).
@@ -2843,24 +2838,20 @@ class PlayerViewModel(
                 deliberatelyInactive = _uiState.map { it.isPaused },
             )
         introObserverJob?.cancel()
-        introObserverJob = if (offerIntro) {
-            introAutoSkipController.observe(
-                position = position,
-                introRange = introOccurrence,
-                mode = introMode,
-                introKey = playbackKey,
-                allowAutoSkip = allowAutoSkip,
-                onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
-                // Let automatic skips run while locked. Once the controller
-                // offers Undo, hold its timer until the viewer can act.
-                playbackActive = combine(playbackActive, touchLockActive, introSkipState) { active, locked, pill ->
-                    active && !(locked && pill is IntroAutoSkipState.Skipped)
-                }.distinctUntilChanged(),
-                controlsVisible = skipPillControlsVisible,
-            )
-        } else {
-            null
-        }
+        introObserverJob = introAutoSkipController.observe(
+            position = position,
+            introRange = introOccurrence,
+            mode = introMode,
+            introKey = playbackKey,
+            allowAutoSkip = allowAutoSkip,
+            onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
+            // Let automatic skips run while locked. Once the controller
+            // offers Undo, hold its timer until the viewer can act.
+            playbackActive = combine(playbackActive, touchLockActive, introSkipState) { active, locked, pill ->
+                active && !(locked && pill is IntroAutoSkipState.Skipped)
+            }.distinctUntilChanged(),
+            controlsVisible = skipPillControlsVisible,
+        )
         // The recap and credits pill freezes, or waits to start, while the
         // intro pill or Up Next covers it, so it shows with the time it had.
         val autoSkipRecap = if (inRoom) flowOf(false) else playerSettingsStore.autoSkipRecapFlow
@@ -8060,8 +8051,9 @@ class PlayerViewModel(
             )
         val selectedIndex = versions.indexOfFirst { it.fileId == fileId }
             .coerceAtLeast(0)
-        // Markers belong to one file; never borrow another version's.
-        val localVersion = versions.firstOrNull { it.fileId == fileId }
+        // Markers belong to one file; never borrow another version's. Without the
+        // server's row for this file, the ones saved with the download stand in.
+        val serverVersion = watchDetail?.versions?.firstOrNull { it.fileId == fileId }
         // A local position exists only while it is still waiting to reach the
         // server, so it is the newest this device knows; otherwise the server's,
         // and offline the server's last answer this device saved.
@@ -8144,10 +8136,10 @@ class PlayerViewModel(
                 mediaMountGeneration = mountGeneration,
                 position = startPos,
                 bufferedPosition = 0.0,
-                duration = watchDetail?.versions?.firstOrNull { v -> v.fileId == fileId }?.duration
+                duration = serverVersion?.duration
                     ?: sidecar.durationSeconds
                     ?: 0.0,
-                serverDuration = watchDetail?.versions?.firstOrNull { v -> v.fileId == fileId }?.duration
+                serverDuration = serverVersion?.duration
                     ?: sidecar.durationSeconds
                     ?: 0.0,
                 isPlaying = !resolvedPaused,
@@ -8167,11 +8159,11 @@ class PlayerViewModel(
                 localSubtitleMountIdentity = null,
                 subtitleApplying = false,
                 offlineAudioByPosition = offlineAudioByPosition,
-                intro = localVersion?.intro,
-                credits = localVersion?.credits,
-                recap = localVersion?.recap,
-                preview = localVersion?.preview,
-                markerSegments = localVersion?.markerSegments,
+                intro = serverVersion?.intro,
+                credits = serverVersion?.credits,
+                recap = serverVersion?.recap,
+                preview = serverVersion?.preview,
+                markerSegments = if (serverVersion != null) serverVersion.markerSegments else offlineTracks?.markers,
                 chapters = versions[selectedIndex].chapters.orEmpty().ifEmpty { sidecar.chapters.orEmpty() },
                 seriesId = watchDetail?.seriesId,
                 seasonNumber = watchDetail?.seasonNumber,

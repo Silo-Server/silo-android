@@ -17,6 +17,7 @@ import io.ktor.http.encodeURLPathPart
 import io.ktor.utils.io.jvm.javaio.toInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import org.siloserver.silo.model.catalog.MarkerSegment
 import org.siloserver.silo.model.download.DownloadMediaType
 import org.siloserver.silo.model.download.OFFLINE_ARTWORK_POSTER
 import org.siloserver.silo.model.download.OFFLINE_ARTWORK_SERIES_POSTER
@@ -27,6 +28,7 @@ import org.siloserver.silo.model.download.OfflineSubtitleFile
 import org.siloserver.silo.model.download.OfflineTrackInfo
 import org.siloserver.silo.model.download.decodeOfflineManifestArtwork
 import org.siloserver.silo.model.download.decodeOfflineManifestEndCreditsStart
+import org.siloserver.silo.model.download.decodeOfflineManifestMarkers
 import org.siloserver.silo.model.download.decodeOfflineManifestTracks
 import org.siloserver.silo.model.download.isOfflineArtworkFetchUrl
 import org.siloserver.silo.model.download.isOfflineSubtitleFetchUrl
@@ -87,7 +89,7 @@ internal class OfflineTrackAssetFetcher(
             }
         }
         val artwork = fetchArtwork(downloadId, serverId, accountId, profileId, fileId, decodeOfflineManifestArtwork(body), configure)
-        val tracks = manifest.toOfflineTrackInfo(saved, decodeOfflineManifestEndCreditsStart(body))
+        val tracks = manifest.toOfflineTrackInfo(saved, decodeOfflineManifestEndCreditsStart(body), decodeOfflineManifestMarkers(body))
         return OfflineAssets(tracks = tracks, artwork = artwork)
     }
 
@@ -258,16 +260,19 @@ internal class OfflineTrackAssetFetcher(
      * [StagedSubtitleRefresh.publish]. Returns null when nothing changed or the
      * manifest is unavailable. A sidecar that fails to fetch keeps its old file
      * and revision, so the next refresh tries it again.
+     *
+     * The same manifest brings the skip markers up to date, so a download that
+     * was saved without them is asked for once even if it has no subtitles.
      */
     suspend fun stageSubtitleRefresh(
         downloadId: String,
         tracks: OfflineTrackInfo,
         configure: HttpRequestBuilder.() -> Unit,
     ): StagedSubtitleRefresh? {
-        if (tracks.subtitles.none { it.fetchUrl != null }) return null
-        val manifest = fetchManifestBody(downloadId, configure, attempts = 1)
-            ?.let(::decodeOfflineManifestTracks)
-            ?: return null
+        if (tracks.markers != null && tracks.subtitles.none { it.fetchUrl != null }) return null
+        val body = fetchManifestBody(downloadId, configure, attempts = 1) ?: return null
+        val manifest = decodeOfflineManifestTracks(body) ?: return null
+        val markers = decodeOfflineManifestMarkers(body) ?: tracks.markers
         val staged = mutableListOf<StagedSubtitleRefresh.Sidecar>()
         try {
             for ((saved, revision) in tracks.subtitlesWithNewRevision(manifest)) {
@@ -277,7 +282,8 @@ internal class OfflineTrackAssetFetcher(
             staged.forEach { it.staging.delete() }
             throw e
         }
-        return if (staged.isEmpty()) null else StagedSubtitleRefresh(downloadId, tracks, staged)
+        if (staged.isEmpty() && markers == tracks.markers) return null
+        return StagedSubtitleRefresh(downloadId, tracks, staged, markers)
     }
 
     /** Fetches one retimed sidecar into a staging file beside [saved], or null when it cannot. */
@@ -367,13 +373,14 @@ internal class OfflineTrackAssetFetcher(
 
 /**
  * Sidecars fetched again into staging files beside their saved copies, not
- * yet in place. [publish] moves them over the saved copies; [discard] removes
- * whatever was not published.
+ * yet in place, and the [markers] the manifest lists now. [publish] moves the
+ * files over the saved copies; [discard] removes whatever was not published.
  */
 internal class StagedSubtitleRefresh(
     private val downloadId: String,
     private val tracks: OfflineTrackInfo,
     private val sidecars: List<Sidecar>,
+    private val markers: List<MarkerSegment>?,
 ) {
     class Sidecar(
         val path: String,
@@ -385,10 +392,11 @@ internal class StagedSubtitleRefresh(
 
     /**
      * Replaces each saved copy that is still the one this refresh was staged
-     * against, and returns [tracks] with the published revisions, or null when
-     * none was published. A copy something rewrote or removed meanwhile (a
-     * new capture for the same file) keeps its new contents. Call it holding
-     * the download's [DownloadSlotLocks] lock, after checking its row.
+     * against, and returns [tracks] with the published revisions and the new
+     * markers, or null when neither changed. A copy something rewrote or
+     * removed meanwhile (a new capture for the same file) keeps its new
+     * contents. Call it holding the download's [DownloadSlotLocks] lock, after
+     * checking its row.
      */
     fun publish(): OfflineTrackInfo? {
         val published = sidecars.mapNotNull { sidecar ->
@@ -403,8 +411,9 @@ internal class StagedSubtitleRefresh(
                 null
             }
         }.toMap()
-        if (published.isEmpty()) return null
+        if (published.isEmpty() && markers == tracks.markers) return null
         return tracks.copy(
+            markers = markers,
             subtitles = tracks.subtitles.map { saved ->
                 published[saved.path]?.let { saved.copy(revision = it) } ?: saved
             },
