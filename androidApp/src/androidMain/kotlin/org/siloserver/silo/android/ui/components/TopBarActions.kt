@@ -36,6 +36,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,9 +64,9 @@ import androidx.compose.ui.semantics.stateDescription
 /**
  * Shared vocabulary for the phone tab headers, mirroring iOS's
  * `siloRootToolbar`: the page's own action, Search and Remote share one glass
- * pill, and the profile picture sits in a glass circle beside it. Home,
- * Libraries and the shared [MainAppTopBar] all draw from here so the three
- * headers read as one bar.
+ * pill, and the profile picture sits in a glass circle beside it. Libraries,
+ * Calendar and the shared [MainAppTopBar] all draw from here so every tab's
+ * header reads as one bar.
  */
 
 /** Between the pill of actions and the profile circle. */
@@ -104,7 +106,7 @@ val TabContentGap = 12.dp
 val TabContentTop = TopBarRowTopInset + TabHeaderRowHeight + TabContentGap
 
 /** Scroll distance over which a tab header's glass fades in. */
-val TopBarGlassFadeDistance = 80.dp
+private val TopBarGlassFadeDistance = 80.dp
 
 /**
  * Where a tab's scrolling content reports how far it sits under the shared
@@ -112,6 +114,18 @@ val TopBarGlassFadeDistance = 80.dp
  * Downloads provide it; elsewhere the reporters below do nothing.
  */
 val LocalTabHeaderScrim = staticCompositionLocalOf<MutableFloatState?> { null }
+
+/** How far [state]'s content sits under a header the tab draws itself, from 0 (at rest) to 1 (glass fully on). */
+@Composable
+fun rememberTabHeaderScrim(state: LazyListState): State<Float> {
+    val fadePx = with(LocalDensity.current) { TopBarGlassFadeDistance.toPx() }
+    return remember(state, fadePx) {
+        derivedStateOf { headerScrim(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset, fadePx) }
+    }
+}
+
+private fun headerScrim(index: Int, offset: Int, fadePx: Float): Float =
+    if (index > 0) 1f else (offset / fadePx).coerceIn(0f, 1f)
 
 /** Reports [state]'s scroll position to [LocalTabHeaderScrim]. */
 @Composable
@@ -137,7 +151,7 @@ private fun ReportTabHeaderScrim(key: Any, position: () -> Pair<Int, Int>) {
     LaunchedEffect(key, sink, fadePx) {
         snapshotFlow {
             val (index, offset) = position()
-            if (index > 0) 1f else (offset / fadePx).coerceIn(0f, 1f)
+            headerScrim(index, offset, fadePx)
         }.collect { sink.floatValue = it }
     }
     DisposableEffect(key, sink) {
@@ -441,9 +455,8 @@ private val TopBarGlassFallback = Color(0xFF0A0A0A).copy(alpha = 0.86f)
  * via `hazeSource` is blurred and lightly tinted beneath this node. With
  * [progressive] the glass feathers out along its bottom edge. Over an
  * empty top runway the blur is invisible, so pinned bars only "turn on" once
- * content slides beneath — iOS's scroll-edge effect for free. To fade the
- * glass with scroll (Home), put it on a background-only box behind a
- * `graphicsLayer { alpha }`, so the style stays one shared constant.
+ * content slides beneath — iOS's scroll-edge effect for free. [TabHeaderGlass]
+ * fades it with scroll and shortens it with the header.
  */
 fun Modifier.topBarGlass(state: HazeState, progressive: Boolean = false): Modifier =
     hazeBlur(

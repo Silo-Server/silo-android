@@ -61,7 +61,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.mutableStateOf
@@ -91,7 +90,6 @@ import org.siloserver.silo.android.ui.components.TabContentGap
 import org.siloserver.silo.android.ui.components.TabHeaderPillGap
 import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
 import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
-import org.siloserver.silo.android.ui.components.TopBarGlassFadeDistance
 import org.siloserver.silo.android.ui.components.TopBarRemoteControl
 import org.siloserver.silo.android.ui.components.TopBarRowTopInset
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
@@ -107,15 +105,19 @@ import org.siloserver.silo.android.ui.components.PosterGridSkeleton
 import org.siloserver.silo.android.ui.components.TabTopBarActions
 import org.siloserver.silo.android.ui.components.SortFilterControlsRow
 import org.siloserver.silo.android.ui.components.SortMenuOption
-import org.siloserver.silo.android.ui.components.topBarGlass
 import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.HazeState
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.mutableIntStateOf
 import org.siloserver.silo.android.ui.components.rememberShimmerProgress
+import org.siloserver.silo.android.ui.components.LocalTabHeaderCollapse
+import org.siloserver.silo.android.ui.components.slidesAwayWith
+import org.siloserver.silo.android.ui.components.tabHeaderTravelPx
+import org.siloserver.silo.android.ui.components.TabHeaderGlass
+import org.siloserver.silo.android.ui.components.rememberTabHeaderScrim
 import androidx.compose.material.icons.filled.Cancel
 import org.siloserver.silo.common.settings.BrowsePrefsStore
 import org.siloserver.silo.android.ui.screens.browse.CatalogGrid
@@ -1239,18 +1241,7 @@ fun LibrariesScreen(
         }
     }
     val density = LocalDensity.current
-    val chromeFadePx = remember(density) {
-        with(density) { TopBarGlassFadeDistance.toPx() }
-    }
-    val recommendedScrollProgress by remember(chromeFadePx) {
-        derivedStateOf {
-            if (recommendedListState.firstVisibleItemIndex > 0) {
-                1f
-            } else {
-                (recommendedListState.firstVisibleItemScrollOffset / chromeFadePx).coerceIn(0f, 1f)
-            }
-        }
-    }
+    val recommendedScrollProgress by rememberTabHeaderScrim(recommendedListState)
     val chromeScrimProgress = if (state.selectedTab == LibrariesSubtab.Recommended) {
         recommendedScrollProgress
     } else {
@@ -1817,17 +1808,13 @@ private fun LibrariesFloatingChrome(
         targetValue = scrimProgress,
         label = "librariesChromeFill",
     )
+    val collapse = LocalTabHeaderCollapse.current
 
     Box(modifier = modifier.fillMaxWidth()) {
         // Progressive glass, faded in by the scroll-driven opacity on the
         // Recommended tab and always on for Browse / Collections. Its bottom
         // edge feathers to clear so rows dissolve into the chrome.
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer { alpha = animatedFill }
-                .topBarGlass(hazeState, progressive = true),
-        )
+        TabHeaderGlass(hazeState, collapse) { animatedFill }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1835,6 +1822,7 @@ private fun LibrariesFloatingChrome(
         ) {
             Row(
                 modifier = Modifier
+                    .slidesAwayWith(collapse)
                     .fillMaxWidth()
                     .height(TabHeaderRowHeight)
                     .padding(horizontal = TopBarEdgeMargin),
@@ -1877,7 +1865,10 @@ private fun LibrariesFloatingChrome(
                 LibraryScopeSwitch(
                     mediaScope = mediaScope,
                     onSelect = onMediaScopeSelected,
-                    modifier = Modifier.padding(horizontal = TopBarEdgeMargin),
+                    // Stays on screen, moving up into the row's place.
+                    modifier = Modifier
+                        .offset { IntOffset(0, -tabHeaderTravelPx(collapse)) }
+                        .padding(horizontal = TopBarEdgeMargin),
                 )
             }
             Spacer(modifier = Modifier.height(TabContentGap))

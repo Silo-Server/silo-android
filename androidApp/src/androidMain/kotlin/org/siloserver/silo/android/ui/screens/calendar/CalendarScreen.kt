@@ -74,6 +74,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -97,6 +98,9 @@ import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.posterRowCardWidth
+import org.siloserver.silo.android.ui.components.LocalTabHeaderCollapse
+import org.siloserver.silo.android.ui.components.slidesAwayWith
+import org.siloserver.silo.android.ui.components.tabHeaderTravelPx
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.calendar.localDisplayAirTime
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -167,7 +171,15 @@ fun CalendarScreen(
         val scrolledPastTitle = listState.firstVisibleItemIndex > 0
         if (scrolledPastTitle) titleHeightPx else minOf(listState.firstVisibleItemScrollOffset, titleHeightPx)
     }
-    val cardTopPx = { with(density) { headerHeight.roundToPx() } + titleHeightPx - titleScrolledPx() }
+    val collapse = LocalTabHeaderCollapse.current
+    val cardTopPx = {
+        with(density) { headerHeight.roundToPx() - tabHeaderTravelPx(collapse) } + titleHeightPx - titleScrolledPx()
+    }
+    // As on iOS, the header stays until the large title has scrolled into it.
+    DisposableEffect(collapse) {
+        collapse.waitsForPage = { titleScrolledPx() < titleHeightPx }
+        onDispose { collapse.waitsForPage = { false } }
+    }
 
     // Explicit scroll requests only (day tap / Today), never on first
     // composition — iOS opens at the top of the week. Keyed on weekDates and
@@ -179,7 +191,9 @@ fun CalendarScreen(
         val index = state.weekDates.indexOf(target)
         if (index >= 0 && state.hasAnyItems) {
             bottomNavPageMovedItself()
-            listState.animateScrollToItem(index + ItemsAboveShelves, scrollOffset = -cardHeightPx)
+            // The day lands just under the card, wherever the header has left it.
+            val headerTravel = with(density) { tabHeaderTravelPx(collapse) }
+            listState.animateScrollToItem(index + ItemsAboveShelves, scrollOffset = headerTravel - cardHeightPx)
             scrollTarget = null
         }
     }
@@ -289,6 +303,7 @@ fun CalendarScreen(
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(top = TopBarRowTopInset)
+                .slidesAwayWith(collapse)
                 .height(TabHeaderRowHeight)
                 .padding(horizontal = TopBarEdgeMargin),
             verticalAlignment = Alignment.CenterVertically,

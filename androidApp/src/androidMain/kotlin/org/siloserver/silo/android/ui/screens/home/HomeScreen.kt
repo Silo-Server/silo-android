@@ -4,10 +4,8 @@ import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -54,18 +52,11 @@ import androidx.compose.ui.unit.dp
 import coil3.imageLoader
 import coil3.request.ImageRequest
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
-import org.siloserver.silo.android.ui.components.TabContentGap
 import org.siloserver.silo.android.ui.components.TabContentTop
-import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
-import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
 import org.siloserver.silo.android.ui.components.TopBarRemoteControl
-import org.siloserver.silo.android.ui.components.TopBarRowTopInset
-import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
-import org.siloserver.silo.android.ui.components.SiloWordmark
-import org.siloserver.silo.android.ui.components.TabTopBarActions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -76,6 +67,8 @@ import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.MediaRowsSkeleton
 import org.siloserver.silo.android.ui.components.ProfileMenu
+import org.siloserver.silo.android.ui.components.MainAppTopBar
+import org.siloserver.silo.android.ui.components.rememberTabHeaderScrim
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsHomeContentState
@@ -345,18 +338,8 @@ fun HomeScreen(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            item(key = "homeIdentity") {
-                                Row(
-                                    modifier = Modifier
-                                        .windowInsetsPadding(WindowInsets.statusBars)
-                                        .fillMaxWidth()
-                                        .padding(top = TopBarRowTopInset, bottom = TabContentGap)
-                                        .height(TabHeaderRowHeight)
-                                        .padding(horizontal = TopBarEdgeMargin),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    SiloWordmark()
-                                }
+                            item(key = "headerSpace") {
+                                Spacer(Modifier.windowInsetsPadding(WindowInsets.statusBars).height(TabContentTop))
                             }
 
                             items(
@@ -464,8 +447,10 @@ fun HomeScreen(
 
         }
 
-        HomeFloatingChrome(
-            glass = chromeHaze,
+        val scrimProgress by rememberTabHeaderScrim(listState)
+        MainAppTopBar(
+            hazeState = chromeHaze,
+            scrimProgress = scrimProgress,
             activeProfile = activeProfile,
             onSearchClick = onSearchClick,
             remoteControl = remoteControl,
@@ -477,46 +462,6 @@ fun HomeScreen(
             onSignOutClick = onSignOutClick,
         )
 
-    }
-}
-
-@Composable
-private fun HomeFloatingChrome(
-    glass: HazeState,
-    activeProfile: Profile?,
-    onSearchClick: () -> Unit,
-    remoteControl: TopBarRemoteControl,
-    onRequestsClick: (() -> Unit)?,
-    onWatchPartyClick: (() -> Unit)?,
-    onSettingsClick: () -> Unit,
-    onSwitchProfileClick: () -> Unit,
-    onChangeAccountClick: () -> Unit,
-    onSignOutClick: (removeServer: Boolean) -> Unit,
-) {
-    val statusBarPadding = WindowInsets.statusBars.asPaddingValues()
-    Box(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .padding(top = statusBarPadding.calculateTopPadding() + TopBarRowTopInset)
-                .padding(start = TopBarEdgeMargin, end = TopBarEdgeMargin)
-                .fillMaxWidth()
-                .height(TabHeaderRowHeight),
-        ) {
-            // The SILO identity scrolls with the feed; only utilities remain pinned.
-            TabTopBarActions(
-                glass = glass,
-                modifier = Modifier.align(Alignment.CenterEnd),
-                activeProfile = activeProfile,
-                remoteControl = remoteControl,
-                onSearchClick = onSearchClick,
-                onRequestsClick = onRequestsClick,
-                onWatchPartyClick = onWatchPartyClick,
-                onSettingsClick = onSettingsClick,
-                onSwitchProfileClick = onSwitchProfileClick,
-                onChangeAccountClick = onChangeAccountClick,
-                onSignOutClick = onSignOutClick,
-            )
-        }
     }
 }
 
