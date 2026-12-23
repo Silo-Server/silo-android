@@ -63,6 +63,9 @@ internal fun JsonObject.string(key: String) = get(key)?.jsonPrimitive?.contentOr
 private fun JsonObject.locks() = get("locked_fields")?.takeUnless { it == JsonNull }
     ?.jsonArray?.map { it.jsonPrimitive.int }?.toSet().orEmpty()
 
+private fun JsonObjectBuilder.putLocks(key: String, locks: Set<Int>) =
+    put(key, JsonArray(locks.sorted().map(::JsonPrimitive)))
+
 internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolean) {
     val type = original.string("type")
     private val parent = type in setOf("movie", "series")
@@ -129,16 +132,21 @@ internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolea
 
     // Rebase only this draft's intent. Other clients can add locks, including
     // newer ids this build has no control for, while the editor is open.
-    private fun mergeLocks(latest: Set<Int>): Set<Int> = (latest + automatic + overrides.filterValues { it }.keys) -
-        overrides.filterValues { !it }.keys
+    private fun mergeLocks(latest: Set<Int>): Set<Int> = latest + added - removed
+    private val removed get() = overrides.filterValues { !it }.keys.toSet()
+    private val added get() = automatic + overrides.filterValues { it }.keys - removed
 
-    fun patch(latest: JsonObject): JsonObject {
+    /** [lockChanges]: the server takes single lock changes, so no other lock can be overwritten. */
+    fun patch(latest: JsonObject, lockChanges: Boolean): JsonObject {
         require(invalid == null && latest.string("content_id") == original.string("content_id") && latest.string("type") == type)
         val current = latest.locks()
         val merged = mergeLocks(current)
         return buildJsonObject {
             changed.forEach { (field, value) -> put(field.key, value) }
-            if (merged != current) put("locked_fields", JsonArray(merged.sorted().map(::JsonPrimitive)))
+            if (lockChanges) {
+                if (added.isNotEmpty()) putLocks("lock_fields", added)
+                if (removed.isNotEmpty()) putLocks("unlock_fields", removed)
+            } else if (merged != current) putLocks("locked_fields", merged)
         }
     }
 }

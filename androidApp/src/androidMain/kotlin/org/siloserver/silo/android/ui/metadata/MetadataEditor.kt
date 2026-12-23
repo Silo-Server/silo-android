@@ -92,7 +92,7 @@ internal fun ColumnScope.MetadataEditor(panel: Panel) {
                 panel.attempt {
                     draft.pending.keys.toList().forEach { draft.addPending(it) }
                     val latest = api.detail(target.id, target.library)
-                    val patch = draft.patch(latest)
+                    val patch = draft.patch(latest, panel.management.awaitCapabilities()?.lockChanges == true)
                     val id = if (patch.isEmpty()) null else api.patch(target.id, patch)
                     panel.saved(S.curation_metadataSavedToast, id)
                 }
