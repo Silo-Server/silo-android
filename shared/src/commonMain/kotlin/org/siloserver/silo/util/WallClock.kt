@@ -5,4 +5,4 @@ package org.siloserver.silo.util
  * it with server timestamps, which are wall-clock instants; local scheduling
  * uses a monotonic source instead.
  */
-expect fun wallClockMillis(): Long
+fun wallClockMillis(): Long = System.currentTimeMillis()

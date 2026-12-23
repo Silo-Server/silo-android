@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import androidx.annotation.RequiresApi
 import android.system.Os
 import android.system.OsConstants
 import java.io.ByteArrayOutputStream
@@ -67,6 +68,7 @@ class FrameworkAndroidExitInfoSource(context: Context) : AndroidExitInfoSource {
             .map(::FrameworkExitInfoRecord)
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
     private class FrameworkExitInfoRecord(
         private val record: ApplicationExitInfo,
     ) : AndroidExitInfoRecord {

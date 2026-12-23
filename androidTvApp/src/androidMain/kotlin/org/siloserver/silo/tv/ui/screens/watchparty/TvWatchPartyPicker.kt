@@ -484,7 +484,7 @@ private fun TvWatchPartyPickerContent(
                         rowTopPadding = 10.dp,
                         rowBottomPadding = 16.dp,
                         firstItemFocusRequester = if (index == 0) firstCardFocus else null,
-                        rowContainerFocusRequester = shelfRequesters.getOrPut(shelf.key) { FocusRequester() },
+                        rowContainerFocusRequester = remember(shelf.key) { shelfRequesters.getOrPut(shelf.key) { FocusRequester() } },
                         onRowFocusChanged = { shelfFocus[shelf.key] = it },
                     )
                 }

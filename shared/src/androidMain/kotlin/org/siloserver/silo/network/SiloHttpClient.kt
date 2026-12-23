@@ -5,7 +5,7 @@ import io.ktor.client.engine.okhttp.*
 import org.siloserver.silo.network.localroute.localRoute
 
 /**
- * Android platform HttpClient using the OkHttp engine.
+ * Creates the app's Ktor HttpClient on the OkHttp engine.
  *
  * Concurrency tuning and the shared connection pool live in [SiloOkHttp]; the
  * dispatcher is built fresh per client because Ktor's OkHttp engine derives a
@@ -16,8 +16,12 @@ import org.siloserver.silo.network.localroute.localRoute
  * Every client can take the active server's local route
  * ([org.siloserver.silo.network.localroute.LocalRouteInterceptor]), and
  * sends the app's [SiloUserAgent] in place of Ktor's `ktor-client`.
+ *
+ * [retryOnConnectionFailure] false stops the engine from silently resending a
+ * request whose connection failed after it was sent. Operations that must
+ * never be replayed (Watch Party start, select, promote) use such a client.
  */
-actual fun createPlatformHttpClient(retryOnConnectionFailure: Boolean, http1Only: Boolean): HttpClient {
+fun createPlatformHttpClient(retryOnConnectionFailure: Boolean = true, http1Only: Boolean = false): HttpClient {
     return HttpClient(OkHttp) {
         engine {
             config {

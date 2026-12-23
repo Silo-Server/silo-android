@@ -3,9 +3,27 @@ package org.siloserver.silo.model.settings
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.playback.canonicalSubtitleLanguage
+import java.util.Locale
 
 /** Alias-aware identity that retains explicit script and region subtags. */
-internal expect fun canonicalLanguageIdentity(tag: String): String
+internal fun canonicalLanguageIdentity(tag: String): String {
+    val parts = tag.replace('_', '-').split('-').toMutableList()
+    if (parts.isEmpty()) return tag.lowercase(Locale.ROOT)
+
+    val primary = parts.first().lowercase(Locale.ROOT)
+    val canonicalPrimary = if (primary.length == 3) {
+        Locale.getISOLanguages().firstOrNull { twoLetter ->
+            runCatching {
+                Locale.forLanguageTag(twoLetter).isO3Language.equals(primary, ignoreCase = true)
+            }
+                .getOrDefault(false)
+        } ?: primary
+    } else {
+        primary
+    }
+    parts[0] = canonicalPrimary
+    return parts.joinToString("-").lowercase(Locale.ROOT)
+}
 
 /**
  * Presentation adapter for the generated settings language catalogs.

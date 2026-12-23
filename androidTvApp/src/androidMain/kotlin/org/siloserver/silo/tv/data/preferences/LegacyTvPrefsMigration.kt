@@ -57,7 +57,7 @@ class LegacyTvPrefsMigration(
         return owner.isSameIdentityAs(now) && owner.profileId == now?.profileId && owner.profileToken == now?.profileToken
     }
 
-    suspend fun migrateIfNeeded() = mutex.withLock {
+    suspend fun migrateIfNeeded(): Unit = mutex.withLock {
         val owner = getAuthority() ?: return
         if (owner.serverUrl.isBlank() || owner.profileId.isNullOrBlank()) return
         val playbackDone = settingsCache.isMigrationComplete(owner.serverUrl, PLAYBACK_SCOPE)
