@@ -684,12 +684,17 @@ class SiloCastController(
         return SiloCastRokuTracks.forRoku(playback, versions)
     }
 
+    private var phoneLaunch: Job? = null
+
     /** Asks [phone] to play the title. It reads the subtitle like a Roku. */
     fun launchOnPhone(devices: RemoteDevices, phone: RemoteDevice, playback: SiloCastPlaybackRequest) {
-        scope.launch {
+        phoneLaunch?.cancel()
+        phoneLaunch = scope.launch {
             val viewer = tokenManager.snapshotCurrentScope() ?: return@launch
             val title = withServerSubtitle(playback) { launchDetail(playback.contentId) }
-            if (viewer.isSameIdentityAs(tokenManager.snapshotCurrentScope())) devices.launch(phone, title)
+            if (!viewer.isSameIdentityAs(tokenManager.snapshotCurrentScope())) return@launch
+            // RemoteDevices belongs to the main thread. A newer pick cancels this one until it gets there.
+            withContext(Dispatchers.Main.immediate) { devices.launch(phone, title) }
         }
     }
 

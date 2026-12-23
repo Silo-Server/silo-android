@@ -13,7 +13,7 @@ enum class RemoteAnswer { Always, Once, Never, Decline }
 @Serializable
 data class RemotePermission(val device: String, val name: String, val allowed: Boolean)
 
-/** The answers this device remembers, for each server and profile on its own. */
+/** The answers this device remembers, for each account and profile on its own. */
 class RemotePermissions(private val saved: SharedPreferences? = null) {
     private val known = mutableMapOf<String, List<RemotePermission>>()
 
@@ -33,5 +33,5 @@ class RemotePermissions(private val saved: SharedPreferences? = null) {
         saved?.edit()?.putString(key(scope), SiloJson.encodeToString(permissions))?.apply()
     }
 
-    private fun key(scope: AuthScopeSnapshot) = "${scope.serverId}/${scope.profileId}"
+    private fun key(scope: AuthScopeSnapshot) = "${scope.serverId}/${scope.accountId}/${scope.profileId}"
 }

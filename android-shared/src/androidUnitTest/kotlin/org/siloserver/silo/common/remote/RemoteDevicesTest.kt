@@ -823,6 +823,10 @@ class RemoteDevicesTest {
         assertEquals(listOf("Tablet a" to true, "Tablet b" to false), devices.permissions.value.map { it.name to it.allowed })
         devices.askAgain("a")
         assertEquals("ready" to true, offered("a", RemoteAnswer.Once))
+
+        server.syncError = "forbidden"
+        advanceTimeBy(30_000)
+        assertEquals(listOf("Tablet b"), devices.permissions.value.map { it.name }, "an answer can be taken back without Remote")
     }
 
     @Test fun aNewerRequestIsAskedAtOnce() = remote(tv = false) {
@@ -848,6 +852,7 @@ class RemoteDevicesTest {
         assertEquals(listOf(RemotePermission("a", "Tablet", true)), RemotePermissions(saved).of(mine))
         assertTrue(RemotePermissions(saved).of(mine.copy(profileId = "p2")).isEmpty())
         assertTrue(RemotePermissions(saved).of(mine.copy(serverId = "other")).isEmpty())
+        assertTrue(RemotePermissions(saved).of(mine.copy(accountId = "somebody else")).isEmpty())
     }
 
     @Test fun aTitleStartsOnAPhoneThatOnlyHasTheAppOpen() = remote(tv = false) {
@@ -898,6 +903,34 @@ class RemoteDevicesTest {
         settle()
         assertEquals("conflict", (devices.state.value.status() as RemoteStatus.Failed).failure.reason)
         assertFalse(devices.state.value.unfinished)
+    }
+
+    @Test fun aLaunchWhoseAnswerIsLostIsNotCalledAFailure() = remote(tv = false) {
+        val phone = RemoteDevice("phone", "Tablet", "ios")
+        player.close()
+        server.publish(devices = listOf(self.idleCopy(), phone))
+        settle()
+        val title = SiloCastPlaybackRequest("movie", fileId = 12, startFromBeginning = true)
+        server.holdOperations = true
+        server.losesAnswers = 2
+        devices.launch(phone, title)
+        settle()
+        assertEquals(RemoteStatus.Asking("Tablet"), devices.state.value.status(), "the server has it")
+        advanceTimeBy(3_000)
+        assertEquals(1, server.operations.map { it.id }.distinct().size)
+        // The other phone plays it, and its viewer has already gone on to something else.
+        server.publish(devices = listOf(self.idleCopy(), phone.copy(sessionId = "s", contentId = "another", fileId = "3")))
+        server.finish("launch", "completed")
+        settle()
+        assertNull(devices.state.value.status())
+        assertFalse(devices.picker.value, "nobody here started what plays there now")
+
+        server.offline = true
+        devices.launch(phone, title)
+        advanceTimeBy(20_000)
+        assertEquals(RemoteStatus.Asking("Tablet"), devices.state.value.status())
+        advanceTimeBy(15_000)
+        assertEquals(listOf("Tablet"), (devices.state.value.status() as RemoteStatus.Failed).failure.skipped)
     }
 
     @Test fun aButtonNamesTheRoomsOfItsPlayback() {
@@ -2064,6 +2097,8 @@ class RemoteDevicesTest {
         var syncError: String? = null
         var operationError: String? = null
         var holdOperations = false
+        /** So many requests are taken without their sender hearing of it. */
+        var losesAnswers = 0
         var refusesStops = false
         /** A result the server answers with a conflict, leaving the command open. */
         var refuses: String? = null
@@ -2136,9 +2171,13 @@ class RemoteDevicesTest {
                         val operation = SiloJson.decodeFromString<RemoteOperation>(body).also(operations::add)
                         if (refusesStops && operation.action == "stop_all") return@addHandler problem("conflict")
                         operationError?.let { problem(it) } ?: run {
-                            receipts[operation.id] = RemoteReceipt(
+                            if (operation.id !in receipts) receipts[operation.id] = RemoteReceipt(
                                 operation.id, operation.action, if (holdOperations) "pending" else "completed",
                             )
+                            if (losesAnswers > 0) {
+                                losesAnswers--
+                                throw IOException("gone")
+                            }
                             publish()
                             json(answer())
                         }

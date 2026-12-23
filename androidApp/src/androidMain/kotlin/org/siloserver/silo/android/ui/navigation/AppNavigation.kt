@@ -847,8 +847,9 @@ fun AppNavigation(
                     canReceive() && navController.currentDestination?.route?.let {
                         it !in ProfileFreeRoutes &&
                             it != Route.Player.ROUTE && it != Route.AudiobookPlayer.ROUTE &&
-                            it != Route.WatchPartyLobby.ROUTE && it != Route.WatchPartyHub.ROUTE
-                    } == true
+                            it != Route.WatchPartyHub.ROUTE
+                        // A member of a party can look at other pages. The lobby stays below them until they leave.
+                    } == true && runCatching { navController.getBackStackEntry(Route.WatchPartyLobby.ROUTE) }.isFailure
                 },
                 open = { start ->
                     navController.navigate(

@@ -442,6 +442,8 @@ class RemoteDevices(
     private var connection: Connection? = null
     private var answer: CompletableDeferred<RemoteAnswer>? = null
     private val remembered = MutableStateFlow(emptyList<RemotePermission>())
+    /** Whose answers [remembered] holds. They can be read and taken back while Remote is out of reach. */
+    private var answersOf: AuthScopeSnapshot? = null
     /** The devices this one no longer asks its viewer about, while it is connected. */
     val permissions = remembered.asStateFlow()
     private var lastNotice = 0L
@@ -510,11 +512,17 @@ class RemoteDevices(
         val invite = mutable.value.invite?.takeIf { it.id == id } ?: return
         if (answer?.complete(reply) != true || reply != RemoteAnswer.Always && reply != RemoteAnswer.Never) return
         val device = invite.requestedBy ?: return
-        connection?.remember(RemotePermission(device, invite.requestedByName ?: device, allowed = reply == RemoteAnswer.Always))
+        changeAnswers { answers.remember(it, RemotePermission(device, invite.requestedByName ?: device, allowed = reply == RemoteAnswer.Always)) }
     }
 
     /** The next request of [device] is put to the viewer again. */
-    fun askAgain(device: String) { connection?.forget(device) }
+    fun askAgain(device: String) = changeAnswers { answers.forget(it, device) }
+
+    private fun changeAnswers(change: (AuthScopeSnapshot) -> Unit) {
+        val scope = answersOf ?: return
+        change(scope)
+        remembered.value = answers.of(scope)
+    }
 
     fun dismissFailure() { mutable.value = mutable.value.copy(failure = null) }
 
@@ -537,11 +545,15 @@ class RemoteDevices(
             // Never register it or a retained launch with the next viewer.
             if (generation != playerGeneration) output.value = null
             if (retained?.first != generation) retained = null
+            answersOf = null
+            remembered.value = emptyList()
             // A transition publishes its generation before replacing credentials.
             identity.withCurrentGeneration(generation) { true } ?: return@collectLatest
             val scope = tokens.snapshotCurrentScope()?.takeIf {
                 it.credentialGenerationId == null && !it.profileId.isNullOrBlank()
             } ?: return@collectLatest
+            answersOf = scope
+            remembered.value = answers.of(scope)
             val label = (name ?: metadata.current()?.name)?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
                 ?: return@collectLatest
             val base = RemotePresence(
@@ -562,7 +574,6 @@ class RemoteDevices(
                             group = REMOTE_GROUP in caps.features,
                             launch = REMOTE_LAUNCH in caps.features,
                         )
-                        remembered.value = answers.of(scope)
                         try {
                             val polling = launch { active.poll() }
                             val following = launch { active.keepUp() }
@@ -574,7 +585,6 @@ class RemoteDevices(
                             if (connection === active) {
                                 connection = null
                                 answer = null
-                                remembered.value = emptyList()
                                 mutable.value = RemoteState()
                             }
                         }
@@ -1177,19 +1187,20 @@ class RemoteDevices(
 
         fun submit(request: RemoteOperation) = send(request, ::forgetRefusal) { fail(RemoteFailure(it.reason)) }
 
-        fun remember(permission: RemotePermission) {
-            answers.remember(scope, permission)
-            remembered.value = answers.of(scope)
-        }
-
-        fun forget(device: String) {
-            answers.forget(scope, device)
-            remembered.value = answers.of(scope)
-        }
-
         fun launch(device: RemoteDevice, request: RemoteOperation) {
             mutable.value = mutable.value.copy(asking = RemoteLaunch(request, device), failure = null)
-            send(request) { notLaunched(request, it.reason) }
+            sendLaunch(request, giveUpAt = SystemClock.elapsedRealtime() + LAUNCH_RETRY_MS)
+        }
+
+        /** Without an answer the server may have it all the same. It takes a request it knows only once, so ask again. */
+        private fun sendLaunch(request: RemoteOperation, giveUpAt: Long) {
+            send(request) {
+                if (!it.unreachable || SystemClock.elapsedRealtime() >= giveUpAt) return@send notLaunched(request, it.reason)
+                work.launch {
+                    delay(LAUNCH_RETRY_EVERY_MS)
+                    if (current() && mutable.value.asking?.operation?.id == request.id) sendLaunch(request, giveUpAt)
+                }
+            }
         }
 
         /** Nothing here shows the phone that was asked, so it has to be named. */
@@ -1202,7 +1213,9 @@ class RemoteDevices(
         /** The phone plays, so this one can control it from here on. */
         private fun launched(asked: RemoteLaunch) {
             mutable.value = mutable.value.copy(asking = null)
-            val session = mutable.value.roster?.devices?.find { it.id == asked.device.id }?.sessionId
+            // Unless its viewer has gone on to something else.
+            val session = mutable.value.roster?.devices
+                ?.find { it.id == asked.device.id && it.contentId == asked.operation.contentId }?.sessionId
             // The picker controls one playback at a time. It must not drop rooms that still change on another.
             val settled = mutable.value.rooms.let { it.on == it.playing && !it.moving }
             if (session != null && player == null && !pickerOpen.value && settled) openPicker(session)
@@ -1974,6 +1987,8 @@ class RemoteDevices(
         const val IDLE_LOOK_MS = 1_000L
         const val LOG_MS = 5_000L
         const val FAILURE_SHOWN_MS = 8_000L
+        const val LAUNCH_RETRY_MS = 30_000L
+        const val LAUNCH_RETRY_EVERY_MS = 2_000L
         /** As long as the server remembers a group between two episodes. */
         const val EPISODE_GAP_MS = 20_000L
         const val SLEEP_ATTEMPTS = 3
