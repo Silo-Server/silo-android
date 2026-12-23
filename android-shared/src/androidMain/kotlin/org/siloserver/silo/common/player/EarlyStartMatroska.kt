@@ -18,7 +18,7 @@ import androidx.media3.extractor.SeekPoint
 import androidx.media3.extractor.TrackAwareSeekMap
 import androidx.media3.extractor.TrackOutput
 import java.io.ByteArrayOutputStream
-import java.util.concurrent.Future
+import java.io.IOException
 
 /**
  * Starts a Matroska film without waiting for its seek index.
@@ -27,7 +27,7 @@ import java.util.concurrent.Future
  * picture: it drops the request it has just opened, asks for the index, then asks for the start of
  * the film again. On a slow link that is most of the time a film takes to open. This extractor
  * answers that request for the index from memory, so the first request carries on into the film, and
- * reads the real index beside it. Only a seek made before the index is in waits for it.
+ * reads the real index beside it. Only a seek to a place the index has not come in for yet waits.
  */
 internal class EarlyStartMatroskaExtractor(
     private val delegate: Extractor,
@@ -116,35 +116,38 @@ internal class EarlyStartMatroskaExtractor(
         val seekTrack = points.offsets[0] - segmentStart
         val nsPerUnit = points.timesUs[0] * 1000 / STAND_IN_TIME
         val position = indexPosition
-        return EarlySeekMap(standIn.durationUs) {
-            parts.load(position, indexLength) {
-                readMatroskaIndex(it, seekTrack, nsPerUnit, segmentStart, standIn.durationUs)
+        return EarlySeekMap(standIn.durationUs) { index ->
+            parts.submit {
+                index.fill { parts.read(position, indexLength) { index.addEntries(it, seekTrack, nsPerUnit, segmentStart) } }
             }
         }.also { earlySeekMap = it }
     }
 
     private fun seekWithIndex(seekPosition: PositionHolder): Int {
-        val index = checkNotNull(earlySeekMap).await()
-        // Media3 plays such a film from its start. Reading on from there to the time sought takes a remote one too long.
-        if (index.isEmpty && !parts.isLocal) throw ParserException.createForMalformedContainer("The Matroska index has no entries", null)
         val timeUs = awaitingTimeUs
+        val index = checkNotNull(earlySeekMap).await(timeUs)
+        // Media3 plays such a film from its start. Reading on from there to the time sought takes a remote one too long.
+        if (index.isUseless && !parts.isLocal) throw ParserException.createForMalformedContainer("The Matroska index has no entries", null)
         awaitingTimeUs = C.TIME_UNSET
-        seekPosition.position = index.getSeekPoints(timeUs).first.position
+        seekPosition.position = index.getSeekPoints(timeUs)!!.first.position
         delegate.seek(seekPosition.position, timeUs)
         return Extractor.RESULT_SEEK
     }
 
     /** An index without entries for the picture is no use: say so, as Media3 does for such a file. */
     private fun withdrawUselessIndex() {
-        val index = earlySeekMap?.loaded() ?: return
+        val seekMap = earlySeekMap?.takeIf { it.index.isWhole } ?: return
         indexChecked = true
-        if (index.isEmpty) output.seekMap(SeekMap.Unseekable(earlySeekMap!!.durationUs))
+        if (seekMap.index.isUseless) output.seekMap(SeekMap.Unseekable(seekMap.durationUs))
     }
 }
 
-/** Knows how long the film is at once, and where its pictures are as soon as [load] has read that. */
-private class EarlySeekMap(private val durationUs: Long, load: () -> Future<MatroskaIndex>) : SeekMap {
-    private val index = FilmPart(load)
+/** Knows how long the film is at once, and where its pictures are for as far as [load] has read that. */
+private class EarlySeekMap(private val durationUs: Long, private val load: (MatroskaIndex) -> Unit) : SeekMap {
+    @Volatile var index = newIndex()
+        private set
+
+    private fun newIndex() = MatroskaIndex(durationUs).also(load)
 
     override fun isSeekable() = true
 
@@ -152,23 +155,81 @@ private class EarlySeekMap(private val durationUs: Long, load: () -> Future<Matr
 
     /** Asked on the playback thread, which must not wait. */
     override fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints =
-        loaded()?.getSeekPoints(timeUs) ?: SeekMap.SeekPoints(SeekPoint(timeUs, POSITION_AWAITING_INDEX))
+        index.getSeekPoints(timeUs) ?: SeekMap.SeekPoints(SeekPoint(timeUs, POSITION_AWAITING_INDEX))
 
-    fun loaded(): MatroskaIndex? = index.loaded()
-
-    /** Waits on the loader thread. */
-    fun await(): MatroskaIndex = index.await()
+    /** Waits on the loader thread until the index says where [timeUs] is. After a failure it is read again, so the loader's retries work. */
+    fun await(timeUs: Long): MatroskaIndex {
+        if (index.hasFailed) index = newIndex()
+        return index.apply { await(timeUs) }
+    }
 }
 
-/** Where each indexed picture is, in the order Media3 would list them. */
-internal class MatroskaIndex(private val timesUs: LongArray, private val positions: LongArray) {
-    val isEmpty get() = timesUs.isEmpty()
+/** Where each indexed picture is. It can be asked while it is being read. */
+internal class MatroskaIndex(private val durationUs: Long) {
+    private var timesUs = LongList()
+    private var positions = LongList()
+    private val lock = Object()
+    private var isInOrder = true
+    private var failure: IOException? = null
 
-    fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints {
-        if (isEmpty) return SeekMap.SeekPoints(SeekPoint.START)
+    @Volatile var isWhole = false
+        private set
+    val hasFailed get() = synchronized(lock) { failure != null }
+
+    /** Whether there turned out to be no index, or none for the picture. */
+    val isUseless get() = synchronized(lock) { isWhole && timesUs.size() == 0 }
+
+    /** Has [read] add the entries. A damaged index counts as none. */
+    fun fill(read: () -> Unit) {
+        val error = runCatching(read).exceptionOrNull()
+        synchronized(lock) {
+            when (error) {
+                null -> settle(entriesAsMedia3HasThem())
+                is ParserException -> settle(emptyList())
+                else -> failure = error as? IOException ?: IOException(error)
+            }
+            lock.notifyAll()
+        }
+    }
+
+    /** Media3 sorts the entries, and leaves out any at the end that lie past the film's duration. */
+    private fun entriesAsMedia3HasThem(): List<Pair<Long, Long>> {
+        val entries = (0 until timesUs.size()).map { timesUs[it] to positions[it] }.sortedBy { it.first }
+        return entries.take(maxOf(1, entries.indexOfLast { it.first < durationUs } + 1))
+    }
+
+    private fun settle(entries: List<Pair<Long, Long>>) {
+        timesUs = LongList()
+        positions = LongList()
+        for ((timeUs, position) in entries) append(timeUs, position)
+        isWhole = true
+    }
+
+    fun add(timeUs: Long, position: Long) = synchronized(lock) {
+        if (timesUs.size() > 0 && timeUs < timesUs[timesUs.size() - 1]) isInOrder = false
+        append(timeUs, position)
+        lock.notifyAll()
+    }
+
+    private fun append(timeUs: Long, position: Long) {
+        timesUs.add(timeUs)
+        positions.add(position)
+    }
+
+    fun await(timeUs: Long) = synchronized(lock) {
+        lock.waitUntil { failure?.let { throw it }; knows(timeUs) }
+    }
+
+    /** The entries come in the order of their times, so none that follows a later one can be closer. */
+    private fun knows(timeUs: Long) = isWhole || isInOrder && timesUs.size() > 0 && timesUs[timesUs.size() - 1] > timeUs
+
+    /** Null while the part of the index for [timeUs] is still to come. */
+    fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints? = synchronized(lock) {
+        if (!knows(timeUs)) return null
+        if (timesUs.size() == 0) return SeekMap.SeekPoints(SeekPoint.START)
         val index = Util.binarySearchFloor(timesUs, timeUs, true, true)
         val first = SeekPoint(timesUs[index], positions[index])
-        if (first.timeUs >= timeUs || index == timesUs.lastIndex) return SeekMap.SeekPoints(first)
+        if (first.timeUs >= timeUs || index == timesUs.size() - 1) return SeekMap.SeekPoints(first)
         return SeekMap.SeekPoints(first, SeekPoint(timesUs[index + 1], positions[index + 1]))
     }
 }
@@ -203,54 +264,32 @@ private fun ebml(id: Long, content: ByteArray): ByteArray =
 /**
  * Reads the entries for [track] from a Cues element. A remux with dozens of picture subtitle tracks
  * has an index of several MB, nearly all of it for tracks nobody seeks by, so entries are read
- * straight from a buffer. As in Media3, other elements can come before the index. Empty when there is
- * none at this place or the file ends inside it.
+ * straight from a buffer. As in Media3, other elements can come before the index.
  */
-internal fun readMatroskaIndex(
-    source: DataReader,
-    track: Long,
-    nsPerUnit: Long,
-    segmentStart: Long,
-    durationUs: Long,
-): MatroskaIndex {
-    val times = LongList()
-    val positions = LongList()
+private fun MatroskaIndex.addEntries(source: DataReader, track: Long, nsPerUnit: Long, segmentStart: Long) {
     val reader = EbmlReader(source)
-    try {
-        var id = reader.element()
-        while (id != CUES) {
-            if (id == CLUSTER) return NO_INDEX
-            reader.skip()
-            id = reader.element()
-        }
-        reader.children { cue ->
-            if (cue != CUE_POINT) return@children
-            var timeUs = C.TIME_UNSET
-            reader.children { entry ->
-                if (entry == CUE_TIME) timeUs = Util.scaleLargeTimestamp(reader.number(), nsPerUnit, 1000)
-                if (entry != CUE_TRACK_POSITIONS) return@children
-                var cueTrack = -1L
-                var cluster = -1L
-                reader.children { field ->
-                    if (field == CUE_TRACK) cueTrack = reader.number()
-                    if (field == CUE_CLUSTER_POSITION && cluster < 0) cluster = reader.number()
-                }
-                if (cueTrack == track && cluster >= 0 && timeUs != C.TIME_UNSET) {
-                    times.add(timeUs)
-                    positions.add(segmentStart + cluster)
-                }
-            }
-        }
-    } catch (_: ParserException) {
-        return NO_INDEX
+    var id = reader.element()
+    while (id != CUES) {
+        if (id == CLUSTER) return
+        reader.skip()
+        id = reader.element()
     }
-    // Media3 sorts the entries, and leaves out any at the end that lie past the film's duration.
-    val order = (0 until times.size()).sortedBy(times::get)
-    val count = maxOf(1, order.indexOfLast { times[it] < durationUs } + 1).coerceAtMost(order.size)
-    return MatroskaIndex(LongArray(count) { times[order[it]] }, LongArray(count) { positions[order[it]] })
+    reader.children { cue ->
+        if (cue != CUE_POINT) return@children
+        var timeUs = C.TIME_UNSET
+        reader.children { entry ->
+            if (entry == CUE_TIME) timeUs = Util.scaleLargeTimestamp(reader.number(), nsPerUnit, 1000)
+            if (entry != CUE_TRACK_POSITIONS) return@children
+            var cueTrack = -1L
+            var cluster = -1L
+            reader.children { field ->
+                if (field == CUE_TRACK) cueTrack = reader.number()
+                if (field == CUE_CLUSTER_POSITION && cluster < 0) cluster = reader.number()
+            }
+            if (cueTrack == track && cluster >= 0 && timeUs != C.TIME_UNSET) add(timeUs, segmentStart + cluster)
+        }
+    }
 }
-
-private val NO_INDEX = MatroskaIndex(LongArray(0), LongArray(0))
 
 /** Reads the elements of one Matroska element, buffered. */
 private class EbmlReader(private val source: DataReader) {

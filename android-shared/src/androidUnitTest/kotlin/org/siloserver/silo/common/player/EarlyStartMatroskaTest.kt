@@ -6,6 +6,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.extractor.mkv.MatroskaExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -51,6 +52,18 @@ class EarlyStartMatroskaTest {
         early.opens.clear()
         assertEquals(expected, early.seek(13_370_000))
         assertEquals(1, early.opens.size)
+    }
+
+    @Test
+    fun aSeekWaitsOnlyForThePartOfTheIndexThatSaysWhereItGoes() {
+        val film = film()
+        val media3 = Player(film, early = false).apply { start() }
+        val rest = CountDownLatch(1)
+        val early = Player(film, server = Server(), beforePartRead = { if (it > film.size - 700) rest.await() }).apply { start() }
+        assertEquals(media3.seek(6_500_000), early.seek(6_500_000))
+        assertEquals(POSITION_AWAITING_INDEX, early.seekMap!!.getSeekPoints(38_000_000).first.position)
+        rest.countDown()
+        assertEquals(media3.seek(38_000_000), early.seek(38_000_000))
     }
 
     @Test
@@ -121,8 +134,14 @@ class EarlyStartMatroskaTest {
         return { while (loader.state != Thread.State.WAITING) Thread.sleep(1) }
     }
 
-    private fun Player(film: ByteArray, early: Boolean = true, lengthSeen: Int = film.size, server: Server? = null, beforeIndex: () -> Unit = {}) =
-        EarlyStartPlayer(film, { MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0) }, early, lengthSeen, server, beforeIndex)
+    private fun Player(
+        film: ByteArray,
+        early: Boolean = true,
+        lengthSeen: Int = film.size,
+        server: Server? = null,
+        beforePartRead: (position: Int) -> Unit = {},
+        beforeIndex: () -> Unit = {},
+    ) = EarlyStartPlayer(film, { MatroskaExtractor(SubtitleParser.Factory.UNSUPPORTED, 0) }, early, lengthSeen, server, beforeIndex, beforePartRead)
 
     private enum class Index { FIRST, LAST, NONE }
 

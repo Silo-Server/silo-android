@@ -29,6 +29,7 @@ internal class EarlyStartPlayer(
     private val lengthSeen: Int = film.size,
     private val server: Server? = null,
     private val beforePart: () -> Unit = {},
+    private val beforePartRead: (position: Int) -> Unit = {},
 ) : ExtractorOutput {
     val opens: MutableList<Long> = Collections.synchronizedList(mutableListOf())
     val partOpens: MutableList<DataSpec> = Collections.synchronizedList(mutableListOf())
@@ -38,7 +39,7 @@ internal class EarlyStartPlayer(
     private val indexAttempted = CountDownLatch(1)
     private val uri = Uri.parse(if (server == null) "file:///film" else "https://media.example/film")
     private val earlyStart = EarlyStart(
-        parts = { FilmSource { partOpens += it; attempt() } },
+        parts = { FilmSource(beforePartRead) { partOpens += it; attempt() } },
         indexAtEnd = server != null,
     )
     private val source = earlyStart.dataSources { FilmSource { opens += it.position } }.createDataSource()
@@ -133,7 +134,10 @@ internal class EarlyStartPlayer(
     override fun endTracks() { events += "end of tracks" }
     override fun seekMap(seekMap: SeekMap) { this.seekMap = seekMap }
 
-    private inner class FilmSource(private val opening: (DataSpec) -> Unit) : BaseDataSource(false) {
+    private inner class FilmSource(
+        private val beforeRead: (position: Int) -> Unit = {},
+        private val opening: (DataSpec) -> Unit,
+    ) : BaseDataSource(false) {
         private var position = 0
         private var end = 0
         private var headers = emptyMap<String, List<String>>()
@@ -155,6 +159,7 @@ internal class EarlyStartPlayer(
             return (minOf(end, lengthSeen) - position).toLong()
         }
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            beforeRead(position)
             if (position >= end) return C.RESULT_END_OF_INPUT
             val count = minOf(length, end - position, 1_000)
             film.copyInto(buffer, offset, position, position + count)

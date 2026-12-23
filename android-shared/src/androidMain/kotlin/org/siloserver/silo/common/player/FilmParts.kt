@@ -7,9 +7,11 @@ import androidx.media3.common.C
 import androidx.media3.common.DataReader
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
 import java.util.concurrent.SynchronousQueue
@@ -34,30 +36,34 @@ internal class FilmParts(private val sources: DataSource.Factory, private val ur
 
     /**
      * Asks for the film's last bytes at the moment the player opens it, when neither its length nor its
-     * layout is known. An index that fits in them is then here as soon as the film is. A server that
+     * layout is known. An index that fits in them then comes in along with the film. A server that
      * does not know such a request costs nothing but the try.
      */
     fun loadTail() {
-        tail = submit {
+        val opened = CompletableFuture<Tail?>()
+        tail = opened
+        submit {
             val spec = DataSpec.Builder().setUri(uri).setHttpRequestHeaders(mapOf("Range" to "bytes=-$TAIL_BYTES")).build()
-            read(spec) { source ->
-                val start = source.responseHeaders.headerValue("Content-Range")
-                    ?.let(tailStart::matchEntire)?.groupValues?.get(1)?.toLongOrNull() ?: return@read null
-                Tail(start, source.responseHeaders.headerValue("ETag"), source.readUpTo(TAIL_BYTES))
+            try {
+                read(spec) { source ->
+                    val start = source.responseHeaders.headerValue("Content-Range")
+                        ?.let(tailStart::matchEntire)?.groupValues?.get(1)?.toLongOrNull() ?: return@read
+                    val tail = Tail(start, source.responseHeaders.headerValue("ETag"))
+                    opened.complete(tail)
+                    tail.fill(source)
+                }
+            } finally {
+                opened.complete(null)
             }
         }
     }
 
-    /** Starts reading [length] bytes at [position], or to the end when it is [C.LENGTH_UNSET]. */
-    fun <T> load(position: Long, length: Long, read: (DataReader) -> T): Future<T> = submit { read(position, length, read) }
+    fun <T> submit(work: () -> T): Future<T> = threads.value.submit(Callable(work))
 
-    private fun <T> submit(work: () -> T): Future<T> = threads.value.submit(Callable(work))
-
-    private fun <T> read(position: Long, length: Long, read: (DataReader) -> T): T {
+    /** Reads [length] bytes at [position], or to the end when it is [C.LENGTH_UNSET], on this thread, which must be one of [submit]'s. */
+    fun <T> read(position: Long, length: Long, read: (DataReader) -> T): T {
         val held = runCatching { tail?.await() }.getOrNull()
-        if (held != null && position >= held.start && held.isOf(entityTag)) {
-            return read(ByteArrayDataReader(held.bytes, (position - held.start).toInt()))
-        }
+        if (held != null && position >= held.start && held.isOf(entityTag)) return read(held.reader(position))
         return read(DataSpec(uri, position, length)) { source ->
             if (!sameEntity(source.responseHeaders.headerValue("ETag"), entityTag)) throw EntityChangedException()
             read(source)
@@ -78,8 +84,51 @@ internal class FilmParts(private val sources: DataSource.Factory, private val ur
         }
     }
 
-    private class Tail(val start: Long, val entityTag: String?, val bytes: ByteArray) {
-        fun isOf(film: String?) = sameEntity(entityTag, film)
+    /** The end of the film, which can be read while it comes in. */
+    private class Tail(val start: Long, private val entityTag: String?) {
+        private val bytes = ByteArray(TAIL_BYTES)
+        private val lock = Object()
+        private var size = 0
+        private var isWhole = false
+        private var hasFailed = false
+
+        fun isOf(film: String?) = sameEntity(entityTag, film) && synchronized(lock) { !hasFailed }
+
+        fun fill(source: DataReader) {
+            var ended = false
+            try {
+                while (size < bytes.size) {
+                    val count = source.read(bytes, size, bytes.size - size)
+                    if (count == C.RESULT_END_OF_INPUT) break
+                    synchronized(lock) {
+                        size += count
+                        lock.notifyAll()
+                    }
+                }
+                ended = true
+            } finally {
+                synchronized(lock) {
+                    isWhole = ended
+                    hasFailed = !ended
+                    lock.notifyAll()
+                }
+            }
+        }
+
+        fun reader(position: Long): DataReader {
+            var next = (position - start).toInt()
+            return DataReader { buffer, offset, length ->
+                val held = synchronized(lock) {
+                    lock.waitUntil { next < size || isWhole || hasFailed }
+                    size - next
+                }
+                if (held <= 0) return@DataReader if (isWhole) C.RESULT_END_OF_INPUT else throw EOFException("The end of the film was cut off")
+                minOf(length, held).also {
+                    bytes.copyInto(buffer, offset, next, next + it)
+                    next += it
+                }
+            }
+        }
     }
 
     companion object {
@@ -98,40 +147,25 @@ internal class FilmParts(private val sources: DataSource.Factory, private val ur
     }
 }
 
-/** A part that is asked for again when it is needed after a failure, so that the loader's retries work. */
-internal class FilmPart<T : Any>(private val load: () -> Future<T>) {
-    @Volatile private var loading = load()
-
-    /** The part if it is in, without waiting. */
-    fun loaded(): T? = loading.loaded()
-
-    fun await(): T {
-        if (loading.isDone && loaded() == null) loading = load()
-        return loading.await()
-    }
-}
-
-private fun DataReader.readUpTo(limit: Int): ByteArray {
-    val bytes = ByteArray(limit)
-    var size = 0
-    while (size < limit) {
-        val count = read(bytes, size, limit - size)
-        if (count == C.RESULT_END_OF_INPUT) break
-        size += count
-    }
-    return if (size == limit) bytes else bytes.copyOf(size)
-}
-
-internal fun <T : Any> Future<T>.loaded(): T? = if (isDone) runCatching(::get).getOrNull() else null
-
 /** The part's result on a loader thread, with failures and cancellation as the loader expects them. */
 internal fun <T> Future<T>.await(): T = try {
     get()
 } catch (error: ExecutionException) {
     throw error.cause as? IOException ?: IOException(error.cause)
 } catch (_: InterruptedException) {
+    throw waitInterrupted()
+}
+
+/** Waits on a loader thread, which holds this lock, until what others do under it makes it [isDone]. */
+internal inline fun Object.waitUntil(isDone: () -> Boolean) = try {
+    while (!isDone()) wait()
+} catch (_: InterruptedException) {
+    throw waitInterrupted()
+}
+
+internal fun waitInterrupted(): IOException {
     Thread.currentThread().interrupt()
-    throw InterruptedIOException("Waiting for a part of the film was interrupted")
+    return InterruptedIOException("Waiting for a part of the film was interrupted")
 }
 
 internal class ByteArrayDataReader(private val bytes: ByteArray, private var position: Int = 0) : DataReader {
