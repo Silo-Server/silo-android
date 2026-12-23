@@ -401,7 +401,6 @@ private fun RemoteTopBar(
                     SiloMenuItem(
                         label = stringResource(CommonR.string.cast_remote_stopPlayback),
                         icon = Icons.Filled.Stop,
-                        iconTint = SiloAccent.Rose,
                         onClick = {
                             menuExpanded = false
                             onStopPlayback()
@@ -412,7 +411,6 @@ private fun RemoteTopBar(
                     SiloMenuItem(
                         label = stringResource(CommonR.string.cast_remote_aspectRatio),
                         icon = Icons.Outlined.AspectRatio,
-                        iconTint = SiloAccent.Violet,
                         onClick = {
                             menuExpanded = false
                             aspectMenuExpanded = true
@@ -423,7 +421,6 @@ private fun RemoteTopBar(
                     SiloMenuItem(
                         label = stringResource(CommonR.string.remote_battery_settings),
                         icon = Icons.Outlined.SettingsRemote,
-                        iconTint = SiloAccent.Mint,
                         onClick = {
                             menuExpanded = false
                             onBatterySettings()

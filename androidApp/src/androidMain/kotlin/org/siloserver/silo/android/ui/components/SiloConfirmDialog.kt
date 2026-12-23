@@ -87,8 +87,8 @@ fun SiloDialog(
     val confirmation = content == null
     SiloDialogWindow(
         onDismissRequest = onDismissRequest,
-        compact = confirmation,
-        press = if (confirmation) rememberMenuPress() else null,
+        compact = true,
+        press = rememberMenuPress(),
         verticalMargin = 24.dp,
     ) {
         val shape = RoundedCornerShape(28.dp)
@@ -103,7 +103,6 @@ fun SiloDialog(
         val initialFocus = remember { FocusRequester() }
         Column(
             modifier = modifier
-                .then(if (confirmation) Modifier else Modifier.padding(horizontal = 22.dp, vertical = 24.dp))
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
                 .clip(shape)

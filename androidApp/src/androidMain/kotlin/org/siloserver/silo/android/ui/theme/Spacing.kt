@@ -122,11 +122,8 @@ object SettingsDimens {
     /** Disclosure chevron. */
     val chevronSize = 20.dp
 
-    /** Menu-picker indicator, the search glyph, and a menu row's checkmark. */
+    /** Menu-picker indicator and the search glyph. */
     val menuIndicatorSize = 18.dp
-
-    /** Leading slot that holds a menu row's checkmark, kept for every row. */
-    val menuCheckWidth = 28.dp
 
     /** Account card avatar (Apple `ProfileAvatarView` at 56pt). */
     val avatarSize = 56.dp
@@ -166,24 +163,21 @@ object SettingsDimens {
  * label's leading edge the way it does on a settings card.
  */
 object MenuDimens {
-    /** Popup corner radius. */
-    val cornerRadius = 20.dp
+    /** Popup corner radius, as iOS menus. */
+    val cornerRadius = 34.dp
 
     /** Menu row height. Clears the 48dp touch-target minimum exactly. */
     val rowMinHeight = 48.dp
 
-    val rowHorizontalPadding = SettingsDimens.rowHorizontalPadding
-    val rowVerticalPadding = Spacing.sm
+    /** From the panel's edge to a row's content and its dividers. */
+    val rowHorizontalPadding = 22.dp
 
     /**
      * Floor on the popup's width. A menu of short labels ("Settings") would
      * otherwise size down to a sliver; Material's own menus carry a similar
      * minimum.
      */
-    val minWidth = 220.dp
-
-    /** Outline separating the popup from whatever artwork sits behind it. */
-    val borderThickness = SettingsDimens.dividerThickness
+    val minWidth = 250.dp
 }
 
 /**
@@ -274,8 +268,8 @@ object SettingsTextStyles {
     /** Popup menu rows (`SiloMenuItem`), kept at the menus' own size. */
     val menuLabel = TextStyle(
         fontFamily = FontFamily.Default,
-        fontWeight = FontWeight.Medium,
-        fontSize = 14.5.sp,
-        lineHeight = 19.sp,
+        fontWeight = FontWeight.Normal,
+        fontSize = 17.sp,
+        lineHeight = 22.sp,
     )
 }

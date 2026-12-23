@@ -1018,14 +1018,14 @@ private fun SleepTimerChip(remainingSeconds: Int) {
     }
 }
 
-/** A small smoked capsule for status that sits on the picture. */
+/** A small capsule for status that sits on the picture. Darker than a button, as it holds only text. */
 @Composable
 private fun PlayerStatusChip(content: @Composable RowScope.() -> Unit) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
             .background(Color.Black.copy(alpha = 0.55f))
-            .border(1.dp, PlayerChrome.DiscStroke, RoundedCornerShape(20.dp))
+            .border(1.dp, PlayerChrome.DiscRim, RoundedCornerShape(20.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,

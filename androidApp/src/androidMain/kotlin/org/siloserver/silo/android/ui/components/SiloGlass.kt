@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.components
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.os.Build
+import android.view.View
 import androidx.annotation.ChecksSdkIntAtLeast
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.background
@@ -11,9 +12,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -45,8 +48,22 @@ internal class GlassSelection(
     val amount: () -> Float,
 )
 
+/** The app's content for menu glass to show, and the [window] it is drawn in. */
+internal class GlassBackdrop(val content: HazeState, val window: View)
+
 /**
- * A capsule of iOS's dark Liquid Glass over the content registered on [state].
+ * What a menu's glass shows through, registered by the navigation root. Null
+ * where the app can't be sampled, such as over video, and menus then use the
+ * dense dark surface. So does a menu opened from a sheet or a dialog, which has
+ * a window of its own that [GlassBackdrop.content] doesn't include.
+ */
+internal val LocalGlassBackdrop = staticCompositionLocalOf<GlassBackdrop?> { null }
+
+/**
+ * A capsule of iOS's dark Liquid Glass over the content registered on [state],
+ * or a rounded panel of it when [cornerRadius] is set. A panel holds text, so
+ * its glass is denser, as in iOS menus: fully diffused, and never brighter than
+ * a mid grey.
  *
  * Haze blurs and bends the backdrop with neutral colours. [GlassMaterialShader]
  * then applies the material's colours, which were measured from the iOS 27 tab
@@ -60,13 +77,15 @@ internal fun SiloGlassCapsule(
     selection: GlassSelection? = null,
     /** Extra light while the glass is pressed, 0 to 1. Read while drawing. */
     glow: () -> Float = { 0f },
+    cornerRadius: Dp? = null,
 ) {
     if (state == null || !supportsLiquidGlass) {
         val colors = MaterialTheme.colorScheme
+        val shape = cornerRadius?.let { RoundedCornerShape(it) } ?: CircleShape
         Box(
             modifier
-                .background(colors.surfaceContainer.copy(alpha = 0.96f), CircleShape)
-                .border(0.75.dp, colors.onSurface.copy(alpha = 0.14f), CircleShape)
+                .background(colors.surfaceContainer.copy(alpha = 0.96f), shape)
+                .border(0.75.dp, colors.onSurface.copy(alpha = 0.14f), shape)
                 .drawBehind {
                     val amount = selection?.amount?.invoke() ?: 0f
                     if (amount <= 0f) return@drawBehind
@@ -87,9 +106,9 @@ internal fun SiloGlassCapsule(
             Modifier
                 .fillMaxSize()
                 .outset(EdgeOutset)
-                .glassMaterial(selection, glow)
+                .glassMaterial(cornerRadius, selection, glow)
                 .padding(EdgeOutset)
-                .hazeGlass(input = HazeInput.Sources(state), style = NeutralGlassStyle),
+                .hazeGlass(input = HazeInput.Sources(state), style = rememberNeutralGlassStyle(cornerRadius)),
         )
     }
 }
@@ -104,12 +123,19 @@ internal fun Modifier.outset(by: Dp): Modifier = layout { measurable, constraint
 // Room for the hairline outline, which sits just outside the capsule.
 private val EdgeOutset = 2.dp
 
+// Haze compares styles by identity, so each radius keeps one.
+@Composable
+private fun rememberNeutralGlassStyle(cornerRadius: Dp?): GlassStyle =
+    if (cornerRadius == null) CapsuleGlassStyle else remember(cornerRadius) { neutralGlassStyle(ContinuousRoundedCornerShape(cornerRadius), depth = 1f) }
+
+// A capsule lets a little of the sharp backdrop through, which matched iOS best over posters.
+private val CapsuleGlassStyle = neutralGlassStyle(ContinuousRoundedCornerShape(percent = 50), depth = 0.87f)
+
 // Haze's blur and edge refraction, calibrated by its author against iOS 27,
 // with its own colour grading and lighting off.
-private val NeutralGlassStyle = GlassStyle.regular.then {
-    // A little softer than Haze's preset, which matched iOS best over posters.
-    optics(GlassOptics.regular.copy(depth = OpticalSizeValue.Fixed(0.87f), blurRadius = OpticalSizeValue.Fixed(28.dp)))
-    shape(ContinuousRoundedCornerShape(percent = 50))
+private fun neutralGlassStyle(glassShape: ContinuousRoundedCornerShape, depth: Float) = GlassStyle.regular.then {
+    optics(GlassOptics.regular.copy(depth = OpticalSizeValue.Fixed(depth), blurRadius = OpticalSizeValue.Fixed(28.dp)))
+    shape(glassShape)
     whitePoint(0f)
     contrast(0f)
     chromaMultiplier(1f)
@@ -122,11 +148,20 @@ private val NeutralGlassStyle = GlassStyle.regular.then {
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
 @Composable
-private fun Modifier.glassMaterial(selection: GlassSelection?, glow: () -> Float): Modifier {
+private fun Modifier.glassMaterial(cornerRadius: Dp?, selection: GlassSelection?, glow: () -> Float): Modifier {
     val shader = remember { RuntimeShader(GlassMaterialShader) }
     return graphicsLayer {
         val inset = EdgeOutset.toPx()
         shader.setFloatUniform("capsule", inset, inset, size.width - inset, size.height - inset)
+        val capsuleRadius = (size.minDimension - inset * 2) / 2f
+        shader.setFloatUniform("cornerRadius", cornerRadius?.toPx()?.coerceAtMost(capsuleRadius) ?: capsuleRadius)
+        if (cornerRadius == null) {
+            shader.setFloatUniform("tone", 0.1216f, 1f, -0.412f)
+            shader.setFloatUniform("saturation", 1.17f)
+        } else {
+            shader.setFloatUniform("tone", 0.14f, 0.80f, -0.44f)
+            shader.setFloatUniform("saturation", 0.9f)
+        }
         shader.setFloatUniform("unit", density)
         shader.setFloatUniform("glow", glow())
         val amount = selection?.amount?.invoke() ?: 0f
@@ -143,34 +178,41 @@ private fun Modifier.glassMaterial(selection: GlassSelection?, glow: () -> Float
     }
 }
 
-/** Signed distance to a capsule and its outward normal, shared by the glass shaders. */
+/** Signed distance to a rounded rectangle and its outward normal, shared by the glass shaders. */
 internal const val CapsuleShaderFunctions = """
-float capsuleDistance(float2 fromCenter, float2 halfSize) {
-    float radius = min(halfSize.x, halfSize.y);
+float roundedDistance(float2 fromCenter, float2 halfSize, float radius) {
     float2 q = abs(fromCenter) - (halfSize - radius);
     float circular = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
     // Apple's ends ease into the straight sides instead of meeting them at a tangent.
     float ease = (q.x / radius - 0.13) / 0.32;
     return circular + 0.019 * radius * exp(-ease * ease) * step(radius * 0.5, abs(fromCenter.y));
 }
-float2 capsuleNormal(float2 fromCenter, float2 halfSize) {
-    float radius = min(halfSize.x, halfSize.y);
+float2 roundedNormal(float2 fromCenter, float2 halfSize, float radius) {
     float2 q = max(abs(fromCenter) - (halfSize - radius), 0.0);
     return sign(fromCenter) * q / max(length(q), 0.001);
+}
+float capsuleDistance(float2 fromCenter, float2 halfSize) {
+    return roundedDistance(fromCenter, halfSize, min(halfSize.x, halfSize.y));
+}
+float2 capsuleNormal(float2 fromCenter, float2 halfSize) {
+    return roundedNormal(fromCenter, halfSize, min(halfSize.x, halfSize.y));
 }
 """
 
 /**
  * The colours of iOS's dark regular glass, fitted to screenshots of the iOS 27
- * tab bar over flat greys, red and blue. Luminance follows a curve that lifts
- * black and holds white down; colour is slightly more saturated than what is
- * behind. The rim is lit from above and below, and not at the sides.
+ * tab bar over flat greys, red and blue, and of its menus over artwork.
+ * Luminance follows the curve in `tone`, which lifts black and holds white
+ * down. The rim is lit from above and below, and not at the sides.
  */
 private const val GlassMaterialShader = """
 uniform shader content;
 uniform float4 capsule;
 uniform float4 selection;
 uniform float selectionAmount;
+uniform float cornerRadius;
+uniform float3 tone;
+uniform float saturation;
 uniform float glow;
 uniform float unit;
 $CapsuleShaderFunctions
@@ -178,17 +220,17 @@ half4 main(float2 p) {
     half4 source = content.eval(p);
     float2 halfSize = (capsule.zw - capsule.xy) * 0.5;
     float2 fromCenter = p - (capsule.xy + capsule.zw) * 0.5;
-    float distance = capsuleDistance(fromCenter, halfSize);
+    float distance = roundedDistance(fromCenter, halfSize, cornerRadius);
     // A dark hairline just outside the sides, none along the top and bottom.
-    float upright = abs(capsuleNormal(fromCenter, halfSize).y);
+    float upright = abs(roundedNormal(fromCenter, halfSize, cornerRadius).y);
     float outline = clamp(0.7 * unit + 0.5 - distance, 0.0, 1.0) * 0.55 * (1.0 - pow(upright, 1.3));
     half coverage = half(clamp(0.5 - distance, 0.0, 1.0));
     if (coverage <= 0.0 || source.a <= 0.0) return half4(0.0, 0.0, 0.0, half(outline));
 
     float3 color = source.rgb / source.a;
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
-    float toned = 0.1216 + luma - 0.412 * luma * luma;
-    float3 glass = toned + 1.17 * (color - luma);
+    float toned = tone.x + tone.y * luma + tone.z * luma * luma;
+    float3 glass = toned + saturation * (color - luma);
 
     if (selectionAmount > 0.0) {
         float2 selectionHalf = (selection.zw - selection.xy) * 0.5;

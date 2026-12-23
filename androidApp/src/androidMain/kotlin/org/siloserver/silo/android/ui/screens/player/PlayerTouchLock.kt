@@ -60,6 +60,7 @@ internal fun PlayerTouchLock(onUnlock: () -> Unit) {
                 label = unlock,
                 onClick = onUnlock,
                 modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).padding(24.dp),
+                dimmed = false,
             )
         } else {
             Box(
