@@ -399,7 +399,8 @@ fun TvProfileForm(
                             },
                         ) {
                             TvProfileTextEntryField(
-                                value = state.pin,
+                                // The room can see this row, so show how many digits were typed, not which.
+                                value = "\u2022".repeat(state.pin.length),
                                 placeholder = state.pinHelper,
                                 onClick = { editingTextField = ProfileTextField.Pin },
                                 modifier = Modifier
