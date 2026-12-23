@@ -331,7 +331,7 @@ internal class RefreshingHttpDataSource(
 internal class EntityChangedException :
     IOException("HTTP entity changed during ranged resume")
 
-private fun Map<String, List<String>>.headerValue(name: String): String? =
+internal fun Map<String, List<String>>.headerValue(name: String): String? =
     entries.firstOrNull { (key, _) -> key.equals(name, ignoreCase = true) }
         ?.value
         ?.firstOrNull()

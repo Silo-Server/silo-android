@@ -31,6 +31,9 @@ import org.siloserver.silo.network.localroute.LocalRouteHeaders
 
 private const val CONNECTIONS = 4
 private const val CHUNK = 4 * 1024 * 1024
+
+/** Enough for the tracks and a first picture. A player that resumes elsewhere then still finds a connection for it. */
+private const val PREFETCH_AFTER_BYTES = 512 * 1024
 // While the extractor consumes a piece, the next four can be in flight.
 internal const val RANGE_READ_AHEAD_BYTES = (CONNECTIONS + 1) * CHUNK
 
@@ -171,7 +174,7 @@ private class RangeSource(
     private var next = start + CHUNK
     private var position = start
     private val firstEnd = next
-    private val prefetchAfter = start + 64 * 1024
+    private val prefetchAfter = start + PREFETCH_AFTER_BYTES
     private var current = Buffer()
     private var closed = false
 
