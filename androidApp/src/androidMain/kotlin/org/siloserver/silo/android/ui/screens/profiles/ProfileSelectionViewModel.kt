@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.profiles
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.downloads.OtherDownloads
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.model.auth.isPasswordChangeRequired
 import org.siloserver.silo.model.profile.Profile
@@ -53,6 +54,8 @@ data class ProfileSelectionUiState(
     val selectedProfileId: String? = null,
     /** Non-null when a delete was requested and the confirm dialog should show. */
     val deleteDialogProfile: Profile? = null,
+    /** That profile has downloads on this device, which go with it. */
+    val deleteDialogHasDownloads: Boolean = false,
     /** The profile this session is signed in as — deleting it needs a
      *  stronger warning and clears the local selection first. */
     val activeProfileId: String? = null,
@@ -93,6 +96,7 @@ class ProfileSelectionViewModel(
     private val tokenManager: TokenManager? = null,
     private val profilesRefresher: AccountProfilesRefresher? = null,
     private val rearmSkipsSingleProfile: () -> Unit = { SignInHandoff.skipsSingleProfilePicker = true },
+    private val otherDownloads: OtherDownloads? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ProfileSelectionUiState())
@@ -522,8 +526,22 @@ class ProfileSelectionViewModel(
     /** Manage-mode delete tap — opens the confirmation dialog. */
     fun requestDeleteProfile(profile: Profile) {
         if (!_uiState.value.canManageProfiles) return
-        _uiState.update { it.copy(deleteDialogProfile = profile) }
+        val account = openAccount()
+        viewModelScope.launch {
+            val hasDownloads = account != null && otherDownloads?.hasAny(account.first, account.second, profile.id) == true
+            _uiState.update {
+                if (it.canManageProfiles && openAccount() == account) {
+                    it.copy(deleteDialogProfile = profile, deleteDialogHasDownloads = hasDownloads)
+                } else {
+                    it
+                }
+            }
+        }
     }
+
+    /** The open server and account, which every profile in the grid belongs to. */
+    private fun openAccount(): Pair<String, String>? =
+        registry?.activeServerId?.value?.let { it to registry.activeAccountId.value.orEmpty() }
 
     fun dismissDeleteDialog() {
         _uiState.update { it.copy(deleteDialogProfile = null) }
@@ -532,6 +550,7 @@ class ProfileSelectionViewModel(
     fun confirmDeleteProfile() {
         val profile = _uiState.value.deleteDialogProfile ?: return
         _uiState.update { it.copy(deleteDialogProfile = null) }
+        val account = openAccount()
         viewModelScope.launch {
             // Order matters: the DELETE is authorized by the household
             // manager's (primary profile's) headers, but the signed-in
@@ -548,6 +567,8 @@ class ProfileSelectionViewModel(
                         _uiState.update { it.copy(activeProfileId = null) }
                     }
                     loadProfiles()
+                    // Nobody can open them any more.
+                    account?.let { (serverId, accountId) -> otherDownloads?.removeProfile(serverId, accountId, profile.id) }
                 }
                 is ApiResult.Error -> {
                     _uiState.update {

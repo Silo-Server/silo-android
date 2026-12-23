@@ -761,9 +761,12 @@ private fun SettingsDownloadsHost(
     val state by viewModel.uiState.collectAsState()
     val downloadsState by downloadsViewModel.uiState.collectAsState()
     var showRemoveAllDownloadsConfirm by rememberSaveable { mutableStateOf(false) }
+    val otherDataViewModel: OtherDownloadDataViewModel = koinViewModel()
+    val otherData by otherDataViewModel.state.collectAsState()
+    LaunchedEffect(otherDataViewModel) { otherDataViewModel.refresh() }
     val storage: DownloadStorage = koinInject()
     // The space shown beside the limit includes other profiles. Deletion stays scoped.
-    val deviceUsage by produceState(downloadsState.totalBytesUsed, downloadsState.totalBytesUsed) {
+    val deviceUsage by produceState(downloadsState.totalBytesUsed, downloadsState.totalBytesUsed, otherData.servers) {
         value = withContext(Dispatchers.IO) {
             runCatching { storage.totalBytesUsed() }.getOrDefault(downloadsState.totalBytesUsed)
         }
@@ -819,6 +822,11 @@ private fun SettingsDownloadsHost(
                         onClick = { showRemoveAllDownloadsConfirm = true },
                     )
                 }
+            }
+        }
+        if (otherData.servers.isNotEmpty()) {
+            item(key = "other-data") {
+                OtherDownloadDataSection(state = otherData, onRemove = otherDataViewModel::remove)
             }
         }
     }

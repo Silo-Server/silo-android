@@ -220,6 +220,10 @@ val androidModule = module {
     single<org.siloserver.silo.repository.port.RevokedDownloadCleanupPort> {
         org.siloserver.silo.common.downloads.RevokedDownloadCleanup(androidContext(), get(), get())
     }
+    single {
+        val profiles: org.siloserver.silo.repository.ProfileRepository = get()
+        org.siloserver.silo.common.downloads.OtherDownloads(get(), get(), get(), get(), profiles::getActiveProfileId)
+    }
     single<org.siloserver.silo.repository.DownloadSubscriptionRepository> {
         org.siloserver.silo.common.data.repository.RoomDownloadSubscriptionRepository(db = get())
     }
@@ -672,8 +676,10 @@ val androidModule = module {
             registry = get(),
             tokenManager = get(),
             profilesRefresher = get(),
+            otherDownloads = get(),
         )
     }
+    viewModel { org.siloserver.silo.android.ui.screens.settings.OtherDownloadDataViewModel(get()) }
     viewModel {
         org.siloserver.silo.android.ui.screens.profiles.ProfileSwitcherViewModel(get(), registry = get(), profilesRefresher = get())
     }
