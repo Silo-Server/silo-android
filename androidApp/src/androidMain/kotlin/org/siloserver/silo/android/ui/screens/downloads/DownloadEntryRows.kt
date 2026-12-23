@@ -408,7 +408,7 @@ private fun SingleRow(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 val waits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
-                val wait = waits[item.id].takeIf { downloadCanWait(item) }
+                val wait = waits[item.id]?.takeIf { downloadShowsWait(item, it) }
                 val isProblemStatus = wait == DownloadWaitReason.StorageLimit || item.status.isProblemStatus(item.isMissingLocal)
                 Text(
                     text = wait?.let { downloadWaitLabel(stringResource(it.message), item.progress) } ?: downloadStatusLabel(
@@ -709,9 +709,13 @@ internal fun downloadStatusLabels(): DownloadStatusLabels {
     ) }
 }
 
-/** Whether [item] can be held back on this device. While the server prepares its file, the server is what it waits for. */
-internal fun downloadCanWait(item: DownloadItem): Boolean =
-    !item.isComplete && !item.isFailed && item.status != DownloadStatus.Preparing
+/**
+ * Whether [item]'s row names [reason]. While the server prepares its file, the server is what it waits for.
+ * The storage limit is only reached once the file is ready, so a row still at Preparing then is out of date.
+ */
+internal fun downloadShowsWait(item: DownloadItem, reason: DownloadWaitReason): Boolean =
+    !item.isComplete && !item.isFailed &&
+        (item.status != DownloadStatus.Preparing || reason == DownloadWaitReason.StorageLimit)
 
 /** "Waiting for Wi-Fi", with how far it got once it had started: "Waiting for Wi-Fi · 42%". */
 internal fun downloadWaitLabel(reason: String, progress: Float): String {
