@@ -114,6 +114,15 @@ class SeekIntervalForwardingPlayer(
         if (routesToAudiobook()) seekForward()
     }
 
+    /**
+     * Media3 calls this before Play when the stream has ended, to start it over.
+     * A book that stopped at the end of a file has more to play, so it goes on.
+     */
+    override fun seekToDefaultPosition() {
+        val isBookLeft = routesToAudiobook() && duration - currentPosition > PART_END_MARGIN_MS
+        if (playbackState != Player.STATE_ENDED || !isBookLeft) super.seekToDefaultPosition()
+    }
+
     override fun getSeekBackIncrement(): Long = activePair()?.backMs ?: super.getSeekBackIncrement()
 
     override fun getSeekForwardIncrement(): Long =
@@ -195,6 +204,9 @@ class SeekIntervalForwardingPlayer(
         if (routesToAudiobook()) seekForward() else super.seekToNextMediaItem()
 
     companion object {
+        /** The end of the last file can be this far from the end of the book. */
+        private const val PART_END_MARGIN_MS = 1_000L
+
         /**
          * The pair a session seek uses, or null to keep the wrapped player's
          * built-in increments (server without the revision-9 keys, or no

@@ -351,6 +351,7 @@ fun AudiobookPlayerScreen(
                                 SleepTimerChoices(
                                     currentChoice = sleepChoice,
                                     minutesLeft = state.sleepTimerMinutesLeft,
+                                    chapterSecondsLeft = state.chapterTimeLeftSeconds,
                                     onChoiceSelected = viewModel::applySleepTimer,
                                 )
                             }
@@ -448,6 +449,7 @@ fun AudiobookPlayerScreen(
                 AudiobookInspectorTab.Sleep -> AudiobookSleepTimerSheet(
                     currentChoice = sleepChoice,
                     minutesLeft = state.sleepTimerMinutesLeft,
+                    chapterSecondsLeft = state.chapterTimeLeftSeconds,
                     onChoiceSelected = viewModel::applySleepTimer,
                     onDismiss = { sheet = null },
                 )

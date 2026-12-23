@@ -598,6 +598,7 @@ fun TvAudiobookPlayerScreen(
                 AudiobookPanel.Sleep -> TvAudiobookSleepPanel(
                     onFocusAcquisitionFailed = { panelFocusFailed = true },
                     currentChoice = sleepChoice,
+                    chapterSecondsLeft = state.chapterTimeLeftSeconds,
                     onSelectSleep = { viewModel.applySleepTimer(it); activePanel = AudiobookPanel.None },
                 )
                 AudiobookPanel.More -> TvAudiobookMorePanel(
