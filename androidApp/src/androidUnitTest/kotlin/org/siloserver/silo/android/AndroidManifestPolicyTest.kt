@@ -19,7 +19,7 @@ class AndroidManifestPolicyTest {
     fun mobileKeepsAndroid7InstallFloorAndTargetsApi36() {
         assertTrue(buildFile.contains("minSdk = 24"))
         assertTrue(buildFile.contains("targetSdk = 36"))
-        assertTrue(buildFile.contains("compileSdk = 36"))
+        assertTrue(buildFile.contains("version = release(37) { minorApiLevel = 1 }"))
     }
 
     @Test
