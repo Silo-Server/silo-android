@@ -335,6 +335,51 @@ open class ProfileRepository(
             current.identityGeneration == pinned.identityGeneration + transitionsSinceCheck
     }
 
+    /**
+     * Closes the profile [opened] was captured under
+     * ([captureIdentityScope]), for a caller that had to wait in between:
+     * a notification can open another account or profile meanwhile. That one
+     * stays open, and [opened]'s profile still closes where it is saved.
+     * Returns whether [opened]'s profile was still the one open, so the
+     * caller knows whose screens it would be leaving.
+     */
+    suspend fun closeProfile(opened: AuthScopeSnapshot?): Boolean {
+        if (opened == null) {
+            clearProfile()
+            return true
+        }
+        while (true) {
+            val generation = identityTransitions.generation.value
+            // Null in either case: someone else became active first, so look
+            // again. The gates must not run for them.
+            if (isOpen(opened)) {
+                identityTransitions.changing(generation, IdentityTransitionKind.PROFILE_SWITCH) { tokenManager.closeProfile(opened) }
+                    ?.let { return it }
+            } else {
+                // Not an identity change for whoever is open now, but nobody
+                // may become active while it runs.
+                identityTransitions.withCurrentGeneration(generation) { tokenManager.closeProfile(opened) }?.let { return false }
+            }
+        }
+    }
+
+    private suspend fun isOpen(opened: AuthScopeSnapshot): Boolean {
+        val current = tokenManager.snapshotCurrentScope() ?: return false
+        return current.serverId == opened.serverId && current.accountId == opened.accountId &&
+            current.profileId == opened.profileId
+    }
+
+    /**
+     * Whether the account [opened] was captured from is active with no
+     * profile open. Reads the registry without suspending, so a caller on the
+     * main thread can act on the answer before anything else navigates.
+     */
+    fun isAccountOpenWithoutProfile(opened: AuthScopeSnapshot?): Boolean {
+        val active = serverRegistry?.activeEntry?.value ?: return true
+        if (opened == null) return true
+        return active.id == opened.serverId && active.accountId == opened.accountId && active.profileId.isNullOrBlank()
+    }
+
     /** Clears the active profile selection and its token. */
     suspend fun clearProfile() {
         identityTransitions.changing(IdentityTransitionKind.PROFILE_SWITCH) {

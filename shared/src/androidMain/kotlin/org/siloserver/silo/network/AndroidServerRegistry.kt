@@ -378,6 +378,32 @@ class AndroidServerRegistry(
     internal data class AccountReplacement(val accountId: String, val profileId: String?)
 
     /**
+     * Closes [profileId] on [accountId], active or not: the account stops
+     * remembering it and its PIN proof goes, in one commit, so a process that
+     * ends right after can't bring it back. Nothing changes when the account
+     * has another profile open. If the disk refuses the write, the profile is
+     * still closed for this process, and the next write tries again.
+     */
+    internal suspend fun commitProfileClose(serverId: String, accountId: String, profileId: String) {
+        mutex.withLock {
+            val account = state.accounts.firstOrNull { it.localAccountId == accountId && it.serverId == serverId } ?: return
+            val idKey = accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_PROFILE_ID)
+            if ((prefs.getString(idKey, null) ?: account.profileId) != profileId) return
+            val next = state.copy(
+                accounts = state.accounts.map { if (it.localAccountId == accountId) it.copy(profileId = null) else it },
+            )
+            val editor = prefs.edit()
+                .putString(KEY_REGISTRY_STATE, json.encodeToString(next))
+                .remove(idKey)
+                .remove(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_PROFILE_TOKEN))
+            if (!commitEditor(editor)) {
+                android.util.Log.w("AndroidServerRegistry", "closing a profile was not saved yet")
+            }
+            applyStateLocked(next)
+        }
+    }
+
+    /**
      * Ends [accountId]'s session. A sign-out ([expired] false) deletes the
      * account and every credential key it had; its local data then belongs to
      * no account and is purged by the account-data purger. An expiry keeps the

@@ -624,7 +624,7 @@ val androidModule = module {
         )
     }
     single {
-        org.siloserver.silo.android.auth.ProfileSwitchTeardown(get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get())
+        org.siloserver.silo.android.auth.ProfileSwitchTeardown(get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get())
     }
     // Profile Selection (Apple Settings → General → Profile Selection): the
     // choice kept on this device, the tracker MainActivity drives from
@@ -694,6 +694,7 @@ val androidModule = module {
             registry = get(),
             tokenManager = get(),
             profilesRefresher = get(),
+            launchPreferences = get(),
         )
     }
     viewModel {
