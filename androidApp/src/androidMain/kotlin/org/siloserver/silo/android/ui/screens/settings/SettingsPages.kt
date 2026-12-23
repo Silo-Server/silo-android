@@ -58,6 +58,7 @@ import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
 import org.siloserver.silo.common.settings.profileLaunchDescription
+import org.siloserver.silo.common.settings.SettingsPage
 import org.siloserver.silo.common.settings.profileLaunchTitle
 import org.siloserver.silo.common.settings.shownIn
 import org.siloserver.silo.common.settings.text
@@ -190,6 +191,7 @@ private fun SettingsGeneralHost(
     val body: LazyListScope.() -> Unit = {
         // Startup
         item(key = "startup") {
+            UnsavedSettingsCard(SettingsPage.General, state, viewModel)
             val behaviors = ProfileLaunchBehavior.entries
             SettingsSection(
                 title = stringResource(CommonR.string.settings_section_startup),
@@ -351,6 +353,7 @@ private fun SettingsAppearanceHost(
     val body: LazyListScope.() -> Unit = {
         // Home
         item(key = "home") {
+            UnsavedSettingsCard(SettingsPage.Appearance, state, viewModel)
             SettingsSection(title = stringResource(CommonR.string.settings_section_home)) {
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.settings_homeSections_title),
@@ -364,6 +367,7 @@ private fun SettingsAppearanceHost(
         item(key = "cards") {
             MediaCardsSettings(
                 state = state.cardPresentation,
+                saveFailed = state.cardSaveFailed,
                 onPosterSizeSelected = viewModel::setCardPosterSize,
             )
         }
@@ -480,6 +484,7 @@ private fun SettingsPlaybackHost(
 
     val body: LazyListScope.() -> Unit = {
         item(key = "video-quality") {
+            UnsavedSettingsCard(SettingsPage.Playback, state, viewModel)
             PlaybackVideoQualitySection(
                 qualityResolution = state.qualityResolution,
                 maxBitrateKbps = state.maxBitrateKbps,
@@ -587,6 +592,7 @@ fun SettingsPlaybackAdvancedScreen(viewModel: SettingsViewModel, onBackClick: ()
         onBackClick = onBackClick,
     ) {
         item(key = "advanced") {
+            UnsavedSettingsCard(SettingsPage.Playback, state, viewModel)
             PlaybackAdvancedSection(
                 hdrEnabled = state.hdrEnabled,
                 dolbyVisionEnabled = state.dolbyVisionEnabled,
@@ -604,6 +610,7 @@ internal fun SettingsPlaybackAdvancedPane(viewModel: SettingsViewModel) {
     val state by viewModel.uiState.collectAsState()
     SettingsSplitDetailLazyColumn {
         item(key = "advanced") {
+            UnsavedSettingsCard(SettingsPage.Playback, state, viewModel)
             PlaybackAdvancedSection(
                 hdrEnabled = state.hdrEnabled,
                 dolbyVisionEnabled = state.dolbyVisionEnabled,
@@ -668,6 +675,7 @@ private fun SettingsSubtitlesHost(
     val body: LazyListScope.() -> Unit = {
         if (!pinPreview) item(key = "preview") { stickyPreview() }
         item(key = "tracks") {
+            UnsavedSettingsCard(SettingsPage.Subtitles, state, viewModel)
             SubtitleTracksSection(
                 subtitleLanguage = state.subtitleLanguage,
                 subtitleLanguageSuggestions = state.subtitleLanguageSuggestions,

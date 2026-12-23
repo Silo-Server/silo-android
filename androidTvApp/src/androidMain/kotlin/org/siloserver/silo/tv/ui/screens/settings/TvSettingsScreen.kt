@@ -108,11 +108,13 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.network.clientVersionLabel
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
+import org.siloserver.silo.common.settings.SettingsPage
 import org.siloserver.silo.common.settings.CardPresentationSupport
 import org.siloserver.silo.common.settings.ConnectionSpeedSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsModel
 import org.siloserver.silo.common.settings.SeekIntervalSettingsUiState
 import org.siloserver.silo.common.settings.TitleArtStore
+import org.siloserver.silo.common.settings.UnsavedSettings
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.common.settings.bufferingQualityModeLabel
 import org.siloserver.silo.common.settings.effectiveSubtitleBrightness
@@ -321,6 +323,9 @@ fun TvSettingsScreen(
         onPassOutThresholdChanged = viewModel::onPassOutThresholdChanged,
         onResetPlaybackOverrides = viewModel::resetPlaybackOverrides,
         onUseProfileSetting = viewModel::onUseProfileSetting,
+        onRetryUnsaved = viewModel::retryUnsavedSettings,
+        onDiscardUnsaved = viewModel::discardUnsavedSettings,
+        onDismissRefused = viewModel::dismissRefusedSettings,
         seekIntervals = viewModel.seekIntervals,
         connectionSpeed = viewModel.connectionSpeed,
         directDeviceLimitReached = viewModel.directDeviceLimitReached.collectAsState().value,
@@ -476,6 +481,9 @@ private fun SettingsSplitLayout(
     onPassOutThresholdChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
+    onRetryUnsaved: (SettingsPage) -> Unit,
+    onDiscardUnsaved: (SettingsPage) -> Unit,
+    onDismissRefused: (SettingsPage) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
     directDeviceLimitReached: Boolean = false,
@@ -563,6 +571,9 @@ private fun SettingsSplitLayout(
             onPassOutThresholdChanged = onPassOutThresholdChanged,
             onResetPlaybackOverrides = onResetPlaybackOverrides,
             onUseProfileSetting = onUseProfileSetting,
+            onRetryUnsaved = onRetryUnsaved,
+            onDiscardUnsaved = onDiscardUnsaved,
+            onDismissRefused = onDismissRefused,
             seekIntervals = seekIntervals,
             connectionSpeed = connectionSpeed,
             directDeviceLimitReached = directDeviceLimitReached,
@@ -593,7 +604,9 @@ private fun SettingsSplitLayout(
                 .focusProperties {
                     exit = { direction ->
                         when (direction) {
-                            FocusDirection.Up -> FocusRequester.Cancel
+                            // The Not Saved rows are above the settings.
+                            FocusDirection.Up ->
+                                if (state.showsUnsaved(selectedCategory)) FocusRequester.Default else FocusRequester.Cancel
                             FocusDirection.Left -> {
                                 detailPane.save()
                                 categoryFocusRequesters.getValue(selectedCategory)
@@ -838,6 +851,9 @@ private fun SettingsDetailPane(
     onPassOutThresholdChanged: (Int) -> Unit,
     onResetPlaybackOverrides: () -> Unit,
     onUseProfileSetting: (String) -> Unit,
+    onRetryUnsaved: (SettingsPage) -> Unit,
+    onDiscardUnsaved: (SettingsPage) -> Unit,
+    onDismissRefused: (SettingsPage) -> Unit,
     seekIntervals: SeekIntervalSettingsModel? = null,
     connectionSpeed: ConnectionSpeedSettingsModel? = null,
     directDeviceLimitReached: Boolean = false,
@@ -872,6 +888,17 @@ private fun SettingsDetailPane(
     ) {
         Column(modifier = modifier.fillMaxSize()) {
             SettingsPaneHeader(selectedCategory)
+            selectedCategory.unsavedPage?.let { page ->
+                TvUnsavedSettingsRows(
+                    page = page,
+                    unsaved = state.unsaved,
+                    discardNeedsServer = state.discardNeedsServer,
+                    firstSetting = detailFocusRequester,
+                    onRetry = onRetryUnsaved,
+                    onDiscard = onDiscardUnsaved,
+                    onDismissRefused = onDismissRefused,
+                )
+            }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (selectedCategory) {
@@ -1118,6 +1145,9 @@ private fun TvGeneralSettingsPane(
                             onClick = { showAppLanguagePicker = true },
                             caption = stringResource(CommonR.string.settings_general_appLanguageFooter),
                         )
+                        if (appLanguageState.saveRefused) {
+                            SettingsFooterText(text = stringResource(CommonR.string.settings_appLanguage_saveFailed))
+                        }
                     }
                     if (metadataLanguageEnabled) {
                         SettingsValueRow(
@@ -1272,6 +1302,9 @@ private fun TvAppearanceSettingsPane(
                             onCardPresentationChanged(state.cardPresentation.copy(posterSize = size))
                         },
                     )
+                    if (state.cardSaveFailed) {
+                        SettingsFooterText(text = stringResource(CommonR.string.settings_cards_posterSizeSaveFailed))
+                    }
                 }
             }
         }
@@ -1351,6 +1384,19 @@ private fun subtitleModeLabel(mode: SubtitleMode): Int = when (mode) {
 }
 
 private const val NoBitrateLimitId = "no_limit"
+
+private fun TvSettingsViewModel.UiState.showsUnsaved(category: TvSettingsCategory): Boolean =
+    category.unsavedPage?.let { unsaved.on(it) != UnsavedSettings() } == true
+
+/** The page whose unsaved changes this category shows. */
+private val TvSettingsCategory.unsavedPage: SettingsPage?
+    get() = when (this) {
+        TvSettingsCategory.General -> SettingsPage.General
+        TvSettingsCategory.Appearance -> SettingsPage.Appearance
+        TvSettingsCategory.Playback -> SettingsPage.Playback
+        TvSettingsCategory.Subtitles -> SettingsPage.Subtitles
+        TvSettingsCategory.AccountServer, TvSettingsCategory.SupportAbout -> null
+    }
 
 @Composable
 private fun TvPlaybackSettingsPane(

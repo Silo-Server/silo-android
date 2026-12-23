@@ -43,6 +43,7 @@ import org.siloserver.silo.repository.NotificationsRepository
 import org.siloserver.silo.repository.PlaybackConnectionRepository
 import org.siloserver.silo.common.player.probe.BandwidthProbeScheduler
 import org.siloserver.silo.common.settings.ConnectionSpeedSettingsModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -53,7 +54,9 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import org.siloserver.silo.common.settings.SettingsPage
 import org.siloserver.silo.common.settings.SettingsSaveError
+import org.siloserver.silo.common.settings.UnsavedSettings
 import androidx.annotation.StringRes
 import org.siloserver.silo.common.R as CommonR
 
@@ -118,6 +121,10 @@ data class SettingsUiState(
     val autoSkipCredits: Boolean = false,
     val pictureInPictureEnabled: Boolean = true,
     val hdrEnabled: Boolean = true,
+    val unsaved: UnsavedSettings = UnsavedSettings(),
+    /** Discard Held Change couldn't read the server, so nothing was dropped. */
+    val discardNeedsServer: Boolean = false,
+    val cardSaveFailed: Boolean = false,
     val dolbyVisionEnabled: Boolean = true,
     val dvProfile7HDR10Fallback: Boolean = false,
     val subtitleMatchesDevice: Boolean = false,
@@ -280,6 +287,7 @@ class SettingsViewModel(
         observeCardPresentation()
         observeEpisodeSpoilers()
         observeAdvisoryAge()
+        observeUnsavedSettings()
         // Opening Settings is a refresh edge for the seek-interval support probe.
         seekIntervals.refresh()
     }
@@ -327,22 +335,40 @@ class SettingsViewModel(
      */
     fun loadProfileSettings() {
         viewModelScope.launch {
-            val result = profileSettings.load()
-            _uiState.update { state ->
-                val snapshot = result.snapshot ?: return@update state.copy(
-                    settingsAvailability = result.availability,
-                )
-                state.copy(
-                    settingsAvailability = result.availability,
-                    subtitleLanguage = snapshot.subtitleLanguage,
-                    subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
-                    showForcedSubtitles = snapshot.showForcedSubtitles,
-                    metadataLanguage = snapshot.metadataLanguage,
-                    audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
-                    subtitleLanguageSuggestions = snapshot.subtitleLanguageSuggestions,
-                    metadataLanguageSuggestions = snapshot.metadataLanguageSuggestions,
-                )
-            }
+            applyLoaded(profileSettings.load())
+        }
+    }
+
+    /** After an unsaved change was saved, discarded or refused: what is left also goes to offline playback. */
+    private suspend fun reloadProfileSettings() {
+        val result = profileSettings.load()
+        applyLoaded(result)
+        activeProfileStore.update(result::appliedTo)
+    }
+
+    private fun applyLoaded(result: ProfileSettingsController.LoadResult) {
+        _uiState.update { state ->
+            val snapshot = result.shown(
+                ProfileSettingsController.Snapshot(
+                    subtitleLanguage = state.subtitleLanguage,
+                    subtitleMode = state.subtitleMode.wire,
+                    showForcedSubtitles = state.showForcedSubtitles,
+                    metadataLanguage = state.metadataLanguage,
+                    audioLanguageSuggestions = state.audioLanguageSuggestions,
+                    subtitleLanguageSuggestions = state.subtitleLanguageSuggestions,
+                    metadataLanguageSuggestions = state.metadataLanguageSuggestions,
+                ),
+            )
+            state.copy(
+                settingsAvailability = result.availability,
+                subtitleLanguage = snapshot.subtitleLanguage,
+                subtitleMode = SubtitleMode.fromWire(snapshot.subtitleMode),
+                showForcedSubtitles = snapshot.showForcedSubtitles,
+                metadataLanguage = snapshot.metadataLanguage,
+                audioLanguageSuggestions = snapshot.audioLanguageSuggestions,
+                subtitleLanguageSuggestions = snapshot.subtitleLanguageSuggestions,
+                metadataLanguageSuggestions = snapshot.metadataLanguageSuggestions,
+            )
         }
     }
 
@@ -567,6 +593,9 @@ class SettingsViewModel(
         cardPresentationStore.state.onEach { state ->
             _uiState.update { it.copy(cardPresentation = state) }
         }.launchIn(viewModelScope)
+        cardPresentationStore.saveFailed.onEach { failed ->
+            _uiState.update { it.copy(cardSaveFailed = failed) }
+        }.launchIn(viewModelScope)
         // The provider above the nav graph hydrates too, but this screen can
         // be reached before any card rendered — make hydration unconditional.
         viewModelScope.launch { cardPresentationStore.hydrateIfNeeded() }
@@ -651,6 +680,50 @@ class SettingsViewModel(
 
     fun onLogoutConsumed() {
         _uiState.update { it.copy(loggedOut = false) }
+    }
+
+    // -- Changes the server doesn't have --
+
+    private fun observeUnsavedSettings() {
+        playerSettingsStore.unsavedSettingsFlow.onEach { unsaved ->
+            val saved = _uiState.value.unsaved.held - unsaved.held
+            _uiState.update {
+                it.copy(unsaved = unsaved, discardNeedsServer = it.discardNeedsServer && unsaved.held.isNotEmpty())
+            }
+            // The profile's own settings live here, not in the player settings store.
+            if (saved.any { SettingsPage.General.shows(it) || SettingsPage.Subtitles.shows(it) }) reloadProfileSettings()
+        }.launchIn(viewModelScope)
+    }
+
+    fun retryUnsavedSettings(page: SettingsPage) {
+        val keys = _uiState.value.unsaved.on(page).held
+        _uiState.update { it.copy(discardNeedsServer = false) }
+        viewModelScope.launch { playerSettingsStore.retryUnsavedSettings(keys) }
+    }
+
+    private var discarding: Job? = null
+
+    fun discardUnsavedSettings(page: SettingsPage) {
+        if (discarding?.isActive == true) return
+        val keys = _uiState.value.unsaved.on(page).held
+        discarding = viewModelScope.launch {
+            val result = profileSettings.discarding(_uiState.value.settingsAvailability) {
+                playerSettingsStore.discardUnsavedSettings(keys)
+            }
+            _uiState.update { it.copy(discardNeedsServer = result == null) }
+            if (result != null) {
+                applyLoaded(result)
+                activeProfileStore.update(result::appliedTo)
+            }
+        }
+    }
+
+    fun dismissRefusedSettings(page: SettingsPage) {
+        val keys = _uiState.value.unsaved.on(page).refused
+        viewModelScope.launch {
+            playerSettingsStore.dismissRefusedSettings(keys)
+            reloadProfileSettings()
+        }
     }
 
     // -- Playback --
@@ -799,13 +872,15 @@ class SettingsViewModel(
     // other three (which sending the whole triple every time did).
     //
     // Each applies optimistically and rolls back only if the state still shows
-    // the value it wrote — a newer edit landing during the request wins.
+    // the value it wrote — a newer edit landing during the request wins. A
+    // change that isn't saved yet but is kept for another try stays on screen.
 
     fun setMetadataLanguage(code: String) {
         val previous = _uiState.value.metadataLanguage
         _uiState.update { it.copy(metadataLanguage = code) }
         viewModelScope.launch {
             val result = profileSettings.setMetadataLanguage(code)
+            if (result.waiting) return@launch
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.metadataLanguage == code) it.copy(metadataLanguage = previous) else it
@@ -820,6 +895,7 @@ class SettingsViewModel(
     // the cached profile, which offline playback reads for its subtitle
     // preferences. Only a newer successful write to the same field supersedes
     // a confirmed value; pending or failed edits leave that value available.
+    // A change that is kept for another try counts too: it is what Settings shows.
 
     /** [language] is a BCP 47 tag, or "" for off. */
     fun setSubtitleLanguage(language: String) {
@@ -828,6 +904,10 @@ class SettingsViewModel(
         _uiState.update { it.copy(subtitleLanguage = language) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleLanguage(language)
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(subtitleLanguage = language) }
+                return@launch
+            }
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.subtitleLanguage == language) it.copy(subtitleLanguage = previous) else it
@@ -849,6 +929,10 @@ class SettingsViewModel(
         _uiState.update { it.copy(subtitleMode = mode) }
         viewModelScope.launch {
             val result = profileSettings.setSubtitleMode(mode.wire)
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(subtitleMode = mode.wire) }
+                return@launch
+            }
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.subtitleMode == mode) it.copy(subtitleMode = previous) else it
@@ -870,6 +954,10 @@ class SettingsViewModel(
         _uiState.update { it.copy(showForcedSubtitles = enabled) }
         viewModelScope.launch {
             val result = profileSettings.setShowForcedSubtitles(enabled)
+            if (result.waiting) {
+                activeProfileStore.update { it.copy(showForcedSubtitles = enabled) }
+                return@launch
+            }
             if (!result.succeeded) {
                 _uiState.update {
                     if (it.showForcedSubtitles == enabled) it.copy(showForcedSubtitles = previous) else it

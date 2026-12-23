@@ -1,6 +1,8 @@
 package org.siloserver.silo.common.settings
 
 import org.siloserver.silo.common.diagnostics.SiloLog
+import org.siloserver.silo.common.store.AccountScopedKeys
+import org.siloserver.silo.domain.settings.ProfileSettingsQueue
 import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
 import org.siloserver.silo.model.settings.SettingKeys
@@ -8,10 +10,16 @@ import org.siloserver.silo.model.settings.SettingScopeIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.PROFILE_VERIFICATION_REQUIRED
 import org.siloserver.silo.network.api.SettingsApi
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -54,9 +62,11 @@ interface ServerSettingsFlusher {
      * the store's plain strings and are encoded to the contract's JSON type on
      * the wire.
      *
-     * Pending work is in memory and retains its captured [authority]. Retries
-     * converge the desired value; API v2 does not replay mutation receipts and
-     * can advance revision on each attempt. Process death loses this queue.
+     * Pending work retains its captured [authority]. Retries converge the
+     * desired value; API v2 does not replay mutation receipts and can advance
+     * revision on each attempt. A saved account's queue is also in the
+     * [SettingsWriteJournal]: it waits there while another profile is in use,
+     * and writes to this device's own values survive the app being closed.
      *
      * [serverUrl] is the server the value was authored against. This flusher
      * is application-scoped and its requests are relative — they go to
@@ -96,12 +106,13 @@ interface ServerSettingsFlusher {
      * until each one has been ack'd (or errored). Mirrors the iOS
      * `PlayerSettings.flushPendingDeviceSettings()` semantics —
      * re-entrant calls coalesce, and the second caller waits for the
-     * first to finish. Ops that fail transiently stay queued for retry.
+     * first to finish. Ops that fail transiently stay queued for retry. Held
+     * changes to the whole profile are left alone ([releaseHeld]).
      */
     suspend fun flushNow()
 
     /**
-     * The setting keys [profileId] still has unsent (or failed-and-requeued)
+     * The setting keys [ownerKey] ([settingsOwnerKey]) still has unsent (or failed-and-requeued)
      * writes for, read after a [flushNow] has drained what it could.
      *
      * A caller that pulls server state right after pushing needs this: a
@@ -113,13 +124,65 @@ interface ServerSettingsFlusher {
      * Defaults to empty so an implementation that never queues anything need
      * not answer.
      */
-    fun pendingKeys(profileId: String): Set<String> = emptySet()
+    fun pendingKeys(ownerKey: String): Set<String> = emptySet()
+
+    /** What each profile's server doesn't have, by [settingsOwnerKey]. */
+    val unsaved: StateFlow<Map<String, UnsavedSettings>> get() = NothingUnsaved
+
+    /** Brings back what [authority]'s profile left unsent, in an earlier run or before a profile switch, without sending it. */
+    fun restore(authority: AuthScopeSnapshot) = Unit
+
+    /**
+     * Lets [ownerKey]'s held changes to [keys] be sent again. A held change to
+     * the whole profile waits for this or for a newer edit: another device may
+     * have saved a newer value meanwhile, which only the viewer can decide to
+     * replace.
+     */
+    fun releaseHeld(ownerKey: String, keys: Set<String>, authority: AuthScopeSnapshot?) = Unit
+
+    /**
+     * Drops [ownerKey]'s held changes to [keys] once [readServer] has read what
+     * replaces them, then runs [show] with the keys that were dropped. A change
+     * edited again meanwhile is kept. False, with nothing dropped, when
+     * [readServer] answers false or another profile is active by then. Reads
+     * nothing when nothing is held.
+     */
+    suspend fun discardHeld(
+        ownerKey: String,
+        keys: Set<String>,
+        readServer: suspend () -> Boolean,
+        show: suspend (dropped: Set<String>) -> Unit,
+    ): Boolean = false
+
+    /** Forgets that the server refused [keys] of [ownerKey]'s profile. */
+    fun dismissRefused(ownerKey: String, keys: Set<String>) = Unit
 }
+
+private val NothingUnsaved = MutableStateFlow(emptyMap<String, UnsavedSettings>())
+
+/** Whose settings a write belongs to: one server, saved account and profile. */
+internal fun settingsOwnerKey(profileId: String, serverUrl: String, authority: AuthScopeSnapshot?): String =
+    AccountScopedKeys.identity(serverUrl, authority?.accountId, profileId)
 
 private sealed class PendingOp {
     /** The server this op was authored against; it may not still be active. */
     abstract val serverUrl: String
     abstract val authority: AuthScopeSnapshot?
+
+    /** Out of automatic retries since it was made ([UnsavedSettings.held]). */
+    abstract val held: Boolean
+
+    fun hold(): PendingOp = when (this) {
+        is Set -> copy(held = true, released = false)
+        is Delete -> copy(held = true)
+    }
+
+    /**
+     * Held, and not sent by itself: another device can have saved a newer
+     * value for the whole profile since. A device's own row has no other writer.
+     */
+    val waitsForViewer: Boolean
+        get() = held && this is Set && scope is SettingWriteScope.Profile && !released
 
     /**
      * [deviceWroteAfter]: this device wrote its own value for the key after
@@ -133,6 +196,11 @@ private sealed class PendingOp {
         override val authority: AuthScopeSnapshot?,
         val scope: SettingWriteScope = SettingWriteScope.Device,
         val deviceWroteAfter: Boolean = false,
+        override val held: Boolean = false,
+        /** The viewer asked to send it again. Not in the journal, so after a profile switch it waits again. */
+        val released: Boolean = false,
+        /** Completed once the server has answered for good; see [DefaultServerSettingsFlusher.save]. */
+        val answer: CompletableDeferred<ProfileSettingsQueue.Save>? = null,
     ) : PendingOp()
 
     /**
@@ -150,6 +218,7 @@ private sealed class PendingOp {
         override val authority: AuthScopeSnapshot?,
         val profileGated: Boolean = false,
         val replacedSet: Set? = null,
+        override val held: Boolean = false,
     ) : PendingOp()
 
     /** Whether sending this op deletes the device row for its key. */
@@ -160,16 +229,80 @@ private sealed class PendingOp {
 /**
  * One queue slot. A profile write and a device write for the same key are
  * separate intents (saving to the profile while a device row is being
- * cleared, say), so the level is part of the identity; the profile id keeps
- * one profile's writes from ever being sent as another's.
+ * cleared, say), so the level is part of the identity. [owner]
+ * ([settingsOwnerKey]) keeps one profile's writes from ever being taken for
+ * another's: profile ids repeat across servers and accounts.
  */
-private data class PendingKey(val profileId: String, val key: String, val profileLevel: Boolean)
+private data class PendingKey(val owner: String, val profileId: String, val key: String, val profileLevel: Boolean)
+
+private fun PendingOp.toJournal(slot: PendingKey): JournaledSettingWrite = when (this) {
+    is PendingOp.Set -> JournaledSettingWrite(
+        key = slot.key,
+        profileLevel = slot.profileLevel,
+        value = value,
+        clearDevice = (scope as? SettingWriteScope.Profile)?.clearDevice == true,
+        deviceWroteAfter = deviceWroteAfter,
+        held = held,
+    )
+    is PendingOp.Delete -> JournaledSettingWrite(
+        key = slot.key,
+        profileLevel = slot.profileLevel,
+        profileGated = profileGated,
+        replacedValue = replacedSet?.value,
+        held = held,
+    )
+}
+
+private fun JournaledSettingWrite.toOp(authority: AuthScopeSnapshot): PendingOp {
+    val serverUrl = authority.serverUrl
+    return if (value != null) {
+        PendingOp.Set(
+            value = value,
+            serverUrl = serverUrl,
+            authority = authority,
+            scope = if (profileLevel) SettingWriteScope.Profile(clearDevice) else SettingWriteScope.Device,
+            deviceWroteAfter = deviceWroteAfter,
+            held = held,
+        )
+    } else {
+        PendingOp.Delete(
+            serverUrl = serverUrl,
+            authority = authority,
+            profileGated = profileGated,
+            replacedSet = replacedValue?.let { PendingOp.Set(it, serverUrl, authority) },
+            held = held,
+        )
+    }
+}
+
+/** What became of one send. */
+private sealed interface Sent {
+    /** Nothing is left to send: it landed, or it can never be sent. */
+    data object Settled : Sent
+
+    data object Refused : Sent
+
+    /** Its profile isn't the active one. It stays in the journal until it is. */
+    data object Parked : Sent
+
+    data class Retry(val op: PendingOp) : Sent
+}
 
 /**
- * Application-scoped, in-memory desired-state queue. Only the latest pending
- * value per key survives a drain. Transient failures receive bounded retries;
- * a replaced account/profile/PIN drops the old intent before another send.
- * No disk journal, stored receipt replay or cross-client ordering guarantee.
+ * Application-scoped desired-state queue. Only the latest pending value per
+ * key survives a drain. Transient failures receive bounded retries, then the
+ * op is held: it stays queued and shows as unsaved. The next trigger tries a
+ * device value again, but a value for the whole profile waits until the
+ * viewer tries it again or edits it, because it could replace a newer one from
+ * another device. No stored receipt replay or cross-client ordering guarantee.
+ *
+ * With a [journal], a saved account's op is only ever sent as the profile that
+ * made it: after a profile switch, it waits in the journal and is read back
+ * under the scope active then. A device value waits there across a restart
+ * too. A value for the whole profile is lost when the app's process ends. The
+ * journal is keyed by the saved account, which a sign-out deletes, so nothing
+ * crosses to another sign-in. An op of any other scope is dropped when that
+ * scope is replaced.
  */
 class DefaultServerSettingsFlusher(
     private val settingsApi: SettingsApi,
@@ -188,11 +321,19 @@ class DefaultServerSettingsFlusher(
      */
     private val contractRevision: SettingsContractRevision =
         SettingsContractRevision({ settingsApi.getContractCapabilities() }, getServerUrl, { settingsApi.getContractKeys() }),
-) : ServerSettingsFlusher {
+    private val journal: SettingsWriteJournal? = null,
+    /** Runs when a value has been stored for the whole profile, before anyone waiting on it hears. */
+    private val onProfileValueSaved: suspend (key: String, authority: AuthScopeSnapshot?) -> Unit = { _, _ -> },
+) : ServerSettingsFlusher, ProfileSettingsQueue {
 
     private val lock = Any()
     // Insertion-ordered: the drain sends in the order intents were made.
     private val pending = LinkedHashMap<PendingKey, PendingOp>()
+    // Taken by the running drain and not settled yet. Still in the journal.
+    private val inFlight = LinkedHashMap<PendingKey, PendingOp>()
+    private val restoredOwners = mutableSetOf<String>()
+    private val _unsaved = MutableStateFlow<Map<String, UnsavedSettings>>(emptyMap())
+    override val unsaved: StateFlow<Map<String, UnsavedSettings>> = _unsaved.asStateFlow()
     private var flushJob: Job? = null
     private var retryJob: Job? = null
     private var retryAttempts: Int = 0
@@ -206,15 +347,20 @@ class DefaultServerSettingsFlusher(
         authority: AuthScopeSnapshot?,
         scope: SettingWriteScope,
     ) {
-        val composite = PendingKey(profileId, key, profileLevel = scope is SettingWriteScope.Profile)
-        scheduleDebounced(composite) { existing ->
-            val next = PendingOp.Set(value, serverUrl, authority, scope).keepingDeviceClearOf(existing)
+        enqueueSet(profileId, key, PendingOp.Set(value, serverUrl, authority, scope))
+    }
+
+    private fun enqueueSet(profileId: String, key: String, op: PendingOp.Set) {
+        val owner = settingsOwnerKey(profileId, op.serverUrl, op.authority)
+        val composite = PendingKey(owner, profileId, key, profileLevel = op.scope is SettingWriteScope.Profile)
+        scheduleDebounced(composite, op.authority) { existing ->
+            val next = op.keepingDeviceClearOf(existing)
             // Identical pending intent may coalesce only under the same owner.
-            if (existing is PendingOp.Set && !existing.deviceWroteAfter &&
-                existing.value == value && existing.scope == next.scope &&
-                existing.serverUrl == serverUrl && existing.authority == authority
+            if (existing is PendingOp.Set && !existing.deviceWroteAfter && next.answer == null &&
+                existing.value == next.value && existing.scope == next.scope &&
+                existing.serverUrl == next.serverUrl && existing.authority == next.authority
             ) {
-                existing
+                existing.copy(held = false)
             } else {
                 next
             }
@@ -228,7 +374,8 @@ class DefaultServerSettingsFlusher(
         authority: AuthScopeSnapshot?,
         onlyWhereStoredPerProfile: Boolean,
     ) {
-        scheduleDebounced(PendingKey(profileId, key, profileLevel = false)) { existing ->
+        val owner = settingsOwnerKey(profileId, serverUrl, authority)
+        scheduleDebounced(PendingKey(owner, profileId, key, profileLevel = false), authority) { existing ->
             val replaced = (existing as? PendingOp.Delete)?.replacedSet ?: existing as? PendingOp.Set
             val keep = onlyWhereStoredPerProfile && replaced != null &&
                 replaced.serverUrl == serverUrl && replaced.authority == authority
@@ -271,9 +418,12 @@ class DefaultServerSettingsFlusher(
 
     private fun scheduleDebounced(
         composite: PendingKey,
+        authority: AuthScopeSnapshot?,
         op: (PendingOp?) -> PendingOp,
     ) {
         synchronized(lock) {
+            // First, so the new op takes over what an unsent one still owes.
+            restoreLocked(authority)
             val next = op(pending.remove(composite))
             if (composite.profileLevel) {
                 // A profile save that clears this device's row supersedes a
@@ -294,6 +444,7 @@ class DefaultServerSettingsFlusher(
             // Re-inserted at the end, so the drain sends it after the intents
             // it superseded or followed.
             pending[composite] = next
+            changedLocked(composite.owner) { it.copy(refused = it.refused - composite.key) }
             // Fresh user activity re-arms the retry budget.
             retryAttempts = 0
             retryJob?.cancel()
@@ -307,8 +458,127 @@ class DefaultServerSettingsFlusher(
         }
     }
 
-    override fun pendingKeys(profileId: String): Set<String> = synchronized(lock) {
-        pending.keys.filter { it.profileId == profileId }.map { it.key }.toSet()
+    override fun pendingKeys(ownerKey: String): Set<String> = synchronized(lock) {
+        (inFlight.keys + pending.keys).filter { it.owner == ownerKey }.map { it.key }.toSet()
+    }
+
+    // ---- What is unsaved, on disk and on screen ------------------------
+
+    override fun restore(authority: AuthScopeSnapshot) = synchronized(lock) { restoreLocked(authority) }
+
+    /** Queues what [authority]'s profile left in the journal, ahead of anything newer. */
+    private fun restoreLocked(authority: AuthScopeSnapshot?) {
+        val profileId = authority?.takeIf { it.isJournaled }?.profileId ?: return
+        val owner = settingsOwnerKey(profileId, authority.serverUrl, authority)
+        if (!restoredOwners.add(owner)) return
+        val saved = journal?.read(owner).orEmpty()
+        if (saved.isEmpty()) return
+        val newer = LinkedHashMap(pending)
+        pending.clear()
+        for (write in saved) {
+            val slot = PendingKey(owner, profileId, write.key, write.profileLevel)
+            if (slot !in newer && slot !in inFlight) pending[slot] = write.toOp(authority)
+        }
+        pending.putAll(newer)
+        changedLocked(owner)
+    }
+
+    private val AuthScopeSnapshot.isJournaled: Boolean
+        get() = journal != null && !accountId.isNullOrBlank() && !profileId.isNullOrBlank() && credentialGenerationId == null
+
+    /** Writes [owner]'s journal and publishes what it has unsaved, after its ops changed. */
+    private fun changedLocked(owner: String, update: (UnsavedSettings) -> UnsavedSettings = { it }) {
+        val ops = LinkedHashMap(inFlight.filterKeys { it.owner == owner })
+        ops += pending.filterKeys { it.owner == owner }
+        // An owner that isn't restored has ops in the journal that aren't here.
+        if (owner in restoredOwners) journal?.write(owner, ops.map { (slot, op) -> op.toJournal(slot) })
+        val held = ops.filterValues { it.held }.keys.mapTo(mutableSetOf()) { it.key }
+        _unsaved.update { all ->
+            val next = update(all[owner] ?: UnsavedSettings()).copy(held = held)
+            if (next == UnsavedSettings()) all - owner else all + (owner to next)
+        }
+    }
+
+    override fun releaseHeld(ownerKey: String, keys: Set<String>, authority: AuthScopeSnapshot?) = synchronized(lock) {
+        parkHeldLocked(authority)
+        restoreLocked(authority)
+        for (entry in pending) {
+            val (slot, op) = entry
+            if (slot.owner == ownerKey && slot.key in keys && op is PendingOp.Set && op.held) entry.setValue(op.copy(released = true))
+        }
+    }
+
+    override suspend fun discardHeld(
+        ownerKey: String,
+        keys: Set<String>,
+        readServer: suspend () -> Boolean,
+        show: suspend (dropped: Set<String>) -> Unit,
+    ): Boolean {
+        val held = synchronized(lock) {
+            (inFlight + pending).filter { (slot, op) -> slot.owner == ownerKey && slot.key in keys && op.held }
+        }
+        if (held.isEmpty()) return true
+        // Outside the mutex: a profile switch and a sign-out wait for it.
+        if (!readServer()) return false
+        return flushMutex.withLock {
+            if (getAuthScope != null && getAuthScope.invoke()?.ownerKey != ownerKey) return@withLock false
+            val dropped = synchronized(lock) {
+                // Only what was held when the viewer chose this: an edit made during the read replaced its op.
+                val same = held.filter { (slot, op) -> pending[slot] == op }.keys
+                pending.keys.removeAll(same)
+                changedLocked(ownerKey)
+                same.mapTo(mutableSetOf()) { it.key }
+            }
+            show(dropped)
+            true
+        }
+    }
+
+    private val AuthScopeSnapshot.ownerKey: String get() = settingsOwnerKey(profileId.orEmpty(), serverUrl, this)
+
+    /** Leaves held ops of a scope other than [active] to the journal, which gives them back under their owner's next scope. */
+    private fun parkHeldLocked(active: AuthScopeSnapshot?) {
+        if (getAuthScope == null) return
+        val gone = pending.filter { (slot, op) -> op.waitsForViewer && !op.isOwnedBy(active, slot.profileId) }.keys
+        pending.keys.removeAll(gone)
+        for (owner in gone.mapTo(mutableSetOf()) { it.owner }) {
+            restoredOwners -= owner
+            changedLocked(owner)
+        }
+    }
+
+    private fun PendingOp.isOwnedBy(scope: AuthScopeSnapshot?, profileId: String): Boolean {
+        val owner = authority ?: return false
+        return owner.isSameIdentityAs(scope) && owner.profileId == scope?.profileId &&
+            owner.profileToken == scope?.profileToken && owner.serverUrl == serverUrl && owner.profileId == profileId
+    }
+
+    override fun dismissRefused(ownerKey: String, keys: Set<String>) = synchronized(lock) {
+        changedLocked(ownerKey) { it.copy(refused = it.refused - keys) }
+    }
+
+    override suspend fun save(
+        key: String,
+        value: String,
+        clearDevice: Boolean,
+        owner: AuthScopeSnapshot,
+    ): ProfileSettingsQueue.Save {
+        val profileId = owner.profileId ?: return ProfileSettingsQueue.Save.REFUSED
+        val answer = CompletableDeferred<ProfileSettingsQueue.Save>()
+        enqueueSet(
+            profileId, key,
+            PendingOp.Set(value, owner.serverUrl, owner, SettingWriteScope.Profile(clearDevice), answer = answer),
+        )
+        flushNow()
+        return if (answer.isCompleted) answer.await() else ProfileSettingsQueue.Save.WAITING
+    }
+
+    override fun unsavedValues(owner: AuthScopeSnapshot, keys: Collection<String>): Map<String, String> = synchronized(lock) {
+        restoreLocked(owner)
+        (inFlight + pending).entries
+            .filter { (slot, _) -> slot.owner == owner.ownerKey && slot.profileLevel && slot.key in keys }
+            .mapNotNull { (slot, op) -> (op as? PendingOp.Set)?.let { slot.key to it.value } }
+            .toMap()
     }
 
     override suspend fun flushNow() {
@@ -348,10 +618,14 @@ class DefaultServerSettingsFlusher(
                 composite.profileLevel &&
                     (deviceHandledAt[composite.copy(profileLevel = false)] ?: 0) > (failedAt[composite] ?: 0)
             while (true) {
+                val active = getAuthScope?.invoke()
                 val snapshot: Map<PendingKey, PendingOp> = synchronized(lock) {
-                    val copy = pending.toMap()
-                    pending.clear()
-                    copy
+                    parkHeldLocked(active)
+                    restoreLocked(active)
+                    val sendable = pending.filterValues { !it.waitsForViewer }
+                    pending.keys.removeAll(sendable.keys)
+                    inFlight.putAll(sendable)
+                    sendable
                 }
                 if (snapshot.isEmpty()) break
                 snapshot.forEach { (composite, queued) ->
@@ -371,7 +645,9 @@ class DefaultServerSettingsFlusher(
                         queued is PendingOp.Delete -> queued.keepingReplacedSetOf(failedEarlier)
                         else -> queued
                     }
-                    val retry = flushOne(composite.profileId, composite.key, op)
+                    val sent = flushOne(composite, op)
+                    val retry = (sent as? Sent.Retry)?.op
+                    settle(composite, op, sent)
                     if (retry != null) {
                         // Moved to the end, so the retries go out in the
                         // order their ops were made: a newer profile save
@@ -391,6 +667,7 @@ class DefaultServerSettingsFlusher(
                 return
             }
             val attempt = synchronized(lock) {
+                val exhausted = retryAttempts >= MAX_AUTO_RETRIES
                 // Only what was enqueued during the flush is newer: an older
                 // failed device write requeued just above a profile save is not.
                 val enqueuedDuringFlush = pending.keys.toSet()
@@ -410,12 +687,14 @@ class DefaultServerSettingsFlusher(
                         continue
                     }
                     val kept = if (newerDeviceIntent) op.supersededByDeviceIntent(composite.key) else op
-                    if (kept != null) pending[composite] = kept
+                    if (kept != null) pending[composite] = if (exhausted) kept.hold() else kept
                 }
-                if (retryAttempts >= MAX_AUTO_RETRIES) {
-                    // Out of automatic retries: the ops stay queued and the
-                    // next enqueue or flushNow (app foreground, player exit)
-                    // tries the retained desired state again.
+                inFlight.clear()
+                retryable.keys.map { it.owner }.toSet().forEach { changedLocked(it) }
+                if (exhausted) {
+                    // Out of automatic retries: the ops stay queued. The next
+                    // enqueue or flushNow (app foreground, player exit) tries
+                    // a device value again; a profile value waits.
                     null
                 } else {
                     ++retryAttempts
@@ -423,6 +702,17 @@ class DefaultServerSettingsFlusher(
             }
             if (attempt != null) scheduleRetry(attempt)
         }
+    }
+
+    /** Takes [op]'s result out of [inFlight], the journal and what shows as unsaved. */
+    private fun settle(composite: PendingKey, op: PendingOp, sent: Sent) = synchronized(lock) {
+        if (sent is Sent.Retry) inFlight[composite] = sent.op else inFlight.remove(composite)
+        // Its journal entry stays, and is read again once its profile is active.
+        if (sent == Sent.Parked) restoredOwners.remove(composite.owner)
+        if (sent == Sent.Refused) (op as? PendingOp.Set)?.answer?.complete(ProfileSettingsQueue.Save.REFUSED)
+        // Refusing an older value says nothing about the newer one that waits.
+        val refused = sent == Sent.Refused && composite.key !in pendingKeys(composite.owner)
+        changedLocked(composite.owner) { if (refused) it.copy(refused = it.refused + composite.key) else it }
     }
 
     /**
@@ -461,18 +751,12 @@ class DefaultServerSettingsFlusher(
     }
 
     /**
-     * Sends one op. Returns what must stay queued for retry — under the same
-     * captured authority — or null when nothing must. A retry can increment
-     * revision again.
+     * Sends one op. A retry keeps the same captured authority, and can
+     * increment revision again.
      */
-    private suspend fun flushOne(profileId: String, key: String, op: PendingOp): PendingOp? {
-        if (getAuthScope != null) {
-            val owner = op.authority ?: return null
-            val now = getAuthScope.invoke()
-            if (!owner.isSameIdentityAs(now) || owner.profileId != now?.profileId ||
-                owner.profileToken != now?.profileToken || owner.serverUrl != op.serverUrl ||
-                owner.profileId != profileId) return null
-        }
+    private suspend fun flushOne(slot: PendingKey, op: PendingOp): Sent {
+        val key = slot.key
+        if (getAuthScope != null && !op.isOwnedBy(getAuthScope.invoke(), slot.profileId)) return park(op)
         val active = runCatching { getServerUrl() }.getOrNull()
         if (active != null && active != op.serverUrl) {
             // The user switched servers while this op was queued. Requests are
@@ -485,84 +769,100 @@ class DefaultServerSettingsFlusher(
                 CATEGORY, TAG,
                 "dropping $key: queued for ${op.serverUrl}, active server is now $active",
             )
-            return null
+            return Sent.Settled
         }
         if (key !in REMOTE_KEYS) {
             // Local-only keys (granular subtitle.* fields, pre-contract
             // strays) have no server row; the canonical API would refuse
             // them as unknown_setting, so they never leave the device.
             SiloLog.w(CATEGORY, TAG, "dropping $key: not a server-stored key in the generated contract")
-            return null
+            return Sent.Settled
         }
         return try {
             // Null while the manifest is unknown: held and retried. False: the
             // server lacks the key and would refuse it as unknown_setting.
             when (contractRevision.storesKey(op.serverUrl, key)) {
-                null -> op.takeIf { failed("flush", key, "settings manifest unknown", retry = true) }
+                null -> retryLater(op, "flush", key, "settings manifest unknown")
                 false -> {
                     SiloLog.w(CATEGORY, TAG, "dropping $key: the server's settings manifest lacks it")
-                    null
+                    Sent.Settled
                 }
                 true -> when (op) {
-                    is PendingOp.Set -> flushSet(profileId, key, op)
-                    is PendingOp.Delete -> flushDeleteOrReplacedSet(profileId, key, op)
+                    is PendingOp.Set -> flushSet(slot, op)
+                    is PendingOp.Delete -> flushDeleteOrReplacedSet(slot, op)
                 }
             }
         } catch (t: Throwable) {
             // Includes cancellation of a superseded flush: the op goes back
             // into the queue and the next trigger replays it, so a torn-down
             // flush never loses a write.
-            op.takeIf { failed("flush", key, "threw: $t", retry = true) }
+            retryLater(op, "flush", key, "threw: $t")
         }
     }
 
-    private suspend fun flushSet(profileId: String, key: String, op: PendingOp.Set): PendingOp? {
+    private suspend fun flushSet(slot: PendingKey, op: PendingOp.Set): Sent {
+        val key = slot.key
         val encoded = encodeSettingWireValue(key, op.value)
         if (encoded == null) {
             SiloLog.w(CATEGORY, TAG, "dropping $key: ${op.value} does not encode as the contract type")
-            return null
+            return Sent.Settled
         }
         val wire = gateForServerRevision(key, encoded, op.serverUrl)
-            ?: return op.takeIf { failed("put", key, "settings manifest revision unknown", retry = true) }
+            ?: return retryLater(op, "put", key, "settings manifest revision unknown")
         val target = resolveScope(op.scope, key, op.serverUrl)
-            ?: return op.takeIf { failed("put", key, "settings manifest revision unknown", retry = true) }
+            ?: return retryLater(op, "put", key, "settings manifest revision unknown")
         if (op.deviceWroteAfter && target.identity == SettingScopeIdentity.profileDevice()) {
             SiloLog.w(CATEGORY, TAG, "dropping $key: a newer device write owns the row this save falls back to")
-            return null
+            return Sent.Settled
         }
-        return when (
-            val result = settingsApi.putValue(
+        // The contract spells "no language" for a whole profile as no row.
+        val clearsProfileRow = wire is JsonNull && key in NULLABLE_LANGUAGE_KEYS && target.identity == SettingScopeIdentity.profile()
+        val result = if (clearsProfileRow) {
+            settingsApi.deleteValue(key = key, scope = target.identity, profileId = slot.profileId, authority = op.authority)
+                .let { if (it is ApiResult.Error && it.code == 404) ApiResult.Success(Unit) else it }
+        } else {
+            settingsApi.putValue(
                 key = key,
                 scope = target.identity,
                 value = wire,
-                profileId = profileId,
+                profileId = slot.profileId,
                 authority = op.authority,
             )
-        ) {
+        }
+        return when (result) {
             // The device row goes only after the profile value has landed, so
             // a failure in between never leaves this device on the old
             // profile value. A failed clear retries only the clear: replaying
             // the landed PUT could put this value back over a newer one saved
             // from another device meanwhile. That holds when the clear throws
             // too (a cancelled flush), so it is caught here rather than in
-            // flushOne, which would requeue the whole save.
+            // flushOne, which would requeue the whole save. And it holds when
+            // the app closes during the clear or what follows a save throws, so
+            // the save leaves the queue first.
             is ApiResult.Success -> {
-                if (!target.clearDevice) return null
-                val clear = PendingOp.Delete(op.serverUrl, op.authority)
-                try {
-                    clear.takeIf { flushDelete(profileId, key, clear) }
-                } catch (t: Throwable) {
-                    clear.takeIf { failed("delete", key, "threw: $t", retry = true) }
+                val clear = if (target.clearDevice) PendingOp.Delete(op.serverUrl, op.authority) else null
+                synchronized(lock) {
+                    if (clear != null) inFlight[slot] = clear else inFlight.remove(slot)
+                    changedLocked(slot.owner)
                 }
+                if (target.identity == SettingScopeIdentity.profile()) {
+                    runCatching { onProfileValueSaved(key, op.authority) }
+                        .onFailure { SiloLog.w(CATEGORY, TAG, "after saving $key: $it") }
+                }
+                val sent = if (clear != null) {
+                    try {
+                        flushDelete(slot, clear)
+                    } catch (t: Throwable) {
+                        retryLater(clear, "delete", key, "threw: $t")
+                    }
+                } else {
+                    Sent.Settled
+                }
+                if (sent == Sent.Settled) op.answer?.complete(ProfileSettingsQueue.Save.SAVED)
+                sent
             }
-            is ApiResult.Error -> op.takeIf {
-                failed(
-                    "put", key, "${result.code} ${result.error}: ${result.message}",
-                    retry = isTransientHttp(result.code),
-                )
-            }
-            is ApiResult.NetworkError ->
-                op.takeIf { failed("put", key, "network error: ${result.exception}", retry = true) }
+            is ApiResult.Error -> answered(slot, op, "put", result)
+            is ApiResult.NetworkError -> retryLater(op, "put", key, "network error: ${result.exception}")
         }
     }
 
@@ -606,61 +906,76 @@ class DefaultServerSettingsFlusher(
      * replaced: there the device row is the only value, so that write still
      * has to land or the next refresh puts the old server value back.
      */
-    private suspend fun flushDeleteOrReplacedSet(profileId: String, key: String, op: PendingOp.Delete): PendingOp? {
+    private suspend fun flushDeleteOrReplacedSet(slot: PendingKey, op: PendingOp.Delete): Sent {
+        val key = slot.key
         val replaced = op.replacedSet
         if (replaced != null && op.profileGated) {
             val perProfile = contractRevision.storesPerProfileKey(op.serverUrl, key)
-                ?: return op.takeIf { failed("delete", key, "settings manifest revision unknown", retry = true) }
+                ?: return retryLater(op, "delete", key, "settings manifest revision unknown")
             // A failed write retries inside this clear, so the next attempt
             // checks the revision again rather than writing the device row
             // after the server has started storing the key per profile.
-            if (!perProfile) return op.takeIf { flushSet(profileId, key, replaced) != null }
+            if (!perProfile) {
+                val sent = flushSet(slot, replaced)
+                return if (sent is Sent.Retry) Sent.Retry(op) else sent
+            }
         }
-        return op.takeIf { flushDelete(profileId, key, op) }
+        return flushDelete(slot, op)
     }
 
-    private suspend fun flushDelete(profileId: String, key: String, op: PendingOp.Delete): Boolean {
+    private suspend fun flushDelete(slot: PendingKey, op: PendingOp.Delete): Sent {
+        val key = slot.key
         if (op.profileGated) {
             val perProfile = contractRevision.storesPerProfileKey(op.serverUrl, key)
-                ?: return failed("delete", key, "settings manifest revision unknown", retry = true)
+                ?: return retryLater(op, "delete", key, "settings manifest revision unknown")
             if (!perProfile) {
                 // The server keeps this key per device only: the device row
                 // is the value, so there is nothing to clear.
-                return false
+                return Sent.Settled
             }
         }
         return when (
             val result = settingsApi.deleteValue(
                 key = key,
                 scope = SettingScopeIdentity.profileDevice(),
-                profileId = profileId,
+                profileId = slot.profileId,
                 authority = op.authority,
             )
         ) {
-            is ApiResult.Success -> false
+            is ApiResult.Success -> Sent.Settled
             is ApiResult.Error ->
                 if (result.code == 404) {
                     // Nothing stored at this scope — the reset is already
                     // true, e.g. an earlier attempt landed before its
                     // response did.
-                    false
+                    Sent.Settled
                 } else {
-                    failed(
-                        "delete", key, "${result.code} ${result.error}: ${result.message}",
-                        retry = isTransientHttp(result.code),
-                    )
+                    answered(slot, op, "delete", result)
                 }
-            is ApiResult.NetworkError ->
-                failed("delete", key, "network error: ${result.exception}", retry = true)
+            is ApiResult.NetworkError -> retryLater(op, "delete", key, "network error: ${result.exception}")
         }
     }
 
-    private fun failed(verb: String, key: String, detail: String, retry: Boolean): Boolean {
-        SiloLog.w(
-            CATEGORY, TAG,
-            "$verb $key failed ($detail); ${if (retry) "kept queued for retry" else "dropped"}",
-        )
-        return retry
+    /** What [error], the answer to [op], means for it. */
+    private suspend fun answered(slot: PendingKey, op: PendingOp, verb: String, error: ApiResult.Error): Sent {
+        val detail = "${error.code} ${error.error}: ${error.message}"
+        if (error.error == IDENTITY_CHANGED) {
+            // Not the server's answer: the profile changed while this was on its way.
+            val stillOwned = getAuthScope == null || op.isOwnedBy(getAuthScope.invoke(), slot.profileId)
+            return if (stillOwned) retryLater(op, verb, slot.key, detail) else park(op)
+        }
+        // The profile's PIN has to be entered again. That is no answer about the value either.
+        if (isTransientHttp(error.code) || error.error == PROFILE_VERIFICATION_REQUIRED) return retryLater(op, verb, slot.key, detail)
+        SiloLog.w(CATEGORY, TAG, "$verb ${slot.key} failed ($detail); refused")
+        return Sent.Refused
+    }
+
+    /** Keeps [op] for the profile that made it, when it has a journal to wait in. */
+    private fun park(op: PendingOp): Sent = if (op.authority?.isJournaled == true) Sent.Parked else Sent.Settled
+
+    private fun retryLater(op: PendingOp, verb: String, key: String, detail: String): Sent {
+        SiloLog.w(CATEGORY, TAG, "$verb $key failed ($detail); kept queued for retry")
+        return Sent.Retry(op)
     }
 
     private companion object {
@@ -671,10 +986,14 @@ class DefaultServerSettingsFlusher(
 
         /**
          * Network, server and throttling failures retain desired state. The
-         * transport handles scoped auth refresh; a remaining 401 requires user
-         * recovery. Invalid key/value/scope and stale authority are terminal.
+         * transport handles scoped auth refresh; a remaining 401 is a session
+         * that ended, not an answer about the value. Invalid key/value/scope
+         * and stale authority are terminal.
          */
-        fun isTransientHttp(code: Int): Boolean = isTransientSettingsWrite(code)
+        fun isTransientHttp(code: Int): Boolean = isTransientSettingsWrite(code) || code == 401
+
+        /** How the API client reports a request whose account or profile stopped being the active one. */
+        const val IDENTITY_CHANGED = "identity_changed"
 
         const val MAX_AUTO_RETRIES = 5
         const val RETRY_BASE_DELAY_MS = 1_000L

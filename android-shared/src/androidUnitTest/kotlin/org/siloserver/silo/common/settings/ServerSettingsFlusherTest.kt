@@ -7,8 +7,10 @@ import org.siloserver.silo.model.settings.SettingsContractCapabilities
 import org.siloserver.silo.model.settings.StoredSettingValue
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.api.SettingsApi
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -65,6 +67,9 @@ class ServerSettingsFlusherTest {
     // and it outlives a server switch, so every op carries its origin.
     private val serverUrl = "https://one.example"
     private val otherServerUrl = "https://two.example"
+
+    private fun ServerSettingsFlusher.pendingFor(profileId: String, authority: AuthScopeSnapshot? = null) =
+        pendingKeys(settingsOwnerKey(profileId, serverUrl, authority))
 
     @Test
     fun `values are encoded as the contract JSON type`() = runTest {
@@ -299,7 +304,7 @@ class ServerSettingsFlusherTest {
         // Neither stripped nor whole: stripped could reset a revision-14
         // server's stored value, whole would be refused by an older one.
         assertTrue(api.calls.none { it.key == objectKey })
-        assertEquals(setOf(objectKey), flusher.pendingKeys("p1"), "held, not dropped")
+        assertEquals(setOf(objectKey), flusher.pendingFor("p1"), "held, not dropped")
         assertTrue(api.calls.any { it.key == stringKey }, "the hold is per key; other writes still land")
 
         // Queued before the revision was known; gated when it is sent.
@@ -307,7 +312,7 @@ class ServerSettingsFlusherTest {
         flusher.flushNow()
 
         assertEquals(JsonPrimitive(40), sentAppearance(api)[SubtitleAppearance.TEXT_OPACITY_FIELD])
-        assertTrue(flusher.pendingKeys("p1").isEmpty())
+        assertTrue(flusher.pendingFor("p1").isEmpty())
     }
 
     // ---- Settings revision gate for cellular quality (revision 20) ----------
@@ -328,7 +333,7 @@ class ServerSettingsFlusherTest {
 
         // The server would refuse them as unknown_setting; the device keeps them.
         assertTrue(api.calls.none { it.key == cellularQuality || it.key == cellularBitrate })
-        assertTrue(flusher.pendingKeys("p1").isEmpty() && flusher.pendingKeys("p2").isEmpty(), "dropped, not held")
+        assertTrue(flusher.pendingFor("p1").isEmpty() && flusher.pendingFor("p2").isEmpty(), "dropped, not held")
         assertTrue(api.calls.any { it.key == stringKey }, "other writes still land")
     }
 
@@ -344,10 +349,10 @@ class ServerSettingsFlusherTest {
 
         flusher.enqueue("p1", objectKey, translucentText, serverUrl, scope = SettingWriteScope.Profile(clearDevice = true))
         flusher.flushNow()
-        assertEquals(setOf(objectKey), flusher.pendingKeys("p1"))
+        assertEquals(setOf(objectKey), flusher.pendingFor("p1"))
         advanceUntilIdle()
 
-        assertTrue(flusher.pendingKeys("p1").isEmpty())
+        assertTrue(flusher.pendingFor("p1").isEmpty())
         // Replaying the landed PUT could overwrite a newer profile value
         // saved from another device during the retry delay.
         assertEquals(
@@ -401,7 +406,7 @@ class ServerSettingsFlusherTest {
         assertEquals(RecordingSettingsApi.Call.Kind.PUT, call.kind)
         assertEquals(SettingScopeIdentity.profileDevice(), call.scope)
         assertEquals(JsonPrimitive(250L), call.value)
-        assertTrue(flusher.pendingKeys("p1").isEmpty())
+        assertTrue(flusher.pendingFor("p1").isEmpty())
     }
 
     @Test
@@ -428,7 +433,7 @@ class ServerSettingsFlusherTest {
 
         val last = api.calls.last()
         assertEquals(RecordingSettingsApi.Call.Kind.PUT to SettingScopeIdentity.profileDevice(), last.kind to last.scope)
-        assertTrue(flusher.pendingKeys("p1").isEmpty())
+        assertTrue(flusher.pendingFor("p1").isEmpty())
     }
 
     @Test
@@ -452,7 +457,7 @@ class ServerSettingsFlusherTest {
 
         assertTrue(api.calls.all { it.scope == SettingScopeIdentity.profileDevice() })
         assertEquals(JsonPrimitive(300L), api.calls.last().value, "the newest edit lands last")
-        assertTrue(flusher.pendingKeys("p1").isEmpty())
+        assertTrue(flusher.pendingFor("p1").isEmpty())
     }
 
     @Test
@@ -499,7 +504,148 @@ class ServerSettingsFlusherTest {
             listOf(SettingScopeIdentity.profile(), SettingScopeIdentity.profileDevice(), SettingScopeIdentity.profile()),
             api.calls.map { it.scope },
         )
-        assertTrue(flusher.pendingKeys("p1").isEmpty())
+        assertTrue(flusher.pendingFor("p1").isEmpty())
+    }
+
+    // ---- Kept on this device until the server has it --------------------
+
+    private val account = "6f1c2f0a-0000-4000-8000-000000000001"
+    private val offline = ApiResult.NetworkError(IllegalStateException("offline"))
+
+    private fun signedIn(
+        profileId: String = "p1",
+        profileToken: String? = "pin-proof",
+        generation: Long = 1,
+        accountId: String = account,
+    ) = AuthScopeSnapshot(
+        "server", profileId, serverUrl, profileToken,
+        identityGeneration = generation, credentialEpoch = generation, accountId = accountId,
+    )
+
+    private class MemoryJournal : SettingsWriteJournal {
+        val lists = mutableMapOf<String, List<JournaledSettingWrite>>()
+        override fun read(owner: String) = lists[owner].orEmpty()
+        override fun write(owner: String, writes: List<JournaledSettingWrite>) {
+            if (writes.isEmpty()) lists.remove(owner) else lists[owner] = writes
+        }
+    }
+
+    private fun CoroutineScope.flusher(
+        api: RecordingSettingsApi,
+        journal: MemoryJournal,
+        active: () -> AuthScopeSnapshot?,
+    ) = DefaultServerSettingsFlusher(
+        api, this, debounceMs = 200,
+        getServerUrl = { active()?.serverUrl }, getAuthScope = { active() }, journal = journal,
+    )
+
+    @Test
+    fun `a held device change outlives the app and a held profile change waits for the viewer`() = runTest {
+        val api = RecordingSettingsApi().apply { failNextPuts(Int.MAX_VALUE, offline) }
+        val journal = MemoryJournal()
+        val before = signedIn()
+        val first = flusher(api, journal, { before })
+        first.enqueue("p1", stringKey, "720p", serverUrl, before)
+        first.enqueue("p1", objectKey, translucentText, serverUrl, before, SettingWriteScope.Profile(clearDevice = true))
+        advanceUntilIdle()
+        assertFalse("pin-proof" in journal.lists.toString(), "a PIN proof never reaches the disk")
+
+        val after = signedIn(profileToken = "new-proof", generation = 9)
+        api.calls.clear()
+        api.failNextPuts(0, offline)
+        val second = flusher(api, journal, { after })
+        second.flushNow()
+        assertEquals(listOf(stringKey), api.calls.map { it.key }, "another device may have saved a newer profile value")
+        assertEquals(setOf(objectKey), second.unsaved.value.values.single().held)
+
+        val owner = settingsOwnerKey("p1", serverUrl, after)
+        second.releaseHeld(owner, setOf(stringKey), after)
+        second.flushNow()
+        assertEquals(setOf(objectKey), second.pendingFor("p1", after), "Try Again on another page")
+        second.releaseHeld(owner, setOf(objectKey), after)
+        second.flushNow()
+        assertTrue(journal.lists.isEmpty())
+    }
+
+    @Test
+    fun `a profile switch or an expired PIN during a send keeps the change for the profile that made it`() = runTest {
+        for (answer in listOf(ApiResult.Error(0, "identity_changed", ""), ApiResult.Error(403, "profile_verification_required", ""))) {
+            val api = RecordingSettingsApi().apply { failNextPuts(1, answer) }
+            val journal = MemoryJournal()
+            var active = signedIn("p1")
+            val flusher = flusher(api, journal, { active })
+            flusher.enqueue("p1", stringKey, "720p", serverUrl, active)
+            api.onPut = { active = signedIn("p2") }
+            flusher.flushNow()
+            api.onPut = null
+            flusher.flushNow()
+            assertEquals(listOf<String?>("p1"), api.calls.map { it.profileId })
+            assertTrue(flusher.unsaved.value.values.all { it.refused.isEmpty() })
+
+            active = signedIn("p1", profileToken = "entered-again")
+            flusher.flushNow()
+            assertEquals(listOf<String?>("p1", "p1"), api.calls.map { it.profileId })
+            assertEquals(JsonPrimitive("720p"), api.calls.last().value)
+            assertTrue(journal.lists.isEmpty())
+        }
+    }
+
+    @Test
+    fun `two accounts with the same profile id never see or lose each other's changes`() = runTest {
+        val api = RecordingSettingsApi().apply { failNextPuts(Int.MAX_VALUE, offline) }
+        val journal = MemoryJournal()
+        val mode = SettingKeys.PLAYBACK_SUBTITLE_MODE
+        val one = signedIn("default", generation = 1)
+        val two = signedIn("default", generation = 2, accountId = "6f1c2f0a-0000-4000-8000-000000000002")
+        var active = one
+        val flusher = flusher(api, journal, { active })
+        flusher.save(mode, "always", clearDevice = true, one)
+        flusher.enqueue("default", stringKey, "720p", serverUrl, one)
+        advanceUntilIdle()
+
+        // Before anything has noticed the switch, the first account's changes are still in memory.
+        active = two
+        assertTrue(flusher.unsavedValues(two, listOf(mode)).isEmpty())
+        assertTrue(flusher.pendingFor("default", two).isEmpty())
+        flusher.discardHeld(settingsOwnerKey("default", serverUrl, two), setOf(mode, stringKey), { true }, {})
+        flusher.enqueue("default", stringKey, "480p", serverUrl, two)
+        advanceUntilIdle()
+        api.calls.clear()
+        api.failNextPuts(0, offline)
+        flusher.releaseHeld(settingsOwnerKey("default", serverUrl, two), setOf(mode, stringKey), two)
+        flusher.flushNow()
+        assertEquals(listOf<Any?>(JsonPrimitive("480p")), api.calls.map { it.value })
+
+        active = one
+        api.calls.clear()
+        flusher.flushNow()
+        assertEquals(listOf<Any?>(JsonPrimitive("720p")), api.calls.map { it.value })
+        assertEquals(mapOf(mode to "always"), flusher.unsavedValues(one, listOf(mode)))
+    }
+
+    @Test
+    fun `discarding keeps a change edited again while the server is read and lets a sign-out flush meanwhile`() = runTest {
+        val api = RecordingSettingsApi().apply { failNextPuts(Int.MAX_VALUE, offline) }
+        val journal = MemoryJournal()
+        val owner = signedIn()
+        val ownerKey = settingsOwnerKey("p1", serverUrl, owner)
+        val flusher = flusher(api, journal, { owner })
+        flusher.enqueue("p1", stringKey, "720p", serverUrl, owner)
+        flusher.enqueue("p1", boolKey, "true", serverUrl, owner)
+        advanceUntilIdle()
+
+        assertFalse(flusher.discardHeld(ownerKey, setOf(stringKey, boolKey), { false }, { error("nothing was read") }))
+        assertEquals(setOf(stringKey, boolKey), flusher.unsaved.value.values.single().held)
+
+        var shown = emptySet<String>()
+        val editsThenReads = suspend {
+            flusher.enqueue("p1", stringKey, "480p", serverUrl, owner)
+            flusher.flushNow()
+            true
+        }
+        assertTrue(flusher.discardHeld(ownerKey, setOf(stringKey, boolKey), editsThenReads, { shown = it }))
+        assertEquals(setOf(boolKey), shown)
+        assertEquals(listOf<String?>("480p"), journal.lists.values.single().map { it.value })
     }
 }
 

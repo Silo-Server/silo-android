@@ -1,7 +1,10 @@
 package org.siloserver.silo.domain.settings
 
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
@@ -35,6 +38,8 @@ class ProfileSettingsController(
     private val repository: SettingsRepository,
     private val catalogLanguage: CatalogLanguageRevision = CatalogLanguageRevision(),
     private val captureAuthority: (suspend () -> AuthScopeSnapshot?)? = null,
+    /** Saves through this queue, so a change made offline is kept. Null writes straight to the server. */
+    private val queue: ProfileSettingsQueue? = null,
     private val invalidateCatalogMetadata: suspend () -> Unit = {},
 ) {
 
@@ -59,13 +64,46 @@ class ProfileSettingsController(
         val audioLanguageSuggestions: List<String> = emptyList(),
         val subtitleLanguageSuggestions: List<String> = emptyList(),
         val metadataLanguageSuggestions: List<String> = emptyList(),
-    )
+    ) {
+        /** This with [values] in place of its own. */
+        internal fun with(values: Map<String, String>): Snapshot = copy(
+            subtitleLanguage = values[SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE] ?: subtitleLanguage,
+            subtitleMode = values[SettingKeys.PLAYBACK_SUBTITLE_MODE]?.let(::normalizeSubtitleMode) ?: subtitleMode,
+            showForcedSubtitles = values[SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES]?.toBooleanStrictOrNull() ?: showForcedSubtitles,
+            metadataLanguage = values[SettingKeys.CATALOG_METADATA_LANGUAGE] ?: metadataLanguage,
+        )
+
+        internal fun values(): Map<String, String> = mapOf(
+            SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE to subtitleLanguage,
+            SettingKeys.PLAYBACK_SUBTITLE_MODE to subtitleMode,
+            SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES to showForcedSubtitles.toString(),
+            SettingKeys.CATALOG_METADATA_LANGUAGE to metadataLanguage,
+        )
+    }
 
     /** Probe result plus the values, so a screen loads both in one call. */
     data class LoadResult(
         val availability: Availability,
         val snapshot: Snapshot?,
-    )
+        /**
+         * What this knows, by key: changes not saved yet, and else what the
+         * server answered. A setting changed since the read began isn't in it.
+         */
+        private val known: Map<String, String>,
+    ) {
+        /** What to show where the screen shows [current], which stays for what this doesn't know. */
+        fun shown(current: Snapshot): Snapshot = (snapshot ?: current).with(current.values() + known)
+
+        /** [profile], which offline playback reads, with the subtitle settings this knows. */
+        fun appliedTo(profile: Profile): Profile = profile.copy(
+            subtitleLanguage = known[SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE] ?: profile.subtitleLanguage,
+            subtitleMode = known[SettingKeys.PLAYBACK_SUBTITLE_MODE]?.let(::normalizeSubtitleMode) ?: profile.subtitleMode,
+            showForcedSubtitles = known[SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES]?.toBooleanStrictOrNull() ?: profile.showForcedSubtitles,
+        )
+    }
+
+    /** How often each setting was changed here, so a read that began before a change can't show over it, saved or not. */
+    private val changes = MutableStateFlow(emptyMap<String, Int>())
 
     /**
      * The outcome of one setter: whether the write landed, and what the server
@@ -76,10 +114,14 @@ class ProfileSettingsController(
      * shadows the profile one. Null means the write landed but the re-resolve
      * did not; the caller keeps its optimistic value rather than rolling back a
      * change that did take effect.
+     *
+     * [waiting] means it isn't saved yet but is kept and sent again: the caller
+     * keeps its optimistic value too.
      */
     data class WriteResult(
         val succeeded: Boolean,
         val snapshot: Snapshot?,
+        val waiting: Boolean = false,
     )
 
     /**
@@ -89,18 +131,46 @@ class ProfileSettingsController(
      * [Availability.UNAVAILABLE] for the same reason.
      */
     suspend fun load(): LoadResult {
+        val before = changes.value
         val availability = when (repository.contractCapabilities()) {
             is ApiResult.Success -> Availability.AVAILABLE
             is ApiResult.Error, is ApiResult.NetworkError -> Availability.UNAVAILABLE
         }
-        if (availability != Availability.AVAILABLE) return LoadResult(availability, null)
-
-        return when (val result = repository.getEffectiveValues(PROFILE_KEYS)) {
-            is ApiResult.Success -> LoadResult(availability, snapshotOf(result.data))
-            is ApiResult.Error, is ApiResult.NetworkError ->
-                LoadResult(Availability.UNAVAILABLE, null)
+        val result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(PROFILE_KEYS) else null
+        // Read after the server's answer, so a change that lands meanwhile is in one or the other.
+        val unsaved = unsavedValues()
+        return if (result is ApiResult.Success) {
+            val snapshot = snapshotOf(result.data).with(unsaved)
+            LoadResult(availability, snapshot, snapshot.values().unchangedSince(before))
+        } else {
+            LoadResult(Availability.UNAVAILABLE, null, unsaved.unchangedSince(before))
         }
     }
+
+    /**
+     * Runs [discard], which drops unsaved changes and answers the server's
+     * values for them, and returns those to show instead. Null when it answers
+     * null. [availability] is what the last [load] found.
+     */
+    suspend fun discarding(
+        availability: Availability,
+        discard: suspend () -> Map<String, EffectiveSettingValue>?,
+    ): LoadResult? {
+        val before = changes.value
+        val values = discard() ?: return null
+        val server = PROFILE_KEYS.filter { it in values }.associateWith { values.stringOrEmpty(it) }
+        return LoadResult(availability, null, server.unchangedSince(before))
+    }
+
+    private fun changed(key: String) = changes.update { it + (key to (it[key] ?: 0) + 1) }
+
+    private fun Map<String, String>.unchangedSince(before: Map<String, Int>): Map<String, String> {
+        val now = changes.value
+        return filterKeys { now[it] == before[it] }
+    }
+
+    private suspend fun unsavedValues(): Map<String, String> =
+        captureAuthority?.invoke()?.let { queue?.unsavedValues(it, PROFILE_KEYS) }.orEmpty()
 
     /**
      * Re-resolves every profile key after a successful write.
@@ -135,8 +205,10 @@ class ProfileSettingsController(
         saveSubtitle(SettingKeys.PLAYBACK_SHOW_FORCED_SUBTITLES, JsonPrimitive(enabled))
 
     private suspend fun saveSubtitle(key: String, value: JsonElement?): WriteResult {
+        changed(key)
         val owner = captureAuthority?.invoke()
         if (captureAuthority != null && owner?.profileId == null) return WriteResult(false, null)
+        if (queue != null && owner != null) return queued(queue, key, (value as? JsonPrimitive)?.content.orEmpty(), clearDevice = true, owner)
         val result = if (value == null) repository.clearProfileValue(key, owner) else write(key, value, owner)
         if (result !is ApiResult.Success) return WriteResult(false, null)
         val cleanup = repository.clearProfileDeviceValue(key, owner)
@@ -154,19 +226,42 @@ class ProfileSettingsController(
 
     /** [language] is a BCP 47 tag, or "" to inherit the library's language. */
     suspend fun setMetadataLanguage(language: String): WriteResult {
+        changed(SettingKeys.CATALOG_METADATA_LANGUAGE)
         val authority = captureAuthority?.invoke()
         if (captureAuthority != null && authority?.profileId == null) return WriteResult(false, null)
+        if (queue != null && authority != null) {
+            return queued(queue, SettingKeys.CATALOG_METADATA_LANGUAGE, language.trim(), clearDevice = false, authority)
+        }
         val result = writeLanguage(SettingKeys.CATALOG_METADATA_LANGUAGE, language, authority)
         // The write committed even if the following settings read is canceled.
-        if (result is ApiResult.Success) {
-            catalogLanguage.changed(authority?.let { CatalogCacheScope(it.serverId, requireNotNull(it.profileId), it.accountId.orEmpty()) })
-            // Complete durable invalidation even if the post-write reload is
-            // canceled, so a later app launch cannot revive the old language.
-            withContext(NonCancellable) {
-                invalidateCatalogMetadata()
-            }
-        }
+        if (result is ApiResult.Success) onSaved(SettingKeys.CATALOG_METADATA_LANGUAGE, authority)
         return resolved(result, authority)
+    }
+
+    private suspend fun queued(
+        queue: ProfileSettingsQueue,
+        key: String,
+        value: String,
+        clearDevice: Boolean,
+        owner: AuthScopeSnapshot,
+    ): WriteResult = when (queue.save(key, value, clearDevice, owner)) {
+        ProfileSettingsQueue.Save.SAVED -> WriteResult(succeeded = true, snapshot = reresolve(owner))
+        ProfileSettingsQueue.Save.WAITING -> WriteResult(succeeded = false, snapshot = null, waiting = true)
+        ProfileSettingsQueue.Save.REFUSED -> WriteResult(succeeded = false, snapshot = null)
+    }
+
+    /**
+     * What follows from [key] being saved for [owner]'s profile, at once or by
+     * a later retry: a new metadata language makes the stored titles stale.
+     */
+    suspend fun onSaved(key: String, owner: AuthScopeSnapshot?) {
+        if (key != SettingKeys.CATALOG_METADATA_LANGUAGE) return
+        catalogLanguage.changed(owner?.let { CatalogCacheScope(it.serverId, requireNotNull(it.profileId), it.accountId.orEmpty()) })
+        // Complete durable invalidation even if the post-write reload is
+        // canceled, so a later app launch cannot revive the old language.
+        withContext(NonCancellable) {
+            invalidateCatalogMetadata()
+        }
     }
 
     private suspend fun resolved(write: ApiResult<Unit>, authority: AuthScopeSnapshot? = null): WriteResult =
