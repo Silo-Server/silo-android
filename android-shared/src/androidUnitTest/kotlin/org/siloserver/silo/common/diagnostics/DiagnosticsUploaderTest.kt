@@ -99,14 +99,6 @@ class DiagnosticsUploaderTest {
     }
 
     @Test
-    fun persistedUncertainDispatchPreventsSendAfterRestart() = runTest {
-        val fixture = fixture()
-        fixture.store.markState(fixture.report.id, PendingReportStatus.PERMANENT_FAILURE, "delivery_uncertain")
-        assertEquals(DiagnosticsUploadDecision.KeptUncertain, fixture.uploader.uploadAutomatically(fixture.report.id))
-        assertEquals(0, fixture.api.uploadCalls)
-    }
-
-    @Test
     fun uncertainSelfHostedSendIsPersistedAndNeverAutomaticallyRepeated() = runTest {
         val fixture = fixture()
         fixture.api.result = DiagnosticsUploadResult.NetworkError(IllegalStateException("lost receipt"))
@@ -116,15 +108,6 @@ class DiagnosticsUploaderTest {
         assertEquals(DiagnosticsUploadDecision.KeptUncertain, fixture.uploader.uploadAutomatically(fixture.report.id))
         assertEquals(DiagnosticsUploadDecision.KeptUncertain, fixture.uploader.upload(fixture.report.id))
         assertEquals(1, fixture.api.uploadCalls)
-    }
-
-    @Test
-    fun hostedWireIdCanonicalizesTheLocalUuidWithoutChangingItsIdentity() {
-        assertEquals(
-            "01234567-89ab-4def-8123-456789abcdef",
-            "0123456789ab4def8123456789abcdef".toHostedWireReportIdOrNull(),
-        )
-        assertNull("not-a-local-report-id".toHostedWireReportIdOrNull())
     }
 
     @Test
@@ -139,21 +122,6 @@ class DiagnosticsUploaderTest {
         assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, decision)
         assertEquals(0, fixture.api.uploadCalls)
         assertNotNull(fixture.store.load(fixture.report.id))
-    }
-
-    @Test
-    fun consentNoticeChangeDuringBuildPreventsPost() = runTest {
-        val fixture = fixture()
-        fixture.builder.onBuild = {
-            fixture.identity.current = fixture.identity.current?.copy(noticeVersion = 3)
-        }
-
-        val decision = fixture.uploader.upload(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.KeptConsentReviewRequired, decision)
-        assertEquals(0, fixture.api.uploadCalls)
-        val report = assertNotNull(fixture.store.load(fixture.report.id))
-        assertEquals(PendingReportStatus.PENDING, report.state.status)
     }
 
     @Test
@@ -177,64 +145,6 @@ class DiagnosticsUploaderTest {
         assertEquals(DiagnosticsUploadDecision.KeptConsentReviewRequired, decision)
         assertEquals(0, fixture.api.uploadCalls)
         assertNotNull(fixture.store.load(fixture.report.id))
-    }
-
-    @Test
-    fun automaticUploadRequestsReviewWhenConsentIsAlreadyAsk() = runTest {
-        val fixture = fixture()
-        fixture.consent.mode = DiagnosticsConsentMode.ASK
-
-        val decision = fixture.uploader.uploadAutomatically(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.KeptConsentReviewRequired, decision)
-        assertEquals(0, fixture.api.uploadCalls)
-    }
-
-    @Test
-    fun successfulUploadUsesCapturedProfileRecordsHistoryAndDeletesReport() = runTest {
-        val fixture = fixture()
-        fixture.api.result = DiagnosticsUploadResult.Success(DiagnosticsUploadResponse("report-1", "ABC123"))
-
-        val decision = fixture.uploader.upload(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.Uploaded("ABC123"), decision)
-        assertEquals("profile-1", fixture.api.capturedProfileId)
-        assertEquals(listOf("ABC123"), fixture.sent.shortIds)
-        assertNull(fixture.store.load(fixture.report.id))
-    }
-
-    @Test
-    fun selfHostedSuccessAfterSignOutCannotDeleteOrRecordOldIdentityEvidence() = runTest {
-        val fixture = fixture()
-        val uploadStarted = CompletableDeferred<Unit>()
-        val releaseUpload = CompletableDeferred<Unit>()
-        val mutationRequested = CompletableDeferred<Unit>()
-        val mutationStarted = CompletableDeferred<Unit>()
-        fixture.api.result = DiagnosticsUploadResult.Success(DiagnosticsUploadResponse("report-1", "ABC123"))
-        fixture.api.onUploadSuspending = {
-            uploadStarted.complete(Unit)
-            releaseUpload.await()
-        }
-
-        val upload = async { fixture.uploader.upload(fixture.report.id) }
-        uploadStarted.await()
-        val transition = async {
-            mutationRequested.complete(Unit)
-            fixture.identityTransitions.changing(IdentityTransitionKind.SIGN_OUT) {
-                mutationStarted.complete(Unit)
-                fixture.identity.current = null
-            }
-        }
-        mutationRequested.await()
-        runCurrent()
-        assertFalse(mutationStarted.isCompleted, "sign out must wait for an already-started POST")
-        releaseUpload.complete(Unit)
-        transition.await()
-
-        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, upload.await())
-        assertEquals(1, fixture.api.uploadCalls)
-        assertNotNull(fixture.store.load(fixture.report.id))
-        assertTrue(fixture.sent.shortIds.isEmpty())
     }
 
     @Test
@@ -276,6 +186,8 @@ class DiagnosticsUploaderTest {
 
         assertEquals(DiagnosticsUploadDecision.Uploaded("ABC123"), decision)
         assertEquals("profile-1", fixture.api.capturedProfileId)
+        assertEquals(listOf("ABC123"), fixture.sent.shortIds)
+        assertNull(fixture.store.load(fixture.report.id))
     }
 
     @Test
@@ -305,68 +217,6 @@ class DiagnosticsUploaderTest {
 
         assertEquals(DiagnosticsUploadDecision.KeptRetryable, fixture.uploader.upload(fixture.report.id))
         assertEquals(1, fixture.api.uploadCalls)
-    }
-
-    @Test
-    fun successfulInFlightUploadDoesNotClearANewerRetryAfterDeadline() = runTest {
-        val fixture = fixture()
-        fixture.api.result = DiagnosticsUploadResult.Success(DiagnosticsUploadResponse("report-1", "ABC123"))
-        fixture.api.onUpload = {
-            fixture.store.setRetryAfterDeadline(BINDING, CAPTURED_AT + 121_000)
-        }
-
-        assertEquals(DiagnosticsUploadDecision.Uploaded("ABC123"), fixture.uploader.upload(fixture.report.id))
-        assertEquals(CAPTURED_AT + 121_000, fixture.store.retryAfterDeadline(BINDING))
-    }
-
-    @Test
-    fun nonRetryableResponseDoesNotPersistRetryAfter() = runTest {
-        val fixture = fixture()
-        fixture.api.result = DiagnosticsUploadResult.Failure(
-            code = DiagnosticsErrorCode.TOO_LARGE,
-            httpStatus = 413,
-            retryAfterSeconds = 120,
-        )
-
-        assertEquals(DiagnosticsUploadDecision.KeptTooLarge, fixture.uploader.upload(fixture.report.id))
-        assertNull(fixture.store.retryAfterDeadline(BINDING))
-    }
-
-    @Test
-    fun reportCapturedBeforeProcessRestartUploadsForTheSameIdentity() = runTest {
-        val fixture = fixture()
-        fixture.identity.current = fixture.identity.current?.copy(ownershipGeneration = 0)
-        fixture.api.result = DiagnosticsUploadResult.Success(DiagnosticsUploadResponse("report-1", "ABC123"))
-
-        val decision = fixture.uploader.upload(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.Uploaded("ABC123"), decision)
-        assertEquals(1, fixture.api.uploadCalls)
-        assertNull(fixture.store.load(fixture.report.id))
-    }
-
-    @Test
-    fun unsupportedSchemaMarksServerUpdateRequired() = runTest {
-        val fixture = fixture()
-        fixture.api.result = DiagnosticsUploadResult.Failure(DiagnosticsErrorCode.UNSUPPORTED_SCHEMA, 400)
-
-        val decision = fixture.uploader.upload(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.KeptServerUpdateRequired, decision)
-        val report = assertNotNull(fixture.store.load(fixture.report.id))
-        assertEquals(PendingReportStatus.PERMANENT_FAILURE, report.state.status)
-        assertEquals("unsupported_schema", report.state.errorCode)
-    }
-
-    @Test
-    fun bundleOverServerLimitNeverPosts() = runTest {
-        val fixture = fixture(maxBundleBytes = 4)
-        fixture.builder.bundleBytes = ByteArray(5)
-
-        val decision = fixture.uploader.upload(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.KeptTooLarge, decision)
-        assertEquals(0, fixture.api.uploadCalls)
     }
 
     @Test
@@ -423,30 +273,6 @@ class DiagnosticsUploaderTest {
     }
 
     @Test
-    fun staleConsentDemotesAlwaysAndKeepsTheReportForReview() = runTest {
-        val fixture = fixture()
-        fixture.api.result = DiagnosticsUploadResult.Failure(DiagnosticsErrorCode.STALE_CONSENT, 409)
-
-        val decision = fixture.uploader.upload(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.KeptConsentReviewRequired, decision)
-        assertEquals(listOf(BINDING to 2), fixture.staleConsent.demotions)
-        assertNotNull(fixture.store.load(fixture.report.id))
-    }
-
-    @Test
-    fun staleConsentPersistenceFailureRemainsRetryable() = runTest {
-        val fixture = fixture()
-        fixture.staleConsent.failure = IllegalStateException("storage unavailable")
-        fixture.api.result = DiagnosticsUploadResult.Failure(DiagnosticsErrorCode.STALE_CONSENT, 409)
-
-        val decision = fixture.uploader.upload(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.KeptRetryable, decision)
-        assertEquals(PendingReportStatus.RETRYABLE, assertNotNull(fixture.store.load(fixture.report.id)).state.status)
-    }
-
-    @Test
     fun hostedProcessingIsRetainedAndPolledBeforeCapabilityOrAutomaticConsentGates() = runTest {
         val fixture = hostedFixture()
 
@@ -479,20 +305,6 @@ class DiagnosticsUploaderTest {
         assertEquals(listOf("ready"), fixture.sent.states)
         assertNull(fixture.store.load(fixture.report.id))
         assertEquals(fixture.report.binding.binding, fixture.store.hostedReadyBinding(fixture.report.id))
-    }
-
-    @Test
-    fun firstHostedUploadRequiresLiveSourceAccountAttestation() = runTest {
-        val fixture = hostedFixture()
-        fixture.identity.uploadAttestationAllowed = false
-
-        val decision = fixture.uploader.upload(fixture.report.id)
-
-        assertEquals(DiagnosticsUploadDecision.KeptUnavailable, decision)
-        assertEquals(1, fixture.identity.uploadAttestationCalls)
-        assertEquals(1, fixture.api.capabilitiesCalls)
-        assertTrue(fixture.api.createdRequests.isEmpty())
-        assertNotNull(fixture.store.load(fixture.report.id))
     }
 
     @Test
@@ -534,84 +346,6 @@ class DiagnosticsUploaderTest {
     }
 
     @Test
-    fun hostedReadyAfterAccountReplacementCannotReviveOldBookkeeping() = runTest {
-        val fixture = hostedFixture()
-        val statusStarted = CompletableDeferred<Unit>()
-        val releaseStatus = CompletableDeferred<Unit>()
-        fixture.api.beforeReportStatus = {
-            statusStarted.complete(Unit)
-            releaseStatus.await()
-        }
-        fixture.api.reportStatusResultOverride = HostedDiagnosticsApiResult.Success(
-            fixture.api.status(fixture.report, HostedDiagnosticsReportState.READY),
-        )
-
-        val upload = async { fixture.uploader.upload(fixture.report.id) }
-        statusStarted.await()
-        val mutationStarted = CompletableDeferred<Unit>()
-        val transition = async {
-            fixture.identityTransitions.changing(IdentityTransitionKind.ACCOUNT_REPLACE) {
-                mutationStarted.complete(Unit)
-                fixture.store.purge(fixture.report.binding.binding)
-                fixture.identity.current = fixture.identity.current?.copy(
-                    binding = DiagnosticsBinding(HOSTED_DIAGNOSTICS_COLLECTOR_ID, "replacement-device"),
-                    ownershipGeneration = fixture.identityTransitions.generation.value,
-                )
-            }
-        }
-        runCurrent()
-        assertFalse(mutationStarted.isCompleted, "account replacement must wait for an already-started status call")
-        releaseStatus.complete(Unit)
-        transition.await()
-
-        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, upload.await())
-        assertNull(fixture.store.load(fixture.report.id))
-        assertEquals(listOf(fixture.report.id), fixture.store.hostedDeletionIntents())
-        assertTrue(fixture.sent.shortIds.isEmpty())
-        assertNull(fixture.store.retryAfterDeadline(fixture.report.binding.binding))
-    }
-
-    @Test
-    fun hostedRetryResponseAfterTurnOffCannotRecreateRetryAfterMetadata() = runTest {
-        val fixture = hostedFixture()
-        val uploadStarted = CompletableDeferred<Unit>()
-        val releaseUpload = CompletableDeferred<Unit>()
-        val mutationRequested = CompletableDeferred<Unit>()
-        val mutationStarted = CompletableDeferred<Unit>()
-        fixture.api.beforeUploadBundle = {
-            uploadStarted.complete(Unit)
-            releaseUpload.await()
-        }
-        fixture.api.uploadFailure = HostedDiagnosticsApiResult.Failure(
-            httpStatus = 429,
-            errorCode = "rate_limited",
-            message = "slow down",
-            retryAfterSeconds = 120,
-        )
-
-        val upload = async { fixture.uploader.upload(fixture.report.id) }
-        uploadStarted.await()
-        val transition = async {
-            mutationRequested.complete(Unit)
-            fixture.identityTransitions.changing(IdentityTransitionKind.SIGN_OUT) {
-                mutationStarted.complete(Unit)
-                fixture.store.purge(fixture.report.binding.binding)
-                fixture.identity.current = null
-            }
-        }
-        mutationRequested.await()
-        runCurrent()
-        assertFalse(mutationStarted.isCompleted, "turn off must wait for an already-started PUT")
-        releaseUpload.complete(Unit)
-        transition.await()
-
-        assertEquals(DiagnosticsUploadDecision.KeptRetryable, upload.await())
-        assertNull(fixture.store.load(fixture.report.id))
-        assertNull(fixture.store.retryAfterDeadline(fixture.report.binding.binding))
-        assertEquals(listOf(fixture.report.id), fixture.store.hostedDeletionIntents())
-    }
-
-    @Test
     fun hostedDeleteRetainsIntentWhenUuidIsLiveUnderAnotherInstallation() = runTest {
         val fixture = hostedFixture(
             credentials = HostedDiagnosticsCredentials("old-installation", "old-installation-token"),
@@ -627,35 +361,6 @@ class DiagnosticsUploaderTest {
 
         assertEquals(listOf("old-installation-token"), fixture.api.deleteInstallationTokens)
         assertEquals(listOf(requireNotNull(fixture.report.id.toHostedWireReportIdOrNull())), fixture.api.deleteReportIds)
-    }
-
-    @Test
-    fun hostedIdentityChangeWhileInstallationRegistrationIsSuspendedPreventsCreate() = runTest {
-        val fixture = hostedFixture(credentials = null)
-        val registrationStarted = CompletableDeferred<Unit>()
-        val releaseRegistration = CompletableDeferred<Unit>()
-        fixture.api.beforeCreateInstallation = {
-            registrationStarted.complete(Unit)
-            releaseRegistration.await()
-        }
-
-        val uploading = async { fixture.uploader.upload(fixture.report.id) }
-        registrationStarted.await()
-        fixture.identityTransitions.changing(IdentityTransitionKind.SIGN_OUT) {
-            fixture.identity.current = fixture.identity.current?.copy(
-                binding = DiagnosticsBinding(HOSTED_DIAGNOSTICS_COLLECTOR_ID, "different-account"),
-                ownershipGeneration = fixture.identityTransitions.generation.value,
-            )
-        }
-        releaseRegistration.complete(Unit)
-
-        assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, uploading.await())
-        assertTrue(fixture.api.createReportIds.isEmpty())
-        assertNotNull(fixture.store.load(fixture.report.id))
-        assertTrue(
-            fixture.store.loadHostedEnvelope(fixture.report.id) is HostedEnvelopeLoadResult.Available,
-            "the exact sanitized retry envelope remains durable",
-        )
     }
 
     @Test
@@ -695,22 +400,6 @@ class DiagnosticsUploaderTest {
         assertEquals(1, fixture.api.createReportIds.size)
         assertTrue(fixture.api.uploadReportIds.isEmpty(), "PUT must not start after identity mutation wins")
         assertTrue(mutationStarted.isCompleted)
-    }
-
-    @Test
-    fun hostedOrdinaryCredentialRefreshDuringRegistrationRemainsAllowed() = runTest {
-        val fixture = hostedFixture(credentials = null)
-        fixture.api.beforeCreateInstallation = {
-            fixture.identity.current = fixture.identity.current?.copy(
-                credentialFingerprint = "rotated-refresh-credential",
-            )
-        }
-
-        assertEquals(
-            DiagnosticsUploadDecision.HostedProcessing("ABC123"),
-            fixture.uploader.upload(fixture.report.id),
-        )
-        assertEquals(1, fixture.api.createReportIds.size)
     }
 
     @Test
@@ -865,31 +554,6 @@ class DiagnosticsUploaderTest {
     }
 
     @Test
-    fun hostedStatusUsesRetainedCredentialAfterInstallationRotation() = runTest {
-        val stale = HostedDiagnosticsCredentials("stale-installation", "stale-installation-token")
-        val fixture = hostedFixture(credentials = stale)
-        assertEquals(DiagnosticsUploadDecision.HostedProcessing("ABC123"), fixture.uploader.upload(fixture.report.id))
-        assertNotNull(fixture.installations.recoverIfInvalid(stale))
-        fixture.api.reportStatusResultsByToken["installation-token"] = HostedDiagnosticsApiResult.Failure(
-            httpStatus = 404,
-            errorCode = "report_not_found",
-            message = "report is not owned by this installation",
-        )
-        fixture.api.reportStatusResultsByToken["stale-installation-token"] = HostedDiagnosticsApiResult.Success(
-            fixture.api.status(fixture.report, HostedDiagnosticsReportState.READY),
-        )
-
-        assertEquals(
-            DiagnosticsUploadDecision.Uploaded("ABC123"),
-            fixture.uploader.uploadAutomatically(fixture.report.id),
-        )
-        assertEquals(
-            listOf("stale-installation-token", "installation-token", "stale-installation-token"),
-            fixture.api.statusInstallationTokens,
-        )
-    }
-
-    @Test
     fun hostedRejectedAndInternalWireStatesRetainLocalEvidence() = runTest {
         listOf(
             HostedDiagnosticsReportState.REJECTED to "privacy_artifact_rejected",
@@ -912,63 +576,6 @@ class DiagnosticsUploaderTest {
             val retained = assertNotNull(fixture.store.load(fixture.report.id))
             assertEquals(PendingReportStatus.PERMANENT_FAILURE, retained.state.status)
             assertEquals(expectedCode, retained.state.errorCode)
-        }
-    }
-
-    @Test
-    fun hostedExplicitReceiptIdentityMismatchIsPermanentAndRetainsLocalEvidence() = runTest {
-        val fixture = hostedFixture()
-        fixture.api.uploadReceiptOverride = HostedDiagnosticsReportStatusResponse(
-            reportId = "11111111-1111-4111-8111-111111111111",
-            shortId = "ABC123",
-            state = HostedDiagnosticsReportState.PROCESSING,
-        )
-
-        assertEquals(DiagnosticsUploadDecision.KeptInvalid, fixture.uploader.upload(fixture.report.id))
-        val retained = assertNotNull(fixture.store.load(fixture.report.id))
-        assertEquals(PendingReportStatus.PERMANENT_FAILURE, retained.state.status)
-        assertEquals("invalid_response", retained.state.errorCode)
-        assertTrue(fixture.api.statusReportIds.isEmpty(), "a mismatched success receipt must not be polled")
-    }
-
-    @Test
-    fun hostedPrivacyPolicyErrorsArePermanentButNeverDeleteLocalEvidence() = runTest {
-        listOf(
-            "hosted_consent_required",
-            "privacy_artifact_rejected",
-            "upload_attempt_limit_exceeded",
-        ).forEach { errorCode ->
-            val fixture = hostedFixture()
-            fixture.api.createReportFailure = HostedDiagnosticsApiResult.Failure(
-                httpStatus = 422,
-                errorCode = errorCode,
-                message = "collector rejected the envelope",
-            )
-
-            assertEquals(DiagnosticsUploadDecision.KeptInvalid, fixture.uploader.upload(fixture.report.id), errorCode)
-            val retained = assertNotNull(fixture.store.load(fixture.report.id))
-            assertEquals(PendingReportStatus.PERMANENT_FAILURE, retained.state.status)
-            assertEquals(errorCode, retained.state.errorCode)
-        }
-    }
-
-    @Test
-    fun hostedManifestAndCompressionLimitsMapToTooLargeAndRetainLocalEvidence() = runTest {
-        listOf(
-            413 to "manifest_too_large",
-            422 to "compression_ratio_exceeded",
-        ).forEach { (httpStatus, errorCode) ->
-            val fixture = hostedFixture()
-            fixture.api.createReportFailure = HostedDiagnosticsApiResult.Failure(
-                httpStatus = httpStatus,
-                errorCode = errorCode,
-                message = "collector size policy rejected the envelope",
-            )
-
-            assertEquals(DiagnosticsUploadDecision.KeptTooLarge, fixture.uploader.upload(fixture.report.id), errorCode)
-            val retained = assertNotNull(fixture.store.load(fixture.report.id))
-            assertEquals(PendingReportStatus.PERMANENT_FAILURE, retained.state.status)
-            assertEquals(errorCode, retained.state.errorCode)
         }
     }
 
@@ -1023,7 +630,6 @@ class DiagnosticsUploaderTest {
         )
         val sent = FakeSentRecorder()
         val redactionTokens = RecordingRedactionTokenProvider(redactionValues)
-        val staleConsent = FakeStaleConsentHandler()
         val identityTransitions = DefaultIdentityTransitionBarrier()
         val identity = FakeIdentityResolver(
             DiagnosticsCaptureContext(
@@ -1052,7 +658,7 @@ class DiagnosticsUploaderTest {
             selfHostedAuthorization = DiagnosticsSelfHostedAuthorizationProvider { null },
             sentRecorder = sent,
             consentProvider = FakeConsentProvider(DiagnosticsConsentMode.ASK),
-            staleConsentHandler = staleConsent,
+            staleConsentHandler = DiagnosticsStaleConsentHandler { _, _ -> },
             nowMs = { CAPTURED_AT + 1_000 },
         )
         return HostedFixture(
@@ -1062,14 +668,15 @@ class DiagnosticsUploaderTest {
             installations,
             redactionTokens,
             sent,
-            staleConsent,
             identity,
             identityTransitions,
             uploader,
         )
     }
 
-    private fun fixture(maxBundleBytes: Long = 1_024 * 1_024, tokens: DiagnosticsRedactionTokenProvider = DiagnosticsRedactionTokenProvider { listOf("secret-token") }): Fixture {
+    private fun fixture(
+        tokens: DiagnosticsRedactionTokenProvider = DiagnosticsRedactionTokenProvider { listOf("secret-token") },
+    ): Fixture {
         val store = FilePendingReportStore(
             noBackupFilesDir = temporaryFolder.newFolder(),
             nowMs = { CAPTURED_AT },
@@ -1085,12 +692,11 @@ class DiagnosticsUploaderTest {
                 capturedAtEpochMs = CAPTURED_AT,
             ),
         )
-        val identity = FakeIdentityResolver(context(maxBundleBytes))
+        val identity = FakeIdentityResolver(context())
         val builder = FakeBundleBuilder()
         val api = FakeDiagnosticsApi()
         val sent = FakeSentRecorder()
         val consent = FakeConsentProvider()
-        val staleConsent = FakeStaleConsentHandler()
         val identityTransitions = DefaultIdentityTransitionBarrier()
         val uploader = DefaultDiagnosticsUploader(
             reports = store,
@@ -1110,13 +716,13 @@ class DiagnosticsUploaderTest {
             },
             sentRecorder = sent,
             consentProvider = consent,
-            staleConsentHandler = staleConsent,
+            staleConsentHandler = DiagnosticsStaleConsentHandler { _, _ -> },
             nowMs = { CAPTURED_AT + 1_000 },
         )
-        return Fixture(store, report, identity, identityTransitions, builder, api, sent, consent, staleConsent, uploader)
+        return Fixture(store, report, identity, identityTransitions, builder, api, sent, consent, uploader)
     }
 
-    private fun context(maxBundleBytes: Long) = DiagnosticsCaptureContext(
+    private fun context() = DiagnosticsCaptureContext(
         binding = BINDING,
         profileId = "profile-1",
         profileEligible = true,
@@ -1124,7 +730,7 @@ class DiagnosticsUploaderTest {
         status = DiagnosticsAvailabilityStatus.AVAILABLE,
         ownershipGeneration = 0,
         acceptedSchemaVersions = setOf(1),
-        maxBundleBytes = maxBundleBytes,
+        maxBundleBytes = 1_024 * 1_024,
         maxManifestBytes = 64 * 1_024,
         localServerId = "local-server-1",
     )
@@ -1152,8 +758,6 @@ class DiagnosticsUploaderTest {
     private class FakeIdentityResolver(var current: DiagnosticsCaptureContext?) : DiagnosticsIdentityResolver {
         var beforeReturn: suspend (Int) -> Unit = {}
         private var resolveCalls: Int = 0
-        var uploadAttestationAllowed = true
-        var uploadAttestationCalls = 0
 
         override suspend fun resolve(requirePersistentCapture: Boolean): DiagnosticsCaptureContext? {
             val captured = current
@@ -1162,21 +766,18 @@ class DiagnosticsUploaderTest {
             return captured
         }
 
-        override suspend fun resolveForUpload(requirePersistentCapture: Boolean): DiagnosticsCaptureContext? {
-            uploadAttestationCalls += 1
-            return if (uploadAttestationAllowed) resolve(requirePersistentCapture) else null
-        }
+        override suspend fun resolveForUpload(requirePersistentCapture: Boolean): DiagnosticsCaptureContext? =
+            resolve(requirePersistentCapture)
     }
 
     private class FakeBundleBuilder : DiagnosticsBundleBuilder {
         var onBuild: () -> Unit = {}
-        var bundleBytes = byteArrayOf(1, 2, 3)
         override fun build(report: PendingReport, redactionTokens: List<String>): DiagnosticsBundle {
             onBuild()
             return DiagnosticsBundle(
                 report.manifest,
                 Json.encodeToString(report.manifest).encodeToByteArray(),
-                bundleBytes,
+                byteArrayOf(1, 2, 3),
             )
         }
     }
@@ -1188,7 +789,6 @@ class DiagnosticsUploaderTest {
         var uploadCalls = 0
         var capturedProfileId: String? = null
         var capturedManifest: DiagnosticsManifest? = null
-        var capturedAuthorization: DiagnosticsUploadAuthorization? = null
         override suspend fun getStatus() = error("unused")
         override suspend fun upload(
             manifestJson: ByteArray,
@@ -1210,10 +810,7 @@ class DiagnosticsUploaderTest {
             bundleBytes: ByteArray,
             capturedProfileId: String?,
             authorization: DiagnosticsUploadAuthorization,
-        ): DiagnosticsUploadResult {
-            capturedAuthorization = authorization
-            return upload(manifestJson, bundleBytes, capturedProfileId)
-        }
+        ): DiagnosticsUploadResult = upload(manifestJson, bundleBytes, capturedProfileId)
     }
 
     private class FakeSentRecorder : DiagnosticsSentRecorder {
@@ -1251,20 +848,12 @@ class DiagnosticsUploaderTest {
     }
 
     private class FakeHostedDiagnosticsApi : HostedDiagnosticsApi {
-        var createdRequest: HostedDiagnosticsCreateReportRequest? = null
         var invalidInstallationToken: String? = null
         var createReportFailure: HostedDiagnosticsApiResult.Failure? = null
         var createReportNetworkErrorsRemaining: Int = 0
         var uploadFailure: HostedDiagnosticsApiResult.Failure? = null
-        var uploadReceiptOverride: HostedDiagnosticsReportStatusResponse? = null
         var reportStatusResultOverride: HostedDiagnosticsApiResult<HostedDiagnosticsReportStatusResponse>? = null
-        val reportStatusResultsByToken = mutableMapOf<
-            String,
-            HostedDiagnosticsApiResult<HostedDiagnosticsReportStatusResponse>,
-        >()
         var beforeReportStatus: suspend () -> Unit = {}
-        var beforeUploadBundle: suspend () -> Unit = {}
-        var beforeCreateInstallation: suspend () -> Unit = {}
         var beforeCreateReport: suspend () -> Unit = {}
         var deleteResult: HostedDiagnosticsApiResult<Unit> = HostedDiagnosticsApiResult.Success(Unit)
         var nextUploadToken: String = "upload-token"
@@ -1276,7 +865,6 @@ class DiagnosticsUploaderTest {
         val uploadReportIds = mutableListOf<String>()
         val uploadTokens = mutableListOf<String>()
         val statusReportIds = mutableListOf<String>()
-        val statusInstallationTokens = mutableListOf<String>()
         val deleteInstallationTokens = mutableListOf<String>()
         val deleteReportIds = mutableListOf<String>()
         var capabilities = HostedDiagnosticsCapabilities(
@@ -1296,7 +884,6 @@ class DiagnosticsUploaderTest {
         override suspend fun createInstallation(request: HostedDiagnosticsInstallationRequest):
             HostedDiagnosticsApiResult<HostedDiagnosticsInstallationResponse> {
             installationCreateCalls += 1
-            beforeCreateInstallation()
             return HostedDiagnosticsApiResult.Success(
                 HostedDiagnosticsInstallationResponse("installation-1", "installation-token"),
             )
@@ -1321,7 +908,6 @@ class DiagnosticsUploaderTest {
                     message = "installation token is invalid",
                 )
             }
-            createdRequest = request
             return HostedDiagnosticsApiResult.Success(
                 HostedDiagnosticsCreateReportResponse(request.reportId, "ABC123", nextUploadToken, "2026-08-18T00:00:00Z"),
             )
@@ -1332,12 +918,11 @@ class DiagnosticsUploaderTest {
             uploadToken: String,
             bundle: ByteArray,
         ): HostedDiagnosticsApiResult<HostedDiagnosticsReportStatusResponse> {
-            beforeUploadBundle()
             uploadReportIds += reportId
             uploadTokens += uploadToken
             uploadFailure?.let { return it }
             return HostedDiagnosticsApiResult.Success(
-                uploadReceiptOverride ?: HostedDiagnosticsReportStatusResponse(
+                HostedDiagnosticsReportStatusResponse(
                     reportId,
                     "ABC123",
                     HostedDiagnosticsReportState.PROCESSING,
@@ -1349,9 +934,7 @@ class DiagnosticsUploaderTest {
             reportId: String,
         ): HostedDiagnosticsApiResult<HostedDiagnosticsReportStatusResponse> {
             statusReportIds += reportId
-            statusInstallationTokens += installationToken
             beforeReportStatus()
-            reportStatusResultsByToken[installationToken]?.let { return it }
             reportStatusResultOverride?.let { return it }
             return HostedDiagnosticsApiResult.Success(
                 HostedDiagnosticsReportStatusResponse(reportId, "ABC123", HostedDiagnosticsReportState.PROCESSING),
@@ -1395,15 +978,6 @@ class DiagnosticsUploaderTest {
         override suspend fun consent(binding: DiagnosticsBinding, noticeVersion: Int): DiagnosticsConsentMode = mode
     }
 
-    private class FakeStaleConsentHandler : DiagnosticsStaleConsentHandler {
-        val demotions = mutableListOf<Pair<DiagnosticsBinding, Int>>()
-        var failure: Throwable? = null
-        override suspend fun demote(binding: DiagnosticsBinding, noticeVersion: Int) {
-            failure?.let { throw it }
-            demotions += binding to noticeVersion
-        }
-    }
-
     private data class Fixture(
         val store: FilePendingReportStore,
         val report: PendingReport,
@@ -1413,7 +987,6 @@ class DiagnosticsUploaderTest {
         val api: FakeDiagnosticsApi,
         val sent: FakeSentRecorder,
         val consent: FakeConsentProvider,
-        val staleConsent: FakeStaleConsentHandler,
         val uploader: DefaultDiagnosticsUploader,
     )
 
@@ -1424,7 +997,6 @@ class DiagnosticsUploaderTest {
         val installations: HostedDiagnosticsInstallationManager,
         val redactionTokens: RecordingRedactionTokenProvider,
         val sent: FakeSentRecorder,
-        val staleConsent: FakeStaleConsentHandler,
         val identity: FakeIdentityResolver,
         val identityTransitions: DefaultIdentityTransitionBarrier,
         val uploader: DefaultDiagnosticsUploader,

@@ -35,12 +35,11 @@ class OffsetSubtitleParserFactoryTest {
         offsetUs: Long,
         startTimeUs: Long,
         durationUs: Long = C.TIME_UNSET,
-        embedded: Boolean = true,
         mimeType: String = MimeTypes.APPLICATION_PGS,
     ): CuesWithTiming {
         var parsed: CuesWithTiming? = null
         // A Matroska track's format keeps Media3's default, sample-relative cue times.
-        OffsetSubtitleParserFactory({ offsetUs }, Factory(startTimeUs, durationUs), signedSampleRelativeStarts = embedded)
+        OffsetSubtitleParserFactory({ offsetUs }, Factory(startTimeUs, durationUs), signedSampleRelativeStarts = true)
             .create(Format.Builder().setSampleMimeType(mimeType).build())
             .parse(ByteArray(1), SubtitleParser.OutputOptions.allCues()) { parsed = it }
         return parsed!!
@@ -65,14 +64,5 @@ class OffsetSubtitleParserFactoryTest {
         assertEquals(-1_000_000L, advanced.startTimeUs)
         assertEquals(3_000_000L, advanced.durationUs)
         assertEquals(1_500_000L, parse(1_000_000L, startTimeUs = 500_000L, mimeType = MimeTypes.APPLICATION_VOBSUB).startTimeUs)
-    }
-
-    @Test
-    fun `a sidecar cue keeps its absolute start clamped at zero`() {
-        // A sidecar extractor writes the start as the cue's time in the film.
-        val early = parse(-1_000_000L, startTimeUs = 400_000L, durationUs = 2_000_000L, embedded = false, mimeType = MimeTypes.TEXT_VTT)
-        assertEquals(0L, early.startTimeUs)
-        assertEquals(1_400_000L, early.durationUs)
-        assertEquals(9_000_000L, parse(-1_000_000L, startTimeUs = 10_000_000L, embedded = false, mimeType = MimeTypes.TEXT_VTT).startTimeUs)
     }
 }

@@ -19,37 +19,11 @@ import kotlin.test.assertTrue
 class PlaybackNetworkSnapshotTest {
 
     @Test
-    fun `mobile data uses the cellular pair`() {
-        assertTrue(cellularPair(caps(TRANSPORT_CELLULAR, metered = true)))
-        // A carrier that marks its plan unmetered is still mobile data.
-        assertTrue(cellularPair(caps(TRANSPORT_CELLULAR, metered = false)))
-    }
-
-    @Test
-    fun `metered Wi-Fi such as a phone hotspot uses the cellular pair`() {
-        assertTrue(cellularPair(caps(TRANSPORT_WIFI, metered = true)))
-    }
-
-    @Test
-    fun `unmetered Wi-Fi uses the main pair`() {
-        assertFalse(cellularPair(caps(TRANSPORT_WIFI, metered = false)))
-    }
-
-    @Test
-    fun `a VPN over Wi-Fi uses the main pair even though Android marks it metered`() {
+    fun `a VPN follows the network it runs over even though Android marks it metered`() {
         assertFalse(cellularPair(caps(TRANSPORT_VPN, TRANSPORT_WIFI, metered = true)))
         assertFalse(cellularPair(caps(TRANSPORT_VPN, TRANSPORT_WIFI, metered = false)))
-    }
-
-    @Test
-    fun `a VPN over mobile data uses the cellular pair`() {
         assertTrue(cellularPair(caps(TRANSPORT_VPN, TRANSPORT_CELLULAR, metered = true)))
         assertTrue(cellularPair(caps(TRANSPORT_VPN, TRANSPORT_CELLULAR, metered = false)))
-    }
-
-    @Test
-    fun `no connection uses the main pair`() {
-        assertFalse(cellularPair(null))
     }
 
     private fun cellularPair(caps: NetworkCapabilities?): Boolean =

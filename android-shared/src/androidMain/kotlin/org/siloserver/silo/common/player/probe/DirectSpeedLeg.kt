@@ -159,7 +159,10 @@ class LoopbackProbeDownload(private val base: OkHttpClient) : DirectProbeDownloa
         .readTimeout(10, TimeUnit.SECONDS)
         .build()
 
-    private suspend fun answer(response: Response, read: suspend (BandwidthProbeResponseV2) -> BandwidthProbeResult) =
+    private suspend fun answer(
+        response: Response,
+        read: suspend (BandwidthProbeResponseV2) -> BandwidthProbeResult,
+    ): BandwidthProbeResult =
         when (response.code) {
             200 -> {
                 val body = response.body?.byteStream() ?: return read(BandwidthProbeResponseV2.Unavailable(200))

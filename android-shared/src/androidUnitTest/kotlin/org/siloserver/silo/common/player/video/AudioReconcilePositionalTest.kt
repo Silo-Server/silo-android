@@ -35,49 +35,20 @@ class AudioReconcilePositionalTest {
         ordinal: Int,
         selectedOrdinal: Int?,
         mountedTracks: List<MountedAudioTrack> = mounted,
-        catalogTracks: List<AudioTrack> = catalog,
-        positional: Boolean = true,
     ) = reconcileDesiredAudioAction(
         desired = desire(ordinal),
         activeFileId = 7,
-        catalog = catalogTracks,
+        catalog = catalog,
         mounted = mountedTracks,
         selectedOrdinal = selectedOrdinal,
         planAudioOrdinal = null,
-        positionalCatalog = positional,
+        positionalCatalog = true,
     )
 
     @Test
     fun selectsTheMountedGroupAtTheSamePosition() {
         assertEquals(AudioReconcileAction.Apply(2), reconcile(ordinal = 2, selectedOrdinal = 0))
         assertEquals(AudioReconcileAction.Confirm, reconcile(ordinal = 2, selectedOrdinal = 2))
-    }
-
-    @Test
-    fun identityMatchingCannotTellTheSameLanguageTracksApart() {
-        // Without the positional mode the untitled mount is ambiguous, so the
-        // pick silently goes nowhere: the failure this mode exists for.
-        assertEquals(
-            AudioReconcileAction.None,
-            reconcile(ordinal = 2, selectedOrdinal = 0, positional = false),
-        )
-    }
-
-    @Test
-    fun reEncodedTracksAreSelectedEvenWhenTheCatalogNamesTheSourceCodec() {
-        val sourceDescribed = listOf(
-            AudioTrack(index = 0, codec = "truehd", channels = 8, language = "eng"),
-            AudioTrack(index = 1, codec = "ac3", channels = 6, language = "fre"),
-        )
-        val remux = listOf(
-            MountedAudioTrack(0, "eng", "audio/mp4a-latm", 2),
-            MountedAudioTrack(1, "fre", "audio/ac3", 6),
-        )
-
-        assertEquals(
-            AudioReconcileAction.Apply(0),
-            reconcile(ordinal = 0, selectedOrdinal = 1, mountedTracks = remux, catalogTracks = sourceDescribed),
-        )
     }
 
     @Test

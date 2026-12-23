@@ -57,6 +57,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -285,6 +286,7 @@ fun PlayerScreen(
     viewModel: PlayerViewModel = koinViewModel(),
 ) {
     val context = LocalContext.current
+    val strings = LocalResources.current
     val activity = context as? Activity
     val density = LocalDensity.current
     val tabletopPosture = rememberTabletopPlayerPosture(activity)
@@ -556,7 +558,7 @@ fun PlayerScreen(
         }
         if (present == null) {
             if (!exitRequested && party.ended.value == null) {
-                Toast.makeText(context, context.getString(CommonR.string.player_watchParty_unavailable), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, strings.getString(CommonR.string.player_watchParty_unavailable), Toast.LENGTH_SHORT).show()
                 exitPlayer()
             }
             return@LaunchedEffect
@@ -568,7 +570,7 @@ fun PlayerScreen(
                 snapshot == null || snapshot.roomId != id -> if (party.ended.value == null) exitPlayer()
                 snapshot.confirmedLobby -> {
                     if (snapshot.selfRole != MemberRole.Host) {
-                        Toast.makeText(context, context.getString(CommonR.string.player_watchParty_hostStoppedPlayback), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, strings.getString(CommonR.string.player_watchParty_hostStoppedPlayback), Toast.LENGTH_SHORT).show()
                     }
                     exitRequested = true
                     viewModel.onExit()
@@ -628,7 +630,7 @@ fun PlayerScreen(
             val leftBehind = watchPartyLeftBehindNames(previous, next)
             if (leftBehind.isNotEmpty()) {
                 roomEventNotice = SystemClock.elapsedRealtime() to
-                    context.getString(CommonR.string.player_watchParty_continuingWithout, formatWatchPartyNames(leftBehind))
+                    strings.getString(CommonR.string.player_watchParty_continuingWithout, formatWatchPartyNames(leftBehind))
             }
             previous = next
         }
@@ -639,7 +641,7 @@ fun PlayerScreen(
         party.catchingUp.collect { catchingUp ->
             if (catchingUp && !wasCatchingUp) {
                 roomEventNotice = SystemClock.elapsedRealtime() to
-                    context.getString(CommonR.string.player_watchParty_keptPlaying)
+                    strings.getString(CommonR.string.player_watchParty_keptPlaying)
             }
             wasCatchingUp = catchingUp
         }
@@ -1494,6 +1496,8 @@ fun PlayerScreen(
                         newPosition.positionMs,
                         controller.duration,
                         controller.bufferedPosition.coerceAtLeast(0L),
+                        fromSeek = reason == Player.DISCONTINUITY_REASON_SEEK ||
+                            reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT,
                     )
                 }
 

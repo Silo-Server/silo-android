@@ -145,7 +145,7 @@ class PlaybackThroughputMeter(
         bytesLoaded: Long,
         loadDurationMs: Long,
         completedAtMs: Long = clock(),
-    ) = synchronized(lock) {
+    ): Unit = synchronized(lock) {
         noteNetwork()
         if (bytesLoaded < MIN_HEADROOM_SEGMENT_BYTES || loadDurationMs < MIN_HEADROOM_SEGMENT_SPAN_MS) return
         val startMs = completedAtMs - loadDurationMs

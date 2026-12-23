@@ -4,11 +4,16 @@ plugins {
 
 android {
     namespace = "org.siloserver.silo.libass"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         minSdk = 24
     }
+
+    // Java only.
+    enableKotlin = false
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21

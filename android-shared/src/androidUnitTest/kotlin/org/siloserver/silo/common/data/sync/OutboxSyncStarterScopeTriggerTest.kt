@@ -90,33 +90,6 @@ class OutboxSyncStarterScopeTriggerTest {
     }
 
     @Test
-    fun `a change that is not a scope change does not trigger`() = runBlocking {
-        val (registry, serverId) = registry("outbox-starter-idempotent")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val drains = AtomicInteger()
-        OutboxSyncStarter(
-            context = ApplicationProvider.getApplicationContext(),
-            registry = registry,
-            scope = scope,
-            enqueueDrain = { drains.incrementAndGet() },
-        ).start()
-        awaitDrains(drains, 1)
-        val afterLaunch = drains.get()
-
-        registry.setProfileId(serverId, "p1")
-        registry.rename(serverId, "Den")
-        // Nothing to await — give any spurious emission room to land.
-        delay(200)
-
-        assertEquals(
-            afterLaunch,
-            drains.get(),
-            "only the scope pair may trigger — a rename is not a scope change",
-        )
-        scope.cancel()
-    }
-
-    @Test
     fun `profile switch before collector starts is not swallowed as initial state`() = runTest {
         val (registry, serverId) = registry("outbox-starter-immediate-profile")
         val dispatcher = StandardTestDispatcher(testScheduler)

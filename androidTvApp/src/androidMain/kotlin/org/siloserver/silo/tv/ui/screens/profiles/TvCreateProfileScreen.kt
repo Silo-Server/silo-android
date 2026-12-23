@@ -38,6 +38,7 @@ fun TvCreateProfileScreen(
             subtitle = stringResource(CommonR.string.newProfile_pickLook),
             name = state.name,
             selectedAvatar = state.selectedAvatar,
+            selectedAvatarUrl = state.selectedAvatarUrl,
             farmAvatarsSupported = state.farmAvatarsSupported,
             access = state.access,
             libraries = state.libraries,

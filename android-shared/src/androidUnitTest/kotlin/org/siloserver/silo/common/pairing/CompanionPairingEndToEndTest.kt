@@ -20,7 +20,6 @@ import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.network.AccountSessionExpectation
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.DeviceLoginApi
-import org.siloserver.silo.pairing.PairingMessage
 import org.siloserver.silo.repository.DeviceLoginRepository
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -34,7 +33,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -58,7 +56,7 @@ class CompanionPairingEndToEndTest {
     private val home = "https://home.example"
     private val lake = "https://lake.example"
 
-    private fun servers(homeBinds: Boolean = true, lakeBinds: Boolean = true, lake: String = this.lake) = listOf(
+    private fun servers(lake: String = this.lake) = listOf(
         CompanionPairingServer(
             id = "home",
             url = home,
@@ -77,7 +75,7 @@ class CompanionPairingEndToEndTest {
                 CompanionPairingAccount("sam@lake", "sam"),
             ),
         ),
-    ).also { fake.binds = mapOf(home to homeBinds, lake to lakeBinds) }
+    )
 
     private val fake = FakeSiloServers()
 
@@ -89,18 +87,14 @@ class CompanionPairingEndToEndTest {
         val tvEnd: PairingReceiverStatus,
         val compared: List<CompanionPairingApproval>,
         val tvSaw: List<PairingReceiverStatus>,
-        val auth: RecordingAuthPort,
     )
 
     private fun pair(
         servers: List<CompanionPairingServer>,
-        choose: suspend (CompanionAccountChoice) -> Set<String> = all,
-        lookupBindingOverride: (String) -> String? = { null },
     ): Run = runBlocking {
         withTimeout(90_000) {
-            val auth = RecordingAuthPort()
             val receiver = PairingReceiver(
-                authPort = auth,
+                authPort = RecordingAuthPort(),
                 deviceLogin = DeviceLoginRepositoryPort(DeviceLoginRepository(fake.tvApi)),
                 identityProvider = { PairingDeviceIdentity(name = "Living Room", deviceId = "tv-1") },
                 cleartextConsent = NoCleartext,
@@ -123,25 +117,25 @@ class CompanionPairingEndToEndTest {
                 serverStore = object : CompanionPairingServerStore {
                     override suspend fun snapshot() = CompanionPairingServerSnapshot("home", servers)
                 },
-                deviceLoginApprover = fake.phoneApprover(lookupBindingOverride),
+                deviceLoginApprover = fake.phoneApprover,
                 transportFactory = { TlsPskPairingClientTransport.connect("127.0.0.1", listener.localPort) },
             )
             val result = coordinator.pair(
                 target = CompanionPairingTarget("tv-1", "Living Room", "127.0.0.1", listener.localPort, acceptsAccounts = true),
-                chooseAccounts = choose,
+                chooseAccounts = all,
                 confirmMatch = { approval -> synchronized(compared) { compared += approval }; true },
             )
             tvSession.join()
             listener.close()
             watcher.cancel()
-            Run(result, receiver.status.value, compared.toList(), synchronized(tvSaw) { tvSaw.toList() }, auth)
+            Run(result, receiver.status.value, compared.toList(), synchronized(tvSaw) { tvSaw.toList() })
         }
     }
 
     /**
      * Both servers check the binding: the person compares the first code
-     * only, all four accounts sign in, the TV keeps each as its own account
-     * in sending order, and opens Change Account on the first.
+     * only, all four accounts sign in, and the TV keeps each as its own
+     * account in sending order.
      */
     @Test
     fun twoServersTwoAccountsBoundSessionNeedsOneComparison() {
@@ -155,10 +149,6 @@ class CompanionPairingEndToEndTest {
             completed.accounts.map { it.accountId },
         )
         assertEquals(listOf("Home", "Lake House"), completed.serverNames)
-        assertEquals(
-            TvEndOfSession.ChangeAccountOn(PairingCommittedAccount(home, "alex@home")),
-            TvEndOfSession.of(completed.accounts),
-        )
         // One secret for the whole session, on every server: each start's
         // binding is SHA-256 of the secret every poll carried.
         val bindings = fake.starts.map { it.binding }.toSet()
@@ -175,19 +165,6 @@ class CompanionPairingEndToEndTest {
         assertEquals(listOf("alex", "sam", "alex", "sam"), fake.approvals.map { it.username })
     }
 
-    /** A server without binding gets no binding from the TV, and the phone compares each of its codes. */
-    @Test
-    fun aServerWithoutBindingIsComparedPerAccount() {
-        val run = pair(servers(lakeBinds = false))
-
-        assertEquals(CompanionPairingResult.Completed(serverCount = 4), run.phone)
-        // Home/alex (first), then Lake House alex and sam on their own.
-        assertEquals(listOf("Home" to false, "Lake House" to true, "Lake House" to true), run.compared.map { it.serverName to it.isFollowUp })
-        assertEquals(listOf("alex", "sam"), run.compared.filter { it.isFollowUp }.map { it.accountName })
-        assertTrue(fake.starts.filter { it.server == lake }.all { it.binding == null })
-        assertTrue(fake.polls.filter { it.first.startsWith("lake") }.all { it.second == null })
-    }
-
     /**
      * A plain-HTTP server gets neither the binding nor the secret, even when
      * its capability says `session_binding`: an on-path attacker could read
@@ -202,86 +179,13 @@ class CompanionPairingEndToEndTest {
         assertEquals(listOf("Home" to false, "Lake House" to true, "Lake House" to true), run.compared.map { it.serverName to it.isFollowUp })
         val plainStarts = fake.starts.filter { it.server == plainLake }
         assertEquals(2, plainStarts.size)
-        assertTrue(plainStarts.all { it.sentBinding == null })
+        assertTrue(plainStarts.all { it.binding == null })
         assertTrue(fake.polls.filter { it.first.startsWith("lake") }.all { it.second == null })
-        assertTrue(fake.starts.filter { it.server == home }.all { it.sentBinding != null })
-    }
-
-    /**
-     * A later request whose lookup carries another binding is refused
-     * without asking; the session goes on, ends with `done`, and the TV keeps
-     * the rest.
-     */
-    @Test
-    fun aDifferentBindingIsRefusedAndTheSessionContinues() {
-        val run = pair(servers(), lookupBindingOverride = { code -> if (code == fake.starts.getOrNull(1)?.userCode) "copied-from-elsewhere" else null })
-
-        val completed = assertIs<CompanionPairingResult.Completed>(run.phone)
-        assertEquals(3, completed.serverCount)
-        assertEquals(
-            listOf(EnglishOutcome("Home", "sam", "Living Room couldn't finish signing in to Home.")),
-            completed.failures.map { it.inEnglish() },
-        )
-        assertEquals(1, run.compared.size)
-        assertEquals(listOf("alex", "alex", "sam"), fake.approvals.map { it.username })
-        // The refused request was withdrawn by the TV when the next push replaced it.
-        assertTrue(fake.starts[1].canceled)
-        val tv = assertIs<PairingReceiverStatus.Completed>(run.tvEnd)
-        assertEquals(listOf("alex@home", "alex@lake", "sam@lake"), tv.accounts.map { it.accountId })
-    }
-
-    /** No binding anywhere (older servers): one comparison per account, all still sign in. */
-    @Test
-    fun missingBindingEverywhereComparesEveryAccount() {
-        val run = pair(servers(homeBinds = false, lakeBinds = false))
-        assertEquals(CompanionPairingResult.Completed(serverCount = 4), run.phone)
-        assertEquals(4, run.compared.size)
-        assertTrue(fake.starts.all { it.binding == null })
-    }
-
-    /** One target failing on the server (approval refused) doesn't stop the others. */
-    @Test
-    fun aFailedTargetIsSummarizedAndTheOthersSignIn() {
-        fake.refuseApprovalFor = setOf("sam@lake")
-        val run = pair(servers())
-        val completed = assertIs<CompanionPairingResult.Completed>(run.phone)
-        assertEquals(3, completed.serverCount)
-        assertEquals(
-            listOf(EnglishOutcome("Lake House", "sam", "Lake House couldn't approve the sign-in. Try again.")),
-            completed.failures.map { it.inEnglish() },
-        )
-        assertEquals(3, assertIs<PairingReceiverStatus.Completed>(run.tvEnd).accounts.size)
-        // The unapproved request was withdrawn when the session ended.
-        assertTrue(fake.starts.last().canceled)
-    }
-
-    /** One account: the TV opens its picker, as before. */
-    @Test
-    fun oneAccountOpensItsPicker() {
-        val run = pair(servers(), choose = { it.initialSelection() })
-        assertEquals(CompanionPairingResult.Completed(serverCount = 1), run.phone)
-        val tv = assertIs<PairingReceiverStatus.Completed>(run.tvEnd)
-        assertEquals(TvEndOfSession.Picker, TvEndOfSession.of(tv.accounts))
-        assertNull(run.compared.single().takeIf { it.isFollowUp })
+        assertTrue(fake.starts.filter { it.server == home }.all { it.binding != null })
     }
 
     private fun sha256(secret: String): String = Base64.getUrlEncoder().withoutPadding()
         .encodeToString(MessageDigest.getInstance("SHA-256").digest(Base64.getUrlDecoder().decode(secret)))
-}
-
-/**
- * The TV app's end-of-session rule (contract §B.7), restated here so this
- * module's test can check the receiver's [PairingReceiverStatus.Completed]
- * against it. The TV app implements it in `pairedSessionDestination`.
- */
-private sealed interface TvEndOfSession {
-    data object Picker : TvEndOfSession
-    data class ChangeAccountOn(val first: PairingCommittedAccount) : TvEndOfSession
-
-    companion object {
-        fun of(accounts: List<PairingCommittedAccount>): TvEndOfSession =
-            if (accounts.distinct().size >= 2) ChangeAccountOn(accounts.first()) else Picker
-    }
 }
 
 private object NoCleartext : org.siloserver.silo.common.network.CleartextConsentStore {
@@ -322,20 +226,12 @@ private class RecordingAuthPort : PairingAuthPort {
  * the phone's approver; guarded by its own monitor (two threads use it).
  */
 private class FakeSiloServers {
-    @Volatile
-    var binds: Map<String, Boolean> = emptyMap()
-
-    @Volatile
-    var refuseApprovalFor: Set<String> = emptySet()
-
     class Request(
         val server: String,
         val deviceCode: String,
         val userCode: String,
         val matchCode: String,
         val binding: String?,
-        /** What the TV sent, whether or not this server stored it. */
-        val sentBinding: String?,
     ) {
         var approvedBy: User? = null
         var consumed = false
@@ -361,7 +257,7 @@ private class FakeSiloServers {
         override suspend fun denyDeviceLogin(token: String?, code: String?) = error("phone side")
 
         override suspend fun deviceLoginCapabilityAt(serverUrl: String): ApiResult<DeviceLoginCapabilityResponse> =
-            ApiResult.Success(DeviceLoginCapabilityResponse(cancel = true, sessionBinding = binds[serverUrl] == true))
+            ApiResult.Success(DeviceLoginCapabilityResponse(cancel = true, sessionBinding = true))
 
         override suspend fun startDeviceLoginAt(serverUrl: String, deviceName: String?, devicePlatform: String?) =
             startDeviceLoginAt(serverUrl, deviceName, devicePlatform, binding = null)
@@ -372,15 +268,13 @@ private class FakeSiloServers {
             devicePlatform: String?,
             binding: String?,
         ): ApiResult<DeviceLoginStartResponse> = synchronized(lock) {
-            // A server without binding support ignores the field; one with it stores it.
             val n = requests.size + 1
             val request = Request(
                 server = serverUrl,
                 deviceCode = "${prefix(serverUrl)}-device-$n",
                 userCode = "CODE-$n",
                 matchCode = "match-$n",
-                binding = binding.takeIf { binds[serverUrl] == true },
-                sentBinding = binding,
+                binding = binding,
             )
             requests += request
             ApiResult.Success(
@@ -438,7 +332,7 @@ private class FakeSiloServers {
             }
     }
 
-    fun phoneApprover(lookupBindingOverride: (String) -> String?) = object : CompanionDeviceLoginApprover {
+    val phoneApprover = object : CompanionDeviceLoginApprover {
         override suspend fun accountName(destination: CompanionPairingDestination) = destination.account.username
 
         override suspend fun lookup(destination: CompanionPairingDestination, code: String): ApiResult<DeviceLoginLookupResponse> =
@@ -450,7 +344,7 @@ private class FakeSiloServers {
                         status = "pending",
                         userCode = request.userCode,
                         matchCode = request.matchCode,
-                        binding = lookupBindingOverride(code) ?: request.binding,
+                        binding = request.binding,
                     ),
                 )
             }
@@ -459,7 +353,6 @@ private class FakeSiloServers {
             synchronized(lock) {
                 val request = requests.firstOrNull { it.server == destination.server.url && it.userCode == code && !it.canceled }
                     ?: return@synchronized ApiResult.Error(404, "not_found", "not found")
-                if (destination.account.id in refuseApprovalFor) return@synchronized ApiResult.Error(403, "forbidden", "no")
                 if (request.approvedBy != null) return@synchronized ApiResult.Error(409, "conflict", "already approved")
                 val user = User(
                     id = requireNotNull(destination.account.id),

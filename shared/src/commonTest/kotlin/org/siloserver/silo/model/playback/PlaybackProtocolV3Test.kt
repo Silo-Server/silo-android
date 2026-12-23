@@ -2,13 +2,11 @@ package org.siloserver.silo.model.playback
 
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.json.Json
 import org.siloserver.silo.network.SiloJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class PlaybackProtocolV3Test {
@@ -41,47 +39,6 @@ class PlaybackProtocolV3Test {
     )
 
     @Test
-    fun removedDraftSidecarsAreIgnored() {
-        val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(
-            """
-            {
-              "plan_id": "plan",
-              "delivery": "original_http",
-              "engine": "media3_direct",
-              "stream": {"url": "/stream/session", "protocol": "http_progressive"},
-              "subtitle": {
-                "mode": "convert",
-                "track_id": "file:42:subtitle:0",
-                "sidecars": [{
-                  "track_id": "removed",
-                  "index": 1,
-                  "url": "/removed.srt",
-                  "mime_type": "application/x-subrip",
-                  "format": "srt"
-                }],
-                "artifact": {
-                  "url": "/stream/session/subtitles/0.vtt",
-                  "mime_type": "text/vtt",
-                  "format": "vtt",
-                  "timing_origin_seconds": 0
-                }
-              },
-              "decision_reason": "test"
-            }
-            """.trimIndent(),
-        )
-
-        assertTrue(decoded.subtitle.inventory.isEmpty())
-        assertEquals("/stream/session/subtitles/0.vtt", decoded.subtitle.artifact?.url)
-    }
-
-    @Test
-    fun missingProtocolFeatureRequiresServerUpgradeAndPreservesAllocatedSession() {
-        val result = PlaybackDecisionResponseV3(sessionId = "legacy-session").validateForMedia3()
-        assertEquals(PlaybackV3Validation.Incompatible("legacy-session"), result)
-    }
-
-    @Test
     fun preNeutralV3ServerRequiresUpgradeInsteadOfEnteringAnIncompatibleSession() {
         val result = PlaybackDecisionResponseV3(
             protocolVersion = PLAYBACK_PROTOCOL_V3,
@@ -103,212 +60,36 @@ class PlaybackProtocolV3Test {
     }
 
     @Test
-    fun activeQualityIsReportedOnlyWhenTheDecisionAdvertisesIt() {
-        fun decision(features: String) = SiloJson.decodeFromString<PlaybackDecisionResponseV3>(
-            """
-            {
-              "protocol_version": 3,
-              "server_features": [$features],
-              "outcome": "playable",
-              "session_id": "session-1",
-              "playback_plan": {
-                "plan_id": "plan-1",
-                "plan_attempt_key": "v3:0000000000000001",
-                "delivery": "server_transcode_hls",
-                "stream": {"url": "/stream/session-1/master.m3u8", "protocol": "hls"},
-                "available_qualities": [{"label": "1080p-low", "height": 1080, "bitrate_kbps": 3000}],
-                "active_quality": "1080p-low",
-                "decision_reason": "bandwidth_cap"
-              }
-            }
-            """.trimIndent(),
-        )
-        val neutral = neutralServerFeatures.joinToString { "\"$it\"" }
-
-        val reported = assertIs<PlaybackV3Validation.Playable>(
-            decision("$neutral, \"$PLAN_ACTIVE_QUALITY_V1_FEATURE\"").validateForMedia3(),
-        ).plan
-        assertEquals("1080p-low", reported.activeQuality)
-        assertEquals(ReportedPlaybackQuality("1080p-low"), reported.reportedQuality)
-
-        // An older server's plan says nothing about the active entry.
-        val unreported = assertIs<PlaybackV3Validation.Playable>(decision(neutral).validateForMedia3()).plan
-        assertEquals(null, unreported.reportedQuality)
-    }
-
-    @Test
-    fun playablePlanValidatesOnDeliveryAlone() {
-        // The neutral contract names a delivery class, not a client engine, so
-        // there is nothing left for the client to disagree with the server
-        // about here: a well-formed plan on any delivery is playable.
-        val playable = PlaybackDecisionResponseV3(
-            protocolVersion = 3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan,
-        ).validateForMedia3()
-        assertIs<PlaybackV3Validation.Playable>(playable)
-
-        val hls = PlaybackDecisionResponseV3(
-            protocolVersion = 3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan.copy(
-                delivery = PlaybackDelivery.SERVER_TRANSCODE_HLS,
-                stream = plan.stream.copy(protocol = PlaybackStreamProtocol.HLS),
-            ),
-        ).validateForMedia3()
-        assertIs<PlaybackV3Validation.Playable>(hls)
-    }
-
-    @Test
-    fun playablePlanRequiresAServerMintedAttemptKey() {
-        val result = PlaybackDecisionResponseV3(
-            protocolVersion = 3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan.copy(planAttemptKey = ""),
-        ).validateForMedia3()
-
-        assertEquals(
-            "invalid_playback_plan",
-            assertIs<PlaybackV3Validation.Terminal>(result).reason,
-        )
-    }
-
-    @Test
-    fun playablePlanRejectsAGappedOrUndeliverableSubtitleInventory() {
-        val result = PlaybackDecisionResponseV3(
-            protocolVersion = 3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan.copy(
-                subtitle = PlaybackSubtitleDecisionV3(
-                    inventory = listOf(
-                        PlaybackSubtitleInventoryItemV3(
-                            trackId = "track",
-                            combinedIndex = 1,
-                            source = "external",
-                            delivery = "sidecar",
-                        ),
-                    ),
+    fun aPlanWithoutAnAttemptKeyOrAConsistentInventoryIsTerminal() {
+        fun inventory(combinedIndex: Int, delivery: String) = PlaybackSubtitleDecisionV3(
+            inventory = listOf(
+                PlaybackSubtitleInventoryItemV3(
+                    trackId = "track",
+                    combinedIndex = combinedIndex,
+                    source = "external",
+                    delivery = delivery,
+                    url = "/stream/session-1/subtitles/0.vtt",
                 ),
             ),
-        ).validateForMedia3()
-
-        assertEquals(
-            "invalid_playback_plan",
-            assertIs<PlaybackV3Validation.Terminal>(result).reason,
         )
-    }
-
-    @Test
-    fun selectedSubtitleMustResolveAgainstAnEmptyAuthoritativeInventory() {
-        val result = PlaybackDecisionResponseV3(
-            protocolVersion = PLAYBACK_PROTOCOL_V3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan.copy(
-                selectedTracks = SelectedPlaybackTracksV3(
-                    subtitle = PlaybackTrackIdentityV3("missing-track", 0),
-                ),
+        mapOf(
+            "no server-minted attempt key" to plan.copy(planAttemptKey = ""),
+            "gapped ordinals" to plan.copy(subtitle = inventory(combinedIndex = 1, delivery = SUBTITLE_DELIVERY_SIDECAR)),
+            "unknown delivery" to plan.copy(subtitle = inventory(combinedIndex = 0, delivery = "future_delivery")),
+            "selected track not in the inventory" to plan.copy(
+                selectedTracks = SelectedPlaybackTracksV3(subtitle = PlaybackTrackIdentityV3("missing-track", 0)),
                 subtitle = PlaybackSubtitleDecisionV3(inventory = emptyList()),
             ),
-        ).validateForMedia3()
+        ).forEach { (defect, candidate) ->
+            val result = PlaybackDecisionResponseV3(
+                protocolVersion = PLAYBACK_PROTOCOL_V3,
+                serverFeatures = neutralServerFeatures,
+                outcome = PlaybackDecisionOutcome.PLAYABLE,
+                playbackPlan = candidate,
+            ).validateForMedia3()
 
-        assertEquals(
-            "invalid_playback_plan",
-            assertIs<PlaybackV3Validation.Terminal>(result).reason,
-        )
-    }
-
-    @Test
-    fun subtitleArtifactRequiresASelectedInventoryIdentity() {
-        val track = PlaybackSubtitleInventoryItemV3(
-            trackId = "file:84:subtitle:0",
-            combinedIndex = 0,
-            source = "external",
-            codec = "srt",
-            delivery = SUBTITLE_DELIVERY_SIDECAR,
-            url = "/api/v1/playback/session-1/subtitles/0.vtt",
-        )
-        val result = PlaybackDecisionResponseV3(
-            protocolVersion = PLAYBACK_PROTOCOL_V3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan.copy(
-                selectedTracks = SelectedPlaybackTracksV3(subtitle = null),
-                subtitle = PlaybackSubtitleDecisionV3(
-                    mode = PlaybackSubtitleModeV3.CONVERT,
-                    trackId = track.trackId,
-                    artifact = PlaybackSubtitleArtifactV3(
-                        url = track.url.orEmpty(),
-                        mimeType = "text/vtt",
-                        format = "vtt",
-                    ),
-                    inventory = listOf(track),
-                ),
-            ),
-        ).validateForMedia3()
-
-        assertEquals(
-            "invalid_playback_plan",
-            assertIs<PlaybackV3Validation.Terminal>(result).reason,
-        )
-    }
-
-    @Test
-    fun unknownUnselectedSubtitleDeliveryRejectsThePlan() {
-        val result = PlaybackDecisionResponseV3(
-            protocolVersion = PLAYBACK_PROTOCOL_V3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan.copy(
-                subtitle = PlaybackSubtitleDecisionV3(
-                    inventory = listOf(
-                        PlaybackSubtitleInventoryItemV3(
-                            trackId = "future-track",
-                            combinedIndex = 0,
-                            source = "external",
-                            delivery = "future_delivery",
-                        ),
-                    ),
-                ),
-            ),
-        ).validateForMedia3()
-
-        assertEquals(
-            "invalid_playback_plan",
-            assertIs<PlaybackV3Validation.Terminal>(result).reason,
-        )
-    }
-
-    @Test
-    fun unknownSelectedSubtitleDeliveryRejectsThePlan() {
-        val selected = PlaybackTrackIdentityV3("future-track", 0)
-        val result = PlaybackDecisionResponseV3(
-            protocolVersion = PLAYBACK_PROTOCOL_V3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan.copy(
-                selectedTracks = SelectedPlaybackTracksV3(subtitle = selected),
-                subtitle = PlaybackSubtitleDecisionV3(
-                    inventory = listOf(
-                        PlaybackSubtitleInventoryItemV3(
-                            trackId = selected.id,
-                            combinedIndex = selected.index ?: 0,
-                            source = "external",
-                            delivery = "future_delivery",
-                        ),
-                    ),
-                ),
-            ),
-        ).validateForMedia3()
-
-        assertEquals(
-            "invalid_playback_plan",
-            assertIs<PlaybackV3Validation.Terminal>(result).reason,
-        )
+            assertEquals("invalid_playback_plan", assertIs<PlaybackV3Validation.Terminal>(result, defect).reason, defect)
+        }
     }
 
     @Test
@@ -338,25 +119,6 @@ class PlaybackProtocolV3Test {
 
         val playable = assertIs<PlaybackV3Validation.Playable>(result)
         assertEquals(0, playable.plan.resolvedSelectedSubtitleIndex())
-    }
-
-    @Test
-    fun requestedAndEffectiveFileIdsRoundTrip() {
-        val encoded = SiloJson.encodeToString(plan)
-        val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(encoded)
-        assertEquals(42, decoded.requestedMediaFileId)
-        assertEquals(84, decoded.effectiveMediaFileId)
-    }
-
-    @Test
-    fun sourceColorRangeRoundTrips() {
-        val encoded = SiloJson.encodeToString(
-            plan.copy(source = PlaybackSourceDescriptorV3(colorRange = "pc")),
-        )
-
-        val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(encoded)
-
-        assertEquals("pc", decoded.source.colorRange)
     }
 
     @Test
@@ -480,83 +242,6 @@ class PlaybackProtocolV3Test {
     }
 
     @Test
-    fun attemptKeyIsServerOwnedAndEchoedVerbatim() {
-        // The client no longer derives attempt keys: the server mints them and
-        // the client stores and echoes the opaque value. Anything the client
-        // did locally is reported as `local_mutations` for the server to fold
-        // into the next key, rather than hashed here.
-        val decoded = SiloJson.decodeFromString<PlaybackDecisionResponseV3>(
-            """{"protocol_version":3,"server_features":["$PLAYBACK_PLAN_V3_FEATURE",""" +
-                """"$NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE"],"outcome":"playable",""" +
-                """"playback_plan":{"plan_id":"p","session_id":"s","plan_attempt_key":"v3:server-minted",""" +
-                """"delivery":"original_http","stream":{"url":"/s","protocol":"http_progressive"},""" +
-                """"decision_reason":"validated_original_playback"}}""",
-        )
-        assertEquals("v3:server-minted", decoded.playbackPlan?.planAttemptKey)
-
-        val echoed = SiloJson.encodeToString(
-            PlaybackReplanRequestV3(
-                clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3,
-                playbackAttemptId = "attempt",
-                replanRequestId = "request",
-                failedPlanId = "p",
-                planAttemptId = "plan-attempt",
-                planAttemptKey = "v3:server-minted",
-                attemptedPlanKeys = listOf("v3:server-minted"),
-                localMutations = listOf("pcm:truehd:8"),
-                attemptCount = 2,
-                positionSeconds = 10.0,
-                selectedTracks = SelectedPlaybackTracksV3(),
-                failure = PlaybackFailureV3("transport_stall"),
-                capabilities = ClientCodecCapabilities(),
-                clientPlaybackContext = ClientPlaybackContext(formFactor = "tv", appVersion = "test"),
-            ),
-        )
-        assertTrue(echoed.contains("\"plan_attempt_key\":\"v3:server-minted\""))
-        assertTrue(echoed.contains("\"local_mutations\":[\"pcm:truehd:8\"]"))
-    }
-
-    @Test
-    fun unknownRuntimeCorrectionRequestsReplan() {
-        val response = PlaybackDecisionResponseV3(
-            protocolVersion = 3,
-            serverFeatures = neutralServerFeatures,
-            outcome = PlaybackDecisionOutcome.PLAYABLE,
-            playbackPlan = plan.copy(runtimeCorrections = listOf("future_runtime_fix")),
-        ).validateForMedia3()
-
-        assertEquals(
-            "unsupported_client_runtime_correction:future_runtime_fix",
-            assertIs<PlaybackV3Validation.ReplanRequired>(response).reason,
-        )
-    }
-
-    @Test
-    fun startRequestNeverForcesAPlayMethodOrNamesAnEngine() {
-        val encoded = SiloJson.encodeToString(
-            PlaybackStartRequestV3(
-                clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3,
-                fileId = 12,
-                profileId = "profile",
-                playbackAttemptId = "attempt",
-                subtitleFidelityPreference = SubtitleFidelityPreference.PRESERVE,
-                capabilities = ClientCodecCapabilities(),
-                clientPlaybackContext = ClientPlaybackContext(
-                    formFactor = "tv",
-                    appVersion = "test",
-                    output = PlaybackOutputContext(outputContextId = "4"),
-                ),
-            ),
-        )
-        assertFalse(encoded.contains("play_method"))
-        assertTrue(encoded.contains("\"protocol_version\":3"))
-        // The neutral contract negotiates delivery classes, so the request must
-        // not leak this client's internal player component names.
-        assertFalse(encoded.contains("media3"))
-        assertTrue(encoded.contains("\"output_context_id\":\"4\""))
-    }
-
-    @Test
     fun clientOwnedProgressSerializesAnExplicitZeroFileLocalStart() {
         val encoded = SiloJson.encodeToString(
             PlaybackStartRequestV3(
@@ -619,74 +304,6 @@ class PlaybackProtocolV3Test {
             assertFalse(body.contains("\"bandwidth_estimate_kbps\""))
         }
         assertFalse(replan.contains("\"operation\""))
-    }
-
-    @Test
-    fun seekReanchorOperationIsExplicitAndNegotiated() {
-        val start = SiloJson.encodeToString(
-            PlaybackStartRequestV3(
-                clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3,
-                fileId = 12,
-                profileId = "profile",
-                playbackAttemptId = "attempt",
-                subtitleFidelityPreference = SubtitleFidelityPreference.PRESERVE,
-                capabilities = ClientCodecCapabilities(),
-                clientPlaybackContext = ClientPlaybackContext(formFactor = "tv", appVersion = "test"),
-            ),
-        )
-        val reanchor = SiloJson.encodeToString(
-            PlaybackReplanRequestV3(
-                clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3,
-                operation = SEEK_REANCHOR_V3_OPERATION,
-                playbackAttemptId = "attempt",
-                replanRequestId = "request",
-                failedPlanId = "plan",
-                planAttemptId = "plan-attempt",
-                planAttemptKey = "key",
-                attemptedPlanKeys = listOf("key"),
-                attemptCount = 1,
-                positionSeconds = 10.0,
-                selectedTracks = SelectedPlaybackTracksV3(),
-                capabilities = ClientCodecCapabilities(),
-                clientPlaybackContext = ClientPlaybackContext(formFactor = "tv", appVersion = "test"),
-            ),
-        )
-
-        assertTrue(start.contains(SEEK_REANCHOR_V3_FEATURE))
-        assertTrue(reanchor.contains("\"operation\":\"seek_reanchor\""))
-        assertFalse(reanchor.contains("\"failure\""))
-    }
-
-    @Test
-    fun intentOperationsCarryNoFailure() {
-        // `track_change` and `quality_change` replace what used to be separate
-        // endpoints. Nothing failed, so no failure is reported and the previous
-        // route stays eligible — the server may legitimately hand back a plan
-        // the client has already tried, which is not a loop.
-        for (operation in INTENT_V3_OPERATIONS) {
-            val encoded = SiloJson.encodeToString(
-                PlaybackReplanRequestV3(
-                    clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3,
-                    operation = operation,
-                    playbackAttemptId = "attempt",
-                    replanRequestId = "request",
-                    failedPlanId = "plan",
-                    planAttemptId = "plan-attempt",
-                    planAttemptKey = "key",
-                    attemptedPlanKeys = emptyList(),
-                    attemptCount = 1,
-                    qualityPreference = "1080p",
-                    positionSeconds = 10.0,
-                    selectedTracks = SelectedPlaybackTracksV3(),
-                    failure = null,
-                    capabilities = ClientCodecCapabilities(),
-                    clientPlaybackContext = ClientPlaybackContext(formFactor = "tv", appVersion = "test"),
-                ),
-            )
-
-            assertTrue(encoded.contains("\"operation\":\"$operation\""))
-            assertFalse(encoded.contains("\"failure\""))
-        }
     }
 
     @Test

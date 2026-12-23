@@ -16,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.viewinterop.AndroidView
 import org.siloserver.silo.common.R
@@ -26,6 +27,7 @@ import java.text.NumberFormat
 @Composable
 internal fun DownloadLimitRow() {
     val context = LocalContext.current
+    val strings = LocalResources.current
     val store = remember(context) { DownloadStorageLimit(context) }
     var saved by remember(store) { mutableIntStateOf(store.gigabytes) }
     var showing by rememberSaveable { mutableStateOf(false) }
@@ -34,7 +36,7 @@ internal fun DownloadLimitRow() {
     val unlimited = stringResource(R.string.downloads_device_storageUnlimited)
     val locale = currentFormatLocale()
     val format = remember(locale) { NumberFormat.getIntegerInstance(locale) }
-    fun label(gb: Int) = if (gb == 0) unlimited else context.getString(R.string.detail_sizeGb, format.format(gb))
+    fun label(gb: Int) = if (gb == 0) unlimited else strings.getString(R.string.detail_sizeGb, format.format(gb))
     SettingsNavigationRow(
         label = title,
         value = label(saved),

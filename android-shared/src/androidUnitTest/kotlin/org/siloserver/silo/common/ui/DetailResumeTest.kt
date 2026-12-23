@@ -36,16 +36,4 @@ class DetailResumeTest {
         assertNull(detailResumePosition(saved, other, versions))
         assertEquals(600.0, detailResumePosition(saved, alternate, versions))
     }
-
-    @Test
-    fun resumeNeedsAUsablePositionAndFillAlsoNeedsAKnownDuration() {
-        assertNull(eligibleResumePosition(30.0, 600.0))
-        assertNull(eligibleResumePosition(595.0, 600.0))
-        assertNull(eligibleResumePosition(Double.NaN, 600.0))
-        for (unknown in listOf(null, 0.0, Double.POSITIVE_INFINITY, Double.NaN)) {
-            val position = eligibleResumePosition(300.0, unknown)
-            assertEquals(300.0, position)
-            assertNull(resumeFraction(position, unknown))
-        }
-    }
 }

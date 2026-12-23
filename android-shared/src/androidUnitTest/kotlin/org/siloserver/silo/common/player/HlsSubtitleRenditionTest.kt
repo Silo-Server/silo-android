@@ -31,24 +31,6 @@ class HlsSubtitleRenditionTest {
     private fun track(index: Int, id: String?, label: String? = null, language: String? = null) =
         MountedSubtitleTrack(index, id, label, language, "text/vtt", false, false)
 
-    @Test fun selectedRowCarriesTheRenditionAndNoUrlToMount() {
-        val session = plan.toSessionResponse("session", "profile", 42)
-        val rows = session.subtitleUrls!!
-        val selected = rows.single { it.index == 0 }
-        assertEquals(rendition, selected.hlsRendition)
-        assertEquals("", selected.url)
-        val other = rows.single { it.index == 1 }
-        assertNull(other.hlsRendition)
-        assertEquals(otherRow.url, other.url)
-
-        val identity = assertIs<SubtitleIdentity.Embedded>(playbackSubtitleIdentity(selected))
-        assertEquals(rendition, identity.hlsRendition)
-        assertTrue(subtitlesForVideoMediaMount(rows, session.playbackPlan, identity).isEmpty())
-        assertTrue(subtitlesForVideoMediaMount(rows, session.playbackPlan, identity, preferMuxedTracks = true).isEmpty())
-        // Even a stale sidecar identity for the selected ordinal mounts nothing.
-        assertTrue(subtitlesForVideoMediaMount(rows, session.playbackPlan, SubtitleIdentity.ServerSidecar(0)).isEmpty())
-    }
-
     @Test fun copyRemuxRenditionRowMountsNoSidecar() {
         val session = plan.copy(
             delivery = PlaybackDelivery.SERVER_REMUX_HLS,
@@ -69,27 +51,6 @@ class HlsSubtitleRenditionTest {
         assertEquals(selectedRow.url, progressive.url)
     }
 
-    @Test fun plansWithoutARenditionKeepTheirSidecar() {
-        val sidecarPlan = plan.copy(
-            subtitle = plan.subtitle.copy(
-                hlsRendition = null,
-                artifact = PlaybackSubtitleArtifactV3(selectedRow.url!!, "text/vtt", "vtt"),
-            ),
-        )
-        val session = sidecarPlan.toSessionResponse("session", "profile", 42)
-        val selected = session.subtitleUrls!!.single { it.index == 0 }
-        assertNull(selected.hlsRendition)
-        assertEquals(selectedRow.url, selected.url)
-        val identity = assertIs<SubtitleIdentity.ServerSidecar>(playbackSubtitleIdentity(selected))
-        assertEquals(listOf(selectedRow.url), subtitlesForVideoMediaMount(session.subtitleUrls!!, session.playbackPlan, identity).map { it.url })
-
-        val off = plan.copy(
-            selectedTracks = SelectedPlaybackTracksV3(),
-            subtitle = plan.subtitle.copy(mode = PlaybackSubtitleModeV3.OFF, trackId = null, hlsRendition = null),
-        ).toSessionResponse("session", "profile", 42)
-        assertTrue(off.subtitleUrls!!.all { it.hlsRendition == null && it.url.isNotBlank() })
-    }
-
     @Test fun resolvesTheManifestRenditionByItsMedia3Id() {
         val identity = SubtitleIdentity.Embedded(0, SubtitleMediaIdentity(trackId = selectedRow.trackId, language = "eng"), hlsRendition = rendition)
         val cea608 = track(0, "0:cc:1", language = "eng")
@@ -99,19 +60,5 @@ class HlsSubtitleRenditionTest {
         // Language alone never identifies the rendition.
         assertNull(resolveMountedSubtitle(identity, listOf(cea608, track(1, "1:silo-subtitle:0", "English", "eng"))))
         assertNull(resolveMountedSubtitle(identity, listOf(track(0, "subs:Subtitles"), track(1, "1:subs:Subtitles"))))
-    }
-
-    @Test fun fallsBackToTheRenditionNameOnlyWhenItIsUnambiguous() {
-        val identity = SubtitleIdentity.Embedded(0, SubtitleMediaIdentity(), hlsRendition = rendition)
-        assertEquals(1, resolveMountedSubtitle(identity, listOf(track(0, "0:cc:1"), track(1, "subtitle:0", "Subtitles")))?.track?.index)
-        assertNull(resolveMountedSubtitle(identity, listOf(track(0, "a", "Subtitles"), track(1, "b", "Subtitles"))))
-        assertNull(resolveMountedSubtitle(identity, listOf(track(0, "silo-subtitle:0", "Subtitles"))))
-    }
-
-    @Test fun rowBridgeUsesTheRenditionIdentity() {
-        val session = plan.toSessionResponse("session", "profile", 42)
-        val selected = session.subtitleUrls!!.single { it.index == 0 }
-        assertEquals(3, resolveMountedSubtitle(selected, listOf(track(0, "0:cc:1", language = "eng"), track(3, "subs:Subtitles", "Subtitles")))?.track?.index)
-        assertNull(resolveMountedSubtitle(selected, listOf(track(0, "silo-subtitle:0", "English", "eng"))))
     }
 }

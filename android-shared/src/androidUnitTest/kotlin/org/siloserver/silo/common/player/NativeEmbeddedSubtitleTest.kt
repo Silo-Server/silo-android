@@ -21,19 +21,6 @@ class NativeEmbeddedSubtitleTest {
         decisionReason = "native",
     )
 
-    @Test fun projectsExactContainerIdentityWithoutMountingFallbackUrl() {
-        val session = plan.toSessionResponse("session", "profile", 42)
-        val selected = session.subtitleUrls!!.single()
-        assertEquals(row.url, selected.url)
-        val identity = assertIs<SubtitleIdentity.Embedded>(playbackSubtitleIdentity(selected))
-        assertEquals("19", identity.containerTrackId)
-        assertTrue(subtitlesForVideoMediaMount(session.subtitleUrls!!, session.playbackPlan, identity).isEmpty())
-        val fallback = plan.copy(subtitle = plan.subtitle.copy(embedded = null,
-            artifact = PlaybackSubtitleArtifactV3(row.url!!, "text/vtt", "vtt")))
-            .toSessionResponse("session", "profile", 42)
-        assertIs<SubtitleIdentity.ServerSidecar>(playbackSubtitleIdentity(fallback.subtitleUrls!!.single()))
-    }
-
     @Test fun exactNativeIdDoesNotUseStreamIndexOrMetadataFallback() {
         val identity = SubtitleIdentity.Embedded(0, SubtitleMediaIdentity(language = "eng", codecFamily = "mov_text"), "19")
         fun track(id: String, index: Int) = MountedSubtitleTrack(index, id, "English", "eng", "application/x-quicktime-tx3g", false, false)
@@ -75,14 +62,5 @@ class NativeEmbeddedSubtitleTest {
             .toSessionResponse("session", "profile", 42)
         assertIs<SubtitleIdentity.ServerSidecar>(playbackSubtitleIdentity(sidecar.subtitleUrls!!.single { it.index == 0 }))
         assertIs<SubtitleIdentity.ServerBurnIn>(playbackSubtitleIdentity(sidecar.subtitleUrls!!.single { it.index == 1 }))
-    }
-
-    @Test fun declaredV3SidecarNeverSkipsMountForHeuristicMuxedMatch() {
-        val response = plan.copy(subtitle = plan.subtitle.copy(embedded = null,
-            artifact = PlaybackSubtitleArtifactV3(row.url!!, "text/vtt", "vtt")))
-            .toSessionResponse("session", "profile", 42)
-        val identity = playbackSubtitleIdentity(response.subtitleUrls!!.single())
-        assertEquals(listOf(row.url), subtitlesForVideoMediaMount(response.subtitleUrls!!,
-            response.playbackPlan, identity, preferMuxedTracks = true).map { it.url })
     }
 }

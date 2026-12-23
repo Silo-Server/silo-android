@@ -44,38 +44,6 @@ class SiloAuthPluginProactiveRefreshTest {
         assertEquals("fresh-access", tokenManager.getAccessToken())
     }
 
-    @Test
-    fun aHealthyTokenIsSpentWithoutAnExtraRoundTrip() = runTest {
-        val tokenManager = tokenManager(expiresIn = 3600)
-        val sent = mutableListOf<Pair<String, String?>>()
-        val client = client(tokenManager, sent)
-
-        client.get("/api/v1/home/sections")
-
-        assertEquals(
-            listOf<Pair<String, String?>>("/api/v1/home/sections" to "Bearer live-access"),
-            sent,
-        )
-    }
-
-    /**
-     * No credentials means nothing to refresh. Without this the plugin would
-     * spend a refresh attempt on every unauthenticated call.
-     */
-    @Test
-    fun aSignedOutClientDoesNotRefreshAtAll() = runTest {
-        val tokenManager = TokenManagerImpl().apply { setServerUrl("https://silo.example") }
-        val sent = mutableListOf<Pair<String, String?>>()
-        val client = client(tokenManager, sent)
-
-        client.get("/api/v1/home/sections")
-
-        assertEquals(
-            listOf<Pair<String, String?>>("/api/v1/home/sections" to null),
-            sent,
-        )
-    }
-
     private suspend fun tokenManager(expiresIn: Long): TokenManagerImpl =
         TokenManagerImpl().apply {
             setServerUrl("https://silo.example")

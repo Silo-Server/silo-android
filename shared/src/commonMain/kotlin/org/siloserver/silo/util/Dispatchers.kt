@@ -1,6 +1,7 @@
 package org.siloserver.silo.util
 
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 
-expect val ioDispatcher: CoroutineDispatcher
-expect val mainDispatcher: CoroutineDispatcher
+val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+val mainDispatcher: CoroutineDispatcher = Dispatchers.Main

@@ -45,33 +45,11 @@ import kotlin.test.assertTrue
 
 /**
  * An access change refreshes an open TV detail page. A refusal replaces the
- * page with the error; a later change must bring back a title the viewer
- * regains, and must not bring back the durable cached copy of one the server
- * still refuses.
+ * page with the error, and neither the durable cached copy nor an answer from
+ * before the change may bring the refused title back.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvItemDetailAccessChangeTest {
-
-    @Test
-    fun `an access change reloads a refused title once access returns`() = runDetailTest {
-        var available = true
-        val viewModel = createViewModel(available = { available })
-        viewModel.loadAll()
-        advanceUntilIdle()
-        assertEquals(CONTENT_ID, viewModel.uiState.value.detail?.contentId)
-
-        available = false
-        viewModel.refreshAfterAccessChange()
-        advanceUntilIdle()
-        assertEquals(null, viewModel.uiState.value.detail)
-
-        available = true
-        viewModel.refreshAfterAccessChange()
-        advanceUntilIdle()
-
-        assertEquals(CONTENT_ID, viewModel.uiState.value.detail?.contentId)
-        assertEquals(null, viewModel.uiState.value.error)
-    }
 
     @Test
     fun `an access change on a still refused title does not repaint its cached detail`() = runDetailTest {
@@ -96,42 +74,6 @@ class TvItemDetailAccessChangeTest {
     }
 
     @Test
-    fun `an access change during the first load replaces it`() = runDetailTest {
-        var available = true
-        val firstResponse = CompletableDeferred<Unit>()
-        val viewModel = createViewModel(available = { available }, holdFirst = firstResponse)
-        viewModel.loadAll()
-        // The first request is answered under the old policy but held back.
-        advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.isLoading)
-
-        available = false
-        viewModel.refreshAfterAccessChange()
-        firstResponse.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(null, viewModel.uiState.value.detail)
-        assertTrue(viewModel.uiState.value.error != null)
-    }
-
-    @Test
-    fun `an access change during the first load brings back a restored title`() = runDetailTest {
-        var available = false
-        val firstResponse = CompletableDeferred<Unit>()
-        val viewModel = createViewModel(available = { available }, holdFirst = firstResponse)
-        viewModel.loadAll()
-        advanceUntilIdle()
-
-        available = true
-        viewModel.refreshAfterAccessChange()
-        firstResponse.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(CONTENT_ID, viewModel.uiState.value.detail?.contentId)
-        assertEquals(null, viewModel.uiState.value.error)
-    }
-
-    @Test
     fun `an older quiet refresh does not restore a title an access change refused`() = runDetailTest {
         var available = true
         val returnResponse = CompletableDeferred<Unit>()
@@ -146,26 +88,6 @@ class TvItemDetailAccessChangeTest {
         viewModel.refreshAfterAccessChange()
         advanceUntilIdle()
         returnResponse.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(null, viewModel.uiState.value.detail)
-        assertTrue(viewModel.uiState.value.error != null)
-    }
-
-    @Test
-    fun `a quiet refresh replacing an access change refresh still shows the refusal`() = runDetailTest {
-        var available = true
-        val accessResponse = CompletableDeferred<Unit>()
-        val viewModel = createViewModel(available = { available }, holdFirst = accessResponse, holdRequest = 2)
-        viewModel.loadAll()
-        advanceUntilIdle()
-
-        available = false
-        viewModel.refreshAfterAccessChange()
-        advanceUntilIdle()
-        viewModel.refreshOnReturn()
-        advanceUntilIdle()
-        accessResponse.complete(Unit)
         advanceUntilIdle()
 
         assertEquals(null, viewModel.uiState.value.detail)

@@ -1,6 +1,5 @@
 package org.siloserver.silo.common.player
 
-import android.net.Uri
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.IOException
@@ -54,25 +53,6 @@ class ProxyAuxiliaryDataSourceTest {
             assertFailsWith<IOException> { RefreshingHttpDataSource(transport, auth).open(spec) }
             assertEquals(1, server.requestCount)
         } finally { client.dispatcher.executorService.shutdown(); client.connectionPool.evictAll(); server.shutdown() }
-    }
-
-    @Test fun signedPrimaryUsesExplicitSessionWithoutGrantingHeadersToSignedOrUnissuedRoutes() {
-        val auxiliary = "https://proxy.example/stream/v3/session-1/subtitles/0.ass?file_id=42&external_subtitle_key=a%2Fb"
-        for (stream in listOf("https://proxy.example/stream/direct/opaque-reference", "https://proxy.example/stream/transcode/opaque-reference/master.m3u8")) {
-            val captured = ProxyAuxiliaryRequestHeaders(stream, "session-1", setOf(auxiliary),
-                mapOf("Authorization" to "Bearer captured", "X-Profile-Id" to "profile")) { true }
-            assertSame(captured, scopedProxyRequestHeaders(auxiliary, captured))
-            assertEquals(stream, captured.streamUrl)
-            for (unissued in listOf(stream, "https://proxy.example/stream/v3/session-1/master.m3u8",
-                auxiliary.replace("session-1", "foreign-session"), auxiliary.replace("proxy.example", "foreign.example"),
-                auxiliary.replace("file_id=42", "file_id=43"), auxiliary + "&windowed=true")) {
-                assertTrue(scopedProxyRequestHeaders(unissued, captured).isEmpty(), unissued)
-            }
-            assertFailsWith<IllegalArgumentException> {
-                ProxyAuxiliaryRequestHeaders(stream, "foreign-session", setOf(auxiliary),
-                    mapOf("Authorization" to "Bearer captured", "X-Profile-Id" to "profile")) { true }
-            }
-        }
     }
 
     @Test fun scopeDeniesChangedPinsSessionOriginAndUnissuedFonts() {

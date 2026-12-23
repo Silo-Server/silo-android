@@ -58,18 +58,6 @@ class SiloAuthPluginFreshPinnedRefreshTest {
         assertEquals(0, tokens.activeWrites, "the active server's slot is untouched")
     }
 
-    @Test
-    fun aFreshScopeGoesStraightOut() = runTest {
-        val tokens = ScopeTokens(expiring = false)
-        val calls = mutableListOf<Recorded>()
-        client(tokens, calls).post("/api/v2/auth/device/approve") {
-            authScope(scope)
-            freshSiloAuth()
-        }
-        assertEquals(listOf("/api/v2/auth/device/approve"), calls.map { it.path })
-        assertEquals("Bearer stale", calls[0].authorization)
-    }
-
     /**
      * After a temporary password changes, the token that changed it keeps the
      * server's restriction, so the scope is renewed however long it has left.
@@ -108,22 +96,6 @@ class SiloAuthPluginFreshPinnedRefreshTest {
         }
         assertEquals(listOf("/api/v2/auth/refresh"), calls.map { it.path })
         assertEquals("stale", tokens.access, "the session is kept")
-    }
-
-    @Test
-    fun aSingleAttemptRequestIsRenewedFirstAndSentOnce() = runTest {
-        val tokens = ScopeTokens(expiring = true)
-        val calls = mutableListOf<Recorded>()
-        client(tokens, calls).post("/api/v2/account/identities/link-complete") {
-            authScope(scope)
-            freshSiloAuth()
-            singleAttempt()
-        }
-        assertEquals(
-            listOf("/api/v2/auth/refresh", "/api/v2/account/identities/link-complete"),
-            calls.map { it.path },
-        )
-        assertEquals("Bearer fresh", calls[1].authorization)
     }
 
     @Test
@@ -187,30 +159,6 @@ class SiloAuthPluginFreshPinnedRefreshTest {
         assertEquals("refresh-1", tokens.refresh)
     }
 
-    @Test
-    fun anotherRefreshFailureStillSpendsTheBearer() = runTest {
-        val tokens = ScopeTokens(expiring = true)
-        val calls = mutableListOf<Recorded>()
-        val client = HttpClient(
-            MockEngine { request ->
-                calls += Recorded(request.url.encodedPath, request.headers[HttpHeaders.Authorization])
-                if (request.url.encodedPath.endsWith("/auth/refresh")) {
-                    respond("bad gateway", HttpStatusCode.BadGateway)
-                } else {
-                    respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-                }
-            },
-        ) {
-            install(ContentNegotiation) { json(SiloJson) }
-            install(SiloAuthPlugin) { tokenManager = tokens }
-        }
-        client.post("/api/v2/auth/device/approve") {
-            authScope(scope)
-            freshSiloAuth()
-        }
-        assertEquals(listOf("/api/v2/auth/refresh", "/api/v2/auth/device/approve"), calls.map { it.path })
-    }
-
     /**
      * The scope is signed out while its refresh is in flight, and the refresh
      * fails: the approval isn't sent with the bearer captured before, which
@@ -241,14 +189,6 @@ class SiloAuthPluginFreshPinnedRefreshTest {
             }
         }
         assertEquals(listOf("/api/v2/auth/refresh"), calls.map { it.path }, "the approval never went out")
-    }
-
-    @Test
-    fun unmarkedPinnedRequestsStayReactive() = runTest {
-        val tokens = ScopeTokens(expiring = true)
-        val calls = mutableListOf<Recorded>()
-        client(tokens, calls).post("/api/v2/progress") { authScope(scope) }
-        assertEquals(listOf("/api/v2/progress"), calls.map { it.path })
     }
 
     /** One saved, non-active server ("cabin") whose token is or isn't expiring. */

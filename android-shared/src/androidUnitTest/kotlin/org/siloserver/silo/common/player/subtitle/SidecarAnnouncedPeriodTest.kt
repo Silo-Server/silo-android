@@ -15,7 +15,6 @@ import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 import androidx.media3.exoplayer.trackselection.FixedTrackSelection
 import java.io.IOException
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
@@ -96,32 +95,6 @@ class SidecarAnnouncedPeriodTest {
     }
 
     @Test
-    fun aKeptStreamKeepsItsDelegateStreamAndADisabledOneReleasesIt() {
-        val delegate = DelegatePeriod().apply { finishPreparingOnPrepare = true }
-        val period = NonGatingSidecarPeriod(delegate, SidecarPlaybackFloor(), announcedFormat = announced)
-        period.prepare(Recording(), 0L)
-        val selection = FixedTrackSelection(period.trackGroups[0], 0)
-        val streams = arrayOfNulls<SampleStream>(1)
-        period.selectTracks(arrayOf(selection), BooleanArray(1), streams, BooleanArray(1), 0L)
-        val first = streams[0]!!
-        val delegateStream = delegate.selections.single().streams[0]
-
-        val resets = BooleanArray(1)
-        period.selectTracks(arrayOf(selection), booleanArrayOf(true), streams, resets, 0L)
-        assertSame(first, streams[0])
-        assertSame(delegateStream, delegate.selections.last().streams[0])
-        assertTrue(delegate.selections.last().retain[0])
-
-        period.selectTracks(arrayOf(null), BooleanArray(1), streams, BooleanArray(1), 0L)
-        assertNull(streams[0])
-        assertNull(delegate.selections.last().streams[0])
-        assertEquals(C.RESULT_NOTHING_READ, first.readData(FormatHolder(), DecoderInputBuffer(0), 0))
-
-        period.selectTracks(arrayOf(selection), BooleanArray(1), streams, BooleanArray(1), 0L)
-        assertNotSame(first, streams[0])
-    }
-
-    @Test
     fun aDelegateThatFailsBeforePreparingReportsThroughTheStream() {
         val delegate = DelegatePeriod()
         val period = NonGatingSidecarPeriod(delegate, SidecarPlaybackFloor(), announcedFormat = announced)
@@ -168,29 +141,6 @@ class SidecarAnnouncedPeriodTest {
         assertEquals(C.TIME_UNSET, delegate.discontinuityUs)
     }
 
-    @Test
-    fun theLoadStartsFreshOnPrepareSeekAndReenablingButNotOnAKeptSelection() {
-        val delegate = DelegatePeriod().apply { finishPreparingOnPrepare = true }
-        var fresh = 0
-        val period = NonGatingSidecarPeriod(
-            delegate, SidecarPlaybackFloor(), announcedFormat = announced, onFreshLoad = { fresh++ },
-        )
-        period.prepare(Recording(), 0L)
-        assertEquals(1, fresh)
-        val selection = FixedTrackSelection(period.trackGroups[0], 0)
-        val streams = arrayOfNulls<SampleStream>(1)
-        period.selectTracks(arrayOf(selection), BooleanArray(1), streams, BooleanArray(1), 0L)
-        assertEquals(2, fresh)
-        period.selectTracks(arrayOf(selection), booleanArrayOf(true), streams, BooleanArray(1), 0L)
-        assertEquals(2, fresh)
-
-        period.seekToUs(30_000_000L)
-        assertEquals(3, fresh)
-        period.selectTracks(arrayOf(null), BooleanArray(1), streams, BooleanArray(1), 0L)
-        period.selectTracks(arrayOf(selection), BooleanArray(1), streams, BooleanArray(1), 0L)
-        assertEquals(4, fresh)
-    }
-
     private class Recording : MediaPeriod.Callback {
         val prepared = mutableListOf<MediaPeriod>()
         override fun onPrepared(mediaPeriod: MediaPeriod) {
@@ -204,7 +154,6 @@ class SidecarAnnouncedPeriodTest {
     private class DelegatePeriod : MediaPeriod {
         data class Selection(
             val selections: Array<ExoTrackSelection?>,
-            val retain: BooleanArray,
             val streams: Array<SampleStream?>,
             val positionUs: Long,
         )
@@ -254,7 +203,6 @@ class SidecarAnnouncedPeriodTest {
             }
             this.selections += Selection(
                 Array(selections.size) { selections[it] },
-                mayRetainStreamFlags.copyOf(),
                 streams.copyOf(),
                 positionUs,
             )

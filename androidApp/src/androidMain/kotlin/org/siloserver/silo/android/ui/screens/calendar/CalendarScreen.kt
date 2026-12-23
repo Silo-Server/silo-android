@@ -76,8 +76,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
@@ -251,14 +253,10 @@ fun CalendarScreen(
         CalendarHeaderCard(
             state = state,
             locale = locale,
-            hazeModifier = Modifier.hazeEffect(state = haze) {
-                blurRadius = 20.dp
-                noiseFactor = 0f
-                // iOS Glass.regular on a dark canvas reads as a lifted grey;
-                // a light wash over the blur gives the same lift here.
-                tints = listOf(HazeTint(Color.White.copy(alpha = 0.06f)))
-                fallbackTint = HazeTint(Color(0xFF161616).copy(alpha = 0.96f))
-            },
+            hazeModifier = Modifier.hazeBlur(
+                input = HazeInput.Sources(haze),
+                style = CalendarHeaderGlassStyle,
+            ),
             headerActions = headerActions,
             onSelectDay = { day ->
                 viewModel.selectDay(day)
@@ -278,6 +276,16 @@ fun CalendarScreen(
 }
 
 // MARK: - Header card
+
+// Haze compares styles by identity, so this is built once.
+private val CalendarHeaderGlassStyle = HazeBlurStyle {
+    blurRadius(20.dp)
+    noiseFactor(0f)
+    // iOS Glass.regular on a dark canvas reads as a lifted grey; a light wash
+    // over the blur gives the same lift here.
+    colorEffects(listOf(HazeColorEffect.tint(Color.White.copy(alpha = 0.06f))))
+    fallbackColorEffect(HazeColorEffect.tint(Color(0xFF161616).copy(alpha = 0.96f)))
+}
 
 /**
  * The floating glass card: month label · Today · actions on the first row,

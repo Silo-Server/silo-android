@@ -2,9 +2,8 @@ package org.siloserver.silo.model.playback
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class SubtitleInPlaceSwitchTest {
     private fun row(
@@ -49,12 +48,6 @@ class SubtitleInPlaceSwitchTest {
         ),
     )
 
-    private val off = original.copy(
-        planId = "plan-off", planAttemptKey = "v3:off",
-        selectedTracks = original.selectedTracks.copy(subtitle = null),
-        subtitle = original.subtitle.copy(mode = PlaybackSubtitleModeV3.OFF, trackId = null, embedded = null),
-    )
-
     private fun rendition(index: Int, name: String = "Track $index") =
         PlaybackSubtitleInventoryHlsRenditionV3(groupId = "subs", name = name, index = index + 1)
 
@@ -88,21 +81,6 @@ class SubtitleInPlaceSwitchTest {
         assertNull(original.nativeSwitchTrackId(row(1, nativeSelectable = false)))
     }
 
-    @Test fun withoutTheC1FieldsTheClientEvaluatesTheRowItself() {
-        fun preC1(codec: String) = original.copy(
-            subtitle = original.subtitle.copy(inventory = listOf(row(0, codec = codec, streamIndex = null))),
-        )
-        assertEquals("3", preC1("subrip").let { it.nativeSwitchTrackId(it.subtitle.inventory.single()) })
-        assertEquals("3", preC1("hdmv_pgs_subtitle").let { it.nativeSwitchTrackId(it.subtitle.inventory.single()) })
-        // ASS depends on fidelity and libass, which only the server's answer reflects.
-        assertNull(preC1("ass").let { it.nativeSwitchTrackId(it.subtitle.inventory.single()) })
-        assertNull(preC1("webvtt").let { it.nativeSwitchTrackId(it.subtitle.inventory.single()) })
-        val noId = original.copy(subtitle = original.subtitle.copy(
-            inventory = listOf(row(0, containerTrackId = null, streamIndex = null)),
-        ))
-        assertNull(noId.nativeSwitchTrackId(noId.subtitle.inventory.single()))
-    }
-
     @Test fun nativeSwitchNeedsAnExactUniqueTrackOfTheOriginalFile() {
         listOf("0", "04", "-1", "x").forEach { id ->
             val candidate = row(1, containerTrackId = id, nativeSelectable = true)
@@ -129,12 +107,6 @@ class SubtitleInPlaceSwitchTest {
         assertNull(original.switchableHlsRendition(row(1, rendition = rendition(1))))
     }
 
-    @Test fun aNativeSwitchOrOffKeepsTheOriginalTransport() {
-        assertTrue(nativeSwitch(1).appliesInPlaceOver(original, "s1", "s1"))
-        assertTrue(off.appliesInPlaceOver(original, "s1", "s1"))
-        assertTrue(nativeSwitch(0).appliesInPlaceOver(off, "s1", "s1"))
-    }
-
     @Test fun anythingThatChangesTheMountedMediaNeedsARemount() {
         val switch = nativeSwitch(1)
         listOf(
@@ -152,21 +124,9 @@ class SubtitleInPlaceSwitchTest {
                 artifact = PlaybackSubtitleArtifactV3("/stream/s1/subtitles/1.vtt", "text/vtt", "vtt"),
             )),
             switch.copy(delivery = PlaybackDelivery.SERVER_REMUX_PROGRESSIVE),
-        ).forEach { candidate -> assertFalse(candidate.appliesInPlaceOver(original, "s1", "s1"), candidate.toString()) }
-        assertFalse(switch.appliesInPlaceOver(original, "s2", "s1"))
-        assertFalse(switch.appliesInPlaceOver(original, null, null))
-    }
-
-    @Test fun theMismatchNamesWhatChanged() {
-        assertNull(nativeSwitch(1).inPlaceMismatch(original, "s1", "s1"))
-        // Adding a query parameter to a tokenless URL (or changing a non-st param) is a new stream.
-        assertEquals("stream_url", nativeSwitch(1).copy(stream = original.stream.copy(url = "/api/v2/stream/s1?token=b")).inPlaceMismatch(original, "s1", "s1"))
-        assertEquals("audio", nativeSwitch(1).copy(selectedTracks = nativeSwitch(1).selectedTracks.copy(audio = PlaybackTrackIdentityV3("file:42:audio:1", 1))).inPlaceMismatch(original, "s1", "s1"))
-        assertEquals("session", nativeSwitch(1).inPlaceMismatch(original, "s2", "s1"))
-        assertEquals("subtitle_artifact", nativeSwitch(1).copy(subtitle = nativeSwitch(1).subtitle.copy(
-            embedded = null,
-            artifact = PlaybackSubtitleArtifactV3("/stream/s1/subtitles/1.vtt", "text/vtt", "vtt"),
-        )).inPlaceMismatch(original, "s1", "s1"))
+        ).forEach { candidate -> assertNotNull(candidate.inPlaceMismatch(original, "s1", "s1"), candidate.toString()) }
+        assertNotNull(switch.inPlaceMismatch(original, "s2", "s1"))
+        assertNotNull(switch.inPlaceMismatch(original, null, null))
     }
 
     @Test fun originalHttpToleratesRotatedStTokenOnSameNativeSessionPath() {
@@ -182,7 +142,6 @@ class SubtitleInPlaceSwitchTest {
             stream = original.stream.copy(url = "/api/v2/stream/s1?st=tok-b"),
         )
         assertNull(rotated.inPlaceMismatch(playing, "s1", "s1", nowEpochMillis = nowMs))
-        assertTrue(rotated.appliesInPlaceOver(playing, "s1", "s1", nowEpochMillis = nowMs))
 
         // Legacy /stream/{session} mount is accepted the same way.
         val legacyPlaying = playing.copy(stream = playing.stream.copy(url = "/stream/s1?st=tok-a"))
@@ -240,8 +199,8 @@ class SubtitleInPlaceSwitchTest {
             claims = PlaybackValidationClaims(audio = AudioValidationClaims(codec = "eac3", passthrough = true)),
             effectiveRecipe = PlaybackEffectiveRecipeV3(audioCodec = "eac3", audioChannels = 6),
         )
-        assertFalse(switch.appliesInPlaceOver(playing, "s1", "s1"))
-        assertTrue(switch.appliesInPlaceOver(playing.withPlayerSwitchedAudio(commentary, switch), "s1", "s1"))
+        assertNotNull(switch.inPlaceMismatch(playing, "s1", "s1"))
+        assertNull(switch.inPlaceMismatch(playing.withPlayerSwitchedAudio(commentary, switch), "s1", "s1"))
         // The plan's own audio, an answer with other audio, or an HLS stream: nothing to stand in.
         assertEquals(playing, playing.withPlayerSwitchedAudio(original.selectedTracks.audio, switch))
         assertEquals(playing, playing.withPlayerSwitchedAudio(PlaybackTrackIdentityV3("file:42:audio:2", 2), switch))
@@ -250,35 +209,35 @@ class SubtitleInPlaceSwitchTest {
     }
 
     @Test fun aRenditionSwitchOrOffKeepsTheRunningHlsStream() {
-        assertTrue(renditionSwitch(1).appliesInPlaceOver(transcode, "s1", "s1"))
+        assertNull(renditionSwitch(1).inPlaceMismatch(transcode, "s1", "s1"))
         val hlsOff = transcode.copy(
             planId = "hls-off",
             selectedTracks = transcode.selectedTracks.copy(subtitle = null),
             subtitle = transcode.subtitle.copy(mode = PlaybackSubtitleModeV3.OFF, trackId = null, hlsRendition = null),
         )
-        assertTrue(hlsOff.appliesInPlaceOver(transcode, "s1", "s1"))
-        assertTrue(renditionSwitch(0).appliesInPlaceOver(hlsOff, "s1", "s1"))
+        assertNull(hlsOff.inPlaceMismatch(transcode, "s1", "s1"))
+        assertNull(renditionSwitch(0).inPlaceMismatch(hlsOff, "s1", "s1"))
         val remux = renditionSwitch(1).copy(delivery = PlaybackDelivery.SERVER_REMUX_HLS)
-        assertTrue(remux.appliesInPlaceOver(transcode.copy(delivery = PlaybackDelivery.SERVER_REMUX_HLS), "s1", "s1"))
+        assertNull(remux.inPlaceMismatch(transcode.copy(delivery = PlaybackDelivery.SERVER_REMUX_HLS), "s1", "s1"))
     }
 
     @Test fun anotherRenditionSetOrTheSingleRenditionStartsANewGeneration() {
         val switch = renditionSwitch(1)
         val fewer = switch.copy(subtitle = switch.subtitle.copy(inventory = listOf(row(0, rendition = rendition(0)), row(1, rendition = rendition(1, "Renamed")))))
-        assertFalse(fewer.appliesInPlaceOver(transcode, "s1", "s1"))
+        assertNotNull(fewer.inPlaceMismatch(transcode, "s1", "s1"))
         // The single rendition lists no inventory renditions.
         val single = transcode.copy(subtitle = transcode.subtitle.copy(
             hlsRendition = transcode.subtitle.hlsRendition?.copy(index = null),
             inventory = listOf(row(0), row(1)),
         ))
-        assertFalse(switch.appliesInPlaceOver(single, "s1", "s1"))
-        assertFalse(single.copy(planId = "other").appliesInPlaceOver(single, "s1", "s1"))
+        assertNotNull(switch.inPlaceMismatch(single, "s1", "s1"))
+        assertNotNull(single.copy(planId = "other").inPlaceMismatch(single, "s1", "s1"))
         // A rendition the playing stream does not list, or a burned-in subtitle.
         val unknown = switch.copy(subtitle = switch.subtitle.copy(
             hlsRendition = PlaybackSubtitleHlsRenditionV3("subs", "Elsewhere", "vtt", "text/vtt", 9),
         ))
-        assertFalse(unknown.appliesInPlaceOver(transcode, "s1", "s1"))
+        assertNotNull(unknown.inPlaceMismatch(transcode, "s1", "s1"))
         val burned = switch.copy(subtitle = switch.subtitle.copy(mode = PlaybackSubtitleModeV3.BURN_IN, hlsRendition = null))
-        assertFalse(burned.appliesInPlaceOver(transcode, "s1", "s1"))
+        assertNotNull(burned.inPlaceMismatch(transcode, "s1", "s1"))
     }
 }

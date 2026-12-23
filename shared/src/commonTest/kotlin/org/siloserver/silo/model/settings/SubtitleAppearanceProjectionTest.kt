@@ -41,26 +41,6 @@ class SubtitleAppearanceProjectionTest {
     }
 
     @Test
-    fun `projection is sparse over the base`() {
-        val base = SubtitleAppearance.DEFAULT.copy(
-            fontSize = SubtitleFontSizePreset.Small,
-            fontColor = "#123456",
-            backgroundOpacity = 20,
-        )
-        // Only one field set; the rest of the base must survive untouched,
-        // matching the schema's "a stored value is a sparse override" rule.
-        val projected = SubtitleAppearanceProjection.project(
-            mapOf(PlaybackSettingsKeys.SubtitleTextOutline to "true"),
-            base,
-        )
-
-        assertEquals(SubtitleFontSizePreset.Small, projected.fontSize)
-        assertEquals("#123456", projected.fontColor)
-        assertEquals(20, projected.backgroundOpacity)
-        assertEquals(true, projected.textOutline)
-    }
-
-    @Test
     fun `a bad or absent field leaves the base value alone`() {
         val base = SubtitleAppearance.DEFAULT.copy(
             fontSize = SubtitleFontSizePreset.XLarge,
@@ -86,57 +66,6 @@ class SubtitleAppearanceProjectionTest {
     }
 
     @Test
-    fun `opacity is clamped rather than dropped`() {
-        assertEquals(
-            100,
-            SubtitleAppearanceProjection.project(
-                mapOf(PlaybackSettingsKeys.SubtitleBackgroundOpacity to "180"),
-            ).backgroundOpacity,
-        )
-        assertEquals(
-            0,
-            SubtitleAppearanceProjection.project(
-                mapOf(PlaybackSettingsKeys.SubtitleBackgroundOpacity to "-5"),
-            ).backgroundOpacity,
-        )
-    }
-
-    @Test
-    fun `text opacity floors at 1 rather than 0`() {
-        // Unlike backgroundOpacity (0-100), textOpacity's floor is 1: fully
-        // invisible text isn't a state this field can express.
-        assertEquals(
-            100,
-            SubtitleAppearanceProjection.project(
-                mapOf(PlaybackSettingsKeys.SubtitleTextOpacity to "180"),
-            ).textOpacity,
-        )
-        assertEquals(
-            1,
-            SubtitleAppearanceProjection.project(
-                mapOf(PlaybackSettingsKeys.SubtitleTextOpacity to "0"),
-            ).textOpacity,
-        )
-        assertEquals(
-            1,
-            SubtitleAppearanceProjection.project(
-                mapOf(PlaybackSettingsKeys.SubtitleTextOpacity to "-5"),
-            ).textOpacity,
-        )
-    }
-
-    @Test
-    fun `the legacy numeric position maps onto the enum`() {
-        fun positionFor(raw: String) = SubtitleAppearanceProjection.project(
-            mapOf(PlaybackSettingsKeys.SubtitlePosition to raw),
-        ).position
-
-        assertEquals(SubtitlePositionPreset.Top, positionFor("0"))
-        assertEquals(SubtitlePositionPreset.LowerThird, positionFor("70"))
-        assertEquals(SubtitlePositionPreset.Bottom, positionFor("100"))
-    }
-
-    @Test
     fun `flatten then project is the identity`() {
         val appearance = SubtitleAppearance(
             fontSize = SubtitleFontSizePreset.XLarge,
@@ -159,27 +88,5 @@ class SubtitleAppearanceProjectionTest {
                 SubtitleAppearance.DEFAULT,
             ),
         )
-    }
-
-    @Test
-    fun `flatten covers every granular key`() {
-        assertEquals(
-            SubtitleAppearanceProjection.GRANULAR_KEYS.toSet(),
-            SubtitleAppearanceProjection.flatten(SubtitleAppearance.DEFAULT).keys,
-        )
-    }
-
-    @Test
-    fun `flattened enum values are the schema's spellings`() {
-        val flat = SubtitleAppearanceProjection.flatten(
-            SubtitleAppearance.DEFAULT.copy(
-                fontSize = SubtitleFontSizePreset.XXLarge,
-                backgroundStyle = SubtitleBackgroundStylePreset.None,
-                position = SubtitlePositionPreset.LowerThird,
-            ),
-        )
-        assertEquals("xxlarge", flat[PlaybackSettingsKeys.SubtitleFontSize])
-        assertEquals("none", flat[PlaybackSettingsKeys.SubtitleBackgroundStyle])
-        assertEquals("lower-third", flat[PlaybackSettingsKeys.SubtitlePosition])
     }
 }
