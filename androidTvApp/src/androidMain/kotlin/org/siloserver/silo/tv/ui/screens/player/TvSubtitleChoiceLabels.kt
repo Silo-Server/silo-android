@@ -10,6 +10,7 @@ import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.player.aiSubtitleKind
 import org.siloserver.silo.player.aiSubtitleSourceLabel
 import org.siloserver.silo.player.trackLanguageDisplayName
+import org.siloserver.silo.player.isSubtitleReleaseName
 import org.siloserver.silo.player.trackLanguageEnglishName
 import java.util.Locale
 
@@ -89,7 +90,7 @@ private fun meaningfulSubtitleRowTitle(
 ): String? {
     val label = (row.catalogLabel ?: row.label)?.trim()?.takeIf { it.isNotBlank() } ?: return null
     val lowered = label.lowercase(Locale.US)
-    if (label.length > 28 || '[' in label || SUBTITLE_FILENAME_SUFFIXES.any(lowered::endsWith)) return null
+    if (isSubtitleReleaseName(label)) return null
     if (lowered in GENERIC_SUBTITLE_LABELS) return null
     if (language != null && lowered == language.lowercase(Locale.US)) return null
     // Server labels name the language in English, whatever the interface shows.
@@ -101,9 +102,6 @@ private fun meaningfulSubtitleRowTitle(
 }
 
 private val GENERIC_SUBTITLE_LABELS = setOf("server subtitle", "subtitle", "subtitles")
-private val SUBTITLE_FILENAME_SUFFIXES = listOf(
-    ".srt", ".ass", ".ssa", ".vtt", ".sub", ".sup", ".idx",
-)
 
 /**
  * Human labels for audio track rows ("English DTS 5.1", "Japanese AAC

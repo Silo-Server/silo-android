@@ -217,6 +217,17 @@ private fun meaningfulDescriptor(
     return normalized.takeUnless { redundant }
 }
 
+/**
+ * Whether a subtitle's own [title] is a file or release name, which says
+ * nothing about the track: a sidecar's title is often its file name. Length
+ * and brackets are no sign of one, so "Spanish [Latinoamericano] (Forced)"
+ * is a title.
+ */
+fun isSubtitleReleaseName(title: String): Boolean =
+    looksLikeReleaseName(title) ||
+        fileLikeSubtitleExtensions.containsMatchIn(title) ||
+        title.none(Char::isWhitespace) && title.count { it == '.' } >= 2
+
 private fun isFileLikeSubtitleLabel(label: String): Boolean {
     if (label.contains('/') || label.contains('\\')) return true
     if (fileLikeSubtitleExtensions.containsMatchIn(label)) return true
