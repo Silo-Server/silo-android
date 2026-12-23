@@ -35,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -151,11 +152,12 @@ fun AudiobookPlayerScreen(
                 }
             }
             val inspectorTab = when (layout) {
-                // It covers the controls here, and a failure shows its reason above them.
-                AudiobookPlayerLayout.Stage -> stageTab.takeIf { error == null }
+                AudiobookPlayerLayout.Stage -> stageTab
                 AudiobookPlayerLayout.Split -> splitTab
                 else -> null
             }
+            // There it covers the controls, where a failure shows its reason.
+            LaunchedEffect(error) { if (error != null) stageTab = null }
             // A book still loading doesn't know its chapters yet.
             val tabs = AudiobookInspectorTab.entries.filter {
                 it != AudiobookInspectorTab.Chapters || state.chapters.isNotEmpty() || state.isLoading
