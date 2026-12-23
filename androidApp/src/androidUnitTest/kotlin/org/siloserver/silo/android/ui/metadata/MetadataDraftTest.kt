@@ -28,4 +28,13 @@ class MetadataDraftTest {
             draft.patch(null),
         )
     }
+
+    @Test fun undoingAnEditAlsoDropsItsUnlock() {
+        val draft = MetadataDraft(item(), true)
+        draft.edit(Field.Title, "B")
+        draft.setLock(0, false)
+        draft.edit(Field.Title, "A")
+        draft.edit(Field.Year, "2002")
+        assertEquals(Json.parseToJsonElement("""{"year":2002,"lock_fields":[13]}"""), draft.patch(null))
+    }
 }

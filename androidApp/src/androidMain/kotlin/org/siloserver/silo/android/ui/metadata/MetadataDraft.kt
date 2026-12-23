@@ -121,7 +121,8 @@ internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolea
     }
     val invalid get() = edits.keys.firstOrNull { it.parse(text(it)) == null }
     private val automatic get() = changed.keys.mapNotNull { it.lock }.toSet()
-    private val removed get() = overrides.filterValues { !it }.keys
+    // Turning off an automatic lock means nothing once its edit is undone.
+    private val removed get() = overrides.filterValues { !it }.keys.filter { it in initialLocks || it in automatic }.toSet()
     private val added get() = automatic + overrides.filterValues { it }.keys - removed
     val locks: Set<Int> get() = mergeLocks(initialLocks)
     val pending = mutableStateMapOf<Field, String>()
