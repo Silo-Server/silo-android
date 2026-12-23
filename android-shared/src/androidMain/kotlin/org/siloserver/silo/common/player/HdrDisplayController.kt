@@ -69,6 +69,10 @@ class HdrDisplayController {
      *    then the largest, so SD or cropped HD content keeps a 4K TV at
      *    3840x2160 instead of dropping to 480p.
      *
+     * With [keepResolution] only the refresh rate may change: the mode keeps the
+     * size the screen had at [attach], and nothing happens unless a rate there
+     * suits the content better than the current one.
+     *
      * No-op if no window is attached, the display doesn't enumerate modes, or
      * the computed signature matches the last apply.
      */
@@ -77,17 +81,25 @@ class HdrDisplayController {
         videoWidth: Int,
         videoHeight: Int,
         frameRateHz: Float,
+        keepResolution: Boolean = false,
     ) {
         val w = window ?: return
         val display = defaultDisplay(w) ?: return
         val supported = display.supportedModes
         if (supported.isEmpty()) return
 
-        val signature = "${videoWidth}x${videoHeight}@${(frameRateHz * 1000).toInt()}"
+        val signature = "${videoWidth}x${videoHeight}@${(frameRateHz * 1000).toInt()}" +
+            if (keepResolution) " at the same resolution" else ""
         if (signature == lastAppliedSignature) return
 
-        val best = pickBestMode(supported, videoWidth, videoHeight, frameRateHz) ?: return
         val params = w.attributes
+        val best = if (keepResolution) {
+            // The requested mode, as the display may still be switching to it.
+            val current = supported.firstOrNull { it.modeId == params.preferredDisplayModeId } ?: display.mode
+            pickBetterRate(supported, current, frameRateHz)
+        } else {
+            pickBestMode(supported, videoWidth, videoHeight, frameRateHz)
+        } ?: return
         if (params.preferredDisplayModeId == best.modeId) {
             lastAppliedSignature = signature
             return
@@ -114,6 +126,25 @@ class HdrDisplayController {
         w.attributes = params
         lastAppliedSignature = null
         Log.i(TAG, "Restored display mode $originalModeId")
+    }
+
+    /** The best refresh rate at the original resolution, or null when [current] is as good. */
+    private fun pickBetterRate(
+        modes: Array<Display.Mode>,
+        current: Display.Mode,
+        frameRateHz: Float,
+    ): Display.Mode? {
+        // The original size, not the current one: an earlier apply may have changed it.
+        val original = modes.firstOrNull { it.modeId == originalModeId } ?: current
+        return RefreshRateSelector.pickByRefreshRateAmong(
+            modes.filter {
+                it.physicalWidth == original.physicalWidth && it.physicalHeight == original.physicalHeight
+            },
+            frameRateHz,
+            tieBreak = compareByDescending { it.modeId == current.modeId },
+        )?.takeIf {
+            it.modeId != current.modeId && RefreshRateSelector.isIntegerMultiple(it, frameRateHz)
+        }
     }
 
     private fun pickBestMode(

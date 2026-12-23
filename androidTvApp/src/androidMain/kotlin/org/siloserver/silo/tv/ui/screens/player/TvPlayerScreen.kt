@@ -2255,11 +2255,14 @@ fun TvPlayerScreen(
                         // The HDMI mode switch black-screens briefly, so it is
                         // the viewer's choice: Silo's switch once they have
                         // used it, else the TV's own setting, as on Apple TV.
-                        if (viewModel.matchContentFrameRate.value ?: SystemFrameRatePreference.alwaysMatches(context)) {
+                        // The TV's setting allows a new refresh rate only.
+                        val viewerChoice = viewModel.matchContentFrameRate.value
+                        if (viewerChoice ?: SystemFrameRatePreference.alwaysMatches(context)) {
                             hdrDisplayController.applyForMedia(
                                 videoWidth = videoSize.width,
                                 videoHeight = videoSize.height,
                                 frameRateHz = frameRate,
+                                keepResolution = viewerChoice == null,
                             )
                         }
                     }
