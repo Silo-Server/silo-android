@@ -260,9 +260,14 @@ fun TvProfileSelectionScreen(
                     var previousProfileIds by remember { mutableStateOf(emptyList<String>()) }
                     var hasAnchored by remember { mutableStateOf(false) }
                     val profileIds = state.profiles.map { it.id }
+                    // A new profile takes the Add tile's place, which drops
+                    // Add's focus. Read here, before that happens.
+                    val addHadFocus = remember(profileIds) { focusedTile == AddTileKey }
 
                     LaunchedEffect(profileIds) {
-                        val target = if (!hasAnchored && pageOpenedBy == AddTileKey) {
+                        // Where focus fell when Add lost it; not the viewer's move.
+                        val fellTo = if (addHadFocus) focusedTile else null
+                        val target = if (addHadFocus || (!hasAnchored && pageOpenedBy == AddTileKey)) {
                             AddTileKey
                         } else {
                             tvProfileFocusTarget(
@@ -291,7 +296,7 @@ fun TvProfileSelectionScreen(
                                 // while we were retrying. Stop chasing rather
                                 // than fight them for the rest of the budget.
                                 val focused = focusedTile
-                                if (focused != null && focused != target) {
+                                if (focused != null && focused != target && focused != fellTo) {
                                     TvFocusTargetState.Disposed
                                 } else {
                                     TvFocusTargetState.Ready
