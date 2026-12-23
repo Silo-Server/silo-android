@@ -68,6 +68,9 @@ class CatalogPositionPager(
         return pages[position / PAGE_SIZE]?.getOrNull(position % PAGE_SIZE)
     }
 
+    /** The positions the grid last showed. */
+    val shown: IntRange get() = visible
+
     /** Whether every page holding [positions] has arrived. */
     fun isLoaded(positions: IntRange): Boolean = pageNumbers(positions).all { it in _pages.value }
 
@@ -124,7 +127,17 @@ class CatalogPositionPager(
      */
     suspend fun awaitLanding(position: Int, patienceMillis: Long) {
         prepareLanding(position)
-        val target = landing ?: return
+        awaitPages(landing ?: return, patienceMillis)
+    }
+
+    /** Show [positions] and wait up to [patienceMillis] for their titles. False when some did not arrive. */
+    suspend fun awaitShown(positions: IntRange, patienceMillis: Long): Boolean {
+        show(positions)
+        awaitPages(visible, patienceMillis)
+        return isLoaded(visible)
+    }
+
+    private suspend fun awaitPages(target: IntRange, patienceMillis: Long) {
         withTimeoutOrNull(patienceMillis) {
             settled.first {
                 cancelled || isLoaded(target) || pageNumbers(target).any { it in failed }
