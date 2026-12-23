@@ -50,7 +50,7 @@ import org.siloserver.silo.model.playback.withPendingSeriesAudioChoice
 import org.siloserver.silo.playback.SUBTITLE_OFF_FINGERPRINT
 import org.siloserver.silo.playback.audioTrackFingerprint
 import org.siloserver.silo.playback.resolveAudioTrackOrdinal
-import org.siloserver.silo.playback.resolveSubtitleTrackOrdinal
+import org.siloserver.silo.playback.resolveCatalogSubtitlePreferenceOrdinal
 import org.siloserver.silo.playback.subtitleTrackFingerprint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -1988,7 +1988,7 @@ class ItemDetailViewModel(
             val key = org.siloserver.silo.model.playback.seriesTrackChoiceKey(detail.seriesId, detail.contentId)
             val pendingSubtitle = key?.let { seriesTrackChoiceWriter?.pendingSubtitle(it) }
             val pendingAudio = key?.let { seriesTrackChoiceWriter?.pendingAudio(it) }
-            val subtitleOrdinal = resolveSubtitleTrackOrdinal(
+            val subtitleOrdinal = resolveCatalogSubtitlePreferenceOrdinal(
                 version.subtitleTracks.orEmpty(),
                 org.siloserver.silo.model.playback.localSubtitleMemoryForSeriesChoice(
                     localPreference = saved.subtitleFingerprint,
