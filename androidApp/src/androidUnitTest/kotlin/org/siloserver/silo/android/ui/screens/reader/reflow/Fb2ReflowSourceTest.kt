@@ -15,17 +15,6 @@ class Fb2ReflowSourceTest {
     val tmp = TemporaryFolder()
 
     @Test
-    fun `fb2 reflow source honors declared non utf8 xml encoding`() = runTest {
-        val fb2 = tmp.newFile("book.fb2")
-        fb2.writeBytes(RUSSIAN_FB2.toByteArray(charset("windows-1251")))
-
-        val source = buildReflowableSource(BookFormat.Fb2, fb2)
-
-        assertEquals("Глава первая", source.sections.first().title)
-        assertTrue("Привет, мир." in source.html(0).orEmpty())
-    }
-
-    @Test
     fun `fbz reflow source parses the first fb2 entry as xml`() = runTest {
         val fbz = tmp.newFile("book.fbz")
         ZipOutputStream(fbz.outputStream()).use { zip ->

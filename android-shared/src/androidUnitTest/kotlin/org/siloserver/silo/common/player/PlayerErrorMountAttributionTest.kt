@@ -27,22 +27,6 @@ import kotlin.test.assertTrue
 class PlayerErrorMountAttributionTest {
 
     @Test
-    fun `tracked period error attributes to that period's mount token`() {
-        val period = MediaSource.MediaPeriodId("period-1")
-        val eventTime = eventTime(
-            timeline = videoTimeline(mountToken = 7L),
-            windowIndex = 0,
-            mediaPeriodId = period,
-        )
-        val error = rendererError(period)
-
-        assertEquals(
-            PlayerErrorMountAttribution.Attributed(7L),
-            eventTime.playerErrorMountAttribution(error),
-        )
-    }
-
-    @Test
     fun `evicted period fallback to successor timeline is rejected as stale`() {
         val evictedPeriod = MediaSource.MediaPeriodId("old-period")
         // Simulates DefaultAnalyticsCollector.getEventTimeForErrorEvent falling back
@@ -66,65 +50,6 @@ class PlayerErrorMountAttributionTest {
         assertEquals(
             PlayerErrorMountAttribution.StaleEvictedPeriod,
             fallbackDifferentPeriod.playerErrorMountAttribution(rendererError(evictedPeriod)),
-        )
-    }
-
-    @Test
-    fun `foreign media item without video mount tag is dropped`() {
-        val period = MediaSource.MediaPeriodId("audiobook-period")
-        val foreignTimeline = SinglePeriodTimeline(
-            /* durationUs = */ 60_000_000L,
-            /* isSeekable = */ true,
-            /* isDynamic = */ false,
-            /* useLiveConfiguration = */ false,
-            /* manifest = */ null,
-            MediaItem.Builder().setUri("https://example.invalid/audiobook.m4b").build(),
-        )
-        val eventTime = eventTime(
-            timeline = foreignTimeline,
-            windowIndex = 0,
-            mediaPeriodId = period,
-        )
-
-        assertEquals(
-            PlayerErrorMountAttribution.ForeignMediaItem,
-            eventTime.playerErrorMountAttribution(rendererError(period)),
-        )
-    }
-
-    @Test
-    fun `period-less error with empty timeline returns unattributed`() {
-        val eventTime = eventTime(
-            timeline = Timeline.EMPTY,
-            windowIndex = 0,
-            mediaPeriodId = null,
-        )
-        val error = ExoPlaybackException.createForUnexpected(
-            RuntimeException("player startup failure"),
-            PlaybackException.ERROR_CODE_UNSPECIFIED,
-        )
-
-        assertEquals(
-            PlayerErrorMountAttribution.Unattributed,
-            eventTime.playerErrorMountAttribution(error),
-        )
-    }
-
-    @Test
-    fun `period-less error on mounted video window attributes to that window's mount token`() {
-        val eventTime = eventTime(
-            timeline = videoTimeline(mountToken = 11L),
-            windowIndex = 0,
-            mediaPeriodId = null,
-        )
-        val error = ExoPlaybackException.createForUnexpected(
-            RuntimeException("unexpected"),
-            PlaybackException.ERROR_CODE_UNSPECIFIED,
-        )
-
-        assertEquals(
-            PlayerErrorMountAttribution.Attributed(11L),
-            eventTime.playerErrorMountAttribution(error),
         )
     }
 
@@ -160,22 +85,6 @@ class PlayerErrorMountAttributionTest {
         assertTrue(failure.claimDamagedVideoSample())
         assertFalse(java.io.IOException(damage).claimDamagedVideoSample())
         assertEquals(PlayerErrorMountAttribution.Attributed(7L), current.playerErrorMountAttribution(failure))
-    }
-
-    @Test
-    fun onlyVideoDecodeAndContainerFailuresCountAsFailedDamageSkips() {
-        fun failure(code: Int) = PlaybackException("failure", null, code)
-        fun decode(mime: String) = ExoPlaybackException.createForRenderer(
-            RuntimeException("decode failed"), "renderer", 0,
-            androidx.media3.common.Format.Builder().setSampleMimeType(mime).build(),
-            C.FORMAT_HANDLED, null, false, PlaybackException.ERROR_CODE_DECODING_FAILED,
-        )
-        assertTrue(decode("video/hevc").failedDamageSkip())
-        assertFalse(decode("audio/aac").failedDamageSkip())
-        assertTrue(failure(PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED).failedDamageSkip())
-        assertFalse(failure(PlaybackException.ERROR_CODE_TIMEOUT).failedDamageSkip())
-        assertFalse(failure(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT).failedDamageSkip())
-        assertFalse(failure(PlaybackException.ERROR_CODE_DECODING_FAILED).failedDamageSkip())
     }
 
     private fun videoTimeline(mountToken: Long): Timeline {

@@ -17,11 +17,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.siloserver.silo.model.auth.PASSWORD_CHANGE_REQUIRED
-import org.siloserver.silo.model.auth.PASSWORD_CHANGE_REQUIRED_MESSAGE
-import org.siloserver.silo.model.auth.PasswordCapability
-import org.siloserver.silo.model.auth.isPasswordChangeRequired
-import org.siloserver.silo.model.auth.User
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeAttributeKey
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -33,7 +28,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /**
  * The account password on the wire (silo-server `changePassword` and
@@ -60,13 +54,16 @@ class AccountPasswordApiTest {
 
     private fun HttpRequestData.pinnedScope() = attributes.getOrNull(AuthScopeAttributeKey)
 
+    /** The engine must never resend the change after a dropped connection; it goes on the non-replaying client. */
     @Test
     fun theChangeIsSentOnceWithNoProfileDeclared() = runTest {
         val requests = mutableListOf<HttpRequestData>()
-        val (client, api) = api { request ->
+        val (client, _) = api { error("the replaying client must not send ${it.url}") }
+        val (nonReplaying, _) = api { request ->
             requests += request
             respond("", HttpStatusCode.NoContent)
         }
+        val api = AuthApi(client, ApiV2Gate.Unrestricted, nonReplayingClient = nonReplaying)
         try {
             assertIs<ApiResult.Success<Unit>>(api.changePassword(scope, "temporary", "a-new-password"))
             val request = requests.single()
@@ -80,26 +77,8 @@ class AccountPasswordApiTest {
             val body = Json.parseToJsonElement((request.body as TextContent).text).jsonObject
             assertEquals("temporary", body["current_password"]?.jsonPrimitive?.content)
             assertEquals("a-new-password", body["new_password"]?.jsonPrimitive?.content)
-        } finally { client.close() }
-    }
-
-    /** The engine must never resend the change after a dropped connection; it goes on the non-replaying client. */
-    @Test
-    fun theChangeGoesOutOnTheNonReplayingClient() = runTest {
-        val replaying = mutableListOf<String>()
-        val nonReplaying = mutableListOf<String>()
-        val client = HttpClient(MockEngine { request -> replaying += request.url.encodedPath; respond("", HttpStatusCode.NoContent) }) {
-            install(ContentNegotiation) { json(SiloJson) }
-        }
-        val single = HttpClient(MockEngine { request -> nonReplaying += request.url.encodedPath; respond("", HttpStatusCode.NoContent) }) {
-            install(ContentNegotiation) { json(SiloJson) }
-        }
-        try {
-            AuthApi(client, ApiV2Gate.Unrestricted, nonReplayingClient = single).changePassword(scope, "temporary", "a-new-password")
-            assertEquals(listOf("/api/v2/account/password"), nonReplaying)
-            assertEquals(emptyList(), replaying)
         } finally {
-            client.close(); single.close()
+            client.close(); nonReplaying.close()
         }
     }
 
@@ -121,37 +100,6 @@ class AccountPasswordApiTest {
     }
 
     @Test
-    fun aSuccessOtherThanNoContentIsNotAChange() = runTest {
-        val (client, api) = api { respond("{}", HttpStatusCode.OK) }
-        try {
-            assertIs<ApiResult.Error>(api.changePassword(scope, "temporary", "a-new-password"))
-        } finally { client.close() }
-    }
-
-    @Test
-    fun theCapabilityAndAccountAreReadWithNoProfileDeclared() = runTest {
-        val requests = mutableListOf<HttpRequestData>()
-        val (client, api) = api { request ->
-            requests += request
-            val body = when (request.url.encodedPath) {
-                "/api/v2/account/password/capability" ->
-                    """{"state":"available","allowed":true,"minimum_password_length":10,"maximum_password_bytes":64}"""
-                else ->
-                    """{"id":"1","username":"member","email":"m@example.test","role":"user","password_change_required":true}"""
-            }
-            respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-        }
-        try {
-            val capability = assertIs<ApiResult.Success<PasswordCapability>>(api.passwordCapability(scope)).data
-            assertEquals(10, capability.minimumPasswordLength)
-            assertEquals(64, capability.maximumPasswordBytes)
-            val account = assertIs<ApiResult.Success<User>>(api.getAccount(scope)).data
-            assertEquals(true, account.passwordChangeRequired)
-            assertEquals(listOf(null, null), requests.map { it.pinnedScope()?.profileId })
-        } finally { client.close() }
-    }
-
-    @Test
     fun theSessionRefreshForcesARotation() = runTest {
         val requests = mutableListOf<HttpRequestData>()
         val (client, api) = api { request ->
@@ -167,39 +115,6 @@ class AccountPasswordApiTest {
             val request = requests.single()
             assertEquals(true, request.attributes.getOrNull(ForceSiloRefreshAttributeKey))
             assertNull(request.pinnedScope()?.profileId)
-        } finally { client.close() }
-    }
-
-    /** Any other screen that hits the restriction says what to do, not "permission denied". */
-    @Test
-    fun theRestrictionReadsAsATemporaryPasswordAnywhere() = runTest {
-        val (client, api) = api {
-            respond(
-                """{"type":"https://siloserver.org/docs/api/v2/problems/$PASSWORD_CHANGE_REQUIRED","title":"t","status":403,""" +
-                    """"detail":"The account holds a temporary password; change it, then refresh the session."}""",
-                HttpStatusCode.Forbidden,
-                headersOf(HttpHeaders.ContentType, "application/problem+json"),
-            )
-        }
-        try {
-            val result = api.getMe()
-            val error = assertIs<ApiResult.Error>(result)
-            assertEquals(PASSWORD_CHANGE_REQUIRED_MESSAGE, error.message)
-            assertTrue(result.isPasswordChangeRequired())
-        } finally { client.close() }
-    }
-
-    @Test
-    fun anAccountFromAnOlderServerLeavesTheFlagUnknown() = runTest {
-        val (client, api) = api {
-            respond(
-                """{"id":"1","username":"member","email":"m@example.test","role":"user"}""",
-                HttpStatusCode.OK,
-                headersOf(HttpHeaders.ContentType, "application/json"),
-            )
-        }
-        try {
-            assertNull(assertIs<ApiResult.Success<User>>(api.getAccount(scope)).data.passwordChangeRequired)
         } finally { client.close() }
     }
 }

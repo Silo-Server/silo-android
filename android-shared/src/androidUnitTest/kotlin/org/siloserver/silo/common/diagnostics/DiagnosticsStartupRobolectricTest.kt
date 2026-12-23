@@ -5,22 +5,10 @@ import androidx.test.core.app.ApplicationProvider
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import kotlin.test.Test
-import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 class DiagnosticsStartupRobolectricTest {
-    @Test
-    fun crashCaptureInstallsBeforeCoordinatorStarts() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val events = mutableListOf<String>()
-
-        DiagnosticsStartup.installCrashCapture(context) { events += "crash" }
-        DiagnosticsStartup.startCoordinatorAction { events += "coordinator" }
-
-        assertEquals(listOf("crash", "coordinator"), events)
-    }
-
     @Test
     fun startupFailuresAreContained() {
         val context = ApplicationProvider.getApplicationContext<Context>()

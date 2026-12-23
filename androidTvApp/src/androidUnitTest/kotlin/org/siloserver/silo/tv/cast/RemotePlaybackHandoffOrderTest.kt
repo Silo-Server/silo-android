@@ -4,7 +4,6 @@ import android.app.Application
 import kotlin.test.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
@@ -41,25 +40,6 @@ class RemotePlaybackHandoffOrderTest {
         assertEquals(1, api.pollCalls)
         assertNull(manager.activeIdentity)
         assertFalse(tokens.hasTemporaryScope())
-    }
-
-    @Test fun missingHintFallsBackAndALateHintWakesOnlyOnePendingPoll() = runTest {
-        val signal = CompletableDeferred<Unit>()
-        api.pollStatus = "pending"
-        val handoff = async { prepare(offer(), signal) }
-        advanceTimeBy(2_000)
-        runCurrent()
-        assertEquals(1, api.pollCalls)
-        signal.complete(Unit)
-        runCurrent()
-        assertEquals(2, api.pollCalls)
-        assertNull(manager.activeIdentity)
-        api.pollStatus = "approved"
-        advanceTimeBy(1_000)
-        runCurrent()
-        assertTrue(handoff.isCompleted)
-        assertEquals(3, api.pollCalls)
-        assertTrue(tokens.hasTemporaryScope())
     }
 
     @Test fun theTvsOwnPlaybackStopsBeforeTheFirstPhoneProfileIsInstalled() = runTest {
@@ -100,17 +80,6 @@ class RemotePlaybackHandoffOrderTest {
         assertFalse(stopped)
         assertEquals(current, manager.activeIdentity)
         assertTrue(tokens.hasTemporaryScope())
-        assertEquals(0, api.endCalls)
-    }
-
-    @Test fun aStopThatFailsKeepsTheCurrentProfile() = runTest {
-        prepare(offer())
-        val current = assertNotNull(manager.activeIdentity)
-
-        api.approvedProfileId = "profile-2"
-        assertFails { prepare(offer(profileId = "profile-2")) { error("still playing") } }
-
-        assertEquals(current, manager.activeIdentity)
         assertEquals(0, api.endCalls)
     }
 

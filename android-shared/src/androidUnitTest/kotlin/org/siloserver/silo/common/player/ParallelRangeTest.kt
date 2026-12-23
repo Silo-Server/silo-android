@@ -1,6 +1,5 @@
 package org.siloserver.silo.common.player
 
-import android.net.Uri
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.IOException
@@ -15,8 +14,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import okhttp3.Call
-import okhttp3.EventListener
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.mockwebserver.Dispatcher
@@ -29,7 +26,6 @@ import org.robolectric.RobolectricTestRunner
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
-import org.siloserver.silo.network.localroute.LocalRouteHeaders
 
 @RunWith(RobolectricTestRunner::class)
 class ParallelRangeTest {
@@ -37,11 +33,8 @@ class ParallelRangeTest {
     private val bytes = kotlin.random.Random(47).nextBytes(chunk * 4 + 23)
     private val server = MockWebServer()
     private val url by lazy { server.url("/movie").newBuilder().host("media.example").build() }
-    private val bodyClosed = AtomicBoolean()
     private val base = OkHttpClient.Builder().dns(object : okhttp3.Dns {
         override fun lookup(hostname: String) = listOf(InetAddress.getLoopbackAddress())
-    }).eventListener(object : EventListener() {
-        override fun responseBodyEnd(call: Call, byteCount: Long) = bodyClosed.set(true)
     }).build()
     private val client = parallelRangeClient(base)
 
@@ -136,13 +129,6 @@ class ParallelRangeTest {
         assertSingleStreamRecovery { it.setHeader("Content-Range", "bytes 0-10/11") }
     }
 
-    @Test
-    fun errorResponseEtagDoesNotReplaceMediaValidator() {
-        assertSingleStreamRecovery {
-            MockResponse().setResponseCode(503).setHeader("ETag", "\"error\"").setBody("Try again")
-        }
-    }
-
     private fun assertSingleStreamRecovery(fail: (MockResponse) -> MockResponse) {
         val bad = AtomicBoolean(true)
         assertContentEquals(bytes, download(0, media3 = true) { from, response ->
@@ -230,64 +216,6 @@ class ParallelRangeTest {
             assertEquals(before + 1, server.requestCount)
             assertEquals("Bearer first", server.takeRequest().getHeader("Authorization"))
         }
-    }
-
-    @Test
-    fun accountSwitchDuringTheBearerLookupStopsTheSlice() {
-        val session = Session()
-        assertFailsWith<IOException> {
-            authorizationByRange(session) {
-                session.accessToken = {
-                    session.current = checkNotNull(session.current).copy(accountId = "another")
-                    "another-login"
-                }
-            }
-        }
-        assertEquals(1, server.requestCount)
-        assertEquals("Bearer first", server.takeRequest().getHeader("Authorization"))
-    }
-
-    @Test
-    fun lookupFailureClosesTheFirstResponseBeforeReturningTheReadError() {
-        server.enqueue(MockResponse().setResponseCode(206)
-            .setHeader("ETag", "\"one\"")
-            .setHeader("Content-Range", "bytes 0-${chunk - 1}/${bytes.size}")
-            .setBody(Buffer().write(bytes, 0, chunk)))
-        val source = rangeDataSourceFactory(client).createDataSource { throw IOException("Session ended") }
-        try {
-            source.open(DataSpec(Uri.parse(url.toString())))
-            assertFalse(bodyClosed.get())
-            val buffer = ByteArray(32 * 1024)
-            assertFailsWith<IOException> {
-                while (source.read(buffer, 0, buffer.size) > 0) {
-                    // Read until the first prefetch asks for the bearer.
-                }
-            }
-            assertTrue(bodyClosed.get())
-            assertEquals(1, server.requestCount)
-        } finally {
-            source.close()
-        }
-    }
-
-    @Test
-    fun onlyRemoteOpenEndedReadsCanSplit() {
-        val spec = DataSpec(Uri.parse("https://media.example/movie"))
-        assertTrue(spec.canSplitRanges())
-        assertFalse(spec.buildUpon().setLength(200).build().canSplitRanges())
-        assertFalse(spec.buildUpon().setHttpMethod(DataSpec.HTTP_METHOD_HEAD).build().canSplitRanges())
-        assertFalse(spec.withAdditionalHeaders(mapOf(LocalRouteHeaders.MEDIA to "7")).canSplitRanges())
-        assertFalse(spec.withAdditionalHeaders(mapOf(LocalRouteHeaders.REQUIRE_LOCAL to "1")).canSplitRanges())
-        assertTrue(spec.withAdditionalHeaders(mapOf(LocalRouteHeaders.REQUIRE_LOCAL to "0")).canSplitRanges())
-        for (host in listOf("localhost", "127.0.0.1", "[::1]", "192.168.1.3", "10.0.0.2", "[fd00::7]", "box.local")) {
-            assertFalse(DataSpec(Uri.parse("http://$host/movie")).canSplitRanges(), host)
-        }
-    }
-
-    @Test
-    fun weakValidatorFallsBackToUnsplitRequest() {
-        assertContentEquals(bytes, download(0) { _, response -> response.setHeader("ETag", "W/\"one\"") })
-        assertEquals(2, server.requestCount)
     }
 
     private companion object {

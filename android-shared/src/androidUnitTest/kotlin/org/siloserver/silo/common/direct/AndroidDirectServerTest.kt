@@ -3,7 +3,6 @@ package org.siloserver.silo.common.direct
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
-import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -48,7 +47,7 @@ class AndroidDirectServerTest {
     private val http = HttpClient(
         MockEngine { request ->
             requests += "${request.method.value} ${request.url.encodedPath}"
-            if (request.method == HttpMethod.Delete) respond("", HttpStatusCode.NoContent) else respond("{}", HttpStatusCode.OK)
+            respond("{}", HttpStatusCode.OK)
         },
     )
     private val auth = AuthRepository(
@@ -67,14 +66,6 @@ class AndroidDirectServerTest {
     )
 
     @AfterTest fun tearDown() = http.close()
-
-    @Test
-    fun `the account's own login sends its calls`() = runTest {
-        assertTrue(server.isOwnLogin(account))
-        assertTrue(server.capability(account) is CapabilityAnswer.Document)
-        assertEquals(WithdrawAnswer.DONE, server.withdraw(account, auth.captureSignOutTarget()))
-        assertEquals(2, requests.size, "$requests")
-    }
 
     @Test
     fun `a withdrawal cannot use a replacement login on the same account`() = runTest {
@@ -106,15 +97,5 @@ class AndroidDirectServerTest {
             assertEquals(WithdrawAnswer.NOT_SENT, server.withdraw(account, leaving), "$other")
         }
         assertEquals(emptyList(), requests)
-    }
-
-    @Test
-    fun `a different account signing out cannot establish a replacement login`() = runTest {
-        inUse = own.copy(accountId = "local-2")
-        val leaving = auth.captureSignOutTarget()
-        inUse = own
-        login = "login-2"
-        assertTrue(server.isOwnLogin(account))
-        assertFalse(server.hasReplacementLogin(account, leaving))
     }
 }

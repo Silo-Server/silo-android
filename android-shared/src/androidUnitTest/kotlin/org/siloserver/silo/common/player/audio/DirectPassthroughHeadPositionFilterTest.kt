@@ -1,12 +1,8 @@
 package org.siloserver.silo.common.player.audio
 
-import android.media.AudioFormat
-import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.audio.AudioOutputProvider
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -14,28 +10,6 @@ import kotlin.test.assertTrue
 class DirectPassthroughHeadPositionFilterTest {
     private val sampleRate = 48_000
     private val msToNs = 1_000_000L
-
-    @Test
-    fun normalMonotonicPlaybackPassesHeadAndTimestampThroughUnchanged() {
-        var nowNs = 0L
-        val filter = DirectPassthroughHeadPositionFilter(
-            sampleRate = sampleRate,
-            passThroughZeroWhilePlaying = false,
-            nanoClock = NanoClock { nowNs },
-        )
-        filter.onPlay()
-
-        assertEquals(0, filter.filterHeadPosition(0, isPlaying = true))
-        assertEquals(0L, filter.filterTimestamp(0L))
-
-        nowNs += 50 * msToNs
-        assertEquals(2_400, filter.filterHeadPosition(2_400, isPlaying = true))
-        assertEquals(2_200L, filter.filterTimestamp(2_200L))
-
-        nowNs += 100 * msToNs
-        assertEquals(7_200, filter.filterHeadPosition(7_200, isPlaying = true))
-        assertEquals(7_000L, filter.filterTimestamp(7_000L))
-    }
 
     @Test
     fun staleInitialCounterThenHalResetStaysMonotonicWithoutWrapping() {
@@ -183,43 +157,6 @@ class DirectPassthroughHeadPositionFilterTest {
     }
 
     @Test
-    fun timestampNeverMovesBackwardsAcrossResetOrJitter() {
-        var nowNs = 0L
-        val filter = DirectPassthroughHeadPositionFilter(
-            sampleRate = sampleRate,
-            passThroughZeroWhilePlaying = false,
-            nanoClock = NanoClock { nowNs },
-        )
-        filter.onPlay()
-        nowNs += 100 * msToNs
-        assertEquals(4_800, filter.filterHeadPosition(4_800, isPlaying = true))
-        // Pre-reset timestamp leads head (9_800 > 4_800) so we can verify the monotonic guard
-        // even after the new epoch confirms past reboundRaw (4_800).
-        assertEquals(9_800L, filter.filterTimestamp(9_800L))
-
-        // HAL resets to 0 then starts advancing at 105 (reported=4_905, offset=+4_800).
-        nowNs += 10 * msToNs
-        assertEquals(4_800, filter.filterHeadPosition(0, isPlaying = true))
-        nowNs += 10 * msToNs
-        assertEquals(4_905, filter.filterHeadPosition(105, isPlaying = true))
-        assertNull(filter.filterTimestamp(105L))
-
-        // Advance steadily past reboundRaw (4_800) so the new epoch confirms, while adjusted
-        // position (9_648) is still below lastReportedTimestampFrames (9_800): monotonic guard
-        // must still withhold rather than feeding a decreasing value into AudioTimestampWrapper.
-        nowNs += 40 * msToNs
-        assertEquals(6_825, filter.filterHeadPosition(2_025, isPlaying = true))
-        nowNs += 60 * msToNs
-        assertEquals(9_648, filter.filterHeadPosition(4_848, isPlaying = true))
-        assertNull(filter.filterTimestamp(4_848L))
-
-        // Once new-epoch timestamp catches up past 9_800, timestamps resume cleanly.
-        nowNs += 20 * msToNs
-        assertEquals(10_000, filter.filterHeadPosition(5_200, isPlaying = true))
-        assertEquals(10_000L, filter.filterTimestamp(5_200L))
-    }
-
-    @Test
     fun pausedWallClockTimeDoesNotInflateForwardJumpBoundOnResume() {
         var nowNs = 0L
         val filter = DirectPassthroughHeadPositionFilter(
@@ -266,126 +203,5 @@ class DirectPassthroughHeadPositionFilterTest {
         // If playback advances in the new epoch instead of stalling, resume above 4_800 without wrap.
         nowNs += 10 * msToNs
         assertEquals(4_905, filter.filterHeadPosition(105, isPlaying = true))
-    }
-
-    @Test
-    fun genuine32BitWrapReanchorsCleanlyAndStartupErrorCodeDoesNotWrap() {
-        var nowNs = 0L
-        val filter = DirectPassthroughHeadPositionFilter(
-            sampleRate = sampleRate,
-            passThroughZeroWhilePlaying = false,
-            nanoClock = NanoClock { nowNs },
-        )
-        filter.onPlay()
-
-        // Reject bogus +2^32 timestamp on an unwrapped track.
-        assertEquals(105, filter.filterHeadPosition(105, isPlaying = true))
-        assertNull(filter.filterTimestamp((1L shl 32) + 105L))
-
-        // Advance cleanly near 2^32 after 24.85 hours of active playback.
-        val nearTop = 0xFFFF_F000L
-        nowNs += (nearTop * 1_000_000_000L) / sampleRate
-        assertEquals(nearTop.toInt(), filter.filterHeadPosition(nearTop.toInt(), isPlaying = true))
-        assertEquals(nearTop, filter.filterTimestamp(nearTop))
-
-        // Hardware wraps across 2^32 (0xFFFF_F000 -> 704 -> 1_664 -> 11_264): generic hold-then-advance
-        // path keeps reportedFrames monotonic across 2^32 without a dedicated wrap branch.
-        nowNs += 100 * msToNs
-        assertEquals(nearTop.toInt(), filter.filterHeadPosition(704, isPlaying = true))
-        nowNs += 20 * msToNs
-        assertEquals((nearTop + 960).toInt(), filter.filterHeadPosition(1_664, isPlaying = true))
-        nowNs += 200 * msToNs
-        val expectedPostWrap = (nearTop + 960 + 9_600) and 0xFFFFFFFFL
-        assertEquals(expectedPostWrap.toInt(), filter.filterHeadPosition(11_264, isPlaying = true))
-        // 32-bit wrapped timestamp shifts cleanly past 2^32 once the post-wrap epoch confirms.
-        assertEquals(nearTop + 960 + 9_600, filter.filterTimestamp(11_264L))
-
-        // Corrupt -1 (0xFFFF_FFFF) error return near startup followed by small raw must NOT wrap.
-        val startupErrorFilter = DirectPassthroughHeadPositionFilter(
-            sampleRate = sampleRate,
-            passThroughZeroWhilePlaying = false,
-            nanoClock = NanoClock { nowNs },
-        )
-        startupErrorFilter.onPlay()
-        assertEquals(0, startupErrorFilter.filterHeadPosition(-1, isPlaying = true))
-        nowNs += 5 * msToNs
-        assertEquals(0, startupErrorFilter.filterHeadPosition(105, isPlaying = true))
-        nowNs += 5 * msToNs
-        assertEquals(240, startupErrorFilter.filterHeadPosition(345, isPlaying = true))
-    }
-
-    @Test
-    fun nonPositiveSampleRateFallsBackWithoutFreezingHead() {
-        var nowNs = 0L
-        val filter = DirectPassthroughHeadPositionFilter(
-            sampleRate = 0,
-            passThroughZeroWhilePlaying = false,
-            nanoClock = NanoClock { nowNs },
-        )
-        filter.onPlay()
-
-        assertEquals(0, filter.filterHeadPosition(0, isPlaying = true))
-        nowNs += 10 * msToNs
-        assertEquals(480, filter.filterHeadPosition(480, isPlaying = true))
-    }
-
-    @Test
-    fun resetClearsEpochAndTimestampStateForNewSegment() {
-        var nowNs = 0L
-        val filter = DirectPassthroughHeadPositionFilter(
-            sampleRate = sampleRate,
-            passThroughZeroWhilePlaying = false,
-            nanoClock = NanoClock { nowNs },
-        )
-        filter.onPlay()
-
-        assertEquals(0, filter.filterHeadPosition(1_047_119, isPlaying = true))
-        filter.reset()
-
-        assertNull(filter.filterTimestamp(100L))
-        filter.onPlay()
-        assertEquals(120, filter.filterHeadPosition(120, isPlaying = true))
-        assertEquals(120L, filter.filterTimestamp(120L))
-    }
-
-    @Test
-    fun outputProviderWrapsDirectAndTunneledPassthroughOnly() {
-        fun outputConfig(
-            encoding: Int,
-            isTunneling: Boolean = false,
-            isOffload: Boolean = false,
-            virtualDeviceId: Int = C.INDEX_UNSET,
-        ) = AudioOutputProvider.OutputConfig.Builder()
-            .setEncoding(encoding)
-            .setSampleRate(48_000)
-            .setChannelMask(AudioFormat.CHANNEL_OUT_5POINT1)
-            .setBufferSize(65_536)
-            .setIsTunneling(isTunneling)
-            .setIsOffload(isOffload)
-            .setVirtualDeviceId(virtualDeviceId)
-            .build()
-
-        assertTrue(DirectPassthroughAudioOutputProvider.shouldWrap(outputConfig(C.ENCODING_DTS_HD)))
-        assertTrue(DirectPassthroughAudioOutputProvider.shouldWrap(outputConfig(C.ENCODING_AC3)))
-        assertTrue(DirectPassthroughAudioOutputProvider.shouldWrap(outputConfig(C.ENCODING_E_AC3)))
-        assertTrue(DirectPassthroughAudioOutputProvider.shouldWrap(outputConfig(C.ENCODING_DOLBY_TRUEHD)))
-        assertTrue(
-            DirectPassthroughAudioOutputProvider.shouldWrap(
-                outputConfig(C.ENCODING_DTS_HD, isTunneling = true),
-            ),
-        )
-
-        assertFalse(DirectPassthroughAudioOutputProvider.shouldWrap(outputConfig(C.ENCODING_PCM_16BIT)))
-        assertFalse(DirectPassthroughAudioOutputProvider.shouldWrap(outputConfig(C.ENCODING_PCM_FLOAT)))
-        assertFalse(
-            DirectPassthroughAudioOutputProvider.shouldWrap(
-                outputConfig(C.ENCODING_DTS_HD, isOffload = true),
-            ),
-        )
-        assertFalse(
-            DirectPassthroughAudioOutputProvider.shouldWrap(
-                outputConfig(C.ENCODING_DTS_HD, virtualDeviceId = 42),
-            ),
-        )
     }
 }

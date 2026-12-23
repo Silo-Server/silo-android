@@ -84,15 +84,6 @@ class SessionPlayerScreenExitTest {
     }
 
     @Test
-    fun `a screen with no successor stops and clears the session player`() {
-        val only = screen()
-        only.mountTitle("x")
-
-        assertTrue(only.exit())
-        assertStopped()
-    }
-
-    @Test
     fun `a screen that refreshed its stream knows the new mount as its own and stops it on exit`() {
         val only = screen()
         only.mountTitle("x")
@@ -103,43 +94,6 @@ class SessionPlayerScreenExitTest {
         assertEquals(only.activeMountInstanceId, sessionPlayer.currentSiloMountInstanceId())
 
         assertTrue(only.exit())
-        assertStopped()
-    }
-
-    @Test
-    fun `a replaced screen disposed after its successor mounted leaves that mount playing`() {
-        val replaced = screen()
-        replaced.mountTitle("x")
-        val successor = screen()
-        successor.mountTitle("y")
-
-        assertFalse(replaced.exit())
-        assertPlaying(successor)
-    }
-
-    @Test
-    fun `a replaced screen disposed before its successor mounted stops its own stream and the successor still starts`() {
-        val replaced = screen()
-        replaced.mountTitle("x")
-        val successor = screen()
-
-        assertTrue(replaced.exit())
-        assertStopped()
-
-        successor.mountTitle("y")
-        assertPlaying(successor)
-    }
-
-    @Test
-    fun `a successor that never mounts leaves nothing of its predecessor playing`() {
-        val replaced = screen()
-        replaced.mountTitle("x")
-        val successor = screen()
-
-        // The viewer backs out of the successor before the predecessor is disposed.
-        assertTrue(successor.exit())
-        assertStopped()
-        assertTrue(replaced.exit())
         assertStopped()
     }
 

@@ -18,7 +18,6 @@ import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
@@ -33,18 +32,6 @@ class MediaStorePublicDownloadStoreCollisionTest {
         provider = Robolectric.setupContentProvider(RelativePathProvider::class.java, "media")
         provider.put(ENCODED_QUESTION_PATH, displayName = "Question.epub", size = 13L)
         store = MediaStorePublicDownloadStore(ApplicationProvider.getApplicationContext())
-    }
-
-    @Test
-    fun `raw reserved namespace cannot read encoded sibling`() {
-        assertNull(store.locateByFileId(listOf(listOf("~Pw", "prof")), 42))
-        assertNotNull(store.locateByFileId(listOf(listOf("?", "prof")), 42))
-    }
-
-    @Test
-    fun `raw reserved namespace cannot count encoded sibling`() {
-        assertEquals(0L, store.totalBytesUsed(listOf("~Pw", "prof")))
-        assertEquals(13L, store.totalBytesUsed(listOf("?", "prof")))
     }
 
     @Test

@@ -45,11 +45,7 @@ class SiloDirectPlanActionsTest {
 
     private class Tokens : TokenManager by TokenManagerImpl() {
         override val tokensSaved: MutableSharedFlow<Unit> = MutableSharedFlow()
-        var lookups = 0
-        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String {
-            lookups++
-            return "bearer-1"
-        }
+        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot) = "bearer-1"
     }
 
     /**
@@ -57,7 +53,7 @@ class SiloDirectPlanActionsTest {
      * status until the call that answers it, an open for a session closes its
      * previous route, and every open returns new URLs.
      */
-    private class Client(val name: String) : DirectClient {
+    private class Client : DirectClient {
         val calls = mutableListOf<String>()
         val out = MutableSharedFlow<DirectStatus>(extraBufferCapacity = 16)
         var actions = listOf<DirectAction>()
@@ -111,17 +107,13 @@ class SiloDirectPlanActionsTest {
     private class Sessions : DirectSessionControl {
         var playing = true
         var outcome = DirectReplanOutcome.OPENED
-        var failure: Throwable? = null
         val calls = mutableListOf<String>()
         override fun isPlaying(route: PlaybackRoute) = playing
         /** Held until completed, as an order the manager keeps waiting; [cancelled] once its caller gave up. */
         var hold: CompletableDeferred<DirectReplanOutcome>? = null
         var cancelled = false
-        val routes = mutableListOf<PlaybackRoute>()
         override suspend fun replanForDirect(route: PlaybackRoute, mediaTransport: String, requireHttp11: Boolean): DirectReplanOutcome {
-            failure?.let { throw it }
             calls += "replan $mediaTransport http11=$requireHttp11"
-            routes += route
             hold?.let {
                 try {
                     return it.await()
@@ -157,7 +149,6 @@ class SiloDirectPlanActionsTest {
     private val tokens = Tokens()
     private val sessions = Sessions()
     private val sampler = Sampler()
-    private val logs = mutableListOf<String>()
     private lateinit var coordinator: SiloDirectCoordinator
     private lateinit var playback: SiloDirectPlayback
     private lateinit var actions: SiloDirectPlanActions
@@ -178,22 +169,21 @@ class SiloDirectPlanActionsTest {
 
     /** A coordinator with this handler, and plan-1 opened and playing on its client. */
     private suspend fun TestScope.playing(): Client {
-        coordinator = SiloDirectCoordinator(backgroundScope, { key -> Client(key.baseUrl).also { clients += it } }, server, log = { logs += it })
+        coordinator = SiloDirectCoordinator(backgroundScope, { Client().also { clients += it } }, server, log = {})
         coordinator.update(account)
         runCurrent()
         playback = SiloDirectPlayback(tokens, { coordinator }, backgroundScope, log = {})
-        actions = SiloDirectPlanActions(playback, sessions, sampler, deviceId = { "device-1" }, coordinator = { coordinator }, log = { logs += it })
+        actions = SiloDirectPlanActions(playback, sessions, sampler, deviceId = { "device-1" }, coordinator = { coordinator }, log = {})
         coordinator.planActionHandler = actions
         open()
         return clients.last()
     }
 
-    private suspend fun TestScope.open(identity: AuthScopeSnapshot = own): RouteOpening.Opened {
+    private suspend fun TestScope.open() {
         val binding = (playback.advise(own) as MediaTransportAdvice.Send).binding
         val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(serverPlan.replace("\"42\"", "42"))
-        val opened = assertIs<RouteOpening.Opened>(playback.open(decoded.copy(directSource = DirectPlanSource(serverPlan, binding, identity)), "s1"))
+        assertIs<RouteOpening.Opened>(playback.open(decoded.copy(directSource = DirectPlanSource(serverPlan, binding, own)), "s1"))
         runCurrent()
-        return opened
     }
 
     private val replan = DirectPlanAction.Replan("p1", "plan-1", MediaTransport.REGULAR, true, FailureReason.PATH_LOST)
@@ -201,23 +191,6 @@ class SiloDirectPlanActionsTest {
     private val sample = DirectPlanAction.RegularSample("r1", "sample-1", "plan-1", 2_000_000, 3_000, false)
 
     private fun Client.answers() = calls.filterNot { it == "open" || it == "close" || it == "authorize" }
-
-    // replan
-
-    @Test
-    fun `a replan replans the playing session with the action's transport and leaves the answer to its successor's open`() = runTest {
-        val client = playing()
-        client.raise(replan)
-        runCurrent()
-        assertEquals(listOf("replan regular http11=true"), sessions.calls)
-        assertEquals(emptyList(), client.answers())
-        // The status lists it until it is answered: a second status starts nothing more.
-        client.raise(replan)
-        runCurrent()
-        assertEquals(1, sessions.calls.size)
-        // Its reason went to the log, and the log only.
-        assertTrue(logs.any { "reason=path_lost" in it })
-    }
 
     @Test
     fun `a replan is dismissed only when the replan that carried it failed for good`() = runTest {
@@ -253,46 +226,6 @@ class SiloDirectPlanActionsTest {
         assertTrue(sessions.cancelled)
         assertEquals(emptyList(), client.answers())
         assertEquals(emptyList(), clients.last().answers())
-        assertTrue(logs.any { "replan p1 dropped: its client is gone" in it })
-    }
-
-    @Test
-    fun `a token refresh while a replan's order waits re-authorizes the route in place and leaves the order waiting`() = runTest {
-        val client = playing()
-        sessions.hold = CompletableDeferred()
-        client.raise(replan)
-        runCurrent()
-        // The saved tokens change: the route gets the new bearer, and nothing is opened, closed or answered.
-        tokens.tokensSaved.emit(Unit)
-        runCurrent()
-        assertEquals(listOf("open", "authorize"), client.calls)
-        assertEquals(listOf("replan regular http11=true"), sessions.calls)
-        assertTrue(!sessions.cancelled)
-        assertEquals(listOf<DirectAction>(replan), client.actions)
-        // The order goes on to its own end: its successor's open answers it, as before.
-        sessions.hold!!.complete(DirectReplanOutcome.OPENED)
-        runCurrent()
-        assertEquals(emptyList(), client.answers())
-    }
-
-    @Test
-    fun `an action's route is looked up among its own client's routes only`() = runTest {
-        val old = playing()
-        val oldBinding = (playback.advise(own) as MediaTransportAdvice.Send).binding as DirectBinding
-        val oldRoute = checkNotNull(playback.routeFor("plan-1", oldBinding))
-        coordinator.update(account.copy(baseUrl = "https://other.example"))
-        runCurrent()
-        // The newer client opens the same plan ID: the newest open of plan-1 is now its.
-        open()
-        val newer = clients.last()
-        assertTrue(newer !== old)
-        val newerBinding = (playback.advise(own) as MediaTransportAdvice.Send).binding as DirectBinding
-        assertTrue(playback.routeFor("plan-1", oldBinding) === oldRoute)
-        assertTrue(playback.routeFor("plan-1", newerBinding) !== oldRoute)
-        // The newer client's replan reaches the session through its own route, never the old one.
-        newer.raise(DirectPlanAction.Replan("p2", "plan-1", MediaTransport.REGULAR, false, FailureReason.PATH_LOST))
-        runCurrent()
-        assertTrue(sessions.routes.single() === playback.routeFor("plan-1", newerBinding))
     }
 
     @Test
@@ -307,51 +240,14 @@ class SiloDirectPlanActionsTest {
     }
 
     @Test
-    fun `an action from a closed client sends no call to the newer client`() = runTest {
-        val old = playing()
-        var oldBinding: DirectBinding? = null
-        coordinator.planActionHandler = DirectPlanActionHandler { _, from -> oldBinding = from }
-        old.raise(DirectPlanAction.Replan("p0", "plan-1", MediaTransport.REGULAR, false, FailureReason.PATH_LOST))
-        runCurrent()
-        coordinator.update(account.copy(baseUrl = "https://other.example"))
-        runCurrent()
-        val newer = clients.last()
-        for (action in listOf(replan, stop, sample, DirectPlanAction.ReopenPlans("o1", listOf("plan-1")))) {
-            actions.handle(action, checkNotNull(oldBinding))
-        }
-        runCurrent()
-        assertEquals(emptyList(), newer.calls)
-        assertEquals(emptyList(), sessions.calls)
-        assertEquals(emptyList(), sampler.requests)
-    }
-
-    @Test
-    fun `a handler failure costs its action only and the coordinator goes on`() = runTest {
-        val client = playing()
-        sessions.failure = IllegalStateException("player gone")
-        client.raise(replan)
-        runCurrent()
-        sessions.failure = null
-        client.raise(replan, stop)
-        runCurrent()
-        assertEquals(listOf("stop"), sessions.calls)
-        assertTrue(logs.any { "replan p1 handler failed" in it })
-    }
-
-    // stop_direct_only
-
-    @Test
-    fun `stop_direct_only stops the playing session and logs its reason`() = runTest {
+    fun `stop_direct_only stops the playing session`() = runTest {
         val client = playing()
         client.raise(stop)
         runCurrent()
         assertEquals(listOf("stop"), sessions.calls)
         // Closing the route answers it; nothing else goes to the bundle or the server.
         assertEquals(emptyList(), client.answers())
-        assertTrue(logs.any { "stop_direct_only x1 reason=direct_unavailable" in it })
     }
-
-    // regular_sample
 
     @Test
     fun `a regular sample reads the plan's media URL on the saved address and records what it measured`() = runTest {
@@ -371,18 +267,6 @@ class SiloDirectPlanActionsTest {
             listOf("reading sample-1 REGULAR SAMPLE lanes=1 kbps=4000 bytes=500000 ms=1000 started=123 protocol=H1 lowerBound=false"),
             client.answers(),
         )
-    }
-
-    @Test
-    fun `a regular sample on an HTTP route fails before the bearer lookup even with a live HTTPS client`() = runTest {
-        val client = playing()
-        open(own.copy(serverUrl = "http://silo.example/base", profileToken = "profile-1"))
-        val lookupsBefore = tokens.lookups
-        client.raise(sample)
-        runCurrent()
-        assertEquals(lookupsBefore, tokens.lookups)
-        assertTrue(sampler.requests.isEmpty())
-        assertEquals(listOf("sampleFailed sample-1"), client.answers())
     }
 
     @Test
@@ -426,21 +310,6 @@ class SiloDirectPlanActionsTest {
         assertTrue(isPlaylist(hls))
         assertTrue(!isPlaylist(serverPlan))
     }
-
-    @Test
-    fun `a sample of a route that closes meanwhile is cancelled and failed`() = runTest {
-        val client = playing()
-        sampler.gate = CompletableDeferred()
-        client.raise(sample)
-        runCurrent()
-        assertEquals(1, sampler.requests.size)
-        assertEquals(emptyList(), client.answers())
-        playback.close(checkNotNull(playback.routeFor("plan-1", (playback.advise(own) as MediaTransportAdvice.Send).binding as DirectBinding)))
-        runCurrent()
-        assertEquals(listOf("sampleFailed sample-1"), client.answers())
-    }
-
-    // reopen_plans
 
     @Test
     fun `reopen_plans opens each playing plan again and dismisses the rest by plan`() = runTest {

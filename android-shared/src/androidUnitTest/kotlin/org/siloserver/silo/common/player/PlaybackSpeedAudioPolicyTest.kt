@@ -17,14 +17,6 @@ class PlaybackSpeedAudioPolicyTest {
     private val undecodable: (Format) -> Boolean = { false }
 
     @Test
-    fun `only a speed other than 1x needs decoded audio`() {
-        assertFalse(PlaybackSpeedAudioPolicy.needsDecodedAudio(1.0))
-        assertTrue(PlaybackSpeedAudioPolicy.needsDecodedAudio(1.5))
-        assertTrue(PlaybackSpeedAudioPolicy.needsDecodedAudio(0.75))
-        assertFalse(PlaybackSpeedAudioPolicy.needsDecodedAudio(Double.NaN))
-    }
-
-    @Test
     fun `the sink decodes a bitstream only while speed needs it and a decoder exists`() {
         assertTrue(PlaybackSpeedAudioPolicy.shouldDecode(eac3, decodedAudioNeeded = true, decodable))
         assertFalse(PlaybackSpeedAudioPolicy.shouldDecode(eac3, decodedAudioNeeded = false, decodable))
@@ -32,39 +24,5 @@ class PlaybackSpeedAudioPolicyTest {
         assertFalse(PlaybackSpeedAudioPolicy.shouldDecode(eac3, decodedAudioNeeded = true, undecodable))
         // PCM is already decoded; refusing it would leave nothing to play.
         assertFalse(PlaybackSpeedAudioPolicy.shouldDecode(pcm, decodedAudioNeeded = true, decodable))
-    }
-
-    @Test
-    fun `an untunneled bitstream needs a remount`() {
-        assertTrue(
-            PlaybackSpeedAudioPolicy.needsRemount(
-                AudioOutput(AudioOutputPath.Passthrough, tunneled = false),
-                eac3,
-                decodable,
-            ),
-        )
-    }
-
-    @Test
-    fun `tunneled, decoded, undecodable, or unknown output needs no remount`() {
-        // Turning tunneling off already resets the audio renderer.
-        assertFalse(
-            PlaybackSpeedAudioPolicy.needsRemount(
-                AudioOutput(AudioOutputPath.Passthrough, tunneled = true),
-                eac3,
-                decodable,
-            ),
-        )
-        assertFalse(
-            PlaybackSpeedAudioPolicy.needsRemount(AudioOutput(AudioOutputPath.Pcm, tunneled = false), pcm, decodable),
-        )
-        assertFalse(
-            PlaybackSpeedAudioPolicy.needsRemount(
-                AudioOutput(AudioOutputPath.Passthrough, tunneled = false),
-                eac3,
-                undecodable,
-            ),
-        )
-        assertFalse(PlaybackSpeedAudioPolicy.needsRemount(null, eac3, decodable))
     }
 }

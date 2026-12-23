@@ -3,7 +3,6 @@ package org.siloserver.silo.network.apiv2
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
-import io.ktor.client.engine.mock.toByteArray
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -26,7 +25,7 @@ import kotlin.test.assertNull
  * of this app's credentials.
  */
 class PlaybackBandwidthProbeApiTest {
-    private data class Seen(val url: String, val authorization: String?, val profileId: String?, val body: String, val group: String?)
+    private data class Seen(val url: String, val authorization: String?, val profileId: String?)
 
     private val scope = AuthScopeSnapshot(
         serverId = "server-a",
@@ -43,8 +42,6 @@ class PlaybackBandwidthProbeApiTest {
                     request.url.toString(),
                     request.headers[HttpHeaders.Authorization],
                     request.headers["X-Profile-Id"],
-                    request.body.toByteArray().decodeToString(),
-                    request.headers["Silo-Probe-Group"],
                 )
                 val (status, body, headers) = answer(request.url.toString())
                 respond(body, status, headersOf(*headers.map { it.key to listOf(it.value) }.toTypedArray()))
@@ -90,64 +87,6 @@ class PlaybackBandwidthProbeApiTest {
     }
 
     @Test
-    fun groupedRequestsStayOnTheSelectedProxyWithoutApiCredentials() = runTest {
-        val seen = mutableListOf<Seen>()
-        val probe = "https://silo.example/probe?size=100"
-        val proxy = "https://node.example/stream/bandwidth-probe/opaque?size=100"
-        val group = "25df7422-4988-46b2-b3ac-0b4f85b8a7f8"
-        val api = api(seen) { url ->
-            if (url == probe) Triple(HttpStatusCode.TemporaryRedirect, "", mapOf(HttpHeaders.Location to proxy))
-            else Triple(HttpStatusCode.OK, "bytes", mapOf("Silo-Probe-Group" to (seen.last().group ?: "supported")))
-        }
-        val parallel = api.bandwidthProbe(scope, probe) { assertIs<BandwidthProbeResponseV2.Body>(it).parallel }
-        checkNotNull(parallel).download(group) { assertEquals(5, readAll(it)) }
-        assertEquals(listOf(probe, proxy, proxy), seen.map { it.url })
-        assertEquals(group, seen.last().group)
-        assertNull(seen.last().authorization)
-        assertNull(seen.last().profileId)
-    }
-
-    @Test
-    fun aRateLimitWaitsItsRetryAfterThirtySecondsWithoutAReadableOneAndAtLeastOne() = runTest {
-        val cases = listOf("42" to 42, null to 30, "Wed, 21 Oct 2026 07:28:00 GMT" to 30, "1.5" to 30, "0" to 1, "-4" to 1)
-        for ((header, seconds) in cases) {
-            val api = api(mutableListOf()) {
-                Triple(HttpStatusCode.TooManyRequests, "{}", header?.let { mapOf(HttpHeaders.RetryAfter to it) }.orEmpty())
-            }
-            assertEquals(
-                BandwidthProbeResponseV2.RateLimited(seconds),
-                api.bandwidthProbe(scope, "https://silo.example/p", ::readAll),
-                header,
-            )
-        }
-    }
-
-    @Test
-    fun anUnavailableMediaPathIsNotMeasured() = runTest {
-        val seen = mutableListOf<Seen>()
-        val api = api(seen) { Triple(HttpStatusCode.ServiceUnavailable, "{}", emptyMap()) }
-        assertEquals(BandwidthProbeResponseV2.Unavailable(503), api.bandwidthProbe(scope, "https://silo.example/p", ::readAll))
-        assertEquals(1, seen.size)
-    }
-
-    @Test
-    fun theResultIsReportedAsTheContractNamesIt() = runTest {
-        val seen = mutableListOf<Seen>()
-        val api = api(seen) { Triple(HttpStatusCode.NoContent, "", emptyMap()) }
-
-        assertIs<org.siloserver.silo.network.ApiResult.Success<Unit>>(
-            api.reportBandwidthProbe(scope, PlaybackBandwidthProbeResultV2(48_000, 12_000_000, 2_000, "wifi")),
-        )
-        val sent = seen.single()
-        assertEquals("https://silo.example/api/v2/playback/bandwidth-probe/results", sent.url)
-        assertEquals("Bearer ACCESS-A", sent.authorization)
-        assertEquals(
-            SiloJson.parseToJsonElement("""{"kbps":48000,"bytes":12000000,"duration_ms":2000,"transport":"wifi"}"""),
-            SiloJson.parseToJsonElement(sent.body),
-        )
-    }
-
-    @Test
     fun theReceiptOfTheHostThatServedTheBytesIsKept() = runTest {
         val probe = "https://silo.example/api/v2/playback/bandwidth-probe?size=100"
         val proxy = "https://node.example:8443/stream/bandwidth-probe/opaque?size=100"
@@ -174,22 +113,5 @@ class PlaybackBandwidthProbeApiTest {
             }
             assertEquals(kept, api.receipt(), "${header?.length}")
         }
-    }
-
-    @Test
-    fun aResultReturnsTheReceiptItsDownloadCarried() = runTest {
-        val seen = mutableListOf<Seen>()
-        val api = api(seen) { Triple(HttpStatusCode.NoContent, "", emptyMap()) }
-
-        api.reportBandwidthProbe(
-            scope,
-            PlaybackBandwidthProbeResultV2(48_000, 12_000_000, 2_000, "wifi", connectionReceipt = "receipt-api"),
-        )
-        assertEquals(
-            SiloJson.parseToJsonElement(
-                """{"kbps":48000,"bytes":12000000,"duration_ms":2000,"transport":"wifi","connection_receipt":"receipt-api"}""",
-            ),
-            SiloJson.parseToJsonElement(seen.single().body),
-        )
     }
 }

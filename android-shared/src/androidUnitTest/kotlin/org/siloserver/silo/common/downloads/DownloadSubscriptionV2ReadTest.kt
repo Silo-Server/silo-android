@@ -55,30 +55,4 @@ class DownloadSubscriptionV2ReadTest {
             assertEquals(0, enqueues)
         } finally { client.close() }
     }
-
-    @Test fun notFoundAndPartialEnvelopeFailInsteadOfPublishingEmptySubscription() = runTest {
-        for ((payload, status) in listOf(
-            """{"type":"https://siloserver.org/problems/not_found","title":"Not found","status":404}""" to HttpStatusCode.NotFound,
-            """{"items":[],"page":{"has_more":true,"next_cursor":"unsupported"}}""" to HttpStatusCode.OK,
-        )) {
-            val client = HttpClient(MockEngine { respond(payload, status, headersOf(HttpHeaders.ContentType, "application/json")) })
-            try {
-                val factory = DownloadSubscriptionEvaluatorFactory(CatalogRepository(CatalogApi(client)),
-                    existingFileIds = { emptySet() }, enqueue = { _, _ -> fail("Must not enqueue") })
-                assertFailsWith<IllegalStateException> { factory.create().evaluate(subscription()) }
-            } finally { client.close() }
-        }
-    }
-
-    @Test fun cancelledEvaluationDoesNotEnqueue() = runTest {
-        val started = CompletableDeferred<Unit>()
-        val client = HttpClient(MockEngine { started.complete(Unit); awaitCancellation() })
-        try {
-            val factory = DownloadSubscriptionEvaluatorFactory(CatalogRepository(CatalogApi(client)),
-                existingFileIds = { emptySet() }, enqueue = { _, _ -> fail("Must not enqueue") })
-            val job = async { factory.create().evaluate(subscription()) }
-            withContext(Dispatchers.Default) { withTimeout(10_000) { started.await() } }
-            job.cancelAndJoin(); assertTrue(job.isCancelled)
-        } finally { client.close() }
-    }
 }

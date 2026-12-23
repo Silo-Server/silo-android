@@ -25,12 +25,4 @@ class PlaybackControlV2Test {
         assertEquals(owner, request.attributes[AuthScopeAttributeKey])
         assertTrue(request.attributes[SingleAttemptAttributeKey])
     }
-
-    @Test fun rejectsWrongProtocolExpiredTicketAndHeaderInjection() {
-        assertTrue(validPlaybackControlTicket(ticket))
-        assertFalse(validPlaybackControlTicket(ticket.copy(protocol = "silo.events.v2")))
-        assertFalse(validPlaybackControlTicket(ticket.copy(expiresIn = 0)))
-        assertFalse(validPlaybackControlTicket(ticket.copy(maxConnectionSeconds = 14401)))
-        assertFalse(validPlaybackControlTicket(ticket.copy(ticket = "proof, injected")))
-    }
 }

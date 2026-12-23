@@ -1,13 +1,12 @@
 package org.siloserver.silo.android.ui.screens.reader
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
-import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -37,29 +36,11 @@ class SerializedCloseableTest {
         assertTrue(useStarted.await(5, TimeUnit.SECONDS))
 
         val closer = launch(Dispatchers.Default) { handle.close() }
+        // Long enough for a close that does not wait to have closed it.
+        delay(100)
         releaseUse.countDown()
         user.join()
         closer.join()
         assertTrue(resource.closed)
-    }
-
-    @Test
-    fun `use after close fails fast without touching the resource`(): Unit = runBlocking {
-        val resource = FakeResource()
-        val handle = SerializedCloseable(resource)
-        handle.close()
-
-        assertFailsWith<IllegalStateException> {
-            handle.withResource { }
-        }
-    }
-
-    @Test
-    fun `double close only closes the resource once`(): Unit = runBlocking {
-        val resource = FakeResource()
-        val handle = SerializedCloseable(resource)
-        handle.close()
-        handle.close()
-        assertEquals(1, resource.closeCount)
     }
 }

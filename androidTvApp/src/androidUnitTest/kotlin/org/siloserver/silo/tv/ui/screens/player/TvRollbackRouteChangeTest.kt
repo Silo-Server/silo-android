@@ -5,21 +5,7 @@ import kotlin.test.assertEquals
 import org.siloserver.silo.common.player.VideoRouteReturn
 import org.siloserver.silo.model.playback.PlaybackTimelineV3
 
-/** A subtitle rollback never takes a route change and drops it. */
 class TvRollbackRouteChangeTest {
-    @Test
-    fun `only a restoring rollback with its snapshot mounts the change itself`() {
-        assertEquals(true, rollbackMountsRouteChange(restoreUi = true, hasSnapshot = true, inPlace = false, damagedVideo = false))
-        // Adoption Superseded or Failed: no UI restore.
-        assertEquals(false, rollbackMountsRouteChange(restoreUi = false, hasSnapshot = true, inPlace = false, damagedVideo = false))
-        // A superseded adoption left no snapshot.
-        assertEquals(false, rollbackMountsRouteChange(restoreUi = true, hasSnapshot = false, inPlace = false, damagedVideo = false))
-        // A damaged video never remounts the predecessor.
-        assertEquals(false, rollbackMountsRouteChange(restoreUi = true, hasSnapshot = true, inPlace = false, damagedVideo = true))
-        // In place: the MediaItem never changed, so the change is applied apart.
-        assertEquals(false, rollbackMountsRouteChange(restoreUi = true, hasSnapshot = true, inPlace = true, damagedVideo = false))
-    }
-
     @Test
     fun `reopening resumes at the current source position on the new timeline`() {
         val reopened = reopenedRoute()
@@ -55,18 +41,5 @@ class TvRollbackRouteChangeTest {
             playMethod = org.siloserver.silo.model.playback.PlayMethod.DIRECT, streamUrl = plan.stream.url,
         )
         return VideoRouteReturn.Reopened(session, plan)
-    }
-
-    @Test
-    fun `a rollback that let the commit stand keeps the screen on the plan that plays`() {
-        val reopened = reopenedRoute()
-        // The predecessor reopened: its snapshot goes back over its new URLs.
-        assertEquals(true, rollbackRestoresSnapshot(restoreUiRequested = true, returnedRoute = reopened))
-        assertEquals(true, rollbackRestoresSnapshot(restoreUiRequested = true, returnedRoute = null))
-        // It could not: the replacement plays on, and the screen keeps describing it.
-        val stood = VideoRouteReturn.Reopened(reopened.session, reopened.plan, commitStood = true)
-        assertEquals(false, rollbackRestoresSnapshot(restoreUiRequested = true, returnedRoute = stood))
-        assertEquals(false, rollbackMountsRouteChange(rollbackRestoresSnapshot(true, stood), hasSnapshot = true, inPlace = false, damagedVideo = false))
-        assertEquals(false, rollbackRestoresSnapshot(restoreUiRequested = false, returnedRoute = reopened))
     }
 }

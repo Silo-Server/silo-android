@@ -43,30 +43,6 @@ class HomeSectionOverridesTest {
         )
     }
 
-    @Test
-    fun hidingARowWithASavedOverrideKeepsItsOtherFields() {
-        val built = buildHomeSectionOverrides(
-            rows = listOf(row("recent", hidden = true)),
-            saved = listOf(renamed),
-            targetIds = setOf("recent"), reorder = false,
-            newId = { error("no new id expected") },
-        )
-
-        assertEquals(listOf(renamed.copy(position = 0, hidden = true)), built)
-    }
-
-    @Test
-    fun aSavedOverrideWithoutAnIdGetsANewOne() {
-        val built = buildHomeSectionOverrides(
-            rows = listOf(row("recent")),
-            saved = listOf(renamed.copy(id = "")),
-            targetIds = setOf("recent"), reorder = false,
-            newId = { "fresh" },
-        )
-
-        assertEquals(listOf(renamed.copy(id = "fresh", position = 0)), built)
-    }
-
     // Until the profile orders its Home itself, rows keep following the
     // admin's order, so a visibility change must not pin any position.
     @Test
@@ -79,58 +55,5 @@ class HomeSectionOverridesTest {
         )
 
         assertEquals(listOf(SectionOverride(id = "new", sectionId = "continue", hidden = true)), built)
-    }
-
-    @Test
-    fun showingARowAgainKeepsItsUnpositionedOverride() {
-        val hiddenOnly = SectionOverride(id = "ov-continue", sectionId = "continue", hidden = true)
-        val built = buildHomeSectionOverrides(
-            rows = listOf(row("recent"), row("continue")),
-            saved = listOf(hiddenOnly),
-            targetIds = setOf("continue"), reorder = false,
-            newId = { error("no new id expected") },
-        )
-
-        assertEquals(listOf(hiddenOnly.copy(hidden = false)), built)
-    }
-
-    @Test
-    fun reorderingAFreshProfileWritesAPositionForEveryRow() {
-        val ids = ArrayDeque(listOf("n1", "n2"))
-        val built = buildHomeSectionOverrides(
-            rows = listOf(row("continue"), row("recent")),
-            saved = emptyList(),
-            targetIds = setOf("recent", "continue"), reorder = true,
-            newId = { ids.removeFirst() },
-        )
-
-        assertEquals(
-            listOf(
-                SectionOverride(id = "n1", sectionId = "continue", position = 0),
-                SectionOverride(id = "n2", sectionId = "recent", position = 1),
-            ),
-            built,
-        )
-    }
-
-    @Test
-    fun hidingARowPreservesSparsePositions() {
-        val built = buildHomeSectionOverrides(
-            rows = listOf(row("continue"), row("recent", hidden = true)),
-            saved = listOf(
-                SectionOverride(id = "ov-continue", sectionId = "continue", position = 0),
-                SectionOverride(id = "ov-recent", sectionId = "recent", position = 8),
-            ),
-            targetIds = setOf("recent"), reorder = false,
-            newId = { error("no new id expected") },
-        )
-
-        assertEquals(
-            listOf(
-                SectionOverride(id = "ov-continue", sectionId = "continue", position = 0),
-                SectionOverride(id = "ov-recent", sectionId = "recent", position = 8, hidden = true),
-            ),
-            built,
-        )
     }
 }

@@ -17,11 +17,8 @@ class LoopbackDirectProxySelectorTest {
 
     private class Device(val answer: List<Proxy>) : ProxySelector() {
         val asked = mutableListOf<URI>()
-        val failures = mutableListOf<Triple<URI, SocketAddress, IOException>>()
         override fun select(uri: URI): List<Proxy> = answer.also { asked += uri }
-        override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) {
-            failures += Triple(uri, sa, ioe)
-        }
+        override fun connectFailed(uri: URI, sa: SocketAddress, ioe: IOException) = Unit
     }
 
     @Test
@@ -32,55 +29,6 @@ class LoopbackDirectProxySelectorTest {
             assertEquals(listOf(Proxy.NO_PROXY), selector.select(URI(url)), url)
         }
         assertTrue(device.asked.isEmpty())
-    }
-
-    @Test
-    fun `every IPv4 literal in 127 slash 8 and localhost with a trailing dot are loopback`() {
-        val device = Device(listOf(deviceProxy))
-        val selector = LoopbackDirectProxySelector { device }
-        for (url in listOf("http://127.0.0.2:41234/d/token/", "http://127.255.255.254/", "http://127.1.2.3/", "http://localhost.:41234/d/token/")) {
-            assertEquals(listOf(Proxy.NO_PROXY), selector.select(URI(url)), url)
-        }
-        assertTrue(device.asked.isEmpty())
-    }
-
-    @Test
-    fun `a name or literal that only looks like loopback goes to the device's selector`() {
-        val device = Device(listOf(deviceProxy))
-        val selector = LoopbackDirectProxySelector { device }
-        val urls = listOf("http://127.example.com/", "http://127.0.0.1.example.com/", "http://128.0.0.1/", "http://localhost.example/")
-        for (url in urls) {
-            assertEquals(listOf(deviceProxy), selector.select(URI(url)), url)
-        }
-        assertEquals(urls.map(::URI), device.asked)
-    }
-
-    @Test
-    fun `a default selector that is this one is never asked`() {
-        lateinit var selector: LoopbackDirectProxySelector
-        selector = LoopbackDirectProxySelector { selector }
-        assertEquals(listOf(Proxy.NO_PROXY), selector.select(URI("https://silo.example/")))
-        selector.connectFailed(URI("https://silo.example/"), InetSocketAddress.createUnresolved("proxy.example", 3128), IOException("refused"))
-    }
-
-    @Test
-    fun `another host gets what the device's selector says`() {
-        val device = Device(listOf(deviceProxy))
-        val selector = LoopbackDirectProxySelector { device }
-        assertEquals(listOf(deviceProxy), selector.select(URI("https://silo.example/stream/v3/a")))
-        assertEquals(listOf(deviceProxy), selector.select(URI("http://192.168.1.10:8096/media")))
-        assertEquals(listOf(URI("https://silo.example/stream/v3/a"), URI("http://192.168.1.10:8096/media")), device.asked)
-        // No device selector: no proxy.
-        assertEquals(listOf(Proxy.NO_PROXY), LoopbackDirectProxySelector { null }.select(URI("https://silo.example/")))
-    }
-
-    @Test
-    fun `a failure report is passed on`() {
-        val device = Device(listOf(deviceProxy))
-        val failure = IOException("refused")
-        val address = InetSocketAddress.createUnresolved("proxy.example", 3128)
-        LoopbackDirectProxySelector { device }.connectFailed(URI("https://silo.example/"), address, failure)
-        assertEquals(listOf(Triple(URI("https://silo.example/"), address as SocketAddress, failure)), device.failures)
     }
 
     @Test

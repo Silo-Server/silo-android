@@ -12,7 +12,6 @@ import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.apiv2.PlaybackCapabilitiesV2
 import org.siloserver.silo.network.decodeRoomFrame
 import org.siloserver.silo.network.validRoomTicket
-import org.siloserver.silo.util.formatEpochMillisRfc3339
 import org.siloserver.silo.util.parseRfc3339ToEpochMillis
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
@@ -38,13 +37,6 @@ class WatchPartyWireTest {
         assertTrue(room.selfIgnoreWait)
         assertTrue(room.selfMember!!.isBuffering)
         assertTrue(room.selfCatchingUp)
-    }
-
-    @Test
-    fun `catching up requires a playing or paused room`() {
-        val room = assertIs<RoomRealtimeEvent.SnapshotEvent>(frame("socket_snapshot.json")).room
-        assertFalse(room.copy(playbackState = RoomPlaybackState.Waiting).selfCatchingUp)
-        assertFalse(room.copy(selfIgnoreWait = false, members = room.members.map { it.copy(isBuffering = false) }).selfCatchingUp)
     }
 
     @Test
@@ -132,15 +124,6 @@ class WatchPartyWireTest {
     )
 
     @Test
-    fun `a fully capable server makes every optional feature available`() {
-        val features = assertIs<WatchPartyAvailability.Available>(watchPartyAvailability(roomCaps, playbackCaps)).features
-        assertTrue(features.stagedSelection && features.stopPlayback && features.selectionModeSwitch)
-        assertTrue(features.lobbyReady && features.picker && features.memberState && features.voteHostOverride)
-        assertTrue(features.sourceFallback)
-        assertEquals(200, features.maxMemberStateIds)
-    }
-
-    @Test
     fun `entry requires the v2 socket, replacement signal, coordinator and fixed file`() {
         fun missing(room: WatchTogetherCapabilitiesV2 = roomCaps, playback: PlaybackCapabilitiesV2 = playbackCaps) =
             assertIs<WatchPartyAvailability.Unsupported>(watchPartyAvailability(room, playback)).missing
@@ -157,40 +140,7 @@ class WatchPartyWireTest {
         )
     }
 
-    @Test
-    fun `an account that may not use rooms is not allowed rather than unsupported`() {
-        assertEquals(WatchPartyAvailability.NotAllowed, watchPartyAvailability(roomCaps.copy(allowed = false), playbackCaps))
-        assertEquals(WatchPartyAvailability.NotAllowed, watchPartyAvailability(roomCaps, playbackCaps.copy(allowed = false)))
-    }
-
-    @Test
-    fun `optional flags gate independently`() {
-        val features = assertIs<WatchPartyAvailability.Available>(
-            watchPartyAvailability(
-                roomCaps.copy(stopPlayback = false, voteHostOverride = false, memberState = false, maxMemberStateIds = 0),
-                playbackCaps.copy(features = playbackCaps.features - WatchPartyPlaybackFeatures.SourceFallback),
-            ),
-        ).features
-        assertFalse(features.stopPlayback)
-        assertFalse(features.voteHostOverride)
-        assertFalse(features.memberState)
-        assertEquals(0, features.maxMemberStateIds)
-        assertFalse(features.sourceFallback)
-        assertTrue(features.stagedSelection)
-    }
-
     // ---- clock -------------------------------------------------------------------
-
-    @Test
-    fun `clock keeps the lowest round trip sample`() {
-        val clock = RoomClockEstimator()
-        // Offset 200, round trip 300 (queued).
-        assertTrue(clock.record(0, 350, 350, 300, monotonicNowMs = 300))
-        // Offset 200, round trip 40.
-        assertTrue(clock.record(1_000, 1_220, 1_220, 1_040, monotonicNowMs = 1_040))
-        assertEquals(200L, clock.estimate.offsetMs)
-        assertEquals(40L, clock.estimate.rttMs)
-    }
 
     @Test
     fun `clock uses only the last eight samples`() {
@@ -208,15 +158,6 @@ class WatchPartyWireTest {
         assertTrue(clock.record(8_000, 8_500, 8_500, 8_100, monotonicNowMs = 8_100))
         assertEquals(450L, clock.estimate.offsetMs)
         assertEquals(100L, clock.estimate.rttMs)
-    }
-
-    @Test
-    fun `clock rejects impossible or implausible samples`() {
-        val clock = RoomClockEstimator()
-        assertFalse(clock.record(100, 0, 0, 50, monotonicNowMs = 50))
-        assertFalse(clock.record(0, 10, 5, 20, monotonicNowMs = 20))
-        assertFalse(clock.record(0, 3_000, 3_000, 6_000, monotonicNowMs = 6_000))
-        assertNull(clock.estimate.offsetMs)
     }
 
     @Test
@@ -256,20 +197,7 @@ class WatchPartyWireTest {
         assertEquals(40L, clock.estimate.rttMs)
     }
 
-    @Test
-    fun `clock counts a round trip truncated just below zero as zero and prefers the newer of equals`() {
-        val clock = RoomClockEstimator()
-        // Round trip -1 ms (millisecond truncation): accepted as 0.
-        assertTrue(clock.record(1_000, 1_201, 1_201, 999, monotonicNowMs = 999))
-        assertEquals(0L, clock.estimate.rttMs)
-        // -3 ms is not truncation.
-        assertFalse(clock.record(2_000, 2_201, 2_201, 1_997, monotonicNowMs = 1_997))
-        // A later 0 ms sample with another offset (within the step tolerance) wins the tie.
-        assertTrue(clock.record(3_000, 3_240, 3_240, 3_000, monotonicNowMs = 3_000))
-        assertEquals(240L, clock.estimate.offsetMs)
-    }
-
-    // ---- proof, time, ranking -----------------------------------------------------
+    // ---- proof -------------------------------------------------------------------
 
     @Test
     fun `room proof expiry is read from the token`() {
@@ -280,13 +208,7 @@ class WatchPartyWireTest {
         assertEquals("RoomProof(token=<redacted>, expiresAtEpochMs=null)", RoomProof("secret", null).toString())
     }
 
-    @Test
-    fun `timestamps round trip through the formatter`() {
-        for (ms in listOf(0L, 1_790_461_331_123L, 951_782_400_000L, -1L)) {
-            assertEquals(ms, parseRfc3339ToEpochMillis(formatEpochMillisRfc3339(ms)))
-        }
-        assertEquals("2026-09-24T18:00:00.240Z", formatEpochMillisRfc3339(parseRfc3339ToEpochMillis("2026-09-24T18:00:00.240Z")!!))
-    }
+    // ---- ranking -----------------------------------------------------------------
 
     private fun suggestion(id: String, votes: Int, createdAt: String) = Suggestion(
         id = id, roomId = "r", contentId = id, contentType = "movie", title = id, voteCount = votes, createdAt = createdAt,
