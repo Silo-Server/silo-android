@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.audiobook
 
+import android.os.Build
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +18,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.SpeakerGroup
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -34,6 +36,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import androidx.mediarouter.app.SystemOutputSwitcherDialogController
 import org.siloserver.silo.common.audiobook.AudioPlayerBackground
 import org.siloserver.silo.common.audiobook.rememberAudioCoverPalette
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -134,6 +138,21 @@ fun AudiobookPlayerScreen(
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
+                // Android's counterpart to Apple's AirPlay button. The system
+                // has no output switcher to open before Android 11.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val context = LocalContext.current
+                    IconButton(
+                        onClick = { SystemOutputSwitcherDialogController.showDialog(context) },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.SpeakerGroup,
+                            contentDescription = stringResource(CommonR.string.audiobook_player_audioOutput),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 IconButton(
                     onClick = { showBookmarksSheet = true },
                     modifier = Modifier.size(48.dp),
