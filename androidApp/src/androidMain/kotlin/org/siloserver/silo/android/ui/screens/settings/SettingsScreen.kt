@@ -53,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -195,6 +196,9 @@ fun SettingsScreen(
         MobileSettingsCategory.entries.filter { it != MobileSettingsCategory.Downloads || showDownloadsCategory }
     }
 
+    // Rotating a small tablet leaves two panes and comes back: keep the open page.
+    val twoPaneState = rememberSaveableStateHolder()
+
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -203,22 +207,24 @@ fun SettingsScreen(
         val railWidth = settingsRailWidth(maxWidth, LocalDensity.current.fontScale)
 
         if (railWidth != null) {
-            TabletTwoPaneSettings(
-                railWidth = railWidth,
-                showDescriptions = maxWidth >= WideRailWindowWidth,
-                state = state,
-                visibleCategories = visibleCategories,
-                onBackClick = onBackClick,
-                onSwitchProfile = onSwitchProfile,
-                onNavigateToServers = onNavigateToServers,
-                onPairDevice = onPairDevice,
-                onReportSelected = onReportSelected,
-                onSignOutClick = { confirmSignOut = true },
-                viewModel = viewModel,
-                diagnosticsViewModel = diagnosticsViewModel,
-                signInViewModel = signInViewModel,
-                downloadsViewModel = downloadsViewModel,
-            )
+            twoPaneState.SaveableStateProvider("two-pane") {
+                TabletTwoPaneSettings(
+                    railWidth = railWidth,
+                    showDescriptions = maxWidth >= WideRailWindowWidth,
+                    state = state,
+                    visibleCategories = visibleCategories,
+                    onBackClick = onBackClick,
+                    onSwitchProfile = onSwitchProfile,
+                    onNavigateToServers = onNavigateToServers,
+                    onPairDevice = onPairDevice,
+                    onReportSelected = onReportSelected,
+                    onSignOutClick = { confirmSignOut = true },
+                    viewModel = viewModel,
+                    diagnosticsViewModel = diagnosticsViewModel,
+                    signInViewModel = signInViewModel,
+                    downloadsViewModel = downloadsViewModel,
+                )
+            }
         } else {
             PhoneSettingsOverview(
                 state = state,
