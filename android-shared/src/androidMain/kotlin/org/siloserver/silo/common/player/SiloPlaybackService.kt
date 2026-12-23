@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
@@ -203,6 +204,7 @@ class SiloPlaybackService : MediaSessionService() {
         ) { seekIntervalStore.state.value }
         mediaSession = MediaSession.Builder(this, sessionPlayer)
             .setBitmapLoader(bitmapLoader)
+            .apply { appLaunchIntent()?.let { setSessionActivity(it) } }
             .setCallback(ModeSwitchMediaButtonCallback)
             .build()
 
@@ -314,6 +316,17 @@ class SiloPlaybackService : MediaSessionService() {
         player.prepare()
         player.playWhenReady = playWhenReady
         android.util.Log.i(TAG, "Reprepared media item to apply subtitle sync: ${offsetMs}ms")
+    }
+
+    /**
+     * What a tap on the notification or lock screen player opens: Silo as the
+     * viewer left it, as the app icon does. Without it the tap does nothing.
+     */
+    private fun appLaunchIntent(): PendingIntent? {
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+            ?: packageManager.getLeanbackLaunchIntentForPackage(packageName)
+            ?: return null
+        return PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
     }
 
     private fun createPlaybackPlayer(): Player =
