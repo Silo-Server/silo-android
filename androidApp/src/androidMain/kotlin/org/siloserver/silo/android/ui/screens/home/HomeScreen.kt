@@ -60,6 +60,9 @@ import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
 import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
 import org.siloserver.silo.android.ui.components.TopBarRemoteControl
 import org.siloserver.silo.android.ui.components.TopBarRowTopInset
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.android.ui.components.SiloWordmark
 import org.siloserver.silo.android.ui.components.TabTopBarActions
@@ -297,166 +300,172 @@ fun HomeScreen(
     // iOS HomeView paints the shared SiloPageBackdrop; Home used to carry its
     // own, much brighter wash instead (a 10%-white core against iOS's 3.5%,
     // and a bottom edge that lightened where iOS darkens).
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .siloPageBackdrop(),
-    ) {
-        when {
-            state.isLoading && regularSections.isEmpty() -> MediaRowsSkeleton(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.statusBars)
-                    .padding(top = TabContentTop),
-            )
-            state.error != null && regularSections.isEmpty() -> ErrorView(
-                message = state.error?.text() ?: stringResource(CommonR.string.status_errorGeneric),
-                onRetry = { viewModel.loadSections() },
-            )
-            regularSections.isEmpty() && state.hasHiddenRows -> EmptyStateView(
-                title = stringResource(CommonR.string.home_hiddenSections),
-                subtitle = stringResource(CommonR.string.home_hiddenSectionsBody),
-            )
-            regularSections.isEmpty() -> EmptyStateView(
-                title = stringResource(CommonR.string.home_empty),
-                subtitle = stringResource(CommonR.string.home_emptyBody),
-            )
-            else -> PullToRefreshBox(
-                isRefreshing = state.isRefreshing,
-                onRefresh = { viewModel.refresh() },
-                // Background sits inside the source so the glass captures an
-                // opaque scene; a transparent capture composites the blur over
-                // the sharp content beneath instead of replacing it.
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Transparent),
-            ) {
-                // Feed-scoped: unloaded images hold their thumbhash until the
-                // vertical fling settles (rows add their own horizontal gate).
-                DeferImagePresentationWhileScrolling(listState) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        item(key = "homeIdentity") {
-                            Row(
-                                modifier = Modifier
-                                    .windowInsetsPadding(WindowInsets.statusBars)
-                                    .fillMaxWidth()
-                                    .padding(top = TopBarRowTopInset, bottom = TabContentGap)
-                                    .height(TabHeaderRowHeight)
-                                    .padding(horizontal = TopBarEdgeMargin),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SiloWordmark()
+    val chromeHaze = rememberHazeState()
+    Box(modifier = modifier.fillMaxSize()) {
+        // The header's glass samples the feed, so it stays outside this Box.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(chromeHaze)
+                .siloPageBackdrop(),
+        ) {
+            when {
+                state.isLoading && regularSections.isEmpty() -> MediaRowsSkeleton(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(top = TabContentTop),
+                )
+                state.error != null && regularSections.isEmpty() -> ErrorView(
+                    message = state.error?.text() ?: stringResource(CommonR.string.status_errorGeneric),
+                    onRetry = { viewModel.loadSections() },
+                )
+                regularSections.isEmpty() && state.hasHiddenRows -> EmptyStateView(
+                    title = stringResource(CommonR.string.home_hiddenSections),
+                    subtitle = stringResource(CommonR.string.home_hiddenSectionsBody),
+                )
+                regularSections.isEmpty() -> EmptyStateView(
+                    title = stringResource(CommonR.string.home_empty),
+                    subtitle = stringResource(CommonR.string.home_emptyBody),
+                )
+                else -> PullToRefreshBox(
+                    isRefreshing = state.isRefreshing,
+                    onRefresh = { viewModel.refresh() },
+                    // Background sits inside the source so the glass captures an
+                    // opaque scene; a transparent capture composites the blur over
+                    // the sharp content beneath instead of replacing it.
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Transparent),
+                ) {
+                    // Feed-scoped: unloaded images hold their thumbhash until the
+                    // vertical fling settles (rows add their own horizontal gate).
+                    DeferImagePresentationWhileScrolling(listState) {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            item(key = "homeIdentity") {
+                                Row(
+                                    modifier = Modifier
+                                        .windowInsetsPadding(WindowInsets.statusBars)
+                                        .fillMaxWidth()
+                                        .padding(top = TopBarRowTopInset, bottom = TabContentGap)
+                                        .height(TabHeaderRowHeight)
+                                        .padding(horizontal = TopBarEdgeMargin),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SiloWordmark()
+                                }
                             }
-                        }
 
-                        items(
-                            items = regularSections,
-                            key = { it.id },
-                            contentType = { "section-row" },
-                        ) { section ->
-                            val opensUnifiedSeriesDetail =
-                                section.sectionType == "continue_watching" ||
-                                    section.sectionType == "in_progress"
-                            // A row filtered to one library opens its cards
-                            // there, as that library's page does.
-                            val libraryId = section.libraryIdInt
-                            HomeSectionRow(
-                                section = section,
-                                onItemClick = { contentId ->
-                                    val item = section.items.firstOrNull { it.contentId == contentId }
-                                    val seriesId = item
-                                        ?.takeIf { it.type.equals("episode", ignoreCase = true) }
-                                        ?.seriesId
-                                        ?.takeIf { it.isNotBlank() }
-                                    // An episode page only redirects to its series
-                                    // (seriesDetailRedirect), so open the series
-                                    // directly. Outside Continue Watching this needs
-                                    // the season number, which the redirect requires too.
-                                    if (
-                                        item != null && seriesId != null &&
-                                        (opensUnifiedSeriesDetail || item.seasonNumber != null)
-                                    ) {
-                                        val knownParent = regularSections
-                                            .asSequence()
-                                            .flatMap { it.items.asSequence() }
-                                            .firstOrNull { it.contentId == seriesId }
-                                        val artwork = warmedSeriesArtwork[seriesId]
-                                            ?: knownParent?.let {
-                                                WarmedSeriesArtwork(
-                                                    url = it.backdropUrl ?: it.posterUrl,
-                                                    thumbhash = it.backdropThumbhash
-                                                        ?: it.posterThumbhash,
-                                                )
-                                            }
-                                            ?: item.seriesHeroBackdrop()?.let {
-                                                WarmedSeriesArtwork(url = it.url, thumbhash = it.thumbhash)
-                                            }
-                                        // MediaRow hands off the episode still, which
-                                        // the series page never shows. Load with the
-                                        // series artwork instead, or with none until
-                                        // Home knows it, so the hero never swaps
-                                        // one picture for another.
-                                        heroHandoff?.pendingArtworkUrl = artwork?.url
-                                        heroHandoff?.pendingArtworkThumbhash = artwork?.thumbhash
-                                        // The series page reads this route cache-first,
-                                        // which only Home's warm-up keeps fresh. For a
-                                        // row it has not warmed, start those reads now
-                                        // so the page joins them. A page opened in a
-                                        // library skips the cache and these unscoped
-                                        // reads, so warm nothing for it.
-                                        val target = SeriesWarmTarget(seriesId, item.seasonNumber, item.contentId)
+                            items(
+                                items = regularSections,
+                                key = { it.id },
+                                contentType = { "section-row" },
+                            ) { section ->
+                                val opensUnifiedSeriesDetail =
+                                    section.sectionType == "continue_watching" ||
+                                        section.sectionType == "in_progress"
+                                // A row filtered to one library opens its cards
+                                // there, as that library's page does.
+                                val libraryId = section.libraryIdInt
+                                HomeSectionRow(
+                                    section = section,
+                                    onItemClick = { contentId ->
+                                        val item = section.items.firstOrNull { it.contentId == contentId }
+                                        val seriesId = item
+                                            ?.takeIf { it.type.equals("episode", ignoreCase = true) }
+                                            ?.seriesId
+                                            ?.takeIf { it.isNotBlank() }
+                                        // An episode page only redirects to its series
+                                        // (seriesDetailRedirect), so open the series
+                                        // directly. Outside Continue Watching this needs
+                                        // the season number, which the redirect requires too.
                                         if (
-                                            libraryId == null &&
-                                            (warmedSeriesArtwork[seriesId] == null || target !in seriesWarmTargets)
+                                            item != null && seriesId != null &&
+                                            (opensUnifiedSeriesDetail || item.seasonNumber != null)
                                         ) {
-                                            tapWarmupScope.startSeriesWarmup(catalogRepository, target)
+                                            val knownParent = regularSections
+                                                .asSequence()
+                                                .flatMap { it.items.asSequence() }
+                                                .firstOrNull { it.contentId == seriesId }
+                                            val artwork = warmedSeriesArtwork[seriesId]
+                                                ?: knownParent?.let {
+                                                    WarmedSeriesArtwork(
+                                                        url = it.backdropUrl ?: it.posterUrl,
+                                                        thumbhash = it.backdropThumbhash
+                                                            ?: it.posterThumbhash,
+                                                    )
+                                                }
+                                                ?: item.seriesHeroBackdrop()?.let {
+                                                    WarmedSeriesArtwork(url = it.url, thumbhash = it.thumbhash)
+                                                }
+                                            // MediaRow hands off the episode still, which
+                                            // the series page never shows. Load with the
+                                            // series artwork instead, or with none until
+                                            // Home knows it, so the hero never swaps
+                                            // one picture for another.
+                                            heroHandoff?.pendingArtworkUrl = artwork?.url
+                                            heroHandoff?.pendingArtworkThumbhash = artwork?.thumbhash
+                                            // The series page reads this route cache-first,
+                                            // which only Home's warm-up keeps fresh. For a
+                                            // row it has not warmed, start those reads now
+                                            // so the page joins them. A page opened in a
+                                            // library skips the cache and these unscoped
+                                            // reads, so warm nothing for it.
+                                            val target = SeriesWarmTarget(seriesId, item.seasonNumber, item.contentId)
+                                            if (
+                                                libraryId == null &&
+                                                (warmedSeriesArtwork[seriesId] == null || target !in seriesWarmTargets)
+                                            ) {
+                                                tapWarmupScope.startSeriesWarmup(catalogRepository, target)
+                                            }
+                                            onContinueWatchingItemClick(item, libraryId)
+                                        } else if (opensUnifiedSeriesDetail && item != null) {
+                                            onContinueWatchingItemClick(item, libraryId)
+                                        } else {
+                                            onItemClick(contentId, libraryId)
                                         }
-                                        onContinueWatchingItemClick(item, libraryId)
-                                    } else if (opensUnifiedSeriesDetail && item != null) {
-                                        onContinueWatchingItemClick(item, libraryId)
-                                    } else {
-                                        onItemClick(contentId, libraryId)
-                                    }
-                                },
-                                onItemPlay = { item ->
-                                    // Continue Watching can include audiobooks; the play
-                                    // glyph must not drop them into the video player. Home
-                                    // has no callback reaching Route.AudiobookPlayer (that
-                                    // route needs a fileId SectionItem doesn't carry), so
-                                    // send audiobooks to their detail page, which dispatches
-                                    // audiobook playback correctly.
-                                    if (isAudiobookItemType(item.type)) {
-                                        onItemClick(item.contentId, libraryId)
-                                    } else {
-                                        onPlayClick(item.contentId, item.positionSeconds, libraryId)
-                                    }
-                                },
-                                onSetWatched = viewModel::setWatched,
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onToggleWatchlist = viewModel::toggleWatchlist,
-                                onRemoveFromHome = viewModel::dismissFromHome,
-                                onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
-                                onCollectionClick = onCollectionClick,
-                                activeProfileId = profileScopeId,
-                                modifier = Modifier.padding(bottom = 24.dp),
-                            )
-                        }
+                                    },
+                                    onItemPlay = { item ->
+                                        // Continue Watching can include audiobooks; the play
+                                        // glyph must not drop them into the video player. Home
+                                        // has no callback reaching Route.AudiobookPlayer (that
+                                        // route needs a fileId SectionItem doesn't carry), so
+                                        // send audiobooks to their detail page, which dispatches
+                                        // audiobook playback correctly.
+                                        if (isAudiobookItemType(item.type)) {
+                                            onItemClick(item.contentId, libraryId)
+                                        } else {
+                                            onPlayClick(item.contentId, item.positionSeconds, libraryId)
+                                        }
+                                    },
+                                    onSetWatched = viewModel::setWatched,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onToggleWatchlist = viewModel::toggleWatchlist,
+                                    onRemoveFromHome = viewModel::dismissFromHome,
+                                    onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
+                                    onCollectionClick = onCollectionClick,
+                                    activeProfileId = profileScopeId,
+                                    modifier = Modifier.padding(bottom = 24.dp),
+                                )
+                            }
 
-                        // iOS bottom padding = SiloTheme.largePadding (24), plus the
-                        // translucent bottom chrome the content scrolls beneath.
-                        item(key = "bottomPad") {
-                            Spacer(modifier = Modifier.height(24.dp + LocalBottomChromeInset.current))
+                            // iOS bottom padding = SiloTheme.largePadding (24), plus the
+                            // translucent bottom chrome the content scrolls beneath.
+                            item(key = "bottomPad") {
+                                Spacer(modifier = Modifier.height(24.dp + LocalBottomChromeInset.current))
+                            }
                         }
                     }
                 }
             }
+
         }
 
-        // Floating top chrome — fades in a glass surface as content scrolls under.
         HomeFloatingChrome(
+            glass = chromeHaze,
             activeProfile = activeProfile,
             onSearchClick = onSearchClick,
             remoteControl = remoteControl,
@@ -473,6 +482,7 @@ fun HomeScreen(
 
 @Composable
 private fun HomeFloatingChrome(
+    glass: HazeState,
     activeProfile: Profile?,
     onSearchClick: () -> Unit,
     remoteControl: TopBarRemoteControl,
@@ -494,6 +504,7 @@ private fun HomeFloatingChrome(
         ) {
             // The SILO identity scrolls with the feed; only utilities remain pinned.
             TabTopBarActions(
+                glass = glass,
                 modifier = Modifier.align(Alignment.CenterEnd),
                 activeProfile = activeProfile,
                 remoteControl = remoteControl,

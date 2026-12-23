@@ -1,10 +1,15 @@
 package org.siloserver.silo.android.ui.components
 
-import org.siloserver.silo.common.R as CommonR
-import androidx.compose.ui.res.stringResource
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -17,10 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MenuDefaults
@@ -32,14 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.PopupProperties
 import org.siloserver.silo.android.ui.theme.MenuDimens
 import org.siloserver.silo.android.ui.theme.SettingsTextStyles
 import org.siloserver.silo.android.ui.theme.SiloAccent
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.text.font.FontWeight
 import org.siloserver.silo.android.ui.theme.SiloForeground
 
@@ -47,57 +49,24 @@ internal object SiloMenuColors {
     val Icon = SiloForeground.copy(alpha = 0.82f)
     val Detail = SiloForeground.copy(alpha = 0.72f)
     val Separator = Color.White.copy(alpha = 0.1f)
-    val Selected = SiloAccent.Blue.copy(alpha = 0.12f)
 }
 
-@Composable
-internal fun MenuActionIcon(icon: ImageVector, tint: Color) {
-    Box(
-        Modifier.size(34.dp).background(tint.copy(alpha = 0.12f), RoundedCornerShape(11.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = tint)
-    }
-}
-
-/**
- * A [DropdownMenu] wearing the Silo menu surface. Takes the same parameters as
- * the Material menu it wraps, so any stock menu can switch to it by name.
- */
+/** The app's dropdown menu: a [SiloMenuPopup] over the control that shares its parent layout. */
 @Composable
 fun SiloDropdownMenu(
     expanded: Boolean,
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
-    offset: DpOffset = DpOffset(0.dp, 0.dp),
     scrollState: ScrollState = rememberScrollState(),
-    properties: PopupProperties = PopupProperties(focusable = true),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val press = if (expanded) rememberMenuPress() else null
-    if (press != null && offset == DpOffset.Zero) {
-        TouchActionMenu(
-            press = press,
-            onDismissRequest = onDismissRequest,
-            modifier = modifier.widthIn(min = MenuDimens.minWidth),
-            scrollState = scrollState,
-            properties = properties,
-            content = content,
-        )
-        return
-    }
-    DropdownMenu(
+    SiloMenuPopup(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = modifier.widthIn(min = MenuDimens.minWidth),
-        offset = offset,
+        press = press,
         scrollState = scrollState,
-        properties = properties,
-        shape = RoundedCornerShape(MenuDimens.cornerRadius),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        tonalElevation = 0.dp,
-        shadowElevation = 12.dp,
-        border = BorderStroke(MenuDimens.borderThickness, MaterialTheme.colorScheme.outlineVariant),
         content = content,
     )
 }
@@ -139,10 +108,13 @@ fun SiloDropdownMenuItem(
 }
 
 /**
- * One row of a [SiloDropdownMenu]: an optional leading [icon], the label, an
- * optional [detail] line, and a check when [checked].
+ * One row of a [SiloDropdownMenu], laid out as in an iOS menu: a tick, a plain
+ * [icon], then the label over an optional [detail] line.
  *
+ * @param checked Whether the row is ticked. Null in menus whose rows are
+ *   actions rather than choices, which then have no column for ticks.
  * @param showDivider Draws a hairline above this row, to separate groups.
+ * @param iconWidth Room for the icon. Raise it to line the labels up under a header's title.
  */
 @Composable
 fun SiloMenuItem(
@@ -151,51 +123,60 @@ fun SiloMenuItem(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     detail: String? = null,
-    checked: Boolean = false,
+    checked: Boolean? = null,
+    enabled: Boolean = true,
     destructive: Boolean = false,
-    labelColor: Color = if (destructive) SiloAccent.Red else SiloForeground,
+    navigates: Boolean = false,
     showDivider: Boolean = false,
-    iconTint: Color = if (destructive) SiloAccent.Red else SiloAccent.Blue,
+    iconWidth: Dp = 24.dp,
 ) {
     if (showDivider) SiloMenuDivider()
-    SiloDropdownMenuItem(
-        text = {
-            Column {
+    val color = if (destructive) SiloAccent.Red else SiloForeground
+    val role = if (checked == null) Role.Button else Role.RadioButton
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, role = role, onClick = onClick)
+            .semantics { if (checked != null) selected = checked }
+            .heightIn(min = MenuDimens.rowMinHeight)
+            .alpha(if (enabled) 1f else 0.38f)
+            .padding(start = if (checked == null) MenuDimens.rowHorizontalPadding else 14.dp, end = MenuDimens.rowHorizontalPadding)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (checked != null) {
+            Box(Modifier.width(30.dp), contentAlignment = Alignment.CenterStart) {
+                if (checked) Icon(Icons.Rounded.Check, contentDescription = null, Modifier.size(20.dp), tint = color)
+            }
+        }
+        if (icon != null) {
+            Box(Modifier.width(iconWidth), contentAlignment = Alignment.Center) {
+                Icon(icon, contentDescription = null, Modifier.size(24.dp), tint = color)
+            }
+            Spacer(Modifier.width(12.dp))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(label, style = SettingsTextStyles.menuLabel, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (!detail.isNullOrBlank()) {
                 Text(
-                    text = label,
-                    color = labelColor,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
+                    text = detail,
+                    color = SiloMenuColors.Detail,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!detail.isNullOrBlank()) {
-                    Text(
-                        text = detail,
-                        color = SiloMenuColors.Detail,
-                        fontSize = 12.5.sp,
-                        lineHeight = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
-        },
-        onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .then(if (checked) Modifier.background(SiloMenuColors.Selected) else Modifier),
-        leadingIcon = icon?.let { vector ->
-            { MenuActionIcon(vector, iconTint) }
-        },
-        trailingIcon = if (checked) {
-            { Icon(Icons.Rounded.Check, contentDescription = stringResource(CommonR.string.menu_item_selected), tint = SiloAccent.Blue, modifier = Modifier.size(20.dp)) }
-        } else {
-            null
-        },
-        destructive = destructive,
-    )
+        }
+        if (navigates) {
+            Icon(
+                Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = SiloMenuColors.Detail,
+            )
+        }
+    }
 }
 
 /** Hairline between groups of menu rows. */
@@ -205,50 +186,58 @@ fun SiloMenuDivider() {
         modifier = Modifier
             .padding(horizontal = MenuDimens.rowHorizontalPadding, vertical = 4.dp)
             .fillMaxWidth()
-            .height(1.dp)
+            .height(0.75.dp)
             .background(SiloMenuColors.Separator),
     )
 }
 
 /**
  * Who and where, above a menu's actions: an avatar or mark, a name, and a
- * detail line such as the server it belongs to.
+ * detail line such as the server it belongs to. With [onClick] it is a button
+ * that changes who that is, marked by up and down chevrons.
  */
 @Composable
 fun SiloMenuHeader(
     title: String,
     modifier: Modifier = Modifier,
     detail: String? = null,
+    onClick: (() -> Unit)? = null,
+    onClickLabel: String? = null,
     leading: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = MenuDimens.rowHorizontalPadding, end = MenuDimens.rowHorizontalPadding, top = 8.dp, bottom = 10.dp),
+            .then(if (onClick != null) Modifier.clickable(onClickLabel = onClickLabel, role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = MenuDimens.rowHorizontalPadding, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leading != null) {
             leading()
-            Box(Modifier.size(12.dp))
+            Spacer(Modifier.width(12.dp))
         }
-        Column(modifier = Modifier.weight(1f, fill = false)) {
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = SettingsTextStyles.menuLabel.copy(fontSize = 15.sp),
+                style = SettingsTextStyles.menuLabel,
+                fontWeight = FontWeight.SemiBold,
                 color = SiloForeground,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             if (!detail.isNullOrBlank()) {
                 Text(
                     text = detail,
                     color = SiloMenuColors.Detail,
-                    fontSize = 12.5.sp,
-                    lineHeight = 16.sp,
-                    maxLines = 1,
+                    fontSize = 15.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (onClick != null) {
+            Icon(Icons.Rounded.UnfoldMore, contentDescription = null, Modifier.size(20.dp), tint = SiloMenuColors.Detail)
         }
     }
 }

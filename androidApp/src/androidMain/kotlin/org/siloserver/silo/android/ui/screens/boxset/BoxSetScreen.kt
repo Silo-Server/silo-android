@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.boxset
 
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
 import org.siloserver.silo.viewmodel.DetailSeeds
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -93,39 +95,44 @@ fun BoxSetScreen(
     DetailLifecycleEffect(onResume = viewModel::onScreenResumed)
     val detailScroll = remember { DetailScrollState() }
     val detail = state.detail
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
-        when {
-            detail != null -> BoxSetContent(
-                detail = detail,
-                detailScroll = detailScroll,
-                onPlayMovie = guardedPlayMovie,
-                onMovieClick = onMovieClick,
-                onMovieWatchedChanged = viewModel::onMovieWatchedChanged,
-                onMovieWatchedWriteFailed = viewModel::onMovieWatchedWriteFailed,
-                onMovieWatchedWriteSucceeded = viewModel::onMovieWatchedWriteSucceeded,
-                watchedWriteScope = viewModel.viewModelScope,
-            )
-            state.unavailable -> EmptyStateView(
-                title = stringResource(CommonR.string.boxSets_unavailable),
-                subtitle = stringResource(CommonR.string.boxSets_unavailableBody),
-                icon = Icons.Outlined.VideoLibrary,
-                modifier = Modifier.fillMaxSize(),
-            )
-            state.error != null -> ErrorView(
-                message = state.error?.text().orEmpty(),
-                onRetry = viewModel::retry,
-                modifier = Modifier.fillMaxSize(),
-            )
-            else -> DetailLoadingSkeleton(
-                modifier = Modifier.fillMaxSize(),
-                compactArtworkHeightFactor = BoxSetArtworkHeightFactor,
-            )
+    val chromeGlass = rememberHazeState()
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(chromeGlass)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            when {
+                detail != null -> BoxSetContent(
+                    detail = detail,
+                    detailScroll = detailScroll,
+                    onPlayMovie = guardedPlayMovie,
+                    onMovieClick = onMovieClick,
+                    onMovieWatchedChanged = viewModel::onMovieWatchedChanged,
+                    onMovieWatchedWriteFailed = viewModel::onMovieWatchedWriteFailed,
+                    onMovieWatchedWriteSucceeded = viewModel::onMovieWatchedWriteSucceeded,
+                    watchedWriteScope = viewModel.viewModelScope,
+                )
+                state.unavailable -> EmptyStateView(
+                    title = stringResource(CommonR.string.boxSets_unavailable),
+                    subtitle = stringResource(CommonR.string.boxSets_unavailableBody),
+                    icon = Icons.Outlined.VideoLibrary,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                state.error != null -> ErrorView(
+                    message = state.error?.text().orEmpty(),
+                    onRetry = viewModel::retry,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> DetailLoadingSkeleton(
+                    modifier = Modifier.fillMaxSize(),
+                    compactArtworkHeightFactor = BoxSetArtworkHeightFactor,
+                )
+            }
         }
         DetailTopChrome(
+            glass = chromeGlass,
             title = detail?.boxSet?.title.orEmpty(),
             scroll = detailScroll,
             onBackClick = onBackClick,

@@ -1,5 +1,13 @@
 package org.siloserver.silo.android.ui.screens.libraries
 
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Tv
+import androidx.compose.material.icons.outlined.Theaters
+import androidx.compose.material.icons.outlined.MusicNote
+import androidx.compose.material.icons.outlined.Layers
 import org.siloserver.silo.android.ui.metadata.LocalLibrary
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.CollectionPosterCard
@@ -39,13 +47,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.MenuBook
-import androidx.compose.material.icons.filled.AutoStories
-import androidx.compose.material.icons.filled.Headphones
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.LocalMovies
-import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -1846,17 +1847,20 @@ private fun LibrariesFloatingChrome(
                     kindLabel = selectedLibrary?.typeLabel() ?: stringResource(CommonR.string.library_chooseLibrary),
                     modifier = Modifier.weight(1f).padding(vertical = 2.dp),
                 )
-                if (selectedLibrary != null) {
-                    LibrarySectionMenu(
-                        library = selectedLibrary,
-                        libraries = libraries,
-                        tabs = tabs,
-                        selectedTab = selectedTab,
-                        onTabSelected = onTabSelected,
-                        onPickLibrary = onPickLibrary,
-                    )
-                }
                 TabTopBarActions(
+                    glass = hazeState,
+                    pageAction = selectedLibrary?.let { library ->
+                        {
+                            LibrarySectionMenu(
+                                library = library,
+                                libraries = libraries,
+                                tabs = tabs,
+                                selectedTab = selectedTab,
+                                onTabSelected = onTabSelected,
+                                onPickLibrary = onPickLibrary,
+                            )
+                        }
+                    },
                     activeProfile = activeProfile,
                     remoteControl = remoteControl,
                     onSearchClick = onSearchClick,
@@ -1882,14 +1886,14 @@ private fun LibrariesFloatingChrome(
 }
 
 internal fun libraryIcon(type: String): ImageVector = when (type.trim().lowercase()) {
-    "mixed" -> Icons.Default.Layers
-    "music" -> Icons.Default.MusicNote
-    "movies", "movie" -> Icons.Default.LocalMovies
-    "series", "tv", "shows" -> Icons.Default.Tv
-    "audiobook", "audiobooks" -> Icons.Default.Headphones
-    "book", "books", "ebook", "ebooks" -> Icons.AutoMirrored.Filled.MenuBook
-    "comic", "comics", "manga" -> Icons.Default.AutoStories
-    else -> Icons.Default.VideoLibrary
+    "mixed" -> Icons.Outlined.Layers
+    "music" -> Icons.Outlined.MusicNote
+    "movies", "movie" -> Icons.Outlined.Theaters
+    "series", "tv", "shows" -> Icons.Outlined.Tv
+    "audiobook", "audiobooks" -> Icons.Outlined.Headphones
+    "book", "books", "ebook", "ebooks" -> Icons.AutoMirrored.Outlined.MenuBook
+    "comic", "comics", "manga" -> Icons.Outlined.AutoStories
+    else -> Icons.Outlined.VideoLibrary
 }
 
 @Composable

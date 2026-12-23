@@ -1,7 +1,8 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.components.TopBarGlassButton
+import dev.chrisbanes.haze.HazeState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
@@ -13,16 +14,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -34,8 +32,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
-import org.siloserver.silo.android.ui.theme.SiloOverlayPillSurface
 import org.siloserver.silo.android.ui.theme.SiloPageBackground
 import org.siloserver.silo.common.R as CommonR
 
@@ -43,10 +39,12 @@ import org.siloserver.silo.common.R as CommonR
  * The controls floating over a detail page's artwork: a back button, an
  * optional trailing control, and a pinned strip and title that fade in as the
  * hero scrolls away. Shared by library titles and request details, so both
- * pages carry the same chrome.
+ * pages carry the same chrome. The buttons' glass shows the content registered
+ * on [glass], which must not contain this chrome.
  */
 @Composable
 internal fun DetailTopChrome(
+    glass: HazeState,
     title: String,
     scroll: DetailScrollState,
     onBackClick: () -> Unit,
@@ -104,21 +102,14 @@ internal fun DetailTopChrome(
             )
         }
 
-        // These glyphs sit on hero artwork that can be any colour, so they keep
-        // a disc — the bottom-nav pill, made translucent. A dark disc holds a
-        // white glyph over a pale poster and still lets the artwork through.
-        IconButton(
+        // Same place and size as the Home header's buttons.
+        TopBarGlassButton(
+            glass = glass,
             onClick = onBackClick,
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
-                // Same geometry as the Home header's actions: a 40dp target
-                // 16dp from the edge, sitting directly below the status bar.
-                .padding(horizontal = 16.dp)
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(SiloOverlayPillSurface)
-                .border(1.dp, SiloNavPillBorder, CircleShape),
+                .padding(horizontal = 16.dp),
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,

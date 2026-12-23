@@ -82,8 +82,9 @@ fun MainAppTopBar(
                 leadingContent()
             }
 
-            sectionMenu?.invoke()
             TabTopBarActions(
+                glass = hazeState,
+                pageAction = sectionMenu,
                 activeProfile = activeProfile,
                 remoteControl = remoteControl,
                 onSearchClick = onSearchClick,

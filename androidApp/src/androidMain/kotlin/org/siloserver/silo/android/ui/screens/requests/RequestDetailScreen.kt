@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.requests
 
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.Crossfade
@@ -128,13 +130,19 @@ fun RequestDetailScreen(
         seenAccepted = accepted
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(SiloBackground)) {
+    val chromeGlass = rememberHazeState()
+    Box(Modifier.fillMaxSize()) {
         val branch = when {
             state.detail != null -> "detail"
             state.error != null -> "error"
             else -> "loading"
         }
-        Crossfade(targetState = branch, animationSpec = tween(180), label = "requestDetailBranch") { current ->
+        Crossfade(
+            targetState = branch,
+            modifier = Modifier.fillMaxSize().hazeSource(chromeGlass).background(SiloBackground),
+            animationSpec = tween(180),
+            label = "requestDetailBranch",
+        ) { current ->
             when (current) {
                 "detail" -> state.detail?.let { detail ->
                     RequestDetailContent(
@@ -157,7 +165,7 @@ fun RequestDetailScreen(
                 else -> DetailLoadingSkeleton()
             }
         }
-        DetailTopChrome(title = state.detail?.title.orEmpty(), scroll = scroll, onBackClick = onBackClick)
+        DetailTopChrome(glass = chromeGlass, title = state.detail?.title.orEmpty(), scroll = scroll, onBackClick = onBackClick)
     }
 }
 

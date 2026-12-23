@@ -688,8 +688,9 @@ fun MainScreen(
                             onItemClick = { contentId ->
                                 navController.navigate(Route.ItemDetail(contentId).route)
                             },
-                            headerActions = {
+                            headerActions = { glass ->
                                 TabTopBarActions(
+                                    glass = glass,
                                     activeProfile = headerState.activeProfile,
                                     remoteControl = remoteControl,
                                     onSearchClick = { navController.navigate(Route.Search().route) },

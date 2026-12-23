@@ -77,6 +77,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
 import dev.chrisbanes.haze.blur.hazeBlur
@@ -139,7 +140,7 @@ private val CalendarSpring = spring<Dp>(dampingRatio = 0.85f, stiffness = Spring
 @Composable
 fun CalendarScreen(
     onItemClick: (String) -> Unit,
-    headerActions: @Composable RowScope.() -> Unit = {},
+    headerActions: @Composable RowScope.(glass: HazeState) -> Unit = {},
     viewModel: CalendarViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -258,6 +259,7 @@ fun CalendarScreen(
                 style = CalendarHeaderGlassStyle,
             ),
             headerActions = headerActions,
+            haze = haze,
             onSelectDay = { day ->
                 viewModel.selectDay(day)
                 scrollTarget = day
@@ -298,7 +300,8 @@ private fun CalendarHeaderCard(
     state: CalendarUiState,
     locale: Locale,
     hazeModifier: Modifier,
-    headerActions: @Composable RowScope.() -> Unit,
+    headerActions: @Composable RowScope.(glass: HazeState) -> Unit,
+    haze: HazeState,
     onSelectDay: (String) -> Unit,
     onPrevWeek: () -> Unit,
     onNextWeek: () -> Unit,
@@ -338,7 +341,7 @@ private fun CalendarHeaderCard(
                     TodayPill(onClick = onToday)
                 }
                 Spacer(modifier = Modifier.weight(1f))
-                headerActions()
+                headerActions(haze)
             }
             CalendarWeekStrip(
                 weekDates = state.weekDates,
