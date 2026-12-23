@@ -362,13 +362,14 @@ private val WideRailWindowWidth = 720.dp
 
 /**
  * The category rail's width in two-pane Settings, or null where the page needs
- * the whole window: below 620dp, or with large text. The same widths as iPad
- * and an unfolded iPhone.
+ * the whole window: below 620dp, or with large text. The same breakpoints as
+ * iPad and an unfolded iPhone. The wide rail is 20dp wider than theirs, so the
+ * descriptions stay on one line.
  */
 private fun settingsRailWidth(windowWidth: Dp, fontScale: Float): Dp? = when {
     windowWidth < 620.dp || fontScale >= 1.5f -> null
     windowWidth < WideRailWindowWidth -> (windowWidth * 0.32f).coerceAtLeast(212.dp)
-    else -> 280.dp
+    else -> 300.dp
 }
 
 @Composable
