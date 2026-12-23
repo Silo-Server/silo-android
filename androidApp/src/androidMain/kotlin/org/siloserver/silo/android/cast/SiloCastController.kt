@@ -1306,7 +1306,15 @@ class SiloCastController(
                 error = null,
             )
         }
-        openSessionLocked(target, passive, disconnectsAtStart)
+        try {
+            openSessionLocked(target, passive, disconnectsAtStart)
+        } catch (e: IOException) {
+            // The TV's app may have started again, and listens on another port since. Only for a pick: nothing
+            // that this phone does by itself goes to an address the viewer has not seen in the list.
+            val moved = if (isPick) browser.findAgain(target) else null
+            if (moved == null || moved.serverId != target.serverId) throw e
+            openSessionLocked(moved.copy(isPicked = target.isPicked), passive, disconnectsAtStart)
+        }
         remember()
     }
 

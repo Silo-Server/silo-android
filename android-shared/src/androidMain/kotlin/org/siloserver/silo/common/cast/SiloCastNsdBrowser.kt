@@ -7,7 +7,10 @@ import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.cast.SiloCastProtocol
 import java.nio.charset.Charset
 import java.text.Normalizer
@@ -160,6 +163,27 @@ class SiloCastNsdBrowser(context: Context) {
     @Synchronized
     fun start() {
         SERVICE_TYPES.forEach(::startDiscovery)
+        // A TV listens on another port each time its app starts, and Android reports a service only once.
+        _targets.value.forEach(::resolveAgain)
+    }
+
+    private fun resolveAgain(target: SiloCastTarget) {
+        if (debugTargets.any { it.deviceId == target.deviceId }) return
+        val type = if (target.isRoku) SiloCastProtocol.rokuServiceType else SiloCastProtocol.serviceType
+        val service = NsdServiceInfo().apply { serviceName = target.serviceName; serviceType = type }
+        enqueueResolution(service, type)
+    }
+
+    /** Where [target] is by now, or null if the network still shows it at the same address. */
+    suspend fun findAgain(target: SiloCastTarget): SiloCastTarget? {
+        resolveAgain(target)
+        return withTimeoutOrNull(FIND_AGAIN_MS) {
+            targets.mapNotNull { found ->
+                found.firstOrNull {
+                    it.deviceId == target.deviceId && it.transport == target.transport && (it.host != target.host || it.port != target.port)
+                }
+            }.first()
+        }
     }
 
     /** Caller holds the monitor. */
@@ -348,6 +372,7 @@ class SiloCastNsdBrowser(context: Context) {
         }
 
         private const val TAG = "SiloCastNsdBrowser"
+        private const val FIND_AGAIN_MS = 2_500L
     }
 
     private class PendingResolution(

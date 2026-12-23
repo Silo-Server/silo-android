@@ -205,6 +205,15 @@ class SiloCastFollowedTvTest {
         assertTrue(bedroom.offers.isEmpty())
     }
 
+    @Test fun aPickOfATvThatStartedAgainFindsItsNewPort() {
+        val phone = Phone()
+        // Nothing listens there any more. The list still showed it when the viewer tapped.
+        val before = office.target.copy(port = ServerSocket(0).use { it.localPort })
+        phone.controller.connect(before)
+        phone.eventually("it goes to the new port") { phone.isAt(office) }
+        assertNull(phone.controller.state.value.error)
+    }
+
     @Test fun aPickedTvIsPickedAgainAtItsNewAddress() {
         val phone = Phone()
         phone.controller.connect(bedroom.target)
