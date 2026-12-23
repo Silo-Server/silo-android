@@ -18,6 +18,8 @@ sealed class ApiResult<out T> {
      * - [text]: what a screen shows for an error the app builds; null for the
      *   server's errors. Code that passes an error on returns the same object,
      *   so this survives.
+     * - [retryAfterSeconds]: how long a v2 server asked to be left alone, from
+     *   `Retry-After`; null when it gave no readable number of seconds.
      *
      * Code recognises an error by [code] and [error], never by [message].
      */
@@ -27,6 +29,7 @@ sealed class ApiResult<out T> {
         val message: String,
         val detail: String = message,
         val text: UiText? = null,
+        val retryAfterSeconds: Long? = null,
     ) : ApiResult<Nothing>()
     data class NetworkError(val exception: Throwable) : ApiResult<Nothing>()
 }

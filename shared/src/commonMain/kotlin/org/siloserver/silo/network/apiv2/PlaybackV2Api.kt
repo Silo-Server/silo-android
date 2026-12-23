@@ -418,10 +418,6 @@ class PlaybackV2Api(
             }.also { captureHeaders(it.identityHeaders()); captureRetryAfter(it.retryAfterSeconds()) }
         }) { it }
 
-    // Delta-seconds only: a `Retry-After` given as an HTTP date reads as none, so that 503 is
-    // not retried. The server sends seconds; this is left as it is on purpose.
-    private fun HttpResponse.retryAfterSeconds(): Long? = headers[HttpHeaders.RetryAfter]?.trim()?.toLongOrNull()?.takeIf { it >= 0 }
-
     /** HTTP 202 `{event_id, outcome: "accepted"}`; the receipt must echo the sent `event_id`. */
     suspend fun routeEvent(scope: AuthScopeSnapshot, body: JsonObject): ApiResult<Unit> =
         exchange<JsonObject, Unit>(HttpStatusCode.Accepted, {

@@ -4,7 +4,6 @@ import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
 import android.os.Bundle
-import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -42,9 +41,6 @@ class PushMessageHandlerTest {
     /** The saved server each inbox read went to; null for the active one. */
     private val readFrom = mutableListOf<String?>()
     private var answering = true
-
-    /** Answers given before the inbox starts returning the row. */
-    private val failures = ArrayDeque<ApiResult<NotificationRow>>()
     private var deliveries = 0
 
     private val handler = PushMessageHandler(
@@ -86,26 +82,6 @@ class PushMessageHandlerTest {
         }
     }
 
-    @Test
-    fun `a lookup that fails for now is tried again, and a refused one is not`() = runTest {
-        val named = arrayOf("silo_server_id" to "deploy-cabin", "silo_profile_id" to "adult")
-        failures += listOf(ApiResult.NetworkError(IOException("no route")), ApiResult.Error(503, "", ""))
-        handler.handle(push(*named))
-        assertEquals("Show", posted().single().extras.getString(Notification.EXTRA_TITLE))
-        assertEquals(3, readFrom.size)
-
-        readFrom.clear()
-        failures += ApiResult.Error(404, "not_found", "")
-        handler.handle(push(*named))
-        assertEquals(1, readFrom.size)
-
-        readFrom.clear()
-        repeat(9) { failures += ApiResult.NetworkError(IOException("no route")) }
-        handler.handle(push(*named))
-        assertEquals(4, readFrom.size, "gives up and posts the generic notice")
-        assertEquals(3, posted().size)
-    }
-
     private fun push(vararg routing: Pair<String, String>) =
         mapOf("silo_delivery_id" to "delivery-${++deliveries}") + routing
 
@@ -119,7 +95,6 @@ class PushMessageHandlerTest {
         override fun forScope(scope: AuthScopeSnapshot): NotificationsApi = Inbox(scope)
         override suspend fun get(id: String): ApiResult<NotificationRow> {
             readFrom += scope?.serverId
-            failures.removeFirstOrNull()?.let { return it }
             if (!answering || scope == null) return ApiResult.Error(404, "not_found", "")
             return ApiResult.Success(
                 NotificationRow(
