@@ -112,7 +112,7 @@ class CollectionPlacementViewModel(
         val changesBefore = sharingChanges
         state.update { it.copy(isLoading = true, loadFailed = false, error = null) }
         loadJob = viewModelScope.launch {
-            val profile = owner ?: layouts.captureProfile().also { owner = it }
+            val profile = currentOwner()
             if (profile == null) {
                 state.update { it.copy(isLoading = false, loadFailed = true) }
                 return@launch
@@ -142,6 +142,22 @@ class CollectionPlacementViewModel(
             if (menuOpened && !includeMenu) load()
         }
     }
+
+    /**
+     * The profile this page opened with. A phone casting to a TV replaces the
+     * TV's identity for a while, which outdates the scope though the profile is
+     * the same afterwards. Another profile never takes over: the old scope then
+     * fails every read and save.
+     */
+    private suspend fun currentOwner(): AuthScopeSnapshot? {
+        val now = layouts.captureProfile()
+        if (owner?.isSameProfileAs(now) != false) owner = now
+        return owner
+    }
+
+    private fun AuthScopeSnapshot.isSameProfileAs(other: AuthScopeSnapshot?): Boolean =
+        other != null && other.serverId == serverId && other.accountId == accountId && other.profileId == profileId &&
+            other.credentialGenerationId == credentialGenerationId
 
     private suspend fun showsCollection(profile: AuthScopeSnapshot, libraryId: Int?): Boolean? =
         layouts.showsCollection(profile, libraryId, args.collection).getOrNull()
@@ -185,13 +201,13 @@ class CollectionPlacementViewModel(
 
     /** Show the collection on [place], or stop showing it. [title] names a new row. */
     fun toggle(place: CollectionPlace, title: String) {
-        val profile = owner ?: return
         val current = place(place.libraryId) ?: return
         val shown = current.shown ?: return
         if (current.isUpdating) return
         updatePlace(place.libraryId) { it.copy(shown = !shown, isUpdating = true) }
         state.update { it.copy(error = null) }
         save {
+            val profile = currentOwner() ?: return@save
             val outcome = layouts.pinCollection(profile, place.libraryId, args.collection, title, pinned = !shown)
             updatePlace(place.libraryId) { it.copy(shown = outcome.shown, isUpdating = false) }
             if (outcome.shown == null) {
