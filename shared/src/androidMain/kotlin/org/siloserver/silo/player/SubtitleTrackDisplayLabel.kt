@@ -155,7 +155,9 @@ fun subtitleTrackLabelParts(
     )
 }
 
-private val sdhWords = Regex("""(?i)(?<![\p{L}\p{N}])(?:sdh|hearing[ -]?impaired)(?![\p{L}\p{N}])""")
+// With a leading "for (the)", so "English for Hearing Impaired" leaves "English".
+private val sdhWords =
+    Regex("""(?i)(?<![\p{L}\p{N}])(?:for\s+(?:the\s+)?)?(?:sdh|hearing[ -]?impaired)(?![\p{L}\p{N}])""")
 private val emptyBrackets = Regex("""\(\s*\)|\[\s*]""")
 
 /**

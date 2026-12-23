@@ -12,6 +12,7 @@ import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.player.meaningfulAudioTitle
 import org.siloserver.silo.player.subtitleTrackLabelParts
+import org.siloserver.silo.player.titleWithoutSdhWords
 import org.siloserver.silo.player.trackLanguageDisplayName
 
 /**
@@ -95,15 +96,18 @@ internal fun subtitleTrackPresentation(
         languageLocale = strings.languageLocale,
         isHearingImpaired = sub.hearingImpaired == true,
     )
+    // The parser reads "(SDH)" at the end of a title as a provider name.
+    val sdhAsProvider = parts.provider != null && titleWithoutSdhWords(parts.provider) == null
     val title = parts.languageName ?: parts.descriptor ?: strings.subtitleNumbered(index + 1)
     val chips = buildList {
         parts.aiKind?.let { add(it.displayName) }
         if (parts.forced) add(strings.forced)
-        if (parts.sdh) add(strings.sdh)
+        if (parts.sdh || sdhAsProvider) add(strings.sdh)
     }
     val description = parts.descriptor.takeIf { parts.languageName != null }
     val detail = listOfNotNull(description, status).joinToString(" · ").ifBlank { null }
-    val formatAndSource = listOfNotNull(parts.format, parts.provider ?: subtitleSourceLabel(sub, strings))
+    val provider = parts.provider.takeUnless { sdhAsProvider }
+    val formatAndSource = listOfNotNull(parts.format, provider ?: subtitleSourceLabel(sub, strings))
         .filterNot { it.equals(title, ignoreCase = true) || it.equals(description, ignoreCase = true) }
         .distinctBy { it.lowercase(Locale.US) }
     return TrackPresentation(title, chips, detail, formatAndSource)
