@@ -442,6 +442,10 @@ class AuthRepository(
      * registry and switches to it (creating a new entry the first time, or
      * reactivating an existing one). The auth/profile/token state for that
      * server (if any) is restored automatically.
+     *
+     * Returns once the server is active. Its display name (branding, then
+     * health) follows in [backgroundScope] and is never awaited; without a
+     * scope it is read inline.
      */
     suspend fun setServerUrl(url: String, contract: ServerContract? = null) {
         if (serverRegistry != null) {
@@ -450,7 +454,9 @@ class AuthRepository(
             tokenManager.switchActiveServer(id)
             // The connect path already probed the candidate; record that
             // verdict instead of probing twice. Other callers probe now.
-            refreshActiveServerName(knownContract = contract)
+            if (contract != null) recordServerContract(id, contract) else refreshServerContract()
+            val scope = backgroundScope
+            if (scope == null) refreshActiveServerDisplayName(id) else scope.launch { refreshActiveServerDisplayName(id) }
         } else {
             tokenManager.setServerUrl(url)
         }
