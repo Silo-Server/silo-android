@@ -75,7 +75,7 @@ private fun StatsRow(label: String, value: String, separator: Boolean) {
         Text(
             text = label,
             style = PlayerType.RowDetail.copy(fontSize = PlayerType.Value.fontSize),
-            maxLines = 1,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
