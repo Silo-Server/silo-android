@@ -817,7 +817,7 @@ fun ItemDetailScreen(
                             downloadMetadataStore.completedFileIds(
                                 serverId = serverRegistry.activeServerId.value.orEmpty(),
                                 accountId = serverRegistry.activeAccountId.value.orEmpty(),
-                                profileId = serverRegistry.activeEntry.value?.profileId.orEmpty(),
+                                profileId = serverRegistry.activeEntry.value?.profileId ?: DownloadEnqueuer.DEFAULT_PROFILE_ID,
                             )
                         }.collectAsState(null)
                         // Series-level roll-up across ALL seasons (state.allEpisodeFileIds
