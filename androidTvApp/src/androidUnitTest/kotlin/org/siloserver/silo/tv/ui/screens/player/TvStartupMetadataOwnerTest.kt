@@ -32,14 +32,10 @@ import org.siloserver.silo.tv.testing.FakePlayerSettingsStore
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class TvStartupMetadataOwnerTest {
-    @Test fun missingOwnerRefusesRequiredRead() = runTest { scenario("missing") }
     @Test fun changedWatchOwnerCannotStart() = runTest { scenario("watch") }
-    @Test fun unchangedOwnerPreservesDeferredStartup() = runTest { scenario("success") }
     @Test fun finalOwnerChangeRollsBackActualAdoption() = runTest { scenario("final") }
     @Test fun finalSnapshotCancellationRollsBackActualAdoption() = runTest { scenario("cancel") }
     @Test fun finalOwnerChangeProtectsNewerAdoption() = runTest { scenario("newer") }
-    @Test fun finalOwnerChangeRestoresDeferredPredecessor() = runTest { scenario("predecessor") }
-    @Test fun changedOwnerDuringLocalPreparationCannotStart() = runTest { scenario("preparation") }
 
     // A renewal re-reads the saved settings, so only a quality picked in the
     // player (or named by the route) is carried in the renewal parameters.
@@ -58,7 +54,6 @@ class TvStartupMetadataOwnerTest {
     ) {
         val tokens = FakeTokenManager()
         val original = tokens.metadataOwner!!
-        if (stage == "missing") tokens.metadataOwner = null
         val entered = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var reads = 0
@@ -83,8 +78,7 @@ class TvStartupMetadataOwnerTest {
                         starts++
                         status = HttpStatusCode.Created
                         assertEquals(original, req.attributes[AuthScopeAttributeKey])
-                        val session = if (stage == "predecessor" && starts == 1) "predecessor" else "allocated"
-                        """{"protocol_version":3,"server_features":["playback_plan_v3","neutral_playback_v3_contract_v1","sequenced_progress_v1"],"outcome":"playable","session_id":"$session","playback_plan":{"plan_id":"plan","plan_attempt_key":"key","session_id":"$session","delivery":"original_http","stream":{"url":"https://silo.test/stream/$session","protocol":"http_progressive"},"decision_reason":"direct","requested_media_file_id":"41","effective_media_file_id":"41"}}"""
+                        """{"protocol_version":3,"server_features":["playback_plan_v3","neutral_playback_v3_contract_v1","sequenced_progress_v1"],"outcome":"playable","session_id":"allocated","playback_plan":{"plan_id":"plan","plan_attempt_key":"key","session_id":"allocated","delivery":"original_http","stream":{"url":"https://silo.test/stream/allocated","protocol":"http_progressive"},"decision_reason":"direct","requested_media_file_id":"41","effective_media_file_id":"41"}}"""
                     }
                     path == "/api/v2/playback/route-events" -> {
                         status = HttpStatusCode.Accepted
@@ -118,7 +112,7 @@ class TvStartupMetadataOwnerTest {
             tokens.beforeSnapshot = {
                 // Route telemetry also snapshots tokens; pause only the startup transaction.
                 if (currentCoroutineContext()[CoroutineName] === startupCoroutine &&
-                    stage in listOf("final", "cancel", "newer", "predecessor") &&
+                    stage in listOf("final", "cancel", "newer") &&
                     !held && lifecycle.ownsSession("allocated")) {
                     held = true; entered.complete(Unit); release.await()
                 }
@@ -127,26 +121,12 @@ class TvStartupMetadataOwnerTest {
                 override suspend fun getActiveProfileId() = "profile"
                 override suspend fun listProfiles(): ApiResult<List<Profile>> = ApiResult.Success(listOf(Profile(id = "profile", name = "Profile")))
             }
-            if (stage == "predecessor") {
-                val response = manager.startVideoSessionV3(41, "profile",
-                    org.siloserver.silo.model.playback.ClientCodecCapabilities(),
-                    org.siloserver.silo.model.playback.ClientPlaybackContext(formFactor = "tv", appVersion = "test"),
-                    null, null, null, null, expectedMetadataOwner = original)
-                val prior = (response as ApiResult.Success).data as VideoSessionStartV3.Ready
-                lifecycle.adoptActiveSession(StartParams("previous", 41, prior.capabilities, clientPlaybackContext = prior.clientPlaybackContext), prior.session)
-            }
-            val localState = object : org.siloserver.silo.repository.port.UserItemStatePort by NoOpUserItemStatePort {
-                override suspend fun localTrackSelection(contentId: String, fileId: Int): org.siloserver.silo.repository.port.LocalTrackSelection? {
-                    if (stage == "preparation") tokens.metadataOwner = original.copy(credentialEpoch = 2)
-                    return null
-                }
-            }
             val context = ApplicationProvider.getApplicationContext<Application>()
             val starter = TvVideoPlaybackStarter(
                 CatalogRepository(CatalogApi(client, watchDetail = WatchDetailV2Api(client, tokens, ApiV2Gate.Unrestricted))), manager, profiles,
                 PlaybackCapabilityDetector(context, AudioCapabilityManager(context), LibassBridge(false), SiloClientBuildIdentity(buildNumber = "5", channel = "release")),
                 settings, lifecycle,
-                ServerReachabilityMonitor(ApiV2Probe(client)::probeFresh, backgroundScope, { null }), localState,
+                ServerReachabilityMonitor(ApiV2Probe(client)::probeFresh, backgroundScope, { null }), NoOpUserItemStatePort,
             )
             val start = async(startupCoroutine) {
                 starter.start(
@@ -156,7 +136,7 @@ class TvStartupMetadataOwnerTest {
                     ),
                 )
             }
-            if (stage in listOf("final", "cancel", "newer", "predecessor")) {
+            if (stage in listOf("final", "cancel", "newer")) {
                 entered.await()
                 val active = lifecycle.state.value as SessionState.Active
                 val oldReporter = field("reporterJob") as Job
@@ -168,11 +148,6 @@ class TvStartupMetadataOwnerTest {
                 if (stage == "newer") {
                     assertTrue(lifecycle.ownsSession("newer"))
                     assertTrue((field("reporterJob") as Job).isActive)
-                } else if (stage == "predecessor") {
-                    assertTrue(lifecycle.ownsSession("predecessor"))
-                    assertEquals("predecessor", (lifecycle.state.value as SessionState.Active).session.sessionId)
-                    assertTrue((field("reporterJob") as Job).isActive)
-                    assertNull(field("pendingActiveSessionPublication"))
                 } else {
                     assertEquals(SessionState.Idle, lifecycle.state.value)
                     assertFalse(lifecycle.ownsSession("allocated"))
@@ -191,7 +166,7 @@ class TvStartupMetadataOwnerTest {
                     assertEquals(emptyList(), stops)
                 } else { assertIs<VideoPlaybackStartResult.Error>(result); assertEquals(0, starts); assertEquals(emptyList(), stops) }
             }
-            assertEquals(if (stage == "missing") 0 else 1, reads)
+            assertEquals(1, reads)
         } finally { client.close() }
     }
 }

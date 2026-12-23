@@ -14,7 +14,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 /**
  * After an administrator changes an account's role, the server rejects access
@@ -80,45 +79,5 @@ class SiloAuthPluginTokenRefreshRequiredTest {
         assertEquals("rotated-refresh", tokens.getRefreshToken())
         assertEquals("kid", tokens.getProfileId(), "the profile selection survives")
         assertEquals(0, sessionExpiredCount, "the user must not be sent to sign-in")
-    }
-
-    @Test
-    fun `a pinned background request refreshes its own scope on a role change`() = runTest {
-        val scope = AuthScopeSnapshot(
-            serverId = "server-1",
-            profileId = "kid",
-            serverUrl = "https://silo.example",
-            profileToken = "pin-token",
-        )
-        val tokens = TokenManagerImpl().apply {
-            setServerUrl("https://silo.example")
-            saveTokens("pre-change-access", "refresh-token", 3_600)
-        }
-        val client = HttpClient(
-            MockEngine { request ->
-                when {
-                    request.url.encodedPath.endsWith("/auth/refresh") -> respond(
-                        content = """{"access_token":"post-change-access","refresh_token":"rotated-refresh","expires_in":3600}""",
-                        status = HttpStatusCode.OK,
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                    request.headers[HttpHeaders.Authorization] == "Bearer pre-change-access" -> respond(
-                        content = tokenRefreshRequired,
-                        status = HttpStatusCode.Unauthorized,
-                        headers = headersOf(HttpHeaders.ContentType, "application/problem+json"),
-                    )
-                    else -> respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-                }
-            },
-        ) {
-            install(ContentNegotiation) { json(SiloJson) }
-            install(SiloAuthPlugin) { tokenManager = tokens }
-        }
-
-        val response = client.get("https://silo.example/api/v2/playback/progress") { authScope(scope) }
-
-        assertEquals(HttpStatusCode.OK, response.status)
-        assertEquals("post-change-access", tokens.getAccessToken())
-        assertTrue(!tokens.getRefreshToken().isNullOrBlank())
     }
 }

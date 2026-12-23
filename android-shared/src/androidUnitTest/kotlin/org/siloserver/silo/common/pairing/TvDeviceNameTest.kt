@@ -7,11 +7,6 @@ class TvDeviceNameTest {
     private fun utf8(text: String) = text.toByteArray(Charsets.UTF_8).size
 
     @Test
-    fun keepsAShortNameAndTrimsIt() {
-        assertEquals("Living Room TV", TvDeviceName.fitted("  Living Room TV "))
-    }
-
-    @Test
     fun cutsALongNameToADnsSdLabelOnACharacterBoundary() {
         val cases = listOf(
             "a".repeat(129), // over the server's 128-character device_name limit

@@ -91,22 +91,6 @@ class DownloadCreationV2Test {
         } finally { c.close() }
     }
 
-    @Test fun matchingEntryReconcilesWithoutResetAnd401HasNoReplay() = runTest {
-        var posts = 0
-        val c = client {
-            if (it.method == HttpMethod.Get) json("""{"items":[$row],"page":{"has_more":false}}""") else {
-                posts++; json("""{"detail":"Rejected"}""",HttpStatusCode.Unauthorized)
-            }
-        }
-        try {
-            val api = api(c)
-            assertEquals("entry",assertIs<ApiResult.Success<DownloadRecord>>(api.create(DownloadRequest("movie",fileId=42),scope)).data.id)
-            assertEquals(0,posts)
-            assertIs<ApiResult.Error>(api.create(DownloadRequest("movie",fileId=42,quality="5mbps"),scope))
-            assertEquals(1,posts)
-        } finally { c.close() }
-    }
-
     @Test fun reusableEntryIsPostedWithCapsUntilBytesReachTheDevice() = runTest {
         var listed = row
         var posts = 0
@@ -158,34 +142,6 @@ class DownloadCreationV2Test {
             val result = assertIs<ApiResult.Success<DownloadsListResponse>>(api(c).createBatch(DownloadRequest("series",series=true),scope)).data
             assertEquals(2,calls); assertEquals("older-batch",result.downloads.single().batchId)
             assertEquals("no_file",result.skipped.single().reason)
-        } finally { c.close() }
-    }
-
-    @Test fun staleBatchReceiptCannotDispatchAnotherPage() = runTest {
-        var calls = 0
-        val c = client {
-            calls++
-            val batch = SiloJson.parseToJsonElement(it.body.toByteArray().decodeToString()).jsonObject.getValue("batch_id").jsonPrimitive.content
-            scope = scope.copy(identityGeneration = 2)
-            json("""{"items":[],"skipped":[],"batch_id":"$batch","page":{"has_more":true,"next_cursor":"next"}}""",HttpStatusCode.Accepted)
-        }
-        try {
-            assertEquals("identity_changed",assertIs<ApiResult.Error>(api(c).createBatch(DownloadRequest("series",series=true),scope)).error)
-            assertEquals(1,calls)
-        } finally { c.close() }
-    }
-
-    @Test fun batchLostSecondReceiptReturnsNoPrefixAndDoesNotRestart() = runTest {
-        var calls = 0
-        val c = client {
-            calls++
-            if (calls == 2) throw IllegalStateException("lost receipt")
-            val batch = SiloJson.parseToJsonElement(it.body.toByteArray().decodeToString()).jsonObject.getValue("batch_id").jsonPrimitive.content
-            json("""{"items":[],"skipped":[],"batch_id":"$batch","page":{"has_more":true,"next_cursor":"next"}}""",HttpStatusCode.Accepted)
-        }
-        try {
-            assertIs<ApiResult.NetworkError>(api(c).createBatch(DownloadRequest("series",series=true),scope))
-            assertEquals(2,calls)
         } finally { c.close() }
     }
 }

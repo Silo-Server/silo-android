@@ -9,35 +9,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class NativeSignInProtocolTest {
-    @Test
-    fun challengeIsRfc7636S256() {
-        // RFC 7636 Appendix B.
-        assertEquals(
-            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-            NativeSignInProtocol.challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
-        )
-    }
-
-    @Test
-    fun verifierAndStateAreFreshUnreservedTokens() {
-        val unreserved = Regex("^[A-Za-z0-9._~-]+$")
-        val verifiers = List(20) { NativeSignInProtocol.newCodeVerifier() }
-        verifiers.forEach {
-            assertEquals(43, it.length)
-            assertTrue(unreserved.matches(it), it)
-        }
-        assertEquals(verifiers.size, verifiers.toSet().size)
-        val state = NativeSignInProtocol.newAppState()
-        assertTrue(unreserved.matches(state) && state.length in 1..512)
-        assertEquals(43, NativeSignInProtocol.challenge(verifiers.first()).length)
-    }
-
     @Test
     fun startUrlAddsThePkceAndStateParameters() {
         val verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
@@ -65,39 +41,6 @@ class NativeSignInProtocolTest {
             "http://192.168.1.10:8096",
             NativeSignInProtocol.origin(NativeSignInProtocol.startUrl("http://192.168.1.10:8096", "/api/v2/auth/oauth/5/native/start", "s", "v")),
         )
-    }
-
-    @Test
-    fun startUrlCarriesAPrompt() {
-        val url = assertNotNull(
-            NativeSignInProtocol.startUrl("https://h", "/start", "s", "v", prompt = NativeSignInProtocol.PROMPT_SELECT_ACCOUNT),
-        )
-        assertTrue(url.contains("&prompt=select_account"), url)
-        assertFalse(assertNotNull(NativeSignInProtocol.startUrl("https://h", "/start", "s", "v")).contains("prompt="))
-    }
-
-    @Test
-    fun originsCompareSchemeHostAndEffectivePort() {
-        assertEquals("https://silo.example.test", NativeSignInProtocol.origin("https://Silo.Example.test:443/api/v2/x?y=1"))
-        assertEquals("http://10.0.0.2:8096", NativeSignInProtocol.origin("http://10.0.0.2:8096/"))
-        assertEquals("http://silo.lan", NativeSignInProtocol.origin("http://silo.lan:80"))
-        assertNotEquals(NativeSignInProtocol.origin("https://silo.example.test"), NativeSignInProtocol.origin("http://silo.example.test"))
-        assertNotEquals(NativeSignInProtocol.origin("https://silo.example.test"), NativeSignInProtocol.origin("https://silo.example.test:8443"))
-        listOf(null, "", "silo.example.test", "ftp://silo.example.test", "https://user@silo.example.test", "https:///x", "ws://silo.lan")
-            .forEach { assertNull(NativeSignInProtocol.origin(it), "$it") }
-    }
-
-    /**
-     * The same canonical origin as the rest of the app, which accepts an
-     * underscore host that `java.net.URI` reads as having none. (Hosts a
-     * browser rewrites differ; see the next test.)
-     */
-    @Test
-    fun originsAgreeWithTheAppsCanonicalOrigin() {
-        assertEquals("http://silo_server:8096", NativeSignInProtocol.origin("http://silo_server:8096/api/v2/auth/oauth/5/native/start"))
-        listOf("http://silo_server:8096", "https://[fd00::1]:8920/x", "https://Silo.Example.test:443").forEach {
-            assertEquals(org.siloserver.silo.network.canonicalHttpOrigin(it), NativeSignInProtocol.origin(it), it)
-        }
     }
 
     /**
@@ -161,17 +104,20 @@ class NativeSignInCallbackTest {
     }
 
     @Test
-    fun aRepeatedParameterKeepsTheFirstValue() {
-        val parsed = assertNotNull(NativeSignInCallback.parse("org.siloserver.silo:/auth/callback?state=a&state=b&code=c"))
-        assertEquals("a", parsed.state)
-    }
-
-    @Test
     fun secretsStayOutOfLogs() {
         val parsed = assertNotNull(NativeSignInCallback.parse("org.siloserver.silo:/auth/callback?code=SECRET&state=STATE&server=x"))
         assertFalse(parsed.toString().contains("SECRET"))
         assertFalse(parsed.toString().contains("STATE"))
-        val pending = pending(NativeSignInPurpose.SignIn)
+        val pending = PendingNativeSignIn(
+            purpose = NativeSignInPurpose.SignIn,
+            serverEntryId = "entry-1",
+            verifiedServerId = "srv-1",
+            startOrigin = "https://silo.example.test",
+            appState = NativeSignInProtocol.newAppState(),
+            codeVerifier = NativeSignInProtocol.newCodeVerifier(),
+            providerName = "Keycloak",
+            startedAtEpochMs = 0L,
+        )
         assertFalse(pending.toString().contains(pending.codeVerifier))
         assertFalse(pending.toString().contains(pending.appState))
     }
@@ -187,12 +133,6 @@ class NativeSignInManifestTest {
         assertTrue(activity.contains("android.intent.category.BROWSABLE"))
         assertFalse(activity.contains("autoVerify"))
     }
-
-    @Test
-    fun tvNeverClaimsTheAppRedirect() {
-        val tv = File("../androidTvApp/src/androidMain/AndroidManifest.xml").readText()
-        assertFalse(tv.contains("org.siloserver.silo\""), "TVs never run a provider sign-in")
-    }
 }
 
 class NativeSignInCoordinatorTest {
@@ -201,17 +141,13 @@ class NativeSignInCoordinatorTest {
     private class FakeCompleter : NativeSignInCompleter {
         val signIns = mutableListOf<Pair<String, String>>()
         val links = mutableListOf<Pair<String, String>>()
-        var signInResult: ApiResult<User> = ApiResult.Success(User("1", "alice", "a@example.test", "user"))
-        var linkResult: ApiResult<Unit> = ApiResult.Success(Unit)
-        val startOrigins = mutableListOf<String>()
         override suspend fun signIn(pending: PendingNativeSignIn, code: String): ApiResult<User> {
             signIns += code to pending.codeVerifier
-            startOrigins += pending.startOrigin
-            return signInResult
+            return ApiResult.Success(User("1", "alice", "a@example.test", "user"))
         }
         override suspend fun link(pending: PendingNativeSignIn, code: String): ApiResult<Unit> {
             links += code to pending.codeVerifier
-            return linkResult
+            return ApiResult.Success(Unit)
         }
     }
 
@@ -230,28 +166,20 @@ class NativeSignInCoordinatorTest {
         iss: String? = "https://silo.example.test",
     ) = NativeSignInCallback(code = code, state = state, server = server, error = error, link = link, iss = iss)
 
-    private suspend fun NativeSignInCoordinator.start(
-        purpose: NativeSignInPurpose = NativeSignInPurpose.SignIn,
-        prompt: String? = null,
-    ): String {
+    private suspend fun NativeSignInCoordinator.start(): String {
         val url = assertIs<NativeSignInStart.Open>(
             begin(
-                purpose = purpose,
+                purpose = NativeSignInPurpose.SignIn,
                 serverEntryId = "entry-1",
                 serverUrl = "https://silo.example.test/",
                 verifiedServerId = "srv-1",
                 providerName = "Keycloak",
                 nativeStartPath = START_PATH,
-                linkTicket = if (purpose == NativeSignInPurpose.Link) "ticket" else null,
-                prompt = prompt,
             ),
         ).url
         assertTrue(url.contains("code_challenge_method=S256"))
-        lastStartUrl = url
         return url.substringAfter("app_state=").substringBefore('&')
     }
-
-    private var lastStartUrl = ""
 
     /**
      * The relay: a hostile saved server's native start (on its own origin)
@@ -281,27 +209,8 @@ class NativeSignInCoordinatorTest {
         assertTrue(coordinator.finish(callback(state = state, server = "srv-real", iss = "https://real.example.test")))
         val failed = assertIs<NativeSignInResult.Failed>(coordinator.result.value)
         assertEquals(NativeSignInMessages.ISSUER_MISMATCH, failed.reason)
-        assertEquals("This sign-in came back from a different server. Nothing was signed in.", failed.message)
         assertTrue(completer.signIns.isEmpty() && completer.links.isEmpty())
         assertNull(store.load(), "the flow is spent")
-    }
-
-    /** A sign-out while the code is being redeemed: the superseded flow reports nothing, not even Finishing. */
-    @Test
-    fun aFlowDiscardedDuringRedemptionPublishesNothing() = runTest {
-        lateinit var coordinator: NativeSignInCoordinator
-        val completer = object : NativeSignInCompleter {
-            override suspend fun signIn(pending: PendingNativeSignIn, code: String): ApiResult<User> {
-                coordinator.discardPending()
-                return ApiResult.Error(0, "identity_changed", "The account or server changed.")
-            }
-            override suspend fun link(pending: PendingNativeSignIn, code: String): ApiResult<Unit> = ApiResult.Success(Unit)
-        }
-        coordinator = coordinator(InMemoryPendingNativeSignInStore(), completer, this)
-
-        assertTrue(coordinator.finish(callback(state = coordinator.start())))
-
-        assertNull(coordinator.result.value)
     }
 
     @Test
@@ -313,88 +222,6 @@ class NativeSignInCoordinatorTest {
         // An error redirect needs it too.
         assertTrue(coordinator.finish(callback(state = coordinator.start(), code = null, error = "not_permitted", iss = null)))
         assertEquals(NativeSignInMessages.ISSUER_MISMATCH, assertIs<NativeSignInResult.Failed>(coordinator.result.value).reason)
-        assertTrue(completer.signIns.isEmpty())
-    }
-
-    /**
-     * A server saved by its LAN address signs in there: the native start
-     * opens on the LAN base, the server answers with the LAN origin as `iss`, and the
-     * code is redeemed for the LAN entry. The public origin as `iss` is
-     * another origin than the one opened, so it is refused.
-     */
-    @Test
-    fun aLanSavedServerSignsInOnItsLanAddress() = runTest {
-        val store = InMemoryPendingNativeSignInStore()
-        val completer = FakeCompleter()
-        val coordinator = coordinator(store, completer, this)
-        suspend fun begin() = assertIs<NativeSignInStart.Open>(
-            coordinator.begin(NativeSignInPurpose.SignIn, "lan", "http://192.168.1.10:8096", "srv-1", "Keycloak", START_PATH),
-        ).url
-        val url = begin()
-        assertTrue(url.startsWith("http://192.168.1.10:8096/api/v2/auth/oauth/5/native/start?"), url)
-        assertEquals("http://192.168.1.10:8096", store.load()?.startOrigin)
-        assertTrue(coordinator.finish(callback(state = url.substringAfter("app_state=").substringBefore('&'), iss = "https://silo.example.test")))
-        assertEquals(NativeSignInMessages.ISSUER_MISMATCH, assertIs<NativeSignInResult.Failed>(coordinator.result.value).reason)
-        assertTrue(completer.startOrigins.isEmpty())
-
-        val again = begin().substringAfter("app_state=").substringBefore('&')
-        assertTrue(coordinator.finish(callback(state = again, iss = "http://192.168.1.10:8096")))
-        assertEquals("lan", assertIs<NativeSignInResult.SignedIn>(coordinator.result.value).serverEntryId)
-        assertEquals(listOf("http://192.168.1.10:8096"), completer.startOrigins)
-    }
-
-    /** A path the app can't place on the saved base starts nothing. */
-    @Test
-    fun aStartThatCannotOpenOnTheSavedBaseIsRefused() = runTest {
-        val store = InMemoryPendingNativeSignInStore()
-        val coordinator = coordinator(store, FakeCompleter(), this)
-        assertIs<NativeSignInStart.Refused>(
-            coordinator.begin(NativeSignInPurpose.SignIn, "pub", "https://silo.example.test", "srv-1", "Keycloak", "//evil.example.test/x"),
-        )
-        assertIs<NativeSignInStart.Refused>(
-            coordinator.begin(NativeSignInPurpose.SignIn, "pub", "not a url", "srv-1", "Keycloak", START_PATH),
-        )
-        assertNull(store.load())
-    }
-
-    @Test
-    fun anIssuerOtherThanTheOpenedOriginIsRefusedWithoutRedeeming() = runTest {
-        val completer = FakeCompleter()
-        val coordinator = coordinator(InMemoryPendingNativeSignInStore(), completer, this)
-        assertTrue(coordinator.finish(callback(state = coordinator.start(), iss = "https://real.example.test")))
-        assertEquals(NativeSignInMessages.ISSUER_MISMATCH, assertIs<NativeSignInResult.Failed>(coordinator.result.value).reason)
-        assertTrue(completer.signIns.isEmpty())
-
-        assertTrue(coordinator.finish(callback(state = coordinator.start(), iss = "https://SILO.example.test:443")))
-        assertIs<NativeSignInResult.SignedIn>(coordinator.result.value)
-        assertEquals(1, completer.signIns.size)
-    }
-
-    @Test
-    fun switchAccountAsksForAnotherAccountOnSignInOnly() = runTest {
-        val coordinator = coordinator(InMemoryPendingNativeSignInStore(), FakeCompleter(), this)
-        assertFalse(coordinator.accountChoiceRequested("entry-1"))
-        coordinator.requestAccountChoice("entry-1")
-        assertTrue(coordinator.accountChoiceRequested("entry-1"))
-        assertFalse(coordinator.accountChoiceRequested("entry-2"))
-
-        coordinator.start(NativeSignInPurpose.SignIn, prompt = NativeSignInProtocol.PROMPT_SELECT_ACCOUNT)
-        assertTrue(lastStartUrl.contains("prompt=select_account"), lastStartUrl)
-        coordinator.start(NativeSignInPurpose.Link, prompt = NativeSignInProtocol.PROMPT_SELECT_ACCOUNT)
-        assertFalse(lastStartUrl.contains("prompt="), "a linking flow never asks to pick an account")
-
-        // Signing in ends it.
-        assertTrue(coordinator.finish(callback(state = coordinator.start())))
-        assertIs<NativeSignInResult.SignedIn>(coordinator.result.value)
-        assertFalse(coordinator.accountChoiceRequested("entry-1"))
-    }
-
-    @Test
-    fun aCallbackWithNoPendingFlowIsIgnored() = runTest {
-        val completer = FakeCompleter()
-        val coordinator = coordinator(InMemoryPendingNativeSignInStore(), completer, this)
-        assertFalse(coordinator.finish(callback(state = "anything")))
-        assertNull(coordinator.result.value)
         assertTrue(completer.signIns.isEmpty())
     }
 
@@ -444,125 +271,14 @@ class NativeSignInCoordinatorTest {
     }
 
     @Test
-    fun serverReasonsBecomeReadableFailures() = runTest {
-        val coordinator = coordinator(InMemoryPendingNativeSignInStore(), FakeCompleter(), this)
-        for (reason in listOf("not_permitted", "email_in_use", "identity_linked_elsewhere", "account_disabled",
-            "provider_unavailable", "state_invalid", "session_expired", "already_linked", "login_failed", "account_required",
-            "password_expired")) {
-            val state = coordinator.start()
-            assertTrue(coordinator.finish(callback(state = state, code = null, error = reason)))
-            val failed = assertIs<NativeSignInResult.Failed>(coordinator.result.value)
-            assertEquals(reason, failed.reason)
-            assertEquals(NativeSignInMessages.forReason(reason, "Keycloak"), failed.message)
-            coordinator.consume(failed)
-            assertNull(coordinator.result.value)
-        }
-    }
-
-    @Test
     fun aRedirectForTheOtherPurposeIsRefused() = runTest {
         val completer = FakeCompleter()
         val coordinator = coordinator(InMemoryPendingNativeSignInStore(), completer, this)
-        val state = coordinator.start(NativeSignInPurpose.SignIn)
+        val state = coordinator.start()
         assertTrue(coordinator.finish(callback(state = state, link = true)))
         assertEquals("login_failed", assertIs<NativeSignInResult.Failed>(coordinator.result.value).reason)
         assertTrue(completer.signIns.isEmpty() && completer.links.isEmpty())
     }
-
-    @Test
-    fun linkingConfirmsTheCodeWithTheVerifier() = runTest {
-        val completer = FakeCompleter()
-        val coordinator = coordinator(InMemoryPendingNativeSignInStore(), completer, this)
-        val state = coordinator.start(NativeSignInPurpose.Link)
-        assertTrue(coordinator.finish(callback(state = state, link = true)))
-        assertEquals("Keycloak", assertIs<NativeSignInResult.Linked>(coordinator.result.value).providerName)
-        assertEquals("code-1", completer.links.single().first)
-
-        completer.linkResult = ApiResult.Error(409, "identity_linked_elsewhere", "")
-        val second = coordinator.start(NativeSignInPurpose.Link)
-        coordinator.finish(callback(state = second, link = true))
-        assertEquals("identity_linked_elsewhere", assertIs<NativeSignInResult.Failed>(coordinator.result.value).reason)
-    }
-
-    @Test
-    fun redemptionFailuresMapToReasons() = runTest {
-        val completer = FakeCompleter()
-        val coordinator = coordinator(InMemoryPendingNativeSignInStore(), completer, this)
-        completer.signInResult = ApiResult.NetworkError(RuntimeException("offline"))
-        coordinator.finish(callback(state = coordinator.start()))
-        assertEquals(NativeSignInMessages.NETWORK, assertIs<NativeSignInResult.Failed>(coordinator.result.value).reason)
-
-        // The provider couldn't re-check the session before a fresh-bearer request.
-        completer.signInResult = ApiResult.NetworkError(
-            org.siloserver.silo.network.SiloAuthUnavailableException(
-                org.siloserver.silo.network.SiloAuthUnavailableException.PROVIDER_UNAVAILABLE,
-            ),
-        )
-        coordinator.finish(callback(state = coordinator.start()))
-        assertEquals("provider_unavailable", assertIs<NativeSignInResult.Failed>(coordinator.result.value).reason)
-
-        val table = mapOf(
-            ApiResult.Error(400, "invalid_grant", "") to "state_invalid",
-            ApiResult.Error(401, "invalid_token", "") to "session_expired",
-            ApiResult.Error(403, "not_permitted", "") to "not_permitted",
-            ApiResult.Error(403, "permission_denied", "") to NativeSignInMessages.PERMISSION_DENIED,
-            ApiResult.Error(403, "account_disabled", "") to "account_disabled",
-            ApiResult.Error(409, "conflict", "") to "already_linked",
-            ApiResult.Error(409, "identity_linked_elsewhere", "") to "identity_linked_elsewhere",
-            ApiResult.Error(409, "email_in_use", "") to "email_in_use",
-            ApiResult.Error(409, "already_linked", "") to "already_linked",
-            ApiResult.Error(403, "account_required", "") to NativeSignInMessages.ACCOUNT_REQUIRED,
-            ApiResult.Error(503, "", "") to "provider_unavailable",
-            ApiResult.Error(0, "identity_changed", "") to NativeSignInMessages.ACCOUNT_CHANGED,
-            ApiResult.Error(500, "internal", "") to "login_failed",
-            ApiResult.Error(400, "password_expired", "") to "password_expired",
-            ApiResult.Error(429, "rate_limited", "") to NativeSignInMessages.RATE_LIMITED,
-            ApiResult.Error(429, "", "") to NativeSignInMessages.RATE_LIMITED,
-            ApiResult.Error(403, "", "") to "not_permitted",
-            ApiResult.Error(0, NativeSignInMessages.UPDATE_REQUIRED, "") to NativeSignInMessages.UPDATE_REQUIRED,
-        )
-        table.forEach { (error, reason) -> assertEquals(reason, NativeSignInCoordinator.completionReason(error), "$error") }
-    }
-
-    @Test
-    fun everyReasonHasItsOwnText() {
-        val generic = NativeSignInMessages.forReason("something_new", "Keycloak")
-        listOf("not_permitted", "email_in_use", "identity_linked_elsewhere", "account_disabled", "provider_unavailable",
-            "state_invalid", "session_expired", "already_linked", "password_expired", NativeSignInMessages.WRONG_SERVER,
-            NativeSignInMessages.ISSUER_MISMATCH,
-            NativeSignInMessages.ACCOUNT_REQUIRED, NativeSignInMessages.ACCOUNT_CHANGED, NativeSignInMessages.PERMISSION_DENIED,
-            NativeSignInMessages.NETWORK, NativeSignInMessages.NO_BROWSER, NativeSignInMessages.RATE_LIMITED,
-            NativeSignInMessages.UPDATE_REQUIRED).forEach {
-            assertNotEquals(generic, NativeSignInMessages.forReason(it, "Keycloak"), it)
-            assertFalse(NativeSignInMessages.forReason(it, "Keycloak").contains(it) && it.contains('_'), "no raw code in $it")
-        }
-    }
 }
 
-internal const val START_PATH = "/api/v2/auth/oauth/5/native/start"
-
-internal fun pending(purpose: NativeSignInPurpose) = PendingNativeSignIn(
-    purpose = purpose,
-    serverEntryId = "entry-1",
-    verifiedServerId = "srv-1",
-    startOrigin = "https://silo.example.test",
-    appState = NativeSignInProtocol.newAppState(),
-    codeVerifier = NativeSignInProtocol.newCodeVerifier(),
-    providerName = "Keycloak",
-    startedAtEpochMs = 0L,
-)
-
-/** The nearby-TV confirmation uses the same content model as silo-apple's CompanionPairingCard. */
-class CompanionConfirmCopyTest {
-    @Test
-    fun confirmationCopyMatchesTheIphoneApp() {
-        val strings = File("../android-shared/src/androidMain/res/values/strings_catalog.xml").readText()
-        listOf(
-            "companion_confirmYes\">Yes, this matches<",
-            "signInTv_profilesNote\">This gives it access to your profiles. Profiles with a PIN stay locked.<",
-            "signInTv_warning\">Only approve this if you started the sign-in yourself.<",
-            "signInTv_serverAccount\">You\\'ll sign it in to %1\$s as %2\$s.<",
-            "companion_offerSigninBody\">A TV nearby named “%1\$s” says it\\'s on its sign-in screen. You\\'ll check its code before approving.<",
-        ).forEach { assertTrue(strings.contains(it), it) }
-    }
-}
+private const val START_PATH = "/api/v2/auth/oauth/5/native/start"

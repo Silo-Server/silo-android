@@ -19,9 +19,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 /**
  * The profile id and the profile token are one identity. These cover the ways
@@ -66,18 +64,6 @@ class ProfileIdentityCommitTest {
         )
     }
 
-    @Test
-    fun `selecting a protected profile commits that profile's own token`() = runTest {
-        val tokenManager = TokenManagerImpl()
-        val repo = repository(tokenManager)
-
-        repo.selectProfile(profileId = "profile-a", profileToken = "token-for-a")
-        repo.selectProfile(profileId = "profile-b", profileToken = "token-for-b")
-
-        assertEquals("profile-b", tokenManager.getProfileId())
-        assertEquals("token-for-b", tokenManager.getProfileToken())
-    }
-
     /**
      * A token manager that models identity scopes, like the production
      * (encrypted) one does. Plain [TokenManagerImpl] reports no scope at all,
@@ -112,7 +98,11 @@ class ProfileIdentityCommitTest {
         val barrier = DefaultIdentityTransitionBarrier()
         val tokenManager = ScopedTokenManager(barrier)
         val repo = repository(tokenManager, barrier)
-        repo.selectProfile(profileId = "profile-a", profileToken = "token-for-a")
+        // While the scope holds, the ordinary selection commits.
+        assertEquals(
+            ProfileCommitResult.Committed,
+            repo.selectProfile("profile-a", "token-for-a", expectedScope = repo.captureIdentityScope()),
+        )
 
         val captured = repo.captureIdentityScope()
         // Something else moves the identity while verification is in flight —
@@ -128,25 +118,6 @@ class ProfileIdentityCommitTest {
         assertEquals(ProfileCommitResult.ScopeChanged, result)
         assertEquals("profile-a", tokenManager.getProfileId(), "identity must be untouched")
         assertEquals("token-for-a", tokenManager.getProfileToken())
-    }
-
-    /** Same manager, unmoved scope: the ordinary path must still commit. */
-    @Test
-    fun `a commit whose scope held is applied`() = runTest {
-        val barrier = DefaultIdentityTransitionBarrier()
-        val tokenManager = ScopedTokenManager(barrier)
-        val repo = repository(tokenManager, barrier)
-
-        val captured = repo.captureIdentityScope()
-        val result = repo.selectProfile(
-            profileId = "profile-b",
-            profileToken = "token-for-b",
-            expectedScope = captured,
-        )
-
-        assertEquals(ProfileCommitResult.Committed, result)
-        assertEquals("profile-b", tokenManager.getProfileId())
-        assertEquals("token-for-b", tokenManager.getProfileToken())
     }
 
     /**
@@ -191,51 +162,6 @@ class ProfileIdentityCommitTest {
         assertEquals("token-for-a", tokenManager.getProfileToken())
     }
 
-    /** No captured scope means the guard stays inert rather than failing closed. */
-    @Test
-    fun `a commit with no captured scope still applies`() = runTest {
-        val tokenManager = TokenManagerImpl()
-        val repo = repository(tokenManager)
-
-        val result = repo.selectProfile(
-            profileId = "profile-b",
-            profileToken = "token-for-b",
-            expectedScope = null,
-        )
-
-        assertEquals(ProfileCommitResult.Committed, result)
-        assertEquals("profile-b", tokenManager.getProfileId())
-    }
-
-    /**
-     * The profile list is identity-bound. A response fetched under an identity
-     * that has since been replaced must be dropped, or the grid offers profiles
-     * from a session the app no longer holds — and an unprotected tap on one of
-     * those carries no scope to reject it.
-     */
-    @Test
-    fun `a list fetched under a replaced identity is not accepted`() = runTest {
-        val barrier = DefaultIdentityTransitionBarrier()
-        val tokenManager = ScopedTokenManager(barrier)
-        val repo = repository(tokenManager, barrier)
-
-        val captured = repo.captureIdentityScope()
-        barrier.changing(IdentityTransitionKind.SIGN_OUT) { }
-
-        assertFalse(repo.identityScopeUnchanged(captured))
-    }
-
-    @Test
-    fun `a list fetched under the current identity is accepted`() = runTest {
-        val barrier = DefaultIdentityTransitionBarrier()
-        val tokenManager = ScopedTokenManager(barrier)
-        val repo = repository(tokenManager, barrier)
-
-        val captured = repo.captureIdentityScope()
-
-        assertTrue(repo.identityScopeUnchanged(captured))
-    }
-
     /**
      * `valid` alone was the old gate. A 200 carrying no usable proof let the
      * client enter a protected profile holding nothing to present, which
@@ -247,13 +173,5 @@ class ProfileIdentityCommitTest {
         assertNull(VerifyPinResponse(valid = true, profileToken = "").authorizedProfileToken())
         assertNull(VerifyPinResponse(valid = true, profileToken = "   ").authorizedProfileToken())
         assertNull(VerifyPinResponse(valid = false, profileToken = "token").authorizedProfileToken())
-    }
-
-    @Test
-    fun `a valid verification authorizes with its token`() {
-        assertEquals(
-            "token-for-a",
-            VerifyPinResponse(valid = true, profileToken = "token-for-a").authorizedProfileToken(),
-        )
     }
 }

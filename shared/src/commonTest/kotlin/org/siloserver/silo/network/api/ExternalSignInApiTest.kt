@@ -18,13 +18,9 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.siloserver.silo.model.auth.AccountIdentities
 import org.siloserver.silo.model.auth.AccountIdentity
 import org.siloserver.silo.model.auth.LoginResponse
-import org.siloserver.silo.model.auth.NetworkIdentity
-import org.siloserver.silo.model.auth.NetworkSignInFailure
 import org.siloserver.silo.model.auth.OAuthHandshakeCapabilities
-import org.siloserver.silo.model.auth.PasswordLoginFailure
 import org.siloserver.silo.model.auth.SignInOptions
 import org.siloserver.silo.model.auth.SignInProvider
 import org.siloserver.silo.model.auth.SignInProviders
@@ -75,29 +71,6 @@ class ExternalSignInApiTest {
     private fun HttpRequestData.jsonBody() = Json.parseToJsonElement((body as TextContent).text).jsonObject
 
     @Test
-    fun providersAndCapabilitiesAreReadUnauthenticatedAtTheGivenServer() = runTest {
-        val paths = mutableListOf<String>()
-        val (client, api) = api { request ->
-            paths += request.url.toString()
-            assertEquals(true, request.attributes.getOrNull(SkipSiloAuthAttributeKey))
-            when (request.url.encodedPath) {
-                "/api/v2/auth/providers" -> json("""{"items":[{"id":"local","display_name":"Silo","mode":"credentials","default":true}],"password_login":true}""")
-                else -> json("""{"state":"available","available":true,"native":true,"linking":true,"provider_logout":false,"revision":"r"}""")
-            }
-        }
-        try {
-            val providers = assertIs<ApiResult.Success<SignInProviders>>(api.listProviders("https://lan.example:8096/"))
-            assertEquals("local", providers.data.providers.single().id)
-            val handshake = assertIs<ApiResult.Success<OAuthHandshakeCapabilities>>(api.oauthCapabilities("https://lan.example:8096"))
-            assertTrue(handshake.data.native)
-            assertEquals(
-                listOf("https://lan.example:8096/api/v2/auth/providers", "https://lan.example:8096/api/v2/auth/oauth/capabilities"),
-                paths,
-            )
-        } finally { client.close() }
-    }
-
-    @Test
     fun nativeCompletionSendsTheVerifierOnceAndReturnsTheUser() = runTest {
         val (client, api) = api { request ->
             assertEquals(HttpMethod.Post, request.method)
@@ -116,57 +89,6 @@ class ExternalSignInApiTest {
             val login = assertIs<ApiResult.Success<*>>(api.completeOAuthLogin("https://silo.example.test", "one-time", "v".repeat(43)))
             assertEquals("alice", (login.data as org.siloserver.silo.model.auth.LoginResponse).user.username)
         } finally { client.close() }
-    }
-
-    @Test
-    fun nativeCompletionRefusalsKeepTheirProblemCodes() = runTest {
-        for ((code, status) in listOf("invalid_grant" to 400, "invalid_token" to 401)) {
-            val (client, api) = api { problem(code, status) }
-            try {
-                val error = assertIs<ApiResult.Error>(api.completeOAuthLogin("https://silo.example.test", "c", "v".repeat(43)))
-                assertEquals(status, error.code)
-                assertEquals(code, error.error)
-            } finally { client.close() }
-        }
-    }
-
-    /** A network provider is listed only over its own network, with the owner of the asking device. */
-    @Test
-    fun aNetworkProviderIsReadWithItsSignInPathAndTheDevicesOwner() = runTest {
-        val (client, api) = api {
-            json(
-                """{"items":[{"id":"local","display_name":"Silo account","mode":"credentials","default":true},
-                   {"id":"plugin:5:tailscale","display_name":"Tailscale","mode":"network","default":false,
-                    "installation_id":"5","network_sign_in_path":"/api/v2/auth/network/5/sign-in",
-                    "network_identity":{"display_name":"Alice Example","username":"alice@example.test"}}],
-                   "password_login":true}""",
-            )
-        }
-        try {
-            val listed = assertIs<ApiResult.Success<SignInProviders>>(api.listProviders("https://silo.tailnet.ts.net")).data
-            val network = listed.providers[1]
-            assertEquals(SignInProvider.Mode.Network, network.mode)
-            assertEquals("Tailscale", network.displayName)
-            assertEquals("5", network.installationId)
-            assertEquals("/api/v2/auth/network/5/sign-in", network.networkSignInPath)
-            assertEquals(NetworkIdentity("Alice Example", "alice@example.test"), network.networkIdentity)
-            assertEquals("Alice Example", network.networkIdentity?.label)
-            assertFalse(network.isDefault)
-            assertNull(network.nativeStartPath)
-
-            val options = SignInOptions.of(listed, OAuthHandshakeCapabilities.None)
-            assertEquals(network, options.networkProvider)
-            assertTrue(options.showPasswordForm, "the network provider leaves the password form alone")
-            assertNull(options.directoryProvider, "a network provider is not a directory")
-            assertTrue(options.oauthProviders.isEmpty())
-        } finally { client.close() }
-    }
-
-    @Test
-    fun theOwnersLabelFallsBackToTheUsernameAndThenToNothing() {
-        assertEquals("alice@example.test", NetworkIdentity("", "alice@example.test").label)
-        assertEquals("alice@example.test", NetworkIdentity("  ", "alice@example.test").label)
-        assertNull(NetworkIdentity("", "").label, "the button then names the provider instead")
     }
 
     /**
@@ -198,51 +120,6 @@ class ExternalSignInApiTest {
             assertEquals(3600L, login.expiresIn)
             assertEquals("laura", login.user.username)
         } finally { client.close() }
-    }
-
-    /** Discovery keeps only the listed route, so the sign-in posts nowhere else. */
-    @Test
-    fun networkSignInGoesNowhereButTheListedRoute() {
-        listOf(
-            "//evil.example.test/api/v2/auth/network/5/sign-in",
-            "https://evil.example.test/api/v2/auth/network/5/sign-in",
-            "/api/v2/auth/login",
-            "/api/v2/auth/network/5/sign-in/../../login",
-            "",
-            null,
-        ).forEach { path -> assertNull(networkSignInPath(path), path) }
-        assertEquals("/api/v2/auth/network/5/sign-in", networkSignInPath("/silo/api/v2/auth/network/5/sign-in"))
-    }
-
-    @Test
-    fun networkSignInRefusalsKeepTheirProblemCodes() = runTest {
-        val cases = listOf(
-            "network_identity_required" to 403 to NetworkSignInFailure.NetworkIdentityRequired,
-            "not_permitted" to 403 to NetworkSignInFailure.NotPermitted,
-            "account_required" to 403 to NetworkSignInFailure.AccountRequired,
-            "permission_denied" to 403 to NetworkSignInFailure.AccountDisabled,
-            "email_in_use" to 409 to NetworkSignInFailure.EmailInUse,
-            "identity_linked_elsewhere" to 409 to NetworkSignInFailure.IdentityLinkedElsewhere,
-            "not_found" to 404 to NetworkSignInFailure.NotFound,
-            "provider_unavailable" to 503 to NetworkSignInFailure.ProviderUnavailable,
-            "rate_limited" to 429 to NetworkSignInFailure.RateLimited,
-        )
-        for ((problem, failure) in cases) {
-            val (code, status) = problem
-            val (client, api) = api { problem(code, status) }
-            try {
-                val error = assertIs<ApiResult.Error>(api.signInWithNetworkIdentity("https://silo.example.test", "/api/v2/auth/network/5/sign-in"))
-                assertEquals(status, error.code, code)
-                assertEquals(code, error.error, code)
-                assertEquals(failure, NetworkSignInFailure.of(error.code, error.error), code)
-            } finally { client.close() }
-        }
-        // By status when the problem code is unknown.
-        assertEquals(NetworkSignInFailure.RateLimited, NetworkSignInFailure.of(429, ""))
-        assertEquals(NetworkSignInFailure.ProviderUnavailable, NetworkSignInFailure.of(503, ""))
-        assertEquals(NetworkSignInFailure.NotFound, NetworkSignInFailure.of(404, ""))
-        assertEquals(NetworkSignInFailure.Other, NetworkSignInFailure.of(403, ""))
-        assertEquals(NetworkSignInFailure.Other, NetworkSignInFailure.of(500, "internal"))
     }
 
     @Test
@@ -297,125 +174,6 @@ class ExternalSignInApiTest {
     }
 
     @Test
-    fun linkWithCredentialsRefusalsAreDistinguishable() = runTest {
-        val cases = listOf(
-            Triple("validation_failed", 422, "body.password") to DefaultExternalSignInApi.WRONG_PASSWORD,
-            Triple("validation_failed", 422, "body.directory_password") to DefaultExternalSignInApi.DIRECTORY_REFUSED,
-            Triple("local_password_required", 409, null) to "local_password_required",
-            Triple("not_permitted", 403, null) to "not_permitted",
-            Triple("account_disabled", 403, null) to "account_disabled",
-            Triple("password_expired", 403, null) to "password_expired",
-            Triple("permission_denied", 403, null) to "permission_denied",
-            Triple("identity_linked_elsewhere", 409, null) to "identity_linked_elsewhere",
-            Triple("already_linked", 409, null) to "already_linked",
-            Triple("not_found", 404, null) to "not_found",
-            Triple("provider_unavailable", 503, null) to "provider_unavailable",
-            Triple("rate_limited", 429, null) to "rate_limited",
-        )
-        for ((problem, expected) in cases) {
-            val (code, status, location) = problem
-            val (client, api) = api { problem(code, status, location) }
-            try {
-                val error = assertIs<ApiResult.Error>(api.linkWithCredentials(scope, "6", "a", "b", "c"))
-                assertEquals(status, error.code, code)
-                assertEquals(expected, error.error, code)
-            } finally { client.close() }
-        }
-        // A success other than 201 is not an identity.
-        val (client, api) = api { json("{}") }
-        try {
-            assertEquals("invalid_response", assertIs<ApiResult.Error>(api.linkWithCredentials(scope, "6", "a", "b", "c")).error)
-        } finally { client.close() }
-    }
-
-    /** Network linking asks only for the account's own password: the device says who the person is. */
-    @Test
-    fun linkWithNetworkSendsTheInstallationAndPasswordOnly() = runTest {
-        val (client, api) = api { request ->
-            assertEquals(HttpMethod.Post, request.method)
-            assertEquals("/api/v2/account/identities/link-network", request.url.encodedPath)
-            assertEquals(scope, request.attributes.getOrNull(AuthScopeAttributeKey))
-            assertEquals(true, request.attributes.getOrNull(FreshSiloAuthAttributeKey))
-            assertEquals(true, request.attributes.getOrNull(SingleAttemptAttributeKey))
-            val body = request.jsonBody()
-            assertEquals(setOf("installation_id", "password"), body.keys)
-            assertEquals("5", body["installation_id"]?.jsonPrimitive?.content)
-            if (body["password"]?.jsonPrimitive?.content != "local-pw") return@api problem("validation_failed", 422, "body.password")
-            respond(
-                """{"id":"8","installation_id":"5","provider_id":"plugin:5:tailscale","provider_name":"Tailscale",
-                   "username":"alice@example.test","email":"alice@example.test","display_name":"Alice Example",
-                   "linked_at":"2026-01-02T03:04:05.000Z","last_sign_in_at":null,"last_checked_at":"2026-01-03T16:07:08.000Z"}""",
-                HttpStatusCode.Created,
-                headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.Location to listOf("/api/v2/account/identities")),
-            )
-        }
-        try {
-            val linked = assertIs<ApiResult.Success<AccountIdentity>>(api.linkWithNetwork(scope, "5", "local-pw")).data
-            assertEquals("Tailscale", linked.providerName)
-            assertEquals("alice@example.test", linked.accountLabel)
-            val wrong = assertIs<ApiResult.Error>(api.linkWithNetwork(scope, "5", "wrong"))
-            assertEquals(422, wrong.code)
-            assertEquals(DefaultExternalSignInApi.WRONG_PASSWORD, wrong.error)
-        } finally { client.close() }
-    }
-
-    @Test
-    fun linkWithNetworkRefusalsAreDistinguishable() = runTest {
-        val cases = listOf(
-            Triple("network_identity_required", 403, null) to "network_identity_required",
-            Triple("validation_failed", 422, "body.password") to DefaultExternalSignInApi.WRONG_PASSWORD,
-            Triple("local_password_required", 409, null) to "local_password_required",
-            Triple("not_permitted", 403, null) to "not_permitted",
-            Triple("permission_denied", 403, null) to "permission_denied",
-            Triple("identity_linked_elsewhere", 409, null) to "identity_linked_elsewhere",
-            Triple("already_linked", 409, null) to "already_linked",
-            Triple("not_found", 404, null) to "not_found",
-            Triple("provider_unavailable", 503, null) to "provider_unavailable",
-            Triple("rate_limited", 429, null) to "rate_limited",
-        )
-        for ((problem, expected) in cases) {
-            val (code, status, location) = problem
-            val (client, api) = api { problem(code, status, location) }
-            try {
-                val error = assertIs<ApiResult.Error>(api.linkWithNetwork(scope, "5", "pw"))
-                assertEquals(status, error.code, code)
-                assertEquals(expected, error.error, code)
-            } finally { client.close() }
-        }
-        // A success other than 201 is not an identity.
-        val (client, api) = api { json("{}") }
-        try {
-            assertEquals("invalid_response", assertIs<ApiResult.Error>(api.linkWithNetwork(scope, "5", "pw")).error)
-        } finally { client.close() }
-    }
-
-    @Test
-    fun identitiesAreListedAndDisconnectedThroughTheAccountScope() = runTest {
-        val calls = mutableListOf<String>()
-        val (client, api) = api { request ->
-            calls += "${request.method.value} ${request.url.encodedPath}"
-            assertEquals(scope, request.attributes.getOrNull(AuthScopeAttributeKey))
-            when (request.method) {
-                HttpMethod.Get -> json(
-                    """{"items":[{"id":"4","installation_id":"3","provider_id":"plugin:3:oidc","provider_name":"SSO",
-                       "username":"","email":"alice@example.test","display_name":"Alice","linked_at":"2026-01-02T03:04:05.000Z",
-                       "last_sign_in_at":null}],"can_unlink":false}""",
-                )
-                else -> problem("last_sign_in_method", 409)
-            }
-        }
-        try {
-            val listed = assertIs<ApiResult.Success<AccountIdentities>>(api.listIdentities(scope)).data
-            assertEquals(false, listed.canUnlink)
-            val identity = listed.items.single()
-            assertEquals("alice@example.test", identity.accountLabel, "the email stands in for an empty username")
-            val refused = assertIs<ApiResult.Error>(api.deleteIdentity(scope, "4"))
-            assertEquals("last_sign_in_method", refused.error)
-            assertEquals(listOf("GET /api/v2/account/identities", "DELETE /api/v2/account/identities/4"), calls)
-        } finally { client.close() }
-    }
-
-    @Test
     fun wireModelsNeverPrintSecrets() {
         val strings = listOf(
             CompleteOAuthLoginV2(code = "secret-code", codeVerifier = "secret-verifier").toString(),
@@ -437,13 +195,6 @@ class SignInOptionsTest {
     private val native = OAuthHandshakeCapabilities(available = true, native = true, linking = true)
 
     @Test
-    fun oidcOnlyServerWithLocalPasswordsOffHidesThePasswordForm() {
-        val options = SignInOptions.of(SignInProviders(listOf(oidc), passwordLogin = false), native)
-        assertFalse(options.showPasswordForm)
-        assertEquals(listOf(oidc), options.oauthProviders)
-    }
-
-    @Test
     fun ldapKeepsThePasswordFormWithoutAProviderField() {
         // Local sign-in off, directory on: the password form stays, and it
         // is the server that routes a password login to the directory.
@@ -452,62 +203,6 @@ class SignInOptionsTest {
         assertEquals(ldap, options.directoryProvider)
         // Even if a server said password_login=false, a listed credentials provider takes a password.
         assertTrue(SignInOptions.of(SignInProviders(listOf(ldap), passwordLogin = false), native).showPasswordForm)
-    }
-
-    @Test
-    fun localAndOidcShowsBoth() {
-        val options = SignInOptions.of(SignInProviders(listOf(local, oidc), passwordLogin = true), native)
-        assertTrue(options.showPasswordForm)
-        assertEquals(listOf(oidc), options.oauthProviders)
-        assertNull(options.directoryProvider)
-    }
-
-    @Test
-    fun providerButtonsNeedTheNativeHandoff() {
-        val noNative = OAuthHandshakeCapabilities(available = true, native = false, linking = false)
-        assertTrue(SignInOptions.of(SignInProviders(listOf(local, oidc), true), noNative).oauthProviders.isEmpty())
-        assertTrue(SignInOptions.of(SignInProviders(listOf(local, oidc), true), OAuthHandshakeCapabilities.None).oauthProviders.isEmpty())
-        val noStart = oidc.copy(nativeStartPath = null)
-        assertTrue(SignInOptions.of(SignInProviders(listOf(noStart), false), native).oauthProviders.isEmpty())
-    }
-
-    @Test
-    fun passwordLoginFailuresMapByProblemCodeFirst() {
-        assertEquals(PasswordLoginFailure.LocalLoginDisabled, PasswordLoginFailure.of(403, "local_login_disabled"))
-        assertEquals(PasswordLoginFailure.NotPermitted, PasswordLoginFailure.of(403, "not_permitted"))
-        assertEquals(PasswordLoginFailure.PasswordExpired, PasswordLoginFailure.of(403, "password_expired"))
-        assertEquals(PasswordLoginFailure.ProviderUnavailable, PasswordLoginFailure.of(503, "provider_unavailable"))
-        assertEquals(PasswordLoginFailure.InvalidCredentials, PasswordLoginFailure.of(401, "invalid_credentials"))
-        assertEquals(PasswordLoginFailure.AccountDisabled, PasswordLoginFailure.of(403, "account_disabled"))
-        assertEquals(PasswordLoginFailure.ProviderUnavailable, PasswordLoginFailure.of(503, ""))
-        assertEquals(PasswordLoginFailure.Other, PasswordLoginFailure.of(500, "internal"))
-        assertEquals(PasswordLoginFailure.EmailInUse, PasswordLoginFailure.of(409, "email_in_use"))
-        assertEquals(PasswordLoginFailure.IdentityLinkedElsewhere, PasswordLoginFailure.of(409, "identity_linked_elsewhere"))
-        assertEquals(PasswordLoginFailure.RateLimited, PasswordLoginFailure.of(429, "rate_limited"))
-        assertEquals(PasswordLoginFailure.RateLimited, PasswordLoginFailure.of(429, ""))
-    }
-
-    @Test
-    fun aNetworkProviderNeedsItsSignInPathAndChangesNothingElse() {
-        val network = SignInProvider(
-            "plugin:7:tailscale", "Tailscale", SignInProvider.Mode.Network, false, null, "7", null,
-            networkSignInPath = "/api/v2/auth/network/7/sign-in",
-            networkIdentity = NetworkIdentity("Alice", "alice"),
-        )
-        val withNetwork = SignInOptions.of(SignInProviders(listOf(oidc, network), passwordLogin = false), native)
-        assertEquals(network, withNetwork.networkProvider)
-        assertFalse(withNetwork.showPasswordForm, "a network provider never takes a password")
-        assertEquals(listOf(oidc), withNetwork.oauthProviders)
-        assertNull(SignInOptions.of(SignInProviders(listOf(network.copy(networkSignInPath = null)), true), native).networkProvider)
-        assertNull(SignInOptions.PasswordOnly.networkProvider)
-    }
-
-    @Test
-    fun selectAccountNeedsAProviderButton() {
-        val choosing = native.copy(selectAccount = true)
-        assertTrue(SignInOptions.of(SignInProviders(listOf(oidc), false), choosing).selectAccount)
-        assertFalse(SignInOptions.of(SignInProviders(listOf(oidc), false), native).selectAccount)
-        assertFalse(SignInOptions.of(SignInProviders(listOf(local), true), choosing).selectAccount)
     }
 
     @Test

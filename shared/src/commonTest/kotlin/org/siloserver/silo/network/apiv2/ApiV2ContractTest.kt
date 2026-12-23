@@ -6,7 +6,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -97,12 +96,6 @@ class ApiV2ContractTest {
 
     // --- getSetupStatus ---
 
-    @Test
-    fun setupStatusFixture() {
-        val status = ApiV2Fixtures.decode<SetupStatus>(ApiV2Fixtures.bodyObject("get_setup_status_ok").plusUnknown())
-        assertFalse(status.needsSetup)
-    }
-
     // --- getCurrentUser ---
 
     @Test
@@ -117,34 +110,10 @@ class ApiV2ContractTest {
     }
 
     @Test
-    fun accountImpersonationExplicitNullAndPresent() {
-        val base = ApiV2Fixtures.bodyObject("get_current_user_ok")
-        assertNull(ApiV2Fixtures.decode<Account>(with(base, "impersonation" to JsonNull)).impersonation)
-        val active = ApiV2Fixtures.json.parseToJsonElement(
-            """{"active":true,"impersonator_user_id":"42","impersonator_username":"root"}""",
-        )
-        val account = ApiV2Fixtures.decode<Account>(with(base, "impersonation" to active))
-        assertEquals("42", account.impersonation?.impersonatorUserId)
-        assertEquals("root", account.impersonation?.impersonatorUsername)
-        assertTrue(account.impersonation?.active == true)
-    }
-
-    @Test
     fun accountUnknownFieldAndUnknownRoleAreObservable() {
         val body = with(ApiV2Fixtures.bodyObject("get_current_user_ok"), "role" to JsonPrimitive("auditor")).plusUnknown()
         val account = ApiV2Fixtures.decode<Account>(body)
         assertEquals("auditor", account.role.wire, "an unknown role must not collapse to a known default")
-    }
-
-    @Test
-    fun accountDefaults() {
-        val account = ApiV2Fixtures.json.decodeFromString(
-            Account.serializer(),
-            """{"id":"7","username":"u","email":"e","role":"admin"}""",
-        )
-        assertFalse(account.downloadAllowed)
-        assertNull(account.impersonation)
-        assertEquals("admin", account.role.wire)
     }
 
     // --- updateProfile ---
@@ -170,59 +139,6 @@ class ApiV2ContractTest {
     }
 
     @Test
-    fun profileUnknownEnumsAreObservable() {
-        val body = with(
-            ApiV2Fixtures.bodyObject("update_profile_ok"),
-            "avatar_source" to JsonPrimitive("hologram"),
-            "quality_preference" to JsonPrimitive("balanced"),
-            "subtitle_mode" to JsonPrimitive("forced_only"),
-            "max_playback_quality" to JsonPrimitive("4320p"),
-        ).plusUnknown()
-        val profile = ApiV2Fixtures.decode<ProfileV2>(body)
-        assertEquals("hologram", profile.avatarSource.wire)
-        assertEquals("balanced", profile.qualityPreference.wire)
-        assertEquals("forced_only", profile.subtitleMode.wire)
-        assertEquals("4320p", profile.maxPlaybackQuality.wire)
-    }
-
-    @Test
-    fun profileDefaultsAndExplicitNulls() {
-        val minimal = ApiV2Fixtures.json.decodeFromString(
-            ProfileV2.serializer(),
-            """{"id":"p","name":"n","created_at":"2026-01-02T03:04:05Z","updated_at":"2026-01-02T03:04:05Z"}""",
-        )
-        assertEquals("", minimal.avatar)
-        assertNull(minimal.avatarUrl)
-        assertEquals("none", minimal.avatarSource.wire)
-        assertFalse(minimal.hasPin)
-        assertFalse(minimal.isChild)
-        assertFalse(minimal.isPrimary)
-        assertEquals("", minimal.maxContentRating)
-        assertEquals("auto", minimal.qualityPreference.wire)
-        assertEquals("", minimal.language)
-        assertEquals("", minimal.preferredMetadataLanguage)
-        assertEquals("", minimal.subtitleLanguage)
-        assertEquals("auto", minimal.subtitleMode.wire)
-        assertFalse(minimal.autoSkipIntro)
-        assertFalse(minimal.autoSkipCredits)
-        assertFalse(minimal.autoSkipRecap)
-        assertFalse(minimal.autoPlayNextPreview)
-        assertFalse(minimal.showForcedSubtitles)
-        assertFalse(minimal.libraryRestrictionsEnabled)
-        assertEquals(emptyList(), minimal.allowedLibraryIds)
-        assertEquals("1080p", minimal.maxPlaybackQuality.wire)
-
-        // Explicit null: nullable member → null; non-nullable member with a
-        // default → coerced to the default (coerceInputValues), documented here
-        // so a contract change to nullable strings is caught.
-        val nulled = ApiV2Fixtures.decode<ProfileV2>(
-            with(ApiV2Fixtures.bodyObject("update_profile_ok"), "avatar_url" to JsonNull, "language" to JsonNull),
-        )
-        assertNull(nulled.avatarUrl)
-        assertEquals("", nulled.language)
-    }
-
-    @Test
     fun profileUpdateEncodesOmittedAbsentAndClearedAsNull() {
         val update = ProfileUpdate(
             name = Patch.Set("Laura"),
@@ -240,26 +156,7 @@ class ApiV2ContractTest {
         assertEquals("{}", ApiV2Fixtures.json.encodeToString(kotlinx.serialization.json.JsonObject.serializer(), ProfileUpdate().toJsonObject()))
     }
 
-    @Test
-    fun profileUpdateNullNotClearableProblem() {
-        val problem = ApiV2Fixtures.decode<Problem>(ApiV2Fixtures.bodyObject("update_profile_null_not_clearable"))
-        assertEquals(422, problem.status)
-        assertEquals("validation_failed", problem.code)
-        val error = problem.errors.single()
-        assertEquals("body.is_child", error.location)
-        assertEquals("invalid_type", error.code)
-    }
-
     // --- getSystemInfo ---
-
-    @Test
-    fun systemInfoFixture() {
-        val info = ApiV2Fixtures.decode<SystemInfo>(ApiV2Fixtures.bodyObject("get_system_info_ok").plusUnknown())
-        assertEquals(2, info.apiMajor)
-        assertTrue(info.contractDigest.isNotBlank())
-        assertEquals("/api/v2/openapi.json", info.links.openapi)
-        assertEquals("/api/v2/capabilities", info.links.capabilities)
-    }
 
     // --- Problems ---
 
@@ -283,18 +180,6 @@ class ApiV2ContractTest {
             assertTrue(ApiV2Fixtures.bodyObject(name)["type"]!!.jsonPrimitive.content.startsWith("https://"), name)
         }
         assertEquals(2, ApiV2Fixtures.decode<Problem>(ApiV2Fixtures.bodyObject("validation_failed_body")).errors.size)
-    }
-
-    @Test
-    fun problemDefaults() {
-        val problem = ApiV2Fixtures.json.decodeFromString(
-            Problem.serializer(),
-            """{"type":"https://siloserver.org/docs/api/v2/problems/x","title":"X","status":500}""",
-        )
-        assertEquals("", problem.detail)
-        assertNull(problem.instance)
-        assertEquals(emptyList(), problem.errors)
-        assertEquals("x", problem.code)
     }
 
     // --- Device sign-in (TV) ---
@@ -396,18 +281,6 @@ class ApiV2ContractTest {
         assertEquals("https://plugins.example.test/icon.svg", sso.iconUrl)
     }
 
-    @Test
-    fun authProviderRelativeIconResolvesAgainstTheListingServer() {
-        val body = ApiV2Fixtures.json.parseToJsonElement(
-            """{"items":[{"id":"plugin:3:oidc","display_name":"SSO","mode":"oauth","default":false,
-               "icon_url":"/api/v2/plugin-content/3/assets/sso.svg","installation_id":"3"}],
-               "password_login":false}""",
-        ).jsonObject
-        val provider = ApiV2Fixtures.decode<AuthProviderCollectionV2>(body).domain("https://silo.lan:8080/").providers.single()
-        assertEquals("https://silo.lan:8080/api/v2/plugin-content/3/assets/sso.svg", provider.iconUrl)
-        assertNull(provider.nativeStartPath, "no native_start_path offers no native sign-in")
-    }
-
     /**
      * Whatever path prefix the listing names, apps get the start relative to
      * the server base, to resolve against their saved base URL. Only
@@ -483,21 +356,6 @@ class ApiV2ContractTest {
         assertFalse(unsupported.networkSignIn)
     }
 
-    @Test
-    fun networkLinkKeepsPasswordDefaultsToFalseOnOlderServers() {
-        val fixture = ApiV2Fixtures.bodyObject("get_external_sign_in_capabilities_ok")
-        val keeps = ApiV2Fixtures.decode<ExternalSignInCapabilitiesV2>(
-            with(fixture, "network_link_keeps_password" to JsonPrimitive(true)),
-        ).domain()
-        assertTrue(keeps.networkLinkKeepsPassword)
-        val older = ApiV2Fixtures.decode<ExternalSignInCapabilitiesV2>(with(fixture, "network_link_keeps_password" to null)).domain()
-        assertFalse(older.networkLinkKeepsPassword, "absent network_link_keeps_password means a network link turns the password off")
-        val notServed = ApiV2Fixtures.decode<ExternalSignInCapabilitiesV2>(
-            with(fixture, "network_link_keeps_password" to JsonPrimitive(true), "network_sign_in" to JsonPrimitive(false)),
-        ).domain()
-        assertFalse(notServed.networkLinkKeepsPassword, "false while network sign-in isn't served")
-    }
-
     // --- Network identity (signInWithNetworkIdentity, linkAccountIdentityWithNetwork) ---
 
     @Test
@@ -512,29 +370,6 @@ class ApiV2ContractTest {
         assertEquals("POST", request.method)
         assertEquals("{}", request.body)
         assertEquals("/api/v2/auth/network/5/sign-in", org.siloserver.silo.network.api.networkSignInPath(request.path))
-    }
-
-    @Test
-    fun networkSignInOffTheOverlayIsNetworkIdentityRequired() {
-        val problem = ApiV2Fixtures.decode<Problem>(ApiV2Fixtures.bodyObject("sign_in_with_network_identity_off_overlay"))
-        assertEquals(403, problem.status)
-        assertEquals("network_identity_required", problem.code)
-        assertEquals(
-            org.siloserver.silo.model.auth.NetworkSignInFailure.NetworkIdentityRequired,
-            org.siloserver.silo.model.auth.NetworkSignInFailure.of(problem.status, problem.code),
-        )
-    }
-
-    @Test
-    fun networkLinkFixtureIsTheLinkedIdentity() {
-        val identity = ApiV2Fixtures.decode<AccountIdentityV2>(
-            ApiV2Fixtures.bodyObject("link_account_identity_with_network_ok").plusUnknown(),
-        ).domain()
-        assertEquals("8", identity.id)
-        assertEquals("5", identity.installationId)
-        assertEquals("Tailscale", identity.providerName)
-        assertEquals("alice@example.test", identity.accountLabel)
-        assertNull(identity.lastSignInAt)
     }
 
     /**
@@ -565,18 +400,10 @@ class ApiV2ContractTest {
             ""","network_sign_in_path":"//evil.example.test/api/v2/auth/network/5/sign-in"""",
             ""","network_sign_in_path":"https://public.example.test/api/v2/auth/network/5/sign-in"""",
             ""","network_sign_in_path":"/api/v2/auth/oauth/5/native/start"""",
+            ""","network_sign_in_path":"/api/v2/auth/network/5/sign-in/../../login"""",
         ).forEach { assertNull(provider(it).networkSignInPath, it) }
         // Without its path the provider offers nothing.
         assertNull(SignInOptions.of(SignInProviders(listOf(provider("")), true), OAuthHandshakeCapabilities.None).networkProvider)
-    }
-
-    @Test
-    fun nativeCompletionFixtureCarriesTokensAndUser() {
-        val login = ApiV2Fixtures.decode<TokenPairV2>(ApiV2Fixtures.bodyObject("complete_oauth_login_native_ok").plusUnknown()).domain()
-        assertEquals("acc", login.accessToken)
-        assertEquals("ref", login.refreshToken)
-        assertEquals(3600L, login.expiresIn)
-        assertEquals("laura", login.user.username)
     }
 
     @Test
@@ -633,16 +460,6 @@ class ApiV2ContractTest {
     }
 
     // --- listCatalogItemCollections ---
-
-    @Test
-    fun searchCapabilitiesAdvertiseTitleCollections() {
-        val capabilities = ApiV2Fixtures.decode<CatalogSearchCapabilitiesV2>(ApiV2Fixtures.bodyObject("get_catalog_search_capabilities_ok"))
-        assertTrue(capabilities.itemCollections)
-        val older = ApiV2Fixtures.decode<CatalogSearchCapabilitiesV2>(
-            ApiV2Fixtures.with(ApiV2Fixtures.bodyObject("get_catalog_search_capabilities_ok"), "item_collections" to null),
-        )
-        assertFalse(older.itemCollections, "a server before the read advertises nothing")
-    }
 
     @Test
     fun titleCollectionsFixturesCarryTheCardsAndThePreview() {

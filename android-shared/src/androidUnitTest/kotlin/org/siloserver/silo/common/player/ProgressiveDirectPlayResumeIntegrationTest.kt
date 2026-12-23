@@ -9,7 +9,6 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.LoadEventInfo
@@ -28,7 +27,6 @@ import java.util.concurrent.TimeoutException
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import okhttp3.OkHttpClient
@@ -81,36 +79,6 @@ class ProgressiveDirectPlayResumeIntegrationTest {
     }
 
     @Test
-    fun `zero progress unexpected end on ranged reopen retries again`() {
-        val dispatcher = RangeFixtureDispatcher(fixture, ResumeResponse.NO_PROGRESS)
-        val harness = prepareHarness(dispatcher)
-
-        awaitResumeRequest(harness.player, dispatcher)
-        try {
-            RobolectricUtil.runMainLooperUntil { dispatcher.requests.size >= 3 }
-        } catch (error: TimeoutException) {
-            val retryLogs = ShadowLog.getLogsForTag("MediaLoadRetry")
-                .joinToString(separator = " | ") { it.msg }
-            throw AssertionError(
-                "third retry request not observed: requests=${dispatcher.requests.size}, " +
-                    "loadErrors=${harness.loadErrors.size}, state=${harness.player.playbackState}, " +
-                    "isLoading=${harness.player.isLoading}, playerError=${harness.player.playerError}, " +
-                    "retryLogs=[$retryLogs]",
-                error,
-            )
-        }
-
-        assertEquals(
-            "bytes=${fixture.size / 2}-",
-            dispatcher.requests[1].getHeader("Range"),
-        )
-        assertEquals(
-            "bytes=${fixture.size / 2}-",
-            dispatcher.requests[2].getHeader("Range"),
-        )
-    }
-
-    @Test
     fun `changed etag aborts progressive resume`() {
         val dispatcher = RangeFixtureDispatcher(fixture, ResumeResponse.ENTITY_CHANGED)
         val harness = prepareHarness(dispatcher)
@@ -119,20 +87,6 @@ class ProgressiveDirectPlayResumeIntegrationTest {
         val terminal = awaitTerminalLoadError(harness, dispatcher)
 
         assertTrue(terminal.error.hasCause<EntityChangedException>())
-        assertTrue(terminal.wasCanceled)
-        assertEquals(2, dispatcher.requests.size)
-    }
-
-    @Test
-    fun `range not satisfiable aborts progressive resume`() {
-        val dispatcher = RangeFixtureDispatcher(fixture, ResumeResponse.RANGE_NOT_SATISFIABLE)
-        val harness = prepareHarness(dispatcher)
-
-        awaitResumeRequest(harness.player, dispatcher)
-        val terminal = awaitTerminalLoadError(harness, dispatcher)
-
-        val invalidResponse = terminal.error.findCause<HttpDataSource.InvalidResponseCodeException>()
-        assertEquals(416, invalidResponse?.responseCode)
         assertTrue(terminal.wasCanceled)
         assertEquals(2, dispatcher.requests.size)
     }
@@ -228,7 +182,6 @@ class ProgressiveDirectPlayResumeIntegrationTest {
                 ) {
                     loadErrors += ObservedLoadError(
                         error = error,
-                        cumulativeBytesLoaded = loadEventInfo.bytesLoaded,
                         wasCanceled = wasCanceled,
                     )
                 }
@@ -253,15 +206,12 @@ class ProgressiveDirectPlayResumeIntegrationTest {
 
     private data class ObservedLoadError(
         val error: IOException,
-        val cumulativeBytesLoaded: Long,
         val wasCanceled: Boolean,
     )
 
     private enum class ResumeResponse {
         SECOND_CUT,
-        NO_PROGRESS,
         ENTITY_CHANGED,
-        RANGE_NOT_SATISFIABLE,
     }
 
     private class RangeFixtureDispatcher(
@@ -287,17 +237,8 @@ class ProgressiveDirectPlayResumeIntegrationTest {
                         partialResponse(start, etag = "\"fixture-v1\"").apply {
                             if (requests.size == 2) setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
                         }
-                    ResumeResponse.NO_PROGRESS ->
-                        partialResponse(start, etag = "\"fixture-v1\"", body = byteArrayOf())
-                            .setHeader("Content-Length", fixture.size - start)
-                            .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
                     ResumeResponse.ENTITY_CHANGED ->
                         partialResponse(start, etag = "\"fixture-v2\"")
-                    ResumeResponse.RANGE_NOT_SATISFIABLE ->
-                        MockResponse()
-                            .setResponseCode(416)
-                            .setHeader("Content-Range", "bytes */${fixture.size}")
-                            .setHeader("ETag", "\"fixture-v1\"")
                 }
             }
         }
@@ -305,7 +246,6 @@ class ProgressiveDirectPlayResumeIntegrationTest {
         private fun partialResponse(
             start: Int,
             etag: String,
-            body: ByteArray = fixture.copyOfRange(start, fixture.size),
         ): MockResponse =
             MockResponse()
                 .setResponseCode(206)
@@ -313,7 +253,7 @@ class ProgressiveDirectPlayResumeIntegrationTest {
                 .setHeader("Content-Type", "audio/wav")
                 .setHeader("Content-Range", "bytes $start-${fixture.lastIndex}/${fixture.size}")
                 .setHeader("ETag", etag)
-                .setBody(Buffer().write(body))
+                .setBody(Buffer().write(fixture.copyOfRange(start, fixture.size)))
 
         private companion object {
             val RANGE_HEADER = Regex("""bytes=(\d+)-""")

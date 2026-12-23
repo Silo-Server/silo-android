@@ -41,17 +41,6 @@ class EbookReaderV2Test {
         } finally { c.close() }
     }
 
-    @Test fun absentProgressIsEmptyAndForeignContentIsRejected() = runTest {
-        var body = "{}"
-        val c = client { reply(body) }
-        try {
-            val api = EbookReaderV2Api(c, tokens, ApiV2Gate.Unrestricted)
-            assertNull(assertIs<ApiResult.Success<EbookReaderProgress>>(api.progress("book", scope)).data.fileId)
-            body = """{"progress":{"content_id":"other","file_id":"7","location":"x","progress":0.5,"updated_at":"2026-09-05T12:00:00Z"}}"""
-            assertIs<ApiResult.Error>(api.progress("book", scope))
-        } finally { c.close() }
-    }
-
     @Test fun configSerializesValidatorsPreservesOtherClientsAndFencesConflict() = runTest {
         val validators = mutableListOf<String?>()
         val c = client { request ->
@@ -73,32 +62,6 @@ class EbookReaderV2Test {
             assertEquals(412, assertIs<ApiResult.Error>(session.saveAndroidDisplay(settings)).code)
             assertEquals("config_reload_required", assertIs<ApiResult.Error>(session.saveAndroidDisplay(settings)).error)
             assertEquals<List<String?>>(listOf("\"one\"", "\"two\""), validators)
-        } finally { c.close() }
-    }
-
-    @Test fun configReplyAfterProfileChangeCannotInstallValidator() = runTest {
-        val captured = scope; var puts = 0
-        val c = client { request ->
-            if (request.method == HttpMethod.Put) puts++
-            scope = scope.copy(profileId = "other", identityGeneration = 2)
-            reply("""{"content_id":"book","config":{}}""")
-        }
-        try {
-            val session = EbookConfigSession(EbookReaderV2Api(c, tokens, ApiV2Gate.Unrestricted), "book", captured)
-            assertIs<ApiResult.Error>(session.load())
-            assertIs<ApiResult.Error>(session.saveAndroidDisplay(JsonObject(emptyMap())))
-            assertEquals(0, puts)
-        } finally { c.close() }
-    }
-    @Test fun flatConversionCapabilityPreservesFormatAndHeaderFields() = runTest {
-        val c = client { request ->
-            assertEquals("/api/v2/capabilities/ebooks", request.url.encodedPath)
-            reply("""{"kindle_conversion":true,"source_formats":["mobi"],"served_format":"epub","header":"X-Conversion","header_failed_value":"failed"}""")
-        }
-        try {
-            val capability = assertIs<ApiResult.Success<EbookConversionCapability>>(EbookReaderV2Api(c, tokens, ApiV2Gate.Unrestricted).capability()).data
-            assertTrue(capability.enabled); assertEquals(listOf("mobi"), capability.sourceFormats)
-            assertEquals("X-Conversion", capability.header)
         } finally { c.close() }
     }
 

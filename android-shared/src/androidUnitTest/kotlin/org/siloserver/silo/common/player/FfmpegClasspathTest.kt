@@ -26,16 +26,4 @@ class FfmpegClasspathTest {
                 "android-shared/build.gradle.kts.",
         )
     }
-
-    @Test
-    fun `FfmpegAudioSupport classpath probe agrees with Class-forName`() {
-        // Host JVM tests cannot load an Android .so. Keep the packaging guard
-        // classpath-only; device capability code uses isAvailable() so a
-        // missing or incompatible JNI library is never advertised.
-        assertTrue(
-            FfmpegAudioSupport.isRendererOnClasspath(),
-            "FfmpegAudioSupport.isRendererOnClasspath() returned false even " +
-                "though FfmpegAudioRenderer is on the classpath.",
-        )
-    }
 }

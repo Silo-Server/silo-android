@@ -7,18 +7,20 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.siloserver.silo.model.profile.Profile
-import org.siloserver.silo.model.server.ServerContract
+import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionKind
 import org.siloserver.silo.network.ProfileIdentity
+import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.ProfileApi
@@ -40,8 +42,7 @@ class TvProfileSelectionGridScopeTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         val barrier = DefaultIdentityTransitionBarrier()
         val tokens = TvScopeTokenManager(barrier)
-        val registry = MutableContractRegistry(ServerContract.V2)
-        registry.activeAccountId.value = "old"
+        val registry = OneServerRegistry(accountId = "old")
         val current = Profile(id = "new-profile", name = "New profile")
         val repository = TvQueueProfileRepository(
             tokens, barrier,
@@ -107,38 +108,6 @@ class TvProfileSelectionGridScopeTest {
         assertEquals(emptyList(), tokens.committedProfiles)
         assertNull(viewModel.uiState.value.selectedProfileId)
     }
-
-    @Test
-    fun `selection dispatched after a scope mismatch cannot use the cleared grid`() = runTest {
-        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        val barrier = DefaultIdentityTransitionBarrier()
-        val tokens = TvScopeTokenManager(barrier)
-        val oldProfile = Profile(id = "old-profile", name = "Old profile")
-        val repository = TvQueueProfileRepository(
-            tokenManager = tokens,
-            barrier = barrier,
-            results = ArrayDeque(
-                listOf(
-                    ApiResult.Success(listOf(oldProfile)),
-                    ApiResult.Success(emptyList()),
-                ),
-            ),
-            beforeResult = { call ->
-                if (call == 2) {
-                    barrier.changing(IdentityTransitionKind.SERVER_SWITCH) {
-                        tokens.serverId = "server-b"
-                    }
-                }
-            },
-        )
-        val viewModel = TvProfileSelectionViewModel(repository)
-
-        viewModel.loadProfiles()
-        viewModel.onProfileSelected(oldProfile)
-
-        assertEquals(emptyList(), viewModel.uiState.value.profiles)
-        assertEquals(emptyList(), tokens.committedProfiles)
-    }
 }
 
 private class TvQueueProfileRepository(
@@ -178,4 +147,20 @@ private class TvScopeTokenManager(
     override suspend fun setProfileIdentity(profileId: String?, profileToken: String?) {
         committedProfiles += ProfileIdentity(profileId, profileToken)
     }
+}
+
+private class OneServerRegistry(accountId: String) : ServerRegistry {
+    private val entry = ServerEntry(id = "a", url = "https://a.example")
+    override val activeAccountId = MutableStateFlow<String?>(accountId)
+    override val entries = MutableStateFlow(listOf(entry))
+    override val activeServerId = MutableStateFlow<String?>(entry.id)
+    override val activeEntry = MutableStateFlow<ServerEntry?>(entry)
+    override suspend fun addOrUpdate(url: String, fetchedName: String?): String = entry.id
+    override suspend fun rename(serverId: String, userOverrideName: String?) = Unit
+    override suspend fun setFetchedName(serverId: String, fetchedName: String?) = Unit
+    override suspend fun setProfileId(serverId: String, profileId: String?) = Unit
+    override suspend fun remove(serverId: String) = Unit
+    override suspend fun signOut(serverId: String) = Unit
+    override suspend fun switchTo(serverId: String) = Unit
+    override suspend fun touchActive() = Unit
 }

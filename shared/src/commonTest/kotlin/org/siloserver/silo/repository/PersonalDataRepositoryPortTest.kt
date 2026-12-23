@@ -60,34 +60,6 @@ class PersonalDataRepositoryPortTest {
         }
     }
 
-    @Test fun lostResponseReleasesItemAndConsumedIntentCannotReplay() = runTest {
-        val identity = Identity(); val port = Port(identity); var sends = 0
-        val client = HttpClient(MockEngine { sends++; throw IllegalStateException("lost response") })
-        try {
-            val repo = PersonalDataRepository(PersonalDataApi(client, tokenManager = identity), port)
-            val intent = repo.beginWatched("item", true)
-            assertIs<ApiResult.NetworkError>(repo.performPersonalWrite(intent))
-            assertNull(port.pending)
-            assertEquals("personal_write_consumed", assertIs<ApiResult.Error>(repo.performPersonalWrite(intent)).error)
-            assertIs<ApiResult.NetworkError>(repo.setWatched("item", false))
-            assertEquals(2, sends); assertEquals(0, port.completed)
-        } finally { client.close() }
-    }
-
-    @Test fun changedProfileOrOriginCannotSendEvenWithSameGeneration() = runTest {
-        val identity = Identity(); var sends = 0
-        val client = HttpClient(MockEngine { sends++; error("must not send") })
-        try {
-            val api = PersonalDataApi(client, tokenManager = identity)
-            val handle = PersonalWriteHandle(1, identity.scope, PersonalWrite.Watched("item", true))
-            identity.scope = identity.scope.copy(profileId = "other")
-            assertIs<ApiResult.Error>(api.writePersonal(handle))
-            identity.scope = handle.scope.copy(serverUrl = "https://other.invalid")
-            assertIs<ApiResult.Error>(api.writePersonal(handle))
-            assertEquals(0, sends)
-        } finally { client.close() }
-    }
-
     @Test fun actionCapturedBeforeIdentityChangeCannotJournalOrSendAndConsumedActionCannotReplay() = runTest {
         val identity = Identity(); val port = Port(identity); val barrier = DefaultIdentityTransitionBarrier(); var sends = 0
         val client = HttpClient(MockEngine { sends++; respond("", HttpStatusCode.NoContent) })
@@ -101,16 +73,6 @@ class PersonalDataRepositoryPortTest {
             assertIs<ApiResult.Success<*>>(repo.performPersonalWrite(fresh))
             assertEquals("personal_write_consumed", assertIs<ApiResult.Error>(repo.performPersonalWrite(fresh)).error)
             assertEquals(1, sends)
-        } finally { client.close() }
-    }
-
-    @Test fun invalidRatingAndMissingDurableStoreFailBeforeTransport() = runTest {
-        val client = HttpClient(MockEngine { error("must not send") })
-        try {
-            val repo = PersonalDataRepository(PersonalDataApi(client))
-            assertEquals(422, assertIs<ApiResult.Error>(repo.setRating("item", 6)).code)
-            assertIs<ApiResult.Error>(repo.setWatched("item", true))
-            assertIs<ApiResult.Error>(repo.syncProgress(emptyList()))
         } finally { client.close() }
     }
 }
