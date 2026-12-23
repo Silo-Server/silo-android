@@ -23,6 +23,7 @@ import org.siloserver.silo.common.player.video.PlaybackDiagnosticsCode
 import org.siloserver.silo.common.player.video.resolvedPlaybackDelivery
 import org.siloserver.silo.common.player.video.SERVER_TERMINAL_FALLBACK_MESSAGE
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
+import org.siloserver.silo.common.player.video.startWithHdrFallback
 import org.siloserver.silo.common.player.video.terminalUserMessageRes
 import org.siloserver.silo.common.player.video.shouldReachServerForPlayback
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -30,6 +31,7 @@ import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
 import org.siloserver.silo.android.BuildConfig
 import org.siloserver.silo.model.catalog.WatchDetail
 import org.siloserver.silo.model.catalog.SubtitleTrack
+import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
@@ -47,6 +49,8 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.playback.orNullIfBlank
 import org.siloserver.silo.playback.resolveCatalogSubtitlePreferenceOrdinal
 import org.siloserver.silo.playback.selectPlaybackVersion
+import org.siloserver.silo.player.isDolbyVision
+import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.LocalTrackSelection
@@ -224,7 +228,10 @@ internal class MobileVideoPlaybackStarter(
                 }
                 val capsDeferred = async {
                     val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
-                    dv to capabilityDetector.detect(dolbyVision = dv)
+                    dv to capabilityDetector.detect(
+                        dolbyVision = dv,
+                        hdrEnabled = playerSettingsStore.hdrEnabledFlow.first(),
+                    )
                 }
                 val (dv, caps) = capsDeferred.await()
                 Quad(watchDeferred.await(), profileDeferred.await(), dv, caps)
@@ -386,12 +393,13 @@ internal class MobileVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED,
                 )
             val capabilities = precomputedCapabilities
-            val playbackContext = capabilityDetector.detectPlaybackContext(
+            fun playbackContextFor(capabilities: ClientCodecCapabilities) = capabilityDetector.detectPlaybackContext(
                 formFactor = "mobile",
                 appVersion = BuildConfig.VERSION_NAME,
                 dolbyVision = dolbyVision,
                 capabilities = capabilities,
             )
+            val playbackContext = playbackContextFor(capabilities)
             // A renewal repeats the exact start, and another screen names the
             // server's own number; anything else names the pick by its position
             // in this version's list.
@@ -451,13 +459,38 @@ internal class MobileVideoPlaybackStarter(
                 picked = request.pickedQuality,
                 saved = savedMaxBitrateKbps,
             )
+            // Unless the version is pinned, the server may play another one, and
+            // the one this device can play may be the HDR version.
+            val playableVersions = if (allowAlternateVersions == false) listOf(version) else watchDetail.versions
             val v3Start = when (
-                val r = sessionAllocator?.allocate(
-                    MobileVideoSessionAllocation(
+                val r = startWithHdrFallback(
+                    capabilities = capabilities,
+                    // A title sent here from another screen has one attempt, and the server
+                    // refuses a second request on it: its first answer stands.
+                    videoMayBeHdr = request.remoteAttempt == null && playableVersions.any { it.isHdrOrDolbyVision() },
+                    hdrCapabilities = { capabilityDetector.detect(dolbyVision = dolbyVision, hdrEnabled = true) },
+                ) { reported ->
+                    val reportedContext = if (reported === capabilities) playbackContext else playbackContextFor(reported)
+                    sessionAllocator?.allocate(
+                        MobileVideoSessionAllocation(
+                            fileId = version.fileId,
+                            profileId = profileId,
+                            capabilities = reported,
+                            clientPlaybackContext = reportedContext,
+                            audioTrackIndex = initialTracks.audioTrackIndex,
+                            subtitleTrackIndex = initialTracks.subtitleTrackIndex,
+                            qualityPreference = playbackQualityIntent,
+                            startPosition = startRequestPosition,
+                            maxBitrateKbps = maxBitrateKbps,
+                            expectedMetadataOwner = expectedMetadataOwner,
+                            allowAlternateVersions = allowAlternateVersions,
+                            allowsLocalRoute = allowsLocalRoute,
+                        ),
+                    ) ?: playbackSessionManager.startVideoSessionV3(
                         fileId = version.fileId,
                         profileId = profileId,
-                        capabilities = capabilities,
-                        clientPlaybackContext = playbackContext,
+                        capabilities = reported,
+                        clientPlaybackContext = reportedContext,
                         audioTrackIndex = initialTracks.audioTrackIndex,
                         subtitleTrackIndex = initialTracks.subtitleTrackIndex,
                         qualityPreference = playbackQualityIntent,
@@ -466,28 +499,15 @@ internal class MobileVideoPlaybackStarter(
                         expectedMetadataOwner = expectedMetadataOwner,
                         allowAlternateVersions = allowAlternateVersions,
                         allowsLocalRoute = allowsLocalRoute,
-                    ),
-                ) ?: playbackSessionManager.startVideoSessionV3(
-                    fileId = version.fileId,
-                    profileId = profileId,
-                    capabilities = capabilities,
-                    clientPlaybackContext = playbackContext,
-                    audioTrackIndex = initialTracks.audioTrackIndex,
-                    subtitleTrackIndex = initialTracks.subtitleTrackIndex,
-                    qualityPreference = playbackQualityIntent,
-                    startPosition = startRequestPosition,
-                    maxBitrateKbps = maxBitrateKbps,
-                    expectedMetadataOwner = expectedMetadataOwner,
-                    allowAlternateVersions = allowAlternateVersions,
-                    allowsLocalRoute = allowsLocalRoute,
-                    pausedTimeout = true,
-                    headerAuthenticatedMedia = true,
-                    watchPartyPreparation = room?.preparation,
-                    remoteAttempt = request.remoteAttempt,
-                    // A room member's start has no preparation without an up-next
-                    // transition; it is a Watch Party start all the same.
-                    watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
-                )
+                        pausedTimeout = true,
+                        headerAuthenticatedMedia = true,
+                        watchPartyPreparation = room?.preparation,
+                        remoteAttempt = request.remoteAttempt,
+                        // A room member's start has no preparation without an up-next
+                        // transition; it is a Watch Party start all the same.
+                        watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
+                    )
+                }
             ) {
                 is ApiResult.Success -> r.data
                 is ApiResult.Error -> return failure(
@@ -824,3 +844,6 @@ internal object MobilePlayerStartErrors {
         return if (code != null) PlayerMessage.Coded(code, res) else res
     }
 }
+
+/** Whether the HDR setting applies: a Dolby Vision version isn't always flagged as HDR. */
+internal fun FileVersion.isHdrOrDolbyVision(): Boolean = isHdr() || isDolbyVision()

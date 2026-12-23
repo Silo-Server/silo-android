@@ -909,6 +909,7 @@ fun PlayerOverlay(
             autoPlayNextEnabled = viewModel.autoPlayNextEnabled.collectAsState().value,
             onSetAutoPlayNext = viewModel::onSetAutoPlayNext,
             hdrEnabled = viewModel.hdrEnabled.collectAsState().value,
+            hdrSwitchInFlight = viewModel.hdrSwitchInFlight.collectAsState().value,
             onSetHdrEnabled = viewModel::onSetHdrEnabled,
             dolbyVisionEnabled = viewModel.dolbyVisionEnabled.collectAsState().value,
             onSetDolbyVisionEnabled = viewModel::onSetDolbyVisionEnabled,

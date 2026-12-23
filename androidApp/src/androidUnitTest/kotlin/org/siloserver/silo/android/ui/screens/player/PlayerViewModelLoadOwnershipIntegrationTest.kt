@@ -3,6 +3,11 @@ package org.siloserver.silo.android.ui.screens.player
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 
 import android.app.Application
+import android.hardware.display.DisplayManager
+import android.media.MediaCodecInfo.CodecCapabilities
+import android.media.MediaCodecInfo.CodecProfileLevel
+import android.media.MediaFormat
+import android.view.Display
 import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -53,6 +58,9 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.MediaCodecInfoBuilder
+import org.robolectric.shadows.ShadowMediaCodecList
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.siloserver.silo.common.data.db.SiloDatabase
@@ -79,6 +87,7 @@ import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
 import org.siloserver.silo.common.player.Playability
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
 import org.siloserver.silo.common.network.SiloClientBuildIdentity
+import org.siloserver.silo.common.player.MediaCodecCapabilitiesProbe
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.PlaybackNetworkSnapshot
@@ -1538,6 +1547,52 @@ class MobileVideoPlaybackStarterCancellationTest {
             assertEquals(listOf(true), manager.stopContextsActive)
         }
 
+    @Test
+    fun hdrOffAsksForSdrAndPlaysInHdrWhenTheServerCannotConvert() = runTest(dispatcher) {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        onAnHdr10Phone {
+            val client = starterCatalogClient()
+            val tokenManager = FakeTokenManager()
+            val manager = RecordingPlaybackSessionManager(client, tokenManager)
+            val hdrReported = mutableListOf<Boolean>()
+            val starter = MobileVideoPlaybackStarter(
+                catalogRepository = CatalogRepository(CatalogApi(client, watchDetail = org.siloserver.silo.network.apiv2.WatchDetailV2Api(client, tokenManager, ApiV2Gate.Unrestricted))),
+                playbackSessionManager = manager,
+                profileRepository = FakeProfileRepository(client, tokenManager),
+                capabilityDetector = PlaybackCapabilityDetector(
+                    context,
+                    AudioCapabilityManager(context),
+                    LibassBridge(false),
+                    SiloClientBuildIdentity(buildNumber = "5", channel = "release"),
+                ),
+                playerSettingsStore = FakePlayerSettingsStore(hdrEnabled = false),
+                sessionLifecycle = PlaybackSessionLifecycle(
+                    manager,
+                    HealthApi(client),
+                    PersonalDataRepository(PersonalDataApi(client)),
+                    backgroundScope,
+                ),
+                reachabilityMonitor = ServerReachabilityMonitor(org.siloserver.silo.network.apiv2.ApiV2Probe(client)::probeFresh, backgroundScope, { null }),
+                sessionAllocator = MobileVideoSessionAllocator { allocation ->
+                    hdrReported += allocation.capabilities.hdr
+                    assertEquals(allocation.capabilities.hdrDetails, allocation.clientPlaybackContext.output.hdrDetails)
+                    ApiResult.Success(
+                        if (allocation.capabilities.hdr) {
+                            allocatedReady("session")
+                        } else {
+                            VideoSessionStartV3.Terminal("hdr_transcode_unsupported", "No tone mapping.", retryable = false)
+                        },
+                    )
+                },
+            )
+            val result = starter.start(
+                VideoPlaybackStartRequest(contentId = "starter", preferredFileId = 41, roomId = null, resumePositionOverride = null),
+            )
+            assertEquals(listOf(false, true), hdrReported)
+            assertTrue(result is VideoPlaybackStartResult.Ready)
+        }
+    }
+
     private fun starterCatalogClient(): HttpClient =
         HttpClient(
             MockEngine { request ->
@@ -1552,6 +1607,7 @@ class MobileVideoPlaybackStarterCancellationTest {
                                 {
                                   "file_id": "41",
                                   "container": "mkv",
+                                  "hdr": true,
                                   "duration_seconds": 120.0
                                 }
                               ]
@@ -1847,6 +1903,45 @@ class MobileVideoPlaybackStarterSubtitlePreferenceTest {
     }
 }
 
+/** Runs [test] on a phone whose screen and decoder do HDR10. */
+private suspend fun onAnHdr10Phone(test: suspend () -> Unit) {
+    val displays = ApplicationProvider.getApplicationContext<Application>().getSystemService(DisplayManager::class.java)
+    val display = displays.getDisplay(Display.DEFAULT_DISPLAY)
+    shadowOf(display).setDisplayHdrCapabilities(display.displayId, 1000f, 500f, 0f, Display.HdrCapabilities.HDR_TYPE_HDR10)
+    ShadowMediaCodecList.reset()
+    ShadowMediaCodecList.addCodec(hdr10Decoder())
+    forgetProbedDecoders()
+    try {
+        test()
+    } finally {
+        ShadowMediaCodecList.reset()
+        forgetProbedDecoders()
+    }
+}
+
+private fun hdr10Decoder() = MediaCodecInfoBuilder.newBuilder()
+    .setName("c2.vendor.hevc.decoder")
+    .setIsHardwareAccelerated(true).setIsSoftwareOnly(false)
+    .setCapabilities(
+        MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+            .setMediaFormat(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_HEVC, 3840, 2160))
+            .setColorFormats(intArrayOf(CodecCapabilities.COLOR_FormatYUV420Flexible))
+            .setProfileLevels(
+                arrayOf(
+                    CodecProfileLevel().apply {
+                        profile = CodecProfileLevel.HEVCProfileMain10HDR10
+                        level = CodecProfileLevel.HEVCMainTierLevel51
+                    },
+                ),
+            ).build(),
+    ).build()
+
+/** The probe reads the device's decoders once per process. */
+private fun forgetProbedDecoders() = MediaCodecCapabilitiesProbe::class.java.getDeclaredField("cached").run {
+    isAccessible = true
+    set(null, null)
+}
+
 private class DeferredNonCooperativeStarter : VideoPlaybackStarter {
     private data class Pending(
         val request: VideoPlaybackStartRequest,
@@ -1989,6 +2084,7 @@ private class FakeServerRegistry : ServerRegistry {
 
 private class FakePlayerSettingsStore(
     private val audioLanguage: String = "",
+    hdrEnabled: Boolean = true,
 ) : PlayerSettingsStore {
     override val introSkipModeFlow: Flow<IntroSkipMode> = flowOf(IntroSkipMode.ASK)
     override val bufferingQualityModeFlow: Flow<BufferingQualityMode> = flowOf(BufferingQualityMode.Default)
@@ -1996,7 +2092,7 @@ private class FakePlayerSettingsStore(
     override val autoPlayNextFlow: Flow<Boolean> = flowOf(true)
     override val themeMusicEnabledFlow: Flow<Boolean> = flowOf(false)
     override val themeMusicLoopFlow: Flow<Boolean> = flowOf(false)
-    override val hdrEnabledFlow: Flow<Boolean> = flowOf(true)
+    override val hdrEnabledFlow: Flow<Boolean> = flowOf(hdrEnabled)
     override val dvProfile7HDR10FallbackFlow: Flow<Boolean> = flowOf(true)
     override val dolbyVisionEnabledFlow: Flow<Boolean> = flowOf(true)
     override val matchContentFrameRateFlow: Flow<Boolean> = flowOf(false)

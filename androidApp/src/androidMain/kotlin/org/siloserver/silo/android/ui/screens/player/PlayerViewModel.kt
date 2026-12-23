@@ -127,6 +127,7 @@ import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.SUBTITLE_HLS_RENDITION_FAILED_CLASSIFICATION
 import org.siloserver.silo.model.playback.PlaybackDelivery
+import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_CLEAR
@@ -223,6 +224,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOf
@@ -233,6 +235,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.playback.orNullIfBlank
+import org.siloserver.silo.player.DolbyVisionPolicy
 import java.util.concurrent.atomic.AtomicBoolean
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
@@ -2420,6 +2423,7 @@ class PlayerViewModel(
                 if (!ownsLoad(loadOwner)) return@launch
                 val readyWatchOwner = catalogRepository.captureWatchAuthority()
                 if (!ownsLoad(loadOwner)) return@launch
+                hdrEnabledAtStart = playerSettingsStore.hdrEnabledFlow.first()
                 when (val playbackState = videoPlaybackCoordinator.start(
                     VideoPlaybackStartRequest(
                         remoteAttempt = remoteAttempt,
@@ -3528,6 +3532,26 @@ class PlayerViewModel(
                 org.siloserver.silo.common.network.ServerReachabilityStatus.Reachable
         } == true
 
+    /** The HDR setting this playback started with. */
+    private var hdrEnabledAtStart = true
+
+    /**
+     * What to report when replanning [plan]'s session. A Watch Party keeps the
+     * HDR choice it started with until the next start. A plan that delivers HDR
+     * although HDR is off is one the server couldn't convert, so its replans
+     * keep reporting HDR.
+     */
+    private suspend fun replanCapabilities(
+        dolbyVision: DolbyVisionPolicy.Snapshot,
+        plan: PlaybackExecutionPlan?,
+    ): ClientCodecCapabilities {
+        val hdrEnabled = if (inRoom) hdrEnabledAtStart else playerSettingsStore.hdrEnabledFlow.first()
+        return capabilityDetector.detect(
+            dolbyVision = dolbyVision,
+            hdrEnabled = hdrEnabled || plan?.claims?.video?.isHdr == true,
+        )
+    }
+
     private fun startProtocolV3Replan(
         classification: String,
         notice: String,
@@ -3591,7 +3615,7 @@ class PlayerViewModel(
                 failedTrackType = failedTrackType,
                 allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             )
-            val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision)
+            val capabilities = replanCapabilities(dolbyVision, state.playbackPlan)
             val playbackContext = capabilityDetector.detectPlaybackContext(
                 formFactor = "mobile",
                 appVersion = BuildConfig.VERSION_NAME,
@@ -4962,8 +4986,8 @@ class PlayerViewModel(
                 var refreshedContext: org.siloserver.silo.model.playback.ClientPlaybackContext? = null
                 if (withdrawn.isNotEmpty()) {
                     val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
+                    val capabilities = replanCapabilities(dolbyVision, before.playbackPlan)
                     if (recoveryGeneration != playbackRecoveryGeneration) return
-                    val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision)
                     refreshedCapabilities = capabilities
                     refreshedContext = capabilityDetector.detectPlaybackContext(
                         formFactor = "mobile",
@@ -7977,9 +8001,49 @@ class PlayerViewModel(
         }
     }
 
+    /**
+     * HDR or SDR is decided in the server's plan, from what this device reports
+     * at load. So a playing HDR video is loaded again where it is, paused if it
+     * was paused, and the viewer sees the picture they just chose. Anything
+     * else has nothing to re-plan: an SDR video, a download, a device that
+     * can't show HDR either way, or a Watch Party, where the choice applies
+     * from the next start.
+     */
     fun onSetHdrEnabled(value: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setHdrEnabled(value) }
+        if (_hdrSwitchInFlight.value) return
+        val state = _uiState.value
+        val hdrVersion = state.versions.getOrNull(state.selectedVersionIndex)
+            ?.takeIf { it.isHdrOrDolbyVision() && !inRoom && state.sessionId != null && state.playbackPlan != null }
+        _hdrSwitchInFlight.value = hdrVersion != null
+        viewModelScope.launch {
+            try {
+                playerSettingsStore.setHdrEnabled(value)
+                if (hdrVersion == null || !deviceShowsHdr()) return@launch
+                val playing = _uiState.value
+                // Something else started meanwhile, and it read the new setting.
+                if (playing.sessionId != state.sessionId) return@launch
+                restartInPlace(
+                    state = playing,
+                    version = hdrVersion,
+                    // The same file again: pinned only if the playing session was.
+                    versionChosen = sessionLifecycle.sessionPinsVersion,
+                    keepPaused = true,
+                ).join()
+                loadJob?.join()
+            } finally {
+                _hdrSwitchInFlight.value = false
+            }
+        }
     }
+
+    /** Whether the screen and decoder show any HDR while the HDR setting is on. */
+    private suspend fun deviceShowsHdr(): Boolean =
+        capabilityDetector.detect(dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()).hdr
+
+    private val _hdrSwitchInFlight = MutableStateFlow(false)
+
+    /** True while [onSetHdrEnabled] loads the video again; another press then does nothing. */
+    val hdrSwitchInFlight: StateFlow<Boolean> = _hdrSwitchInFlight.asStateFlow()
 
     /** Applies from the next playback start (capability payload is built per
      *  session); DV off plays base-layer HDR10, profile 5 stays DV. */
@@ -8078,6 +8142,27 @@ class PlayerViewModel(
             matches = { it.fileId == version.fileId },
             outstanding = { loadJob?.isActive == true || _uiState.value.isLoading },
         )
+        restartInPlace(
+            state = state,
+            version = version,
+            versionChosen = true,
+            onStartRefused = playing?.let { { reason: PlayerMessage -> restorePlayingVersion(it, reason) } },
+        )
+    }
+
+    /**
+     * Stops the playing session and loads [version] where it was, with the
+     * audio and subtitles that play now. The video plays, unless [keepPaused]
+     * and it is paused by then: stopping can take a while, and a pause made
+     * meanwhile counts. [onStartRefused] is passed to [loadContent].
+     */
+    private fun restartInPlace(
+        state: PlayerUiState,
+        version: FileVersion,
+        versionChosen: Boolean,
+        keepPaused: Boolean = false,
+        onStartRefused: ((PlayerMessage) -> Unit)? = null,
+    ): Job {
         pendingVersionSwitchCarry = versionSwitchTrackChoices(state)
         val currentVersion = state.versions.getOrNull(state.selectedVersionIndex)
         val carriedAudioIndex = desiredAudio
@@ -8091,13 +8176,13 @@ class PlayerViewModel(
                     targetTracks = version.audioTracks.orEmpty(),
                 )
             }
-        viewModelScope.launch {
+        return viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
             if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) return@launch
             loadContent(
                 contentId = state.contentId,
                 preferredFileId = version.fileId,
-                versionChosen = true,
+                versionChosen = versionChosen,
                 // A catalog ordinal belongs to one file. Carry only an
                 // explicit choice that semantically resolves on the target;
                 // otherwise let that file's persisted/language/default chain
@@ -8111,7 +8196,8 @@ class PlayerViewModel(
                 resumePositionOverride = state.position,
                 suppressResumeRewind = true,
                 preserveRouteIntent = true,
-                onStartRefused = playing?.let { { reason: PlayerMessage -> restorePlayingVersion(it, reason) } },
+                preservePaused = keepPaused && _uiState.value.isPaused,
+                onStartRefused = onStartRefused,
             )
         }
     }
