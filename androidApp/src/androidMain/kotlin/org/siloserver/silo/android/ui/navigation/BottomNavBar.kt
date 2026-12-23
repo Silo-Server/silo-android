@@ -700,6 +700,7 @@ private fun TabCapsule(
                                 var position = geometry.positionAt(down.position.x)
                                 // Stays null when the system cancels the touch.
                                 var chosen: Tab? = null
+                                var leftCurrentTab = false
                                 motion.hold(position)
                                 try {
                                     while (true) {
@@ -707,6 +708,7 @@ private fun TabCapsule(
                                             .changes.firstOrNull { it.id == down.id } ?: break
                                         if (change.isConsumed) break
                                         change.consume()
+                                        if (tabs[position.roundToInt()] != latestCurrentTab) leftCurrentTab = true
                                         if (change.changedToUpIgnoreConsumed()) {
                                             chosen = tabs[position.roundToInt()]
                                             break
@@ -717,7 +719,10 @@ private fun TabCapsule(
                                 } finally {
                                     motion.release(tabs.indexOf(chosen ?: latestCurrentTab).coerceAtLeast(0))
                                 }
-                                chosen?.let { latestOnTabSelected(it) }
+                                // Dragging back to the current tab backs out of a
+                                // switch; it is not a tap on that tab.
+                                chosen?.takeUnless { it == latestCurrentTab && leftCurrentTab }
+                                    ?.let { latestOnTabSelected(it) }
                             }
                         },
                 )
