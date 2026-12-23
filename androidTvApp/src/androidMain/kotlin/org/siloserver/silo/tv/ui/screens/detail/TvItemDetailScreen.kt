@@ -871,8 +871,8 @@ private fun TvDetailContent(
     }
     var selectedPartIndex by remember(rangeAnchor?.contentId) { mutableStateOf(0) }
     val heroTitle = activeSeriesEpisode?.let { episode ->
-        activeSeriesPlaybackDetail?.title
-            ?: episode.title
+        activeSeriesPlaybackDetail?.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: episode.title?.trim()?.takeIf { it.isNotEmpty() }
             ?: resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber))
     } ?: detail.title
     // Spoiler protection: the focused episode's (or an episode page's)
