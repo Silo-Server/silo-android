@@ -461,18 +461,30 @@ private fun LibraryTab(
         focusFirstItemWithoutTarget = !showBrowseControls,
     )
 
-    // Browse opens on Sort, as on Apple TV, with the titles still to load. A
-    // return from a title belongs to the restoration above instead.
+    // Browse opens on Sort, as on Apple TV, with the titles still to load. An
+    // error page takes the controls' place until Retry, and focus follows, but
+    // only from the part that goes away: a background refresh clears the error
+    // too, and must not pull focus out of the menu. A return from a title
+    // belongs to the restoration above until it has landed.
+    val showsError = state.browseError != null
     val sortFocusRequester = remember { FocusRequester() }
+    val errorFocusRequester = remember { FocusRequester() }
     var controlsHaveFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!showBrowseControls || restoration.isReturning) return@LaunchedEffect
+    // Stays true when the next switch comes before focus has landed.
+    var focusPending by remember { mutableStateOf(true) }
+    val claimsFocus = remember(showsError) { focusPending || controlsHaveFocus }
+    LaunchedEffect(showsError) {
+        focusPending = claimsFocus && showBrowseControls && (!restoration.isReturning || restoration.completed)
+        if (!focusPending) return@LaunchedEffect
+        controlsHaveFocus = false
+        val target = if (showsError) errorFocusRequester else sortFocusRequester
         val landed = requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
-            requestFocus = sortFocusRequester::requestFocus,
+            requestFocus = target::requestFocus,
             isFocused = { controlsHaveFocus },
         )
+        focusPending = false
         if (landed == TvObservedFocusResult.Focused) onInitialContentFocus()
     }
 
@@ -487,11 +499,15 @@ private fun LibraryTab(
             onRetry = onRetry,
             secondaryActionLabel = stringResource(CommonR.string.library_clearFilters).takeIf { canClearFilters },
             onSecondaryAction = { onFacetSelectionApplied(TvCatalogFacetSelection()) }.takeIf { canClearFilters },
-            modifier = Modifier.padding(
-                start = Spacing.safeArea,
-                top = TvTopMenuLayout.contentTopInset,
-                end = Spacing.safeArea,
-            ),
+            // On a box that takes no focus itself, the requester focuses Retry.
+            modifier = Modifier
+                .focusRequester(errorFocusRequester)
+                .onFocusChanged { controlsHaveFocus = it.hasFocus }
+                .padding(
+                    start = Spacing.safeArea,
+                    top = TvTopMenuLayout.contentTopInset,
+                    end = Spacing.safeArea,
+                ),
         )
         return
     }
