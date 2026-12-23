@@ -5026,13 +5026,18 @@ class TvPlayerViewModel(
     val quickSkipBurstOriginSec: Double?
         get() = quickSkipAccumulator.pending?.let { quickSkipOriginMs / 1_000.0 }
 
-    /** Coalesces rapid remote/button skips into one route-aware seek. */
+    /**
+     * Sends the first skip to the player at once, and rapid presses after it as
+     * one route-aware seek. For a remux or transcode the server would start
+     * again at every target, so those wait for the last press.
+     */
     fun onSkipBy(deltaSeconds: Double): Double {
         damageRecovery.cancelPending()
         resetPassOutStreak()
         val state = _uiState.value
         val nowMs = SystemClock.elapsedRealtime()
-        if (quickSkipAccumulator.pending == null) {
+        val startsBurst = quickSkipAccumulator.pending == null
+        if (startsBurst) {
             quickSkipOriginMs = (state.position * 1_000.0).toLong().coerceAtLeast(0L)
             activeSeekId = ++seekSequence
             sameRouteSeekRecoveryAttempted = false
@@ -5046,8 +5051,12 @@ class TvPlayerViewModel(
             ),
             nowElapsedRealtimeMs = nowMs,
         )
-        armSeekPresentation(quickSkipOriginMs, pending.targetPositionMs, nowMs)
-        _uiState.update { it.copy(position = pending.targetPositionMs / 1_000.0) }
+        val targetSec = pending.targetPositionMs / 1_000.0
+        armSeekPresentation(pending.committedPositionMs ?: quickSkipOriginMs, pending.targetPositionMs, nowMs)
+        _uiState.update { it.copy(position = targetSec) }
+        if (startsBurst && canSeekAtOnce(targetSec)) {
+            quickSkipAccumulator.commitNow()?.let { commit -> executeSeekTarget(commit.targetPositionMs / 1_000.0) }
+        }
         quickSkipCommitJob?.cancel()
         quickSkipCommitJob = viewModelScope.launch {
             delay((pending.commitAtElapsedRealtimeMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
@@ -5056,7 +5065,16 @@ class TvPlayerViewModel(
                 nowElapsedRealtimeMs = SystemClock.elapsedRealtime(),
             )?.let { commit -> executeSeekTarget(commit.targetPositionMs / 1_000.0) }
         }
-        return pending.targetPositionMs / 1_000.0
+        return targetSec
+    }
+
+    /** Whether the player has the original file, and [executeSeekTarget] would seek in it right away. */
+    private fun canSeekAtOnce(targetSourceSec: Double): Boolean {
+        if (transportMountGate.suppressPositionReports || seekRecoveryQueue.hasInFlight) return false
+        val state = _uiState.value
+        val plan = state.playbackPlan ?: return true
+        return plan.delivery == PlaybackDelivery.ORIGINAL_HTTP &&
+            plan.timeline.decideSeek(targetSourceSec, mountedSeekableSourceRange(state)) is PlaybackSeekDecision.NativeSeek
     }
 
     private fun cancelPendingQuickSkip() {
