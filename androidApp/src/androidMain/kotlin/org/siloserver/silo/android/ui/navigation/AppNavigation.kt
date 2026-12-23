@@ -5,6 +5,7 @@ import org.siloserver.silo.common.remote.whileRemoteAppVisible
 import org.siloserver.silo.common.remote.IncomingRemotePlayback
 import org.siloserver.silo.common.remote.RemotePlaybackStatus
 
+import androidx.compose.animation.AnimatedContentTransitionScope
 import android.widget.Toast
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.R as CommonR
@@ -247,6 +248,10 @@ private val AudiobookSessionEndingRoutes: Set<String> = setOf(
 
 /** Page-to-page cross-fade duration (ms). Snappier than Compose Nav's 700ms default. */
 private const val PageFadeDurationMs = 200
+
+/** Both ends of this navigation are pages of the tab bar. */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.switchesTabs(): Boolean =
+    listOf(initialState, targetState).all { entry -> entry.destination.route?.let(::tabForRoute) != null }
 
 /** Longest the Profile Selection cover stays up while Who's Watching replaces the previous profile's screens. */
 private const val PROFILE_COVER_MAX_MS = 2_000L
@@ -874,6 +879,7 @@ fun AppNavigation(
     // One hand-off shared by every media source. It also carries the browse
     // deck used by the horizontally paged detail sheet.
     val heroSourceHandoff = remember { HeroSourceHandoff() }
+    val tabBarMotion = rememberTabBarMotion()
     CompositionLocalProvider(
         LocalManagement provides metadata.management,
         LocalSharedTransitionScope provides this,
@@ -882,6 +888,7 @@ fun AppNavigation(
         LocalTabSwitch provides switchTab,
         LocalAddProfile provides addProfile,
         LocalAudiobookSession provides audiobookSession,
+        LocalTabBarMotion provides tabBarMotion,
     ) {
     Box(modifier = Modifier.fillMaxSize()) {
     // The first-run screens draw over one shared brand-light backdrop that
@@ -903,13 +910,19 @@ fun AppNavigation(
         modifier = Modifier.fillMaxSize(),
         // A detail pull already animates the departing page. Keep the source
         // visible underneath it, and use the usual fades for other navigation.
-        enterTransition = { fadeIn(tween(PageFadeDurationMs)) },
-        exitTransition = { fadeOut(tween(PageFadeDurationMs)) },
+        // Tabs swap at once, as on iOS: each page draws its own glass tab bar,
+        // and fading one into the other would make the bar flicker.
+        enterTransition = {
+            if (switchesTabs()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+        },
+        exitTransition = {
+            if (switchesTabs()) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+        },
         popEnterTransition = {
-            if (detailPull?.owns(initialState) == true) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+            if (switchesTabs() || detailPull?.owns(initialState) == true) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
         },
         popExitTransition = {
-            if (detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+            if (switchesTabs() || detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
         },
     ) {
         // ---- Auth flow ----

@@ -105,7 +105,7 @@ class DirectGatewayTransportTest {
         assertFalse(LocalRouteHeaders.MEDIA in headers)
         // Parallel range reads are for ordinary remote origins: the gateway gets one connection.
         assertFalse(Uri.parse(gatewayStream).isRemoteMediaUri())
-        assertFalse(DataSpec(Uri.parse(gatewayStream)).canSplitRanges())
+        assertFalse(DataSpec(Uri.parse(gatewayStream)).usesRangeConnections())
         // The session's headers stay off the gateway whatever the plan listed.
         assertEquals(
             emptyMap(),
