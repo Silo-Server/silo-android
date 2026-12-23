@@ -302,6 +302,7 @@ dependencies {
     implementation(libs.zxing.core)
     implementation(libs.haze)
     implementation(libs.haze.blur)
+    implementation(libs.haze.glass)
     implementation(libs.coil.network.okhttp)
     // Ktor client (download worker wiring). Previously satisfied
     // transitively by coil-network-ktor3.

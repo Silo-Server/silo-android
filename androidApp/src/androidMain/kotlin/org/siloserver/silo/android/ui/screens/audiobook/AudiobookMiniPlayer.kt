@@ -95,23 +95,19 @@ fun AudiobookMiniPlayer(
     // The tab bar draws and moves the card; this fills it.
     Box(
         modifier = Modifier
-            .then(if (inline) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+            .fillMaxSize()
             .clickable(onClickLabel = openLabel, role = Role.Button, onClick = onOpen)
             .semantics { contentDescription = nowPlaying },
     ) {
         Row(
-            modifier = if (inline) {
-                Modifier.fillMaxSize().padding(start = 12.dp, end = 4.dp)
-            } else {
-                Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-            },
+            modifier = Modifier.fillMaxSize().padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(if (inline) 10.dp else 12.dp),
         ) {
             MiniPlayerCover(
                 coverUrl = coverUrl,
                 thumbhash = coverThumbhash,
-                size = if (inline) 36.dp else 46.dp,
+                size = 36.dp,
             )
             MiniPlayerText(
                 title = title,
@@ -131,8 +127,7 @@ fun AudiobookMiniPlayer(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 // Inset so the line stays inside the rounded ends.
-                .padding(horizontal = if (inline) 24.dp else 16.dp)
-                .padding(bottom = if (inline) 5.dp else 0.dp)
+                .padding(horizontal = 24.dp)
                 .height(2.dp),
         )
     }

@@ -11,7 +11,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.rememberNotInterestedGeneration
 import org.siloserver.silo.model.catalog.NotInterested
@@ -39,7 +38,6 @@ internal fun NotInterestedActionRow(
             if (isNotInterested) CommonR.string.cardMenu_showInRecommendations else CommonR.string.cardMenu_notInterested,
         ),
         icon = if (isNotInterested) Icons.Outlined.ThumbUp else Icons.Outlined.ThumbDown,
-        accent = if (isNotInterested) SiloAccent.Mint else SiloAccent.Amber,
         enabled = actions[key]?.busy != true,
         onClick = {
             scope.launch { controller.set(menuGeneration, contentId, !isNotInterested) }

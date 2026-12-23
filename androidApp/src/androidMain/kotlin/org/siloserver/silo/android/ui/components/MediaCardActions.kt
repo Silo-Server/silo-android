@@ -1,6 +1,5 @@
 package org.siloserver.silo.android.ui.components
 
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkAdd
@@ -93,7 +92,6 @@ internal fun MediaCardContextMenu(
             MediaActionRow(
                 text = stringResource(if (isFavorite) CommonR.string.detail_more_removeFavorite else CommonR.string.detail_more_addFavorite),
                 icon = if (isFavorite) Icons.Outlined.HeartBroken else Icons.Outlined.FavoriteBorder,
-                accent = SiloAccent.Rose,
                 onClick = {
                     toggle(!isFavorite)
                     onDismiss()
@@ -104,7 +102,6 @@ internal fun MediaCardContextMenu(
             MediaActionRow(
                 text = stringResource(if (isInWatchlist) CommonR.string.personal_watchlist_remove else CommonR.string.cardMenu_addWatchlist),
                 icon = if (isInWatchlist) Icons.Outlined.BookmarkRemove else Icons.Outlined.BookmarkAdd,
-                accent = SiloAccent.Blue,
                 onClick = {
                     toggle(!isInWatchlist)
                     onDismiss()
@@ -125,7 +122,6 @@ internal fun MediaCardContextMenu(
             MediaActionRow(
                 text = actions.removeFromHomeLabel ?: stringResource(CommonR.string.cardMenu_removeContinueWatching),
                 icon = Icons.Outlined.Cancel,
-                accent = SiloAccent.Rose,
                 destructive = true,
                 onClick = {
                     remove()
@@ -142,7 +138,6 @@ internal fun WatchedActionRow(text: String, isWatched: Boolean, onClick: () -> U
     MediaActionRow(
         text = text,
         icon = if (isWatched) Icons.Outlined.Circle else Icons.Outlined.CheckCircle,
-        accent = SiloAccent.Mint,
         onClick = onClick,
     )
 }
