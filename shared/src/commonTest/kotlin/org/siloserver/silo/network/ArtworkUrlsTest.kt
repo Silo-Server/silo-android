@@ -30,6 +30,13 @@ class ArtworkUrlsTest {
     }
 
     @Test
+    fun farmPicturesKeepTheSupplyingServersPath() {
+        val picture = "/api/v2/profile-avatars/farm-cow.0a.png?exp=1&sig=a"
+        assertEquals("https://silo.test/api/base$picture", resolveArtworkUrl(picture, "https://silo.test/api/base/api/v2/profiles"))
+        assertEquals("https://silo.test$picture", resolveArtworkUrl(picture, "https://silo.test/api/v2/profiles"))
+    }
+
+    @Test
     fun absoluteS3AndLocalFilesRemainUnchanged() {
         listOf("https://bucket.s3.test/a%2Fb.jpg?X-Amz-Signature=a%2Bb", "file:///downloads/poster.jpg", "content://images/1", "", "//cdn.test/poster.jpg").forEach {
             assertEquals(it, resolveArtworkUrl(it, "https://silo.test/base"))

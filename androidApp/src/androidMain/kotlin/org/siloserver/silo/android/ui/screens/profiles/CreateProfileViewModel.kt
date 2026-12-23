@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.ui.components.FarmAvatar
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.CreateProfileRequest
 import org.siloserver.silo.model.profile.ProfileAccessLimits
@@ -27,6 +28,7 @@ data class CreateProfileUiState(
     val farmAvatarsSupported: Boolean = false,
     val profileLoadFailed: Boolean = false,
     val selectedAvatar: String? = null,
+    val selectedAvatarUrl: String? = null,
     val access: ProfileAccessLimits = ProfileAccessLimits(),
     val libraries: AssignableLibraries = AssignableLibraries.Loading,
     val pinEnabled: Boolean = false,
@@ -106,8 +108,8 @@ class CreateProfileViewModel(
         _uiState.update { it.copy(name = value, error = null) }
     }
 
-    fun onAvatarSelected(avatarRef: String) {
-        _uiState.update { it.copy(selectedAvatar = avatarRef) }
+    fun onAvatarSelected(preset: FarmAvatar?) {
+        _uiState.update { it.copy(selectedAvatar = preset?.ref.orEmpty(), selectedAvatarUrl = preset?.url) }
     }
 
     fun onChildToggled(checked: Boolean) {

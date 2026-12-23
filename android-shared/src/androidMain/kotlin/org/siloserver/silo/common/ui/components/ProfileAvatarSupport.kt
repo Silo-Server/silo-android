@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.farmAvatarPath
+import org.siloserver.silo.model.profile.isSignedFarmAvatar
 import org.siloserver.silo.network.ServerRegistry
 import org.koin.core.context.GlobalContext
 
@@ -111,7 +112,8 @@ fun isUploadAvatarRef(avatar: String?): Boolean =
  * fetchable (caller falls back to emoji/initials).
  *
  * Order matters:
- *  1. Except for presets, a server-supplied `avatar_url` wins whenever present. It is the only
+ *  1. A server-supplied `avatar_url` wins whenever present, except that a preset takes only its
+ *     own signed link. It is the only
  *     form that works for uploads and the server knows which variant to serve.
  *  2. An `upload:` ref with no URL resolves to **null**. Appending the ref to
  *     the server origin used to yield `https://server/upload:profile-avatars/…`,
@@ -124,8 +126,14 @@ fun resolveProfileAvatar(serverUrl: String, avatar: ProfileAvatarRef): ResolvedP
     val trimmedRef = avatar.avatar?.trim().orEmpty()
     val trimmedUrl = avatar.avatarUrl?.trim().orEmpty()
 
-    // Farm presets always use the active deployment's canonical path, including in previews.
     if (trimmedRef.startsWith("preset:")) {
+        // A signed link comes from the profile's own server and names the picture's
+        // revision, so its path is the cache identity.
+        if (isSignedFarmAvatar(trimmedRef.removePrefix("preset:"), trimmedUrl)) {
+            val url = resolveAvatarUrl(serverUrl, trimmedUrl) ?: return null
+            return ResolvedProfileAvatar(url, cacheKey = stableSignedCacheKey(trimmedRef, url))
+        }
+        // Older servers: the public path on the active deployment.
         val url = resolveAvatarUrl(serverUrl, trimmedRef) ?: return null
         return ResolvedProfileAvatar(url, cacheKey = trimmedRef)
     }
@@ -133,7 +141,7 @@ fun resolveProfileAvatar(serverUrl: String, avatar: ProfileAvatarRef): ResolvedP
         return ResolvedProfileAvatar(
             url = resolveAvatarUrl(serverUrl, trimmedUrl) ?: return null,
             cacheKey = when {
-                isUploadAvatarRef(trimmedRef) -> stableUploadCacheKey(trimmedRef, trimmedUrl)
+                isUploadAvatarRef(trimmedRef) -> stableSignedCacheKey(trimmedRef, trimmedUrl)
                 trimmedRef.isNotEmpty() -> trimmedRef
                 else -> null
             },
@@ -188,13 +196,13 @@ fun resolveAvatarUrl(serverUrl: String, avatar: String): String? {
 }
 
 /**
- * The signature-free identity of a presigned upload URL: everything up to the
+ * The signature-free identity of a signed avatar URL: everything up to the
  * first `?` or `#`. That prefix (`https://<host>/<bucket>/…/<uuid>/w256.webp`)
  * is stable across re-signings but still distinguishes one profile's upload —
  * and one rendition of it — from another. Falls back to the ref if the URL has
  * no usable prefix.
  */
-private fun stableUploadCacheKey(avatarRef: String, url: String): String {
+private fun stableSignedCacheKey(avatarRef: String, url: String): String {
     val queryStart = url.indexOfFirst { it == '?' || it == '#' }
     val withoutQuery = if (queryStart >= 0) url.substring(0, queryStart) else url
     return withoutQuery.ifBlank { avatarRef }
