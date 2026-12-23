@@ -1,6 +1,13 @@
 package org.siloserver.silo.common.player
 
+import android.graphics.Color
+import android.graphics.Typeface
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import androidx.annotation.OptIn
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
@@ -63,5 +70,26 @@ class SubtitleSimultaneousCueTest {
         // centred on its own.
         val input = group(cea608Row("I'm going", -3f), cea608Row("HOME.", -2f))
         assertSame(input, SimultaneousTextCueStacker().stack(input))
+    }
+
+    @Test
+    fun aColourMeantForALighterBackgroundGivesWayToTheViewers() {
+        // Silo draws no authored background, so black text from a white box would vanish on a black one.
+        val text = SpannableString("black yellow").apply {
+            fun over(from: Int, to: Int, span: Any) = setSpan(span, from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            over(0, 12, StyleSpan(Typeface.ITALIC))
+            over(0, 5, ForegroundColorSpan(Color.BLACK))
+            over(0, 3, BackgroundColorSpan(Color.WHITE))
+            over(6, 12, ForegroundColorSpan(Color.YELLOW))
+            over(6, 12, BackgroundColorSpan(Color.BLACK))
+        }
+
+        val drawn = keepAuthoredTextStyle(subripCue(text), brightness = 100).text as Spanned
+
+        fun coloursAt(i: Int) = drawn.getSpans(i, i + 1, ForegroundColorSpan::class.java).map { it.foregroundColor }
+        assertEquals(emptyList(), coloursAt(0))
+        assertEquals(listOf(Color.BLACK), coloursAt(3))
+        assertEquals(listOf(Color.YELLOW), coloursAt(6))
+        assertEquals(12, drawn.getSpanEnd(drawn.getSpans(0, 12, StyleSpan::class.java).single()))
     }
 }

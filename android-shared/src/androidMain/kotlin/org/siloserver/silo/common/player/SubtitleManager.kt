@@ -12,6 +12,7 @@ import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.StrikethroughSpan
 import android.text.style.StyleSpan
@@ -1310,7 +1311,9 @@ internal fun remapBitmapCues(
  *
  * An authored colour draws opaque, as on Apple, whatever the viewer's text
  * opacity, and is dimmed by [brightness] like the viewer's own colour. A fully
- * transparent one is how a file leaves the colour unset, so it is dropped.
+ * transparent one is how a file leaves the colour unset, so it is dropped. So is
+ * one on a lighter authored background, which is not drawn: black text meant for
+ * a white box would vanish on the viewer's black one.
  */
 @UnstableApi
 internal fun keepAuthoredTextStyle(cue: Cue, brightness: Int): Cue {
@@ -1324,7 +1327,19 @@ internal fun keepAuthoredTextStyle(cue: Cue, brightness: Int): Cue {
                 is ForegroundColorSpan -> {
                     if (Color.alpha(span.foregroundColor) == 0) continue
                     val opaque = span.foregroundColor or Color.BLACK
-                    ForegroundColorSpan(scaleSubtitleColorBrightness(opaque, brightness))
+                    val drawn = scaleSubtitleColorBrightness(opaque, brightness)
+                    // The background can change part way through the colour.
+                    val end = text.getSpanEnd(span)
+                    var from = text.getSpanStart(span)
+                    while (from < end) {
+                        val to = text.nextSpanTransition(from, end, BackgroundColorSpan::class.java)
+                        val background = authoredBackground(cue, text, from, to)
+                        if (background == null || Color.luminance(background) <= Color.luminance(opaque)) {
+                            styled.setSpan(ForegroundColorSpan(drawn), from, to, text.getSpanFlags(span))
+                        }
+                        from = to
+                    }
+                    continue
                 }
                 else -> continue
             }
@@ -1333,6 +1348,13 @@ internal fun keepAuthoredTextStyle(cue: Cue, brightness: Int): Cue {
     }
     return cue.buildUpon().setText(styled).clearWindowColor().build()
 }
+
+/** The colour the author put behind [from] until [to]: the topmost span's, else the window's (CEA-708). */
+@UnstableApi
+private fun authoredBackground(cue: Cue, text: Spanned, from: Int, to: Int): Int? =
+    text.getSpans(from, to, BackgroundColorSpan::class.java)
+        .lastOrNull { Color.alpha(it.backgroundColor) != 0 }?.backgroundColor
+        ?: cue.windowColor.takeIf { cue.windowColorSet && Color.alpha(it) != 0 }
 
 @UnstableApi
 internal fun keepAuthoredTextStyles(cueGroup: CueGroup, brightness: Int): CueGroup {
