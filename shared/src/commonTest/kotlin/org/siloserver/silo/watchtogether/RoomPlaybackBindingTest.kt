@@ -12,6 +12,7 @@ import org.siloserver.silo.model.watchtogether.TransportCommand
 import org.siloserver.silo.repository.RoomTransportAuthorization
 import org.siloserver.silo.repository.ScheduledTransportCommand
 import org.siloserver.silo.repository.WatchTogetherConnectionState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -242,6 +243,30 @@ class RoomPlaybackBindingTest {
         advanceTimeBy(2_000)
         assertEquals(listOf("ps-1"), room.starts)
         assertTrue(room.sent.any { it.kind == "report" && it.commandId == "release" })
+    }
+
+    @Test
+    fun `a new mount must advance before a suspended confirmation can report the same session`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        val confirming = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L, mountGeneration = 1) }
+        player.confirmPlayback = {
+            confirming.complete(Unit)
+            release.await()
+            true
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        confirming.await()
+        player.update { copy(mountGeneration = 2, isPlaying = false, seekPending = true) }
+        release.complete(Unit)
+        advanceTimeBy(1_000)
+        assertTrue(room.starts.isEmpty())
+        player.update { copy(isPlaying = true, seekPending = false, sampledAtMs = testScheduler.currentTime) }
+        advanceTimeBy(1_000)
+        assertEquals(listOf("ps-1"), room.starts)
     }
 
     @Test
@@ -581,6 +606,22 @@ class RoomPlaybackBindingTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `a nudge the playhead follows keeps nudging`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        bind(room, player)
+        player.update { copy(sourcePositionSeconds = 98.0, sampledAtMs = testScheduler.currentTime, playbackSpeed = 1.0) }
+        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        advanceTimeBy(50)
+        assertEquals(1.04, player.rates.last()!!, 0.0001)
+
+        // Twelve seconds at the asked rate: the drift closes as it should.
+        advance(player, speed = 1.04, forMs = 12_000)
+        assertEquals(1.04, player.rates.last()!!, 0.0001)
+        assertTrue(player.seeks.isEmpty(), "a healthy player fell back to seeks: ${player.seeks}")
     }
 
     @Test

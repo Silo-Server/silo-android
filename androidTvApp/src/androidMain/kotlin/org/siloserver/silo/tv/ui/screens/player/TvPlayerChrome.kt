@@ -49,7 +49,7 @@ internal object TvPlayerChrome {
 
 /**
  * Text that is read meets the TV app's 14sp floor. The two exceptions are
- * chrome at tvOS half scale, approved in TvTypographyReadabilityTest: the
+ * chrome at tvOS half scale, approved as is: the
  * uppercase eyebrow above titles and sections, and the SDH/FORCED chips.
  */
 internal object TvPlayerType {

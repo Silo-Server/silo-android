@@ -191,6 +191,9 @@ class PlaybackSessionManagerDirectRouteTest {
         /** Holds the server's reply to the next replan until completed, as a slow server; a replan cancelled meanwhile got none. */
         @Volatile
         var replanGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        /** Holds the server's reply to the next stop, once it is in [stopped], until completed. */
+        @Volatile
+        var stopGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         private val identity = Identity()
         private val journal = object : PlaybackJournalStore {
             var entries = emptyList<PlaybackJournalEntry>()
@@ -234,6 +237,7 @@ class PlaybackSessionManagerDirectRouteTest {
                     request.method == HttpMethod.Delete -> {
                         val stop = body()
                         stopped += path.substringAfterLast('/')
+                        stopGate?.also { stopGate = null }?.await()
                         reply("""{"stop_id":${stop["stop_id"]},"outcome":"stopped"}""")
                     }
                     else -> error("Unexpected request ${request.method.value} $path")
@@ -897,6 +901,23 @@ class PlaybackSessionManagerDirectRouteTest {
         val result = assertIs<VideoSessionStartV3.Terminal>(assertIs<ApiResult.Success<VideoSessionStartV3>>(again.start()).data)
         assertEquals("replacement_required", result.reason)
         assertEquals(2, again.startBodies.size)
+    }
+
+    @Test
+    fun `replacement_required stops an allocated session before retrying`() = runTest {
+        val replaced = terminal("replacement_required", retryable = true).copy(sessionId = "old")
+        val harness = Harness(ArrayDeque(listOf(replaced, decision(plan("s1")))))
+        val releaseStop = kotlinx.coroutines.CompletableDeferred<Unit>()
+        harness.stopGate = releaseStop
+        val starting = async(kotlinx.coroutines.Dispatchers.Default) { harness.ready() }
+        try {
+            until { harness.stopped.isNotEmpty() || starting.isCompleted }
+            assertEquals(listOf("old"), harness.stopped)
+            assertEquals(1, harness.startBodies.size)
+        } finally {
+            releaseStop.complete(Unit)
+        }
+        assertEquals("s1", starting.within().session.sessionId)
     }
 
     @Test

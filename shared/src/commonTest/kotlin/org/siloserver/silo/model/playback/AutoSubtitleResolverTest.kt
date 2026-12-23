@@ -7,9 +7,8 @@ import kotlin.test.assertNull
 
 /**
  * The single auto-subtitle resolver, pinned to the TV detail row's semantics —
- * the behaviour the viewer sees and that QA signed off. These cases are ported
- * from `TvPlaybackFormattingTest`'s Auto-preview suite with identical
- * expectations, plus the Shield regression that motivated the extraction.
+ * the behaviour the viewer sees and that QA signed off, plus the Shield
+ * regression that motivated the extraction.
  */
 class AutoSubtitleResolverTest {
 

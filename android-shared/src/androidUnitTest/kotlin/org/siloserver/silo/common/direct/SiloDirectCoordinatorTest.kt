@@ -815,6 +815,28 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
+    fun `a Local route wait never takes a different account's setting for the original start`() = runTest {
+        val direct = coordinator(awaitsConnectionPath = true)
+        direct.update(account.copy(baseUrl = "http://silo.lan"))
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        val ordinary = async { timed { direct.mediaTransport(own) } }
+        val withoutDirect = async { timed { direct.mediaTransportWithoutDirect(own) } }
+        advanceTimeBy(1_000)
+        assertFalse(ordinary.isCompleted)
+        assertFalse(withoutDirect.isCompleted)
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-2")
+        runCurrent()
+        assertEquals(stop to 1_000L, ordinary.await())
+        assertEquals(stop to 1_000L, withoutDirect.await())
+
+        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
+        runCurrent()
+        assertEquals(localOnly to 2_000L, routeComes(direct, "entry-1") { direct.mediaTransport(own) })
+        assertEquals(localOnly to 2_000L, routeComes(direct, "entry-1") { direct.mediaTransportWithoutDirect(own) })
+    }
+
+    @Test
     fun `a Direct-only start after a failed capability fetch fetches it once more, shared by the starts waiting`() = runTest {
         server.capabilityAnswers += CapabilityAnswer.Failed("offline")
         val direct = coordinator()

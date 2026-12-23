@@ -136,6 +136,16 @@ class SyncEngineTest {
     }
 
     @Test
+    fun downloadProgressThatNeverConnectedStillBeatsTheServer() = runTest {
+        queueDownloadPosition()
+        progressFailure = java.net.ConnectException("Connection refused")
+
+        assertEquals(1, progressEngine().drainOnce().retriable)
+
+        assertEquals(1, unsentPositions().size, "nothing reached the server")
+    }
+
+    @Test
     fun downloadProgressStrandedInFlightIsSentAgainNotDropped() = runTest {
         queueDownloadPosition()
         val op = db.dirtyOperationDao().dueTargetHeads("s1", "", "p1", Long.MAX_VALUE, 10).single()

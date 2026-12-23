@@ -2,6 +2,7 @@ package org.siloserver.silo.android.push
 
 import android.app.Application
 import kotlinx.coroutines.*
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -293,6 +294,20 @@ class AndroidPushRegistrarTest {
         assertEquals(listOf(1L,2L),generations)
         val record=store.entries.single(); assertTrue(record.acknowledged); assertNull(record.retirement)
         registrar().retryPendingRetirements(); assertEquals(2,retirements.size)
+    }
+    @Test fun aRemovalThatRanOutOfTimeWaitingOnARegistrationIsRetiredOnceTheLoginIsGone()=runTest {
+        val r=registrar(); r.registerToken(token)
+        // A registration holds the server's lock past the removal's budget.
+        val gate=CompletableDeferred<Unit>(); onAvailable={ gate.await() }
+        val registering=launch { r.registerToken(token) }; runCurrent()
+        assertFalse(r.unregisterDevice("server").result is ApiResult.Success)
+        assertNull(store.entries.single().retirement)
+        savedLogins.remove("server") // the sign-out goes ahead and clears the login
+        onAvailable={}; gate.complete(Unit); registering.join()
+        retireStatus=200
+        registrar().retryPendingRetirements()
+        assertEquals(listOf(Triple("https://example.invalid",proof,2L)),retirements)
+        val record=store.entries.single(); assertNull(record.intent.registration); assertTrue(record.acknowledged); assertNull(record.retirement)
     }
     @Test fun onlyAFinalAnswerDropsAQueuedRetirement()=runTest {
         val day=24*60*60*1000L
