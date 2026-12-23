@@ -141,6 +141,7 @@ val repositoryModule = module {
     }
     single { ActiveProfileStore(get()) }
     single { org.siloserver.silo.repository.NotInterestedActions(get(), get(), get(), get<PersonalDataRepository>().memberships) }
+    single { org.siloserver.silo.repository.TitleRatings(get(), get()) }
     single { org.siloserver.silo.repository.MetadataAiRepository(get()) }
     single { org.siloserver.silo.model.feature.MetadataAiFeatureStore(get()) }
     single { org.siloserver.silo.model.feature.RatingSourcesStore(get()) }

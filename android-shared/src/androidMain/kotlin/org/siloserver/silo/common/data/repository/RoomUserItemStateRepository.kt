@@ -19,13 +19,10 @@ import org.siloserver.silo.repository.port.PlaybackWriteScope
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.repository.port.WriteOutcome
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
-import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.booleanOrNull
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.repository.port.PersonalWrite
 import org.siloserver.silo.repository.port.PersonalWriteHandle
@@ -79,13 +76,13 @@ class RoomUserItemStateRepository(
             if (identityTransitions != null && identityTransitions.generation.value != snapshot.identityGeneration)
                 return@withTransaction null
             // A v2 row left by a crashed or failed attempt is superseded by this newer desired state.
-            outboxDao.deletePersonalV2ForItem(snapshot.serverId, account, profile, command.itemId)
+            val itemKey = "personal-v2|${snapshot.serverId}|$account|$profile|${command.itemId}"
+            val coalesceKey = "$itemKey|${command.kind}"
+            outboxDao.deletePersonalV2(coalesceKey, kindlessKey = itemKey)
             // Legacy bytes have no safe v2 replay authority; never coalesce, convert or supersede them.
-            if (outboxDao.unresolvedPersonalCount(snapshot.serverId, account, profile, command.itemId) != 0)
+            if (outboxDao.legacyPersonalCount(snapshot.serverId, account, profile, command.itemId) != 0)
                 return@withTransaction null
             val nowMs = now()
-            val existing = contentDao.get(snapshot.serverId, account, profile, command.itemId)
-                ?: ContentItemStateEntity(snapshot.serverId, account, profile, command.itemId, null, null, null, nowMs, null)
             val payload = buildJsonObject {
                 put("login_id", authority.loginId)
                 put("origin", snapshot.serverUrl)
@@ -93,15 +90,12 @@ class RoomUserItemStateRepository(
                 put("path", command.path)
                 command.body?.let { put("body", it) }
                 put("command", SiloJson.encodeToJsonElement(PersonalWrite.serializer(), command))
-                put("projection_updated_at_ms", existing.clientUpdatedAtMs)
-                put("projection_existed", contentDao.get(snapshot.serverId, account, profile, command.itemId) != null)
-                put("previous_watched", existing.watched?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
-                put("previous_rating", existing.ratingValue?.let(::JsonPrimitive) ?: kotlinx.serialization.json.JsonNull)
+                put("previous", command.stateIn(contentDao.get(snapshot.serverId, account, profile, command.itemId)))
             }.toString()
             val id = outboxDao.insert(DirtyOperationEntity(
                 opKind = "PERSONAL_V2", serverId = snapshot.serverId, accountId = account, profileId = profile,
                 targetContentId = command.itemId, targetFileId = null,
-                coalesceKey = "personal-v2|${snapshot.serverId}|$account|$profile|${command.itemId}",
+                coalesceKey = coalesceKey,
                 idempotencyKey = idGenerator(), opVersion = 2, payloadJson = payload,
                 state = "personal_uncertain", createdAtMs = nowMs,
             ))
@@ -116,17 +110,13 @@ class RoomUserItemStateRepository(
                 row.serverId != handle.scope.serverId || row.accountId != handle.scope.accountId.orEmpty() ||
                 row.profileId != handle.scope.profileId ||
                 row.targetContentId != handle.command.itemId) return@withTransaction
-            val saved = SiloJson.parseToJsonElement(row.payloadJson) as kotlinx.serialization.json.JsonObject
+            val saved = SiloJson.parseToJsonElement(row.payloadJson) as JsonObject
             if (saved["command"] != SiloJson.encodeToJsonElement(PersonalWrite.serializer(), handle.command)) return@withTransaction
-            // Publish only an acknowledged write, and only over the local state observed at admission.
+            // Publish only an acknowledged write, and only over the value observed at admission. The title's
+            // other values may have changed since: a rating saved while a watched change was on its way.
             // Unknown/rejected writes never persist an optimistic success after the UI rolls back.
             val current = contentDao.get(row.serverId, row.accountId, row.profileId, row.targetContentId)
-            val existed = saved["projection_existed"]?.jsonPrimitive?.booleanOrNull == true
-            val unchanged = if (!existed) current == null else current != null &&
-                current.clientUpdatedAtMs == saved.getValue("projection_updated_at_ms").jsonPrimitive.long &&
-                current.watched == saved["previous_watched"]?.jsonPrimitive?.booleanOrNull &&
-                current.ratingValue == saved["previous_rating"]?.jsonPrimitive?.intOrNull
-            if (unchanged) {
+            if (handle.command.stateIn(current) == saved["previous"]) {
                 val nowMs = now()
                 val previous = current ?: ContentItemStateEntity(row.serverId, row.accountId, row.profileId, row.targetContentId, null, null, null, nowMs, null)
                 val projected = when (val command = handle.command) {
@@ -138,6 +128,17 @@ class RoomUserItemStateRepository(
                     userStateDao.clearPlaybackProgressBefore(row.serverId, row.accountId, row.profileId, row.targetContentId, row.createdAtMs, now())
             }
             outboxDao.deleteById(row.id)
+        }
+    }
+
+    /** The part of a title's local state this write changes. */
+    private fun PersonalWrite.stateIn(row: ContentItemStateEntity?): JsonObject = buildJsonObject {
+        when (this@stateIn) {
+            is PersonalWrite.Watched -> {
+                put("watched", row?.watched)
+                put("updated_at_ms", row?.watchedUpdatedAtMs)
+            }
+            is PersonalWrite.Rating -> put("rating", row?.ratingValue)
         }
     }
 

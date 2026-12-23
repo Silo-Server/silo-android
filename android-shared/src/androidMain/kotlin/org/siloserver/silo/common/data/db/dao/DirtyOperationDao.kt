@@ -23,8 +23,8 @@ interface DirtyOperationDao {
     // Personal-data v1 rows are held byte-for-byte, including crash-stranded rows.
     // Queued download progress is not one: it replays on its own, with its event time.
     @Query("SELECT COUNT(*) FROM dirty_operations WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
-        "AND targetContentId = :contentId AND opKind IN ('SET_WATCHED', 'SET_RATING', 'PERSONAL_V2')")
-    suspend fun unresolvedPersonalCount(serverId: String, accountId: String, profileId: String, contentId: String): Int
+        "AND targetContentId = :contentId AND opKind IN ('SET_WATCHED', 'SET_RATING')")
+    suspend fun legacyPersonalCount(serverId: String, accountId: String, profileId: String, contentId: String): Int
 
     @Query("SELECT contentId FROM content_item_state WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
         "AND contentId IN (:contentIds) AND watchedUpdatedAtMs >= :sinceMs " +
@@ -49,10 +49,13 @@ interface DirtyOperationDao {
         serverId: String, accountId: String, profileId: String, contentIds: List<String>,
     ): List<String>
 
-    /** A newer desired-state write supersedes any v2 personal row the previous attempt left behind. */
-    @Query("DELETE FROM dirty_operations WHERE opKind = 'PERSONAL_V2' AND serverId = :serverId " +
-        "AND accountId = :accountId AND profileId = :profileId AND targetContentId = :contentId")
-    suspend fun deletePersonalV2ForItem(serverId: String, accountId: String, profileId: String, contentId: String)
+    /**
+     * A newer desired-state write supersedes any v2 personal row the previous attempt of its kind left
+     * behind. The title's other kind keeps its row, whose answer may still be on the way. [kindlessKey]
+     * is how earlier app versions wrote both.
+     */
+    @Query("DELETE FROM dirty_operations WHERE opKind = 'PERSONAL_V2' AND coalesceKey IN (:coalesceKey, :kindlessKey)")
+    suspend fun deletePersonalV2(coalesceKey: String, kindlessKey: String)
 
     @Insert
     suspend fun insert(op: DirtyOperationEntity): Long

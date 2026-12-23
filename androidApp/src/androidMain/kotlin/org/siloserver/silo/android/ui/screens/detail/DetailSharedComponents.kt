@@ -297,13 +297,14 @@ fun AdaptiveDetailHero(
  * the bottom so Play ends level with the poster. When the text does not quite
  * fit, the title gives up the difference (it is weighted in [text]) and the
  * column stays the poster's height. When it would lose more than
- * [TitleSqueezeAllowance], as with a request's Notify me line and status
- * card, the column grows to fit the whole text and actions instead.
+ * [squeezeAllowance], as with a request's Notify me line and status card, the
+ * column grows to fit the whole text and actions instead.
  */
 @Composable
 private fun PosterAlignedHeroColumn(
     minHeight: Dp,
     gap: Dp,
+    squeezeAllowance: Dp,
     modifier: Modifier = Modifier,
     text: @Composable () -> Unit,
     actions: @Composable () -> Unit,
@@ -324,7 +325,7 @@ private fun PosterAlignedHeroColumn(
         val actionsPlaceable = measurables[1].measure(Constraints(maxWidth = width))
         val besidePoster = (minHeight.roundToPx() - gap.roundToPx() - actionsPlaceable.height).coerceAtLeast(0)
         val naturalText = measurables[0].maxIntrinsicHeight(width)
-        val textHeight = if (naturalText - besidePoster <= TitleSqueezeAllowance.roundToPx()) {
+        val textHeight = if (naturalText - besidePoster <= squeezeAllowance.roundToPx()) {
             besidePoster
         } else {
             naturalText
@@ -344,6 +345,9 @@ private fun PosterAlignedHeroColumn(
 }
 
 private val TitleSqueezeAllowance = 48.dp
+
+/** The external scores on their own, without the rating control. */
+private val ScoresLineHeight = 20.dp
 
 /**
  * Expanded-window detail hero inspired by the reference foldable layout:
@@ -465,6 +469,12 @@ private fun ExpandedDetailHero(
                     PosterAlignedHeroColumn(
                         minHeight = posterHeight,
                         gap = 12.dp,
+                        // The rating control makes the scores' line taller; the title gives that up too.
+                        squeezeAllowance = if (LocalTitleRating.current == null) {
+                            TitleSqueezeAllowance
+                        } else {
+                            TitleSqueezeAllowance + TitleRatingLineHeight - ScoresLineHeight
+                        },
                         modifier = Modifier.weight(1f),
                         text = textBlock,
                         actions = actions,
@@ -729,7 +739,9 @@ fun DetailHero(
             val showAdvisoryAge = org.siloserver.silo.common.settings.LocalShowAdvisoryAge.current
             val advisoryAgeChip = detail.advisoryAgeBadgeLabel().takeIf { showAdvisoryAge }
             val ratings = detail.titleRatings()
-            if (metadataTokens.isNotEmpty() || detail.contentRating != null || advisoryAgeChip != null || ratings.isNotEmpty()) {
+            if (metadataTokens.isNotEmpty() || detail.contentRating != null || advisoryAgeChip != null || ratings.isNotEmpty() ||
+                LocalTitleRating.current != null
+            ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1213,13 +1225,17 @@ private fun SourceRow(
 }
 
 /**
- * External ratings centered on one line, in the order given. When they do not
+ * External ratings centered on one line, in the order given, and on a movie or
+ * series page the viewer's own rating after them ([TitleRatingLine]). When they do not
  * all fit, whole entries drop from the end; the row never wraps. The server
  * sends at most three; the phone layout also caps at
  * [ExternalRatings.PHONE_LIMIT].
  */
 @Composable
-internal fun DetailRatingsRow(ratings: List<DisplayRating>) {
+internal fun DetailRatingsRow(ratings: List<DisplayRating>, titleRatingAlignment: Alignment = Alignment.Center) {
+    LocalTitleRating.current?.let {
+        return TitleRatingLine(ratings = ratings, rating = it, alignment = titleRatingAlignment)
+    }
     if (ratings.isEmpty()) return
     val style = detailRatingStyle()
     WholeTokenRow(spacing = DetailRatingSpacing) {
@@ -1228,11 +1244,11 @@ internal fun DetailRatingsRow(ratings: List<DisplayRating>) {
 }
 
 @Composable
-private fun detailRatingStyle(): TextStyle = LocalTextStyle.current.merge(
+internal fun detailRatingStyle(): TextStyle = LocalTextStyle.current.merge(
     TextStyle(color = DetailPrimaryText, fontSize = 15.sp, lineHeight = 20.sp),
 )
 
-private val DetailRatingSpacing = 20.dp
+internal val DetailRatingSpacing = 20.dp
 
 @Composable
 private fun ContentRatingChip(text: String) {

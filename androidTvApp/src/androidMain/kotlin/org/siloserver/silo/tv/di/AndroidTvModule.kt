@@ -694,6 +694,7 @@ val androidTvModule = module {
             capabilityDetector = get(),
             seriesTrackChoiceWriter = get(),
             awaitPlaybackSettled = playbackLifecycle::awaitPendingStop,
+            ratings = get(),
         )
     }
     // Watch Party: the shared hub, lobby (keyed per room; roomId is the

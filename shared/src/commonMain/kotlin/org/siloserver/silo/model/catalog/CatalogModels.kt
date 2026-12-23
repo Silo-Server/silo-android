@@ -279,7 +279,7 @@ data class ItemDetail(
     @SerialName("user_data") val userData: LeafItemUserData? = null,
     /** The profile's flags for this title; the detail page reads only [MediaItemUserState.notInterested] from it. */
     @SerialName("user_state") val userState: MediaItemUserState? = null,
-    /** The current user's personal star rating (1-5), when set. */
+    /** The current user's own rating, 1 to 10 (two per star), when set. */
     @SerialName("user_rating") val userRating: Int? = null,
     val versions: List<FileVersion> = emptyList(),
     @SerialName("playback_variants") val playbackVariants: List<PlaybackVariant> = emptyList(),

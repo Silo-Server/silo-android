@@ -43,6 +43,7 @@ import org.siloserver.silo.repository.DownloadsRepository
 import org.siloserver.silo.repository.EbookReaderRepository
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.RecommendationRepository
+import org.siloserver.silo.repository.TitleRatings
 import org.siloserver.silo.viewmodel.applyLocalPlaybackProgress
 import org.siloserver.silo.model.download.DownloadQuality
 import org.siloserver.silo.model.playback.withPendingSeriesSubtitleChoice
@@ -149,7 +150,12 @@ data class ItemDetailUiState(
     val allEpisodeIdsComplete: Boolean = false,
     val isFavorite: Boolean = false,
     val isInWatchlist: Boolean = false,
+    /** The profile's own rating, 1 to 10; null when unrated. */
     val userRating: Int? = null,
+    /** The server hasn't accepted [userRating] yet. */
+    val isSavingRating: Boolean = false,
+    /** Why the last rating change was not saved, until the page has shown it. */
+    val ratingFailure: TitleRatings.Failure? = null,
     val error: UiText? = null,
     val selectedVersionIndex: Int = 0,
     val selectedAudioIndex: Int = 0,
@@ -259,6 +265,7 @@ class ItemDetailViewModel(
     savedStateHandle: SavedStateHandle,
     private val userItemState: org.siloserver.silo.repository.port.UserItemStatePort =
         org.siloserver.silo.repository.port.NoOpUserItemStatePort,
+    private val ratings: TitleRatings = TitleRatings(personalDataRepository, catalogRepository),
     /** Remembers a manual subtitle choice for the whole series on the server. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     private val profileSettings: org.siloserver.silo.domain.settings.ProfileSettingsController? = null,
@@ -412,6 +419,11 @@ class ItemDetailViewModel(
     init {
         // A return from before this page opened is not its own playback.
         seriesPlaybackReturns?.take(contentId)
+        viewModelScope.launch {
+            ratings.rating(contentId).collect { rating ->
+                _uiState.update { it.copy(userRating = rating.score, isSavingRating = rating.isSaving, ratingFailure = rating.failure) }
+            }
+        }
         viewModelScope.launch {
             var previous = personalDataRepository.memberships.generation.value
             personalDataRepository.memberships.generation.collect { generation ->
@@ -657,6 +669,7 @@ class ItemDetailViewModel(
             // Start the live request immediately. The durable cache read can
             // still paint an instant first frame, but it no longer delays the
             // network request that supplies fresh movie/series metadata.
+            val ratingStamp = ratings.beginRead()
             val liveDetail = async {
                 catalogRepository.getItemDetail(contentId, libraryId = libraryId, joinWarmup = !afterAccessChange)
             }
@@ -677,12 +690,12 @@ class ItemDetailViewModel(
             when (val result = liveDetail.await()) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
+                    ratings.read(contentId, ratingStamp, detail.userRating)
                     _uiState.update {
                         it.copy(
                             isLoading = false,
                             detail = detail,
                             isProvisional = false,
-                            userRating = detail.userRating,
                             error = null,
                         )
                     }
@@ -920,6 +933,7 @@ class ItemDetailViewModel(
             if (overlaid != current) {
                 _uiState.update { it.copy(detail = trailers.keepNewerRail(overlaid, railRevision)) }
             }
+            val ratingStamp = ratings.beginRead()
             when (val result = catalogRepository.getItemDetail(
                 contentId,
                 libraryId = libraryId,
@@ -929,12 +943,8 @@ class ItemDetailViewModel(
             )) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
-                    _uiState.update {
-                        it.copy(
-                            detail = trailers.keepNewerRail(detail, railRevision),
-                            userRating = detail.userRating,
-                        )
-                    }
+                    ratings.read(contentId, ratingStamp, detail.userRating)
+                    _uiState.update { it.copy(detail = trailers.keepNewerRail(detail, railRevision)) }
                     trailers.checkAvailability(detail, detailOwner)
                 }
                 is ApiResult.Error -> if (showRefusal && dropsDetailOn(result)) {
@@ -955,12 +965,12 @@ class ItemDetailViewModel(
 
     private suspend fun seedCachedDetail() {
         val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
+        ratings.readCached(contentId, cached.userRating)
         _uiState.update {
             it.copy(
                 isLoading = true,
                 detail = cached,
                 isProvisional = false,
-                userRating = cached.userRating,
                 error = null,
             )
         }
@@ -1748,50 +1758,14 @@ class ItemDetailViewModel(
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 
-    /**
-     * Sets the user's star rating, clamped to 1..5. Mirrors the
-     * [toggleFavorite] optimistic-update pattern: update state, call the
-     * repository, revert on any non-Success result.
-     */
-    fun setRating(stars: Int) {
-        val target = stars.coerceIn(1, 5)
-        val writeIntent = personalDataRepository.beginRating(contentId, target)
-        viewModelScope.launch {
-            if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-            val previous = _uiState.value.userRating
-            // Optimistic update
-            _uiState.update { it.copy(userRating = target) }
-            val writeResult = personalDataRepository.performPersonalWrite(writeIntent)
-            if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-            when (writeResult) {
-                is ApiResult.Success -> { /* already updated */ }
-                else -> {
-                    // Revert on failure
-                    _uiState.update { it.copy(userRating = previous) }
-                }
-            }
-        }
-    }
+    /** Who is rating; take it when the viewer opens the stars. */
+    fun ratingOwner(): TitleRatings.Owner = ratings.owner()
 
-    /** Removes the user's rating with optimistic update + revert on failure. */
-    fun clearRating() {
-        val writeIntent = personalDataRepository.beginRating(contentId, null)
-        viewModelScope.launch {
-            if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-            val previous = _uiState.value.userRating ?: return@launch
-            // Optimistic update
-            _uiState.update { it.copy(userRating = null) }
-            val writeResult = personalDataRepository.performPersonalWrite(writeIntent)
-            if (!personalDataRepository.isCurrent(writeIntent)) return@launch
-            when (writeResult) {
-                is ApiResult.Success -> { /* already updated */ }
-                else -> {
-                    // Revert on failure
-                    _uiState.update { it.copy(userRating = previous) }
-                }
-            }
-        }
-    }
+    /** Rates the title [score] (1 to 10) for [owner], or removes the rating with null. */
+    fun rate(score: Int?, owner: TitleRatings.Owner) = ratings.rate(contentId, score, owner)
+
+    /** The failure on show was shown. */
+    fun dismissRatingFailure(failure: TitleRatings.Failure) = ratings.dismissFailure(contentId, failure)
 
     fun selectVersion(index: Int) {
         _uiState.update {

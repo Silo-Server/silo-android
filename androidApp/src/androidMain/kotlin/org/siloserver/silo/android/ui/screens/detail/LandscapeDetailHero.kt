@@ -114,7 +114,7 @@ internal fun LandscapeDetailHero(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         HeroSourceRow(detail, factsLine, sourceTokens)
-                        DetailRatingsRow(ratings = detail.titleRatings())
+                        DetailRatingsRow(ratings = detail.titleRatings(), titleRatingAlignment = Alignment.CenterStart)
                     }
                     if (!overviewText.isNullOrBlank()) OverviewBlock(text = overviewText)
                     DetailCreditBlock(text = creditText, expanded = true)
