@@ -1822,7 +1822,9 @@ fun PlayerScreen(
             }
         }
         val modeListener = Consumer<PictureInPictureModeChangedInfo> { info ->
-            leftPictureInPicture = !info.isInPictureInPictureMode
+            // Android 10 and 11 can report the end after the expanded player has resumed.
+            leftPictureInPicture = !info.isInPictureInPictureMode &&
+                host?.lifecycle?.currentState != Lifecycle.State.RESUMED
             pauseIfClosed()
         }
         val observer = LifecycleEventObserver { _, event ->
