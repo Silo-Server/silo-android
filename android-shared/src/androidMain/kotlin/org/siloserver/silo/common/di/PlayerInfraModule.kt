@@ -87,6 +87,9 @@ val playerInfraModule = module {
             org.siloserver.silo.common.remote.SyncTimings(
                 androidContext().getSharedPreferences("remote-sync", android.content.Context.MODE_PRIVATE),
             ),
+            org.siloserver.silo.common.remote.RemotePermissions(
+                androidContext().getSharedPreferences("remote-permissions", android.content.Context.MODE_PRIVATE),
+            ),
         )
     }
     single<org.siloserver.silo.repository.NotificationSyncStore> {

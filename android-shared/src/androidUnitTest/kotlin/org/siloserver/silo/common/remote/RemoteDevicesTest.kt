@@ -1,6 +1,8 @@
 package org.siloserver.silo.common.remote
 
+import android.content.Context
 import android.os.SystemClock
+import androidx.test.core.app.ApplicationProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockEngineConfig
@@ -34,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.common.player.AudioOutput
 import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
@@ -311,7 +314,7 @@ class RemoteDevicesTest {
         val offer = command("offer", operationAction = "add")
         server.publish(commands = listOf(offer))
         settle()
-        devices.confirm(offer.id, true)
+        devices.confirm(offer.id, RemoteAnswer.Once)
         settle()
         server.publish(commands = listOf(command("start", operationAction = "add", operation = offer.operationId)))
         advanceTimeBy(500)
@@ -791,10 +794,94 @@ class RemoteDevicesTest {
             settle()
             assertEquals(listOf(result), server.replies.map { it.result })
         }
-        offered("declined") { devices.confirm(it, false) }
-        offered("ready") { devices.confirm(it, true) }
+        offered("declined") { devices.confirm(it, RemoteAnswer.Decline) }
+        offered("ready") { devices.confirm(it, RemoteAnswer.Once) }
         offered("failed") { advanceTimeBy(30_000) }
         offered("failed", busy = true)
+    }
+
+    @Test fun aPhoneAsksUntilItsViewerDecidesForGood() = remote(tv = false) {
+        server.publish(devices = listOf(self.idleCopy(), leader))
+        player.close()
+        settle()
+        /** What the phone said, and whether it asked its viewer first. */
+        fun offered(from: String, reply: RemoteAnswer? = null): Pair<String, Boolean> {
+            val offer = command("offer", operationAction = "launch").copy(requestedBy = from, requestedByName = "Tablet $from")
+            server.publish(commands = listOf(offer))
+            settle()
+            val asked = devices.state.value.invite != null
+            reply?.let { devices.confirm(offer.id, it) }
+            settle()
+            return server.replies.last { it.commandId == offer.id }.result to asked
+        }
+        assertEquals("ready" to true, offered("a", RemoteAnswer.Once))
+        assertEquals("declined" to true, offered("a", RemoteAnswer.Decline))
+        assertEquals("ready" to true, offered("a", RemoteAnswer.Always), "neither answer was for good")
+        assertEquals("ready" to false, offered("a"))
+        assertEquals("declined" to true, offered("b", RemoteAnswer.Never), "that was another device")
+        assertEquals("declined" to false, offered("b"))
+        assertEquals(listOf("Tablet a" to true, "Tablet b" to false), devices.permissions.value.map { it.name to it.allowed })
+        devices.askAgain("a")
+        assertEquals("ready" to true, offered("a", RemoteAnswer.Once))
+    }
+
+    @Test fun rememberedAnswersOutliveTheAppAndStayWithTheirProfile() {
+        val saved = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("answers", Context.MODE_PRIVATE)
+        val mine = AuthScopeSnapshot("server", "p1", "https://fixture.example", null)
+        RemotePermissions(saved).remember(mine, RemotePermission("a", "Tablet", allowed = true))
+        assertEquals(listOf(RemotePermission("a", "Tablet", true)), RemotePermissions(saved).of(mine))
+        assertTrue(RemotePermissions(saved).of(mine.copy(profileId = "p2")).isEmpty())
+        assertTrue(RemotePermissions(saved).of(mine.copy(serverId = "other")).isEmpty())
+    }
+
+    @Test fun aTitleStartsOnAPhoneThatOnlyHasTheAppOpen() = remote(tv = false) {
+        val phone = RemoteDevice("phone", "Tablet", "ios")
+        val title = SiloCastPlaybackRequest(
+            "movie", fileId = 12, audioTrackIndex = 1, subtitleTrackIndex = -1, startFromBeginning = false, resumePosition = 61.5,
+        )
+        player.close()
+        server.publish(devices = listOf(self.idleCopy(), phone, idle))
+        settle()
+        assertEquals(listOf(phone), devices.state.value.launchTargets(), "neither this phone nor a TV")
+        server.holdOperations = true
+        devices.launch(phone, title)
+        settle()
+        val sent = server.operations.single()
+        assertEquals(
+            RemoteOperation(
+                sent.id, "launch", targetIds = listOf("phone"), position = 61.5,
+                contentId = "movie", fileId = "12", audioTrackId = "file:12:audio:1", subtitlesOff = true,
+            ),
+            sent,
+        )
+        assertEquals(RemoteStatus.Asking("Tablet"), devices.state.value.status())
+        assertTrue(devices.state.value.unfinished)
+        server.publish(devices = listOf(self.idleCopy(), phone.copy(sessionId = "s", contentId = "movie", fileId = "12"), idle))
+        server.finish("launch", "completed")
+        settle()
+        assertNull(devices.state.value.status())
+        assertTrue(devices.picker.value, "nothing here controls what now plays there")
+    }
+
+    @Test fun aLaunchThatFailsNamesThePhone() = remote(tv = false) {
+        val phone = RemoteDevice("phone", "Tablet", "ios")
+        player.close()
+        server.publish(devices = listOf(self.idleCopy(), phone))
+        settle()
+        val title = SiloCastPlaybackRequest("movie", fileId = 12, startFromBeginning = true, resumePosition = 61.5)
+        server.holdOperations = true
+        devices.launch(phone, title)
+        settle()
+        assertEquals(0.0, server.operations.single().position)
+        server.finish("launch", "failed", "declined", listOf("Tablet"))
+        settle()
+        val declined = RemoteStatus.Failed(RemoteFailure("declined", listOf("Tablet"), everywhere = true))
+        assertEquals(declined, devices.state.value.status())
+        server.operationError = "conflict"
+        devices.launch(phone, title)
+        settle()
+        assertEquals("conflict", (devices.state.value.status() as RemoteStatus.Failed).failure.reason)
+        assertFalse(devices.state.value.unfinished)
     }
 
     @Test fun aButtonNamesTheRoomsOfItsPlayback() {
@@ -1946,7 +2033,7 @@ class RemoteDevicesTest {
         val replies = mutableListOf<RemoteResponse>()
         val replied = MutableStateFlow(0)
         var platform = "android_tv"
-        var features = listOf("remote_devices_v1", "playback_move_v1", "playback_group_v1", "remote_sample_time_v1")
+        var features = listOf("remote_devices_v1", "playback_move_v1", "playback_group_v1", "remote_sample_time_v1", "playback_launch_v1")
         /** The server has closed this session. */
         var closed: String? = null
         /** There and back. */

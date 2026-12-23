@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import org.siloserver.silo.cast.SiloCastPlaybackRequest
 import org.siloserver.silo.common.player.AudioOutput
 import org.siloserver.silo.common.player.AudioOutputPath
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
@@ -39,6 +40,7 @@ import org.siloserver.silo.network.apiv2.PlaybackV2Api
 import org.siloserver.silo.network.apiv2.REMOTE_DEVICES
 import org.siloserver.silo.network.apiv2.REMOTE_DIRECT_START
 import org.siloserver.silo.network.apiv2.REMOTE_GROUP
+import org.siloserver.silo.network.apiv2.REMOTE_LAUNCH
 import org.siloserver.silo.network.apiv2.REMOTE_MOVE
 import org.siloserver.silo.network.apiv2.REMOTE_SAMPLE_TIME
 import org.siloserver.silo.network.apiv2.RemoteCommand
@@ -166,6 +168,9 @@ data class RemoteFailure(
     val everywhere: Boolean = false,
 )
 
+/** A title this device asked [device] to play. Its viewer may have to agree first. */
+data class RemoteLaunch(val operation: RemoteOperation, val device: RemoteDevice)
+
 /** This device ended [session] on another screen. The title goes on at [destination]. */
 data class RemoteMove(val session: String, val destination: RemoteDevice)
 
@@ -175,7 +180,11 @@ data class RemoteState(
     val observedAtMs: Long = 0,
     val move: Boolean = false,
     val group: Boolean = false,
+    /** The server can start a title on a screen that only has the app open. */
+    val launch: Boolean = false,
     val invite: RemoteCommand? = null,
+    /** Another device was asked to play something, and has not said yet whether it does. */
+    val asking: RemoteLaunch? = null,
     /** The rooms a picker on this device controls. */
     val rooms: RoomsState = RoomsState(),
     /** Stop everywhere, until the server settles it. */
@@ -189,7 +198,7 @@ data class RemoteState(
     val failure: RemoteFailure? = null,
 ) {
     /** The viewer asked for something here that is not carried out yet. */
-    val unfinished get() = stopping != null || rooms.on != rooms.playing
+    val unfinished get() = stopping != null || asking != null || rooms.on != rooms.playing
 
     fun isPaused(source: RemoteDevice): Boolean =
         intent?.takeIf { it.sourceId == source.id && it.sessionId == source.sessionId }?.let { it.action == "pause" }
@@ -418,6 +427,7 @@ class RemoteDevices(
     private val metadata: DeviceMetadataProvider,
     private val lifecycle: PlaybackSessionLifecycle,
     private val timings: SyncTimings = SyncTimings(),
+    private val answers: RemotePermissions = RemotePermissions(),
 ) {
     private val mutable = MutableStateFlow(RemoteState())
     val state = mutable.asStateFlow()
@@ -430,7 +440,10 @@ class RemoteDevices(
     private var closing: RemotePlayer? = null
     private val wake = MutableStateFlow(0L)
     private var connection: Connection? = null
-    private var answer: CompletableDeferred<Boolean>? = null
+    private var answer: CompletableDeferred<RemoteAnswer>? = null
+    private val remembered = MutableStateFlow(emptyList<RemotePermission>())
+    /** The devices this one no longer asks its viewer about, while it is connected. */
+    val permissions = remembered.asStateFlow()
     private var lastNotice = 0L
     /** The player loads what it already played again, on the same session. The others still go by it. */
     private var reloads = false
@@ -493,9 +506,15 @@ class RemoteDevices(
         ) wake.value++
     }
 
-    fun confirm(id: String, accept: Boolean) {
-        if (mutable.value.invite?.id == id) answer?.complete(accept)
+    fun confirm(id: String, reply: RemoteAnswer) {
+        val invite = mutable.value.invite?.takeIf { it.id == id } ?: return
+        if (answer?.complete(reply) != true || reply != RemoteAnswer.Always && reply != RemoteAnswer.Never) return
+        val device = invite.requestedBy ?: return
+        connection?.remember(RemotePermission(device, invite.requestedByName ?: device, allowed = reply == RemoteAnswer.Always))
     }
+
+    /** The next request of [device] is put to the viewer again. */
+    fun askAgain(device: String) { connection?.forget(device) }
 
     fun dismissFailure() { mutable.value = mutable.value.copy(failure = null) }
 
@@ -541,7 +560,9 @@ class RemoteDevices(
                         mutable.value = RemoteState(
                             move = REMOTE_MOVE in caps.features,
                             group = REMOTE_GROUP in caps.features,
+                            launch = REMOTE_LAUNCH in caps.features,
                         )
+                        remembered.value = answers.of(scope)
                         try {
                             val polling = launch { active.poll() }
                             val following = launch { active.keepUp() }
@@ -553,6 +574,7 @@ class RemoteDevices(
                             if (connection === active) {
                                 connection = null
                                 answer = null
+                                remembered.value = emptyList()
                                 mutable.value = RemoteState()
                             }
                         }
@@ -615,6 +637,19 @@ class RemoteDevices(
         active.forgetTransport()
         active.change { stop() }
         active.stop()
+    }
+
+    /** Starts [title] on a phone or tablet that has the app open. Whoever holds it is asked first. */
+    fun launch(device: RemoteDevice, title: SiloCastPlaybackRequest) {
+        val file = title.fileId ?: return
+        connection?.launch(device, RemoteOperation(
+            UUID.randomUUID().toString(), "launch", targetIds = listOf(device.id),
+            position = title.resumePosition?.takeUnless { title.startFromBeginning } ?: 0.0,
+            contentId = title.contentId, fileId = file.toString(),
+            audioTrackId = title.audioTrackIndex?.takeIf { it >= 0 }?.let { "file:$file:audio:$it" },
+            subtitleTrackId = title.subtitleTrackIndex?.takeIf { it >= 0 }?.let { "file:$file:subtitle:$it" },
+            subtitlesOff = true.takeIf { title.subtitleTrackIndex == -1 },
+        ))
     }
 
     private fun operation(
@@ -841,7 +876,7 @@ class RemoteDevices(
             plan.clear()
             clock = newClock()
             val before = mutable.value
-            mutable.value = RemoteState(move = before.move, group = before.group)
+            mutable.value = RemoteState(move = before.move, group = before.group, launch = before.launch)
         }
 
         fun close() {
@@ -1139,6 +1174,35 @@ class RemoteDevices(
 
         fun submit(request: RemoteOperation) = send(request, ::forgetRefusal) { fail(RemoteFailure(it.reason)) }
 
+        fun remember(permission: RemotePermission) {
+            answers.remember(scope, permission)
+            remembered.value = answers.of(scope)
+        }
+
+        fun forget(device: String) {
+            answers.forget(scope, device)
+            remembered.value = answers.of(scope)
+        }
+
+        fun launch(device: RemoteDevice, request: RemoteOperation) {
+            mutable.value = mutable.value.copy(asking = RemoteLaunch(request, device), failure = null)
+            send(request) { notLaunched(request, it.reason) }
+        }
+
+        /** Nothing here shows the phone that was asked, so it has to be named. */
+        private fun notLaunched(request: RemoteOperation, reason: String) {
+            val asked = mutable.value.asking?.takeIf { it.operation.id == request.id } ?: return
+            mutable.value = mutable.value.copy(asking = null)
+            fail(RemoteFailure(reason, listOf(asked.device.name), everywhere = true))
+        }
+
+        /** The phone plays, so this one can control it from here on. */
+        private fun launched(asked: RemoteLaunch) {
+            mutable.value = mutable.value.copy(asking = null)
+            val session = mutable.value.roster?.devices?.find { it.id == asked.device.id }?.sessionId
+            if (session != null && player == null) openPicker(session)
+        }
+
         fun stop() {
             val rooms = plan.state
             val source = rooms.source ?: return
@@ -1339,6 +1403,17 @@ class RemoteDevices(
             plan.departures()?.let { (ended, destination) ->
                 if (destination.id != snapshot.selfId) ended.forEach { completedMoves.tryEmit(RemoteMove(it, destination)) }
             }
+            before.asking?.let { asked ->
+                val receipt = receipt(asked.operation)
+                val id = asked.operation.id
+                when {
+                    receipt?.status == "completed" -> launched(asked)
+                    receipt != null -> notLaunched(asked.operation, receipt.reason ?: "failed")
+                    // The server lists it for a while after it ended. A device that slept through that never hears.
+                    last?.operations?.any { it.id == id } == true && snapshot.operations.none { it.id == id } ->
+                        mutable.value = mutable.value.copy(asking = null)
+                }
+            }
             if (steered?.status == "failed") fail(RemoteFailure(steered.reason ?: "failed"))
             val inFlight = before.transport.takeIf { steered == null }
             val next = transportQueue.next(
@@ -1357,7 +1432,7 @@ class RemoteDevices(
                 joined = null
             }
             if (command == null) {
-                if (mutable.value.invite != null) answer?.complete(false)
+                if (mutable.value.invite != null) answer?.complete(RemoteAnswer.Decline)
                 if (settle()) realign()
                 return true
             }
@@ -1428,6 +1503,17 @@ class RemoteDevices(
             withTimeoutOrNull(SNAPSHOT_MS) { mutable.first { it.roster !== seen } }
         }
 
+        /** Null when nobody answers in time. */
+        private suspend fun ask(cmd: RemoteCommand, nowMs: Long): RemoteAnswer? {
+            val decision = CompletableDeferred<RemoteAnswer>()
+            answer = decision
+            mutable.value = mutable.value.copy(invite = cmd)
+            val reply = withTimeoutOrNull((cmd.remainingMs(nowMs) - 500).coerceAtMost(29_000)) { decision.await() }
+            answer = null
+            mutable.value = mutable.value.copy(invite = null)
+            return reply
+        }
+
         /** Null when the server withdrew the command, or this player already did what it asks. */
         private suspend fun execute(cmd: RemoteCommand, snap: RemoteSnapshot, observedAt: Long): RemoteResponse? {
             fun nowMs(): Long = clock.estimate.offsetMs?.let { offset -> SystemClock.elapsedRealtime() + offset }
@@ -1443,14 +1529,10 @@ class RemoteDevices(
             if (cmd.action == "offer") {
                 if (player != null || !canOpen()) return failed
                 if (!plan.asked(cmd.operationId, snap.selfId) && base.platform == "android") {
-                    val decision = CompletableDeferred<Boolean>()
-                    answer = decision
-                    mutable.value = mutable.value.copy(invite = cmd)
-                    val approved = withTimeoutOrNull((cmd.remainingMs(nowMs()) - 500).coerceAtMost(29_000)) { decision.await() }
-                    answer = null
-                    mutable.value = mutable.value.copy(invite = null)
-                    if (approved == false) return RemoteResponse(cmd.id, DECLINED)
-                    if (approved == null || !live() || !canOpen() || player != null) return failed
+                    val reply = remembered.value.find { it.device == cmd.requestedBy }
+                        ?.let { if (it.allowed) RemoteAnswer.Always else RemoteAnswer.Never } ?: ask(cmd, nowMs())
+                    if (reply == RemoteAnswer.Never || reply == RemoteAnswer.Decline) return RemoteResponse(cmd.id, DECLINED)
+                    if (reply == null || !live() || !canOpen() || player != null) return failed
                 }
                 consent.add(cmd.operationId)
                 if (consent.size > 16) consent.remove(consent.first())

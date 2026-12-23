@@ -7,6 +7,9 @@ const val REMOTE_DEVICES = "remote_devices_v1"
 const val REMOTE_MOVE = "playback_move_v1"
 const val REMOTE_GROUP = "playback_group_v1"
 
+/** A title can start on a screen that only has the app open. */
+const val REMOTE_LAUNCH = "playback_launch_v1"
+
 /** The server takes the moment a position was read, so the network's delay stays out of it. */
 const val REMOTE_SAMPLE_TIME = "remote_sample_time_v1"
 
@@ -71,6 +74,12 @@ data class RemoteOperation(
     val position: Double? = null,
     val name: String? = null,
     @SerialName("group_id") val groupId: String? = null,
+    /** What a `launch` starts. Every other action is about something that plays already. */
+    @SerialName("content_id") val contentId: String? = null,
+    @SerialName("file_id") val fileId: String? = null,
+    @SerialName("audio_track_id") val audioTrackId: String? = null,
+    @SerialName("subtitle_track_id") val subtitleTrackId: String? = null,
+    @SerialName("subtitles_off") val subtitlesOff: Boolean? = null,
 )
 
 @Serializable
@@ -158,6 +167,9 @@ data class RemoteCommand(
     @SerialName("execute_at_ms") val executeAtMs: Long? = null,
     @SerialName("expires_at_ms") val expiresAtMs: Long? = null,
     @SerialName("source_name") val sourceName: String? = null,
+    /** The device whose viewer asks for this. Stays the same for as long as it uses this profile. */
+    @SerialName("requested_by") val requestedBy: String? = null,
+    @SerialName("requested_by_name") val requestedByName: String? = null,
 ) {
     fun remainingMs(nowMs: Long): Long = expiresAtMs?.let { (it - nowMs).coerceAtLeast(0) } ?: 0
 
