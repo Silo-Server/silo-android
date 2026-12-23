@@ -26,27 +26,21 @@ import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.DownloadSubscription
 import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.apiv2.WatchProgressV2Api
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.errorMessage
 import org.siloserver.silo.repository.DownloadSubscriptionRepository
-import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.DownloadsRepository
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.repository.port.LocalContentState
 import org.siloserver.silo.repository.port.LocalPlaybackProgress
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
@@ -76,6 +70,7 @@ data class DownloadItem(
     val posterUrl: String? = null,
     val posterThumbhash: String? = null,
     val posterIsEpisodeStill: Boolean? = null,
+    /** What the profile has watched of it. Any title, not only episodes. */
     val episodeUserData: LeafItemUserData? = null,
     val fileSizeBytes: Long = 0,
     /** Bytes of the whole file, or 0 while nobody knows. */
@@ -100,6 +95,8 @@ data class DownloadItem(
      *  preferred over [quality] for display. Null on older/plain rows. */
     val effectiveQuality: String? = null,
 ) {
+    val isWatched: Boolean get() = episodeUserData?.played == true
+
     /** On its way to this device: transferring, or waiting for its turn or for the server. */
     val isRunning: Boolean
         get() = when (status) {
@@ -164,9 +161,12 @@ internal fun downloadItemDisplayProgress(
 
 internal fun resolveDownloadEpisodeUserData(
     saved: LeafItemUserData?, remote: LeafItemUserData?, localState: LocalContentState?,
-    progress: LocalPlaybackProgress?, localOverridesRemote: Boolean,
-): LeafItemUserData = if (remote != null && !localOverridesRemote) remote
-    else overlayDownloadEpisodeUserData(remote ?: saved, localState, progress)
+    progress: LocalPlaybackProgress?, localOverridesRemote: Boolean, finishedHere: Boolean = false,
+): LeafItemUserData {
+    if (remote != null && !localOverridesRemote) return remote
+    val current = overlayDownloadEpisodeUserData(remote ?: saved, localState, progress)
+    return if (finishedHere) current.copy(played = true) else current
+}
 
 internal fun overlayDownloadEpisodeUserData(
     saved: LeafItemUserData?,
@@ -398,8 +398,7 @@ class DownloadsViewModel(
     private val subscriptionEvaluatorFactory: DownloadSubscriptionEvaluatorFactory,
     private val userItemStatePort: UserItemStatePort,
     private val playerSettingsStore: PlayerSettingsStore,
-    private val catalogRepository: CatalogRepository,
-    private val episodeSpoilerStore: org.siloserver.silo.common.settings.EpisodeSpoilerStore,
+    private val watchProgress: WatchProgressV2Api,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DownloadsUiState(isLoading = true))
@@ -423,22 +422,15 @@ class DownloadsViewModel(
     // that an in-flight reload is about to replace and then wins publication.
     private val sectionsLock = Mutex()
     private val watchRefreshLock = Mutex()
-    private data class EpisodeWatchSnapshot(val userData: LeafItemUserData, val requestedAtMs: Long)
-    private data class ServerEpisodeWatchState(
-        val scope: DownloadScope, val snapshots: Map<String, EpisodeWatchSnapshot>,
-    )
-    @Volatile private var serverEpisodeWatchState: ServerEpisodeWatchState? = null
+    /** What the profile has watched of each download in [metadataByRecordId], by record id. */
+    @Volatile private var userDataByRecordId: Map<String, LeafItemUserData> = emptyMap()
+    private class WatchRead(val scope: DownloadScope, val elapsedAtMs: Long, val readAtMs: Long, val itemIds: Set<String>)
+    private var lastWatchRead: WatchRead? = null
     private val transferRates = DownloadTransferRates()
 
     init {
         playerSettingsStore.keepWatchedDownloadsFlow.onEach { keepWatched ->
             _uiState.update { it.copy(keepWatchedDownloads = keepWatched) }
-        }.launchIn(viewModelScope)
-
-        // Episode watch state only feeds image protection; fetch it once the
-        // profile turns protection on.
-        episodeSpoilerStore.state.map { it.prefs.hideImages }.distinctUntilChanged().drop(1).onEach { hidden ->
-            if (hidden) refreshLocalUserState()
         }.launchIn(viewModelScope)
 
         viewModelScope.launch {
@@ -472,7 +464,7 @@ class DownloadsViewModel(
             refreshSubscriptionsInternal()
             val seeded = metadataByRecordId.values.toList()
             repository.seedFromSidecars(seeded.map { it.record })
-            launch { refreshEpisodeWatchState() }
+            launch { refreshWatchState() }
 
             val keep = seeded.map { it.record.id }.toSet()
             val (refreshServerId, refreshAccountId, refreshProfileId) = activeDownloadScope()
@@ -538,60 +530,74 @@ class DownloadsViewModel(
     /** How fast a running download moves right now; 0 while it is unknown or stalled. */
     fun bytesPerSecond(id: String): Long = transferRates.bytesPerSecond(id, SystemClock.elapsedRealtime())
 
-    fun refreshLocalUserState() {
-        viewModelScope.launch {
-            // Before the first load the sidecars aren't read yet, and
-            // publishing would show the empty state: wait for that load.
-            if (_uiState.value.isLoading) _uiState.first { !it.isLoading }
-            else sectionsLock.withLock {
-                val generation = ++sectionsGeneration
-                val content = withContext(Dispatchers.IO) {
-                    buildContent(repository.records.value.associateBy { it.id })
+    /** Keeps what has been watched up to date while the page shows. */
+    suspend fun followWatchState() {
+        var waiting: Set<String>? = null
+        userItemStatePort.finishedPlaysWaiting().collect { now ->
+            val before = waiting
+            val sent = before.orEmpty() - now
+            waiting = now
+            when {
+                before == null -> viewModelScope.launch {
+                    publishLocalUserState()
+                    refreshWatchState()
                 }
-                if (generation == sectionsGeneration) {
-                    _uiState.update { it.with(content).copy(isLoading = false) }
-                }
+                (now - before).isNotEmpty() -> publishLocalUserState()
+                // The server has these plays now, so only a read from after that says they were finished.
+                metadataByRecordId.values.any { it.watchedItemId in sent && it.episodeUserData?.played != true } ->
+                    viewModelScope.launch { refreshWatchState(force = true) }
             }
-            refreshEpisodeWatchState()
         }
     }
 
-    /** Episode watch state is read only for image protection. */
-    private fun protectsEpisodeArtwork(): Boolean = episodeSpoilerStore.state.value.prefs.hideImages
+    private suspend fun publishLocalUserState() {
+        // Before the first load the sidecars aren't read yet, and
+        // publishing would show the empty state: wait for that load.
+        if (_uiState.value.isLoading) _uiState.first { !it.isLoading }
+        else sectionsLock.withLock {
+            val generation = ++sectionsGeneration
+            val content = withContext(Dispatchers.IO) {
+                userDataByRecordId = currentUserData(metadataByRecordId.values)
+                buildContent(repository.records.value.associateBy { it.id })
+            }
+            if (generation == sectionsGeneration) {
+                _uiState.update { it.with(content).copy(isLoading = false) }
+            }
+        }
+    }
 
-    private suspend fun refreshEpisodeWatchState() {
-        // One read per downloaded episode: skip it unless it can change a tile.
-        if (!protectsEpisodeArtwork()) return
-        // Entry and ON_RESUME can arrive together; share the in-flight refresh.
-        if (!watchRefreshLock.tryLock()) return
+    /**
+     * Reads what the profile has watched and saves it with the downloads, so it also holds offline and after a restart.
+     * [force] reads even right after another read, once one that is under way has ended.
+     */
+    private suspend fun refreshWatchState(force: Boolean = false) {
+        if (force) watchRefreshLock.lock() else if (!watchRefreshLock.tryLock()) return
         try {
             val scope = activeDownloadScope()
-            val owner = catalogRepository.captureWatchAuthority() ?: return
-            val ids = metadataByRecordId.values.filter { it.resolveSidecarMediaType() == DownloadMediaType.TvShow }
-                .map { it.record.episodeId ?: it.record.contentId }.distinct()
-            if (ids.isEmpty()) return
-            val startedAt = System.currentTimeMillis()
-            val limit = Semaphore(4)
-            val snapshots = coroutineScope {
-                ids.map { id -> async {
-                    limit.withPermit {
-                        val response = catalogRepository.getWatchDetail(id, owner)
-                        val data = (response as? ApiResult.Success)?.data?.let { it.userData ?: LeafItemUserData() }
-                        data?.let { id to EpisodeWatchSnapshot(it, startedAt) }
-                    }
-                } }.awaitAll().filterNotNull().toMap()
-            }
-            if (activeDownloadScope() != scope || !catalogRepository.isWatchAuthorityCurrent(owner)) return
-            serverEpisodeWatchState = ServerEpisodeWatchState(scope,
-                serverEpisodeWatchState?.takeIf { it.scope == scope }?.snapshots.orEmpty() + snapshots)
-            sectionsLock.withLock {
-                val generation = ++sectionsGeneration
-                val content = withContext(Dispatchers.IO) { buildContent(repository.records.value.associateBy { it.id }) }
-                if (activeDownloadScope() == scope && catalogRepository.isWatchAuthorityCurrent(owner) &&
-                    generation == sectionsGeneration) {
-                    _uiState.update { it.with(content).copy(isLoading = false) }
-                }
-            }
+            // The server's list leaves ebooks out.
+            val downloads = metadataByRecordId.values.filter { it.resolveSidecarMediaType() != DownloadMediaType.Ebook }
+            val itemIds = downloads.mapTo(mutableSetOf()) { it.watchedItemId }
+            val elapsedMs = SystemClock.elapsedRealtime()
+            // The first load and the page both ask. The list is the profile's whole history, so one read serves them; longer
+            // would miss a season marked meanwhile, which says nothing about its episodes on this device.
+            // Something played here since then isn't in it either.
+            val isFresh = !force && lastWatchRead?.let {
+                it.scope == scope && elapsedMs - it.elapsedAtMs < WATCH_READ_INTERVAL_MS && it.itemIds.containsAll(itemIds) &&
+                    userItemStatePort.contentIdsWithPendingOrNewerUserState(itemIds.toList(), it.readAtMs).isEmpty()
+            } == true
+            if (itemIds.isEmpty() || isFresh) return
+            val owner = watchProgress.capture() ?: return
+            val readAtMs = System.currentTimeMillis()
+            // A failed read changes nothing.
+            val progress = (watchProgress.list(owner) as? ApiResult.Success)?.data ?: return
+            if (activeDownloadScope() != scope || !watchProgress.current(owner)) return
+            metadataStore.saveUserData(
+                scope.serverId, scope.accountId, scope.profileId,
+                downloads.associate { it.record.mediaFileId to (progress[it.watchedItemId] ?: LeafItemUserData()) },
+                readAtMs,
+            )
+            lastWatchRead = WatchRead(scope, elapsedMs, readAtMs, itemIds)
+            publishSections(repository.records.value, forceReload = true)
         } finally {
             watchRefreshLock.unlock()
         }
@@ -601,7 +607,7 @@ class DownloadsViewModel(
         viewModelScope.launch {
             reloadSidecarMetadata()
             refreshSubscriptionsInternal()
-            launch { refreshEpisodeWatchState() }
+            launch { refreshWatchState() }
             val keep = metadataByRecordId.keys
             val (serverId, accountId, profileId) = activeDownloadScope()
             when (val r = repository.refresh(keepIdsAbsentFromServer = keep, serverId = serverId, profileId = profileId, accountId = accountId)) {
@@ -924,6 +930,7 @@ class DownloadsViewModel(
         metadataByRecordId = scoped
             .associate { it.sidecar.record.id to it.sidecar }
             .filterKeys { it !in removingRecordIds && it !in pendingDeletes }
+        userDataByRecordId = currentUserData(metadataByRecordId.values)
         scopeByFileId = scoped.associate {
             it.sidecar.record.mediaFileId to DownloadScope(it.serverId, it.accountId, it.profileId)
         }
@@ -960,6 +967,7 @@ class DownloadsViewModel(
 
     companion object {
         private const val TAG = "DownloadsViewModel"
+        private const val WATCH_READ_INTERVAL_MS = 10_000L
     }
 
     // ── Sectioning + grouping ─────────────────────────────────────────────
@@ -1007,7 +1015,7 @@ class DownloadsViewModel(
             posterUrl = artwork.url,
             posterThumbhash = artwork.thumbhash,
             posterIsEpisodeStill = artwork.isEpisodeStill,
-            episodeUserData = episodeUserData,
+            episodeUserData = userDataByRecordId[record.id] ?: episodeUserData,
             fileSizeBytes = shownBytes,
             expectedBytes = knownSize,
             progress = displayProgress,
@@ -1039,21 +1047,30 @@ class DownloadsViewModel(
         return if (!seriesTitle.isNullOrBlank()) DownloadMediaType.TvShow else DownloadMediaType.Movie
     }
 
-    /** Each episode download's current user data: saved, server, and local state merged. */
-    private suspend fun currentEpisodeUserData(sidecars: List<DownloadSidecar>): Map<String, LeafItemUserData> {
-        val episodes = sidecars.filter { it.resolveSidecarMediaType() == DownloadMediaType.TvShow }
-        val ids = episodes.map { it.record.episodeId ?: it.record.contentId }
-        val states = userItemStatePort.localContentStates(ids)
+    /** The item whose progress counts for this download: the episode, not its series. */
+    private val DownloadSidecar.watchedItemId: String get() = record.episodeId ?: record.contentId
+
+    /** What the profile has watched of each download, by record id: the last server read, and what happened here since. */
+    private suspend fun currentUserData(sidecars: Collection<DownloadSidecar>): Map<String, LeafItemUserData> {
+        val ids = sidecars.map { it.watchedItemId }
+        val marks = userItemStatePort.localContentStates(ids)
         val positions = userItemStatePort.localPlaybackProgressForContent(ids)
-        val serverState = serverEpisodeWatchState?.takeIf { it.scope == activeDownloadScope() }?.snapshots.orEmpty()
-        val localOverrides = serverState.entries.groupBy { it.value.requestedAtMs }.flatMap { (startedAt, snapshots) ->
-            userItemStatePort.contentIdsWithPendingOrNewerUserState(snapshots.map { it.key }, startedAt)
-        }.toSet()
-        return episodes.associate { sidecar ->
-            val id = sidecar.record.episodeId ?: sidecar.record.contentId
-            val data = resolveDownloadEpisodeUserData(sidecar.episodeUserData, serverState[id]?.userData,
-                states[id], positions[id], id in localOverrides)
-            sidecar.record.id to data
+        val finishedHere = userItemStatePort.finishedPlaysWaiting().first()
+        val changedSinceRead = sidecars.groupBy({ it.userDataReadAtMs }, { it.watchedItemId }).flatMapTo(mutableSetOf()) { (readAtMs, read) ->
+            readAtMs?.let { userItemStatePort.contentIdsWithPendingOrNewerUserState(read, it) }.orEmpty()
+        }
+        return sidecars.associate { sidecar ->
+            val id = sidecar.watchedItemId
+            val readAtMs = sidecar.userDataReadAtMs
+            sidecar.record.id to resolveDownloadEpisodeUserData(
+                saved = sidecar.episodeUserData,
+                remote = sidecar.episodeUserData.takeIf { readAtMs != null },
+                // A mark from before the read says nothing against it.
+                localState = marks[id]?.takeIf { readAtMs == null || it.watchedPending || (it.watchedAtMs ?: 0) >= readAtMs },
+                progress = positions[id],
+                localOverridesRemote = id in changedSinceRead,
+                finishedHere = id in finishedHere,
+            )
         }
     }
 
@@ -1062,17 +1079,8 @@ class DownloadsViewModel(
      * overlays in-flight progress.
      */
     private suspend fun buildContent(liveById: Map<String, DownloadRecord>): DownloadsContent {
-        val saved = metadataByRecordId.values.toList()
-        if (saved.isEmpty()) return DownloadsContent()
-        // Watch state only decides image protection: with it off, skip the
-        // Room reads that would otherwise run on every progress tick.
-        val episodeUserDataByRecordId =
-            if (protectsEpisodeArtwork()) currentEpisodeUserData(saved) else emptyMap()
-        val sidecars = saved.map { sidecar ->
-            if (sidecar.record.id in episodeUserDataByRecordId) {
-                sidecar.copy(episodeUserData = episodeUserDataByRecordId[sidecar.record.id])
-            } else sidecar
-        }
+        val sidecars = metadataByRecordId.values.toList()
+        if (sidecars.isEmpty()) return DownloadsContent()
         // Built once per download: each one stats its files on disk.
         val items = sidecars.associate { it.record.id to it.toDownloadItem(liveById[it.record.id]) }
         val (attention, rest) = sidecars.partition { items.getValue(it.record.id).isFailed }

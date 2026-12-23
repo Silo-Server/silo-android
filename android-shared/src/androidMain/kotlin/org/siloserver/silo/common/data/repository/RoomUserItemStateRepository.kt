@@ -19,6 +19,11 @@ import org.siloserver.silo.repository.port.PlaybackWriteScope
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.repository.port.WriteOutcome
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -654,6 +659,21 @@ class RoomUserItemStateRepository(
         }.toSet()
     }
 
+    // The queue says it, not the stored position: that stays after the server has the play, moves back
+    // on a rewatch, and can belong to one part of a book.
+    override fun finishedPlaysWaiting(): Flow<Set<String>> = flow {
+        val snapshot = snapshotProvider()
+        val profileId = snapshot?.profileId ?: return@flow emit(emptySet())
+        emitAll(
+            outboxDao.queuedPositionsSinceMark(snapshot.serverId, snapshot.accountId.orEmpty(), profileId).map { queued ->
+                queued.filter {
+                    val (position, duration) = OutboxOperation.decodePositionPayload(it.payloadJson)
+                    duration != null && position > duration * FINISHED_FRACTION
+                }.mapTo(mutableSetOf()) { it.targetContentId }
+            },
+        )
+    }.distinctUntilChanged()
+
     private suspend fun record(
         contentId: String,
         opKind: String,
@@ -796,6 +816,9 @@ private fun TrackSelectionFingerprintUpdate.applyTo(current: String?): String? =
 // variables, and a customized Home can hold more distinct items than that.
 // Batches stay under the limit alongside the serverId/profileId arguments.
 private const val MAX_IN_LIST_IDS = 900
+
+/** The server's own default for when a title counts as watched, or an ebook as read. */
+private const val FINISHED_FRACTION = 0.9
 
 // Newest local write wins — NOT the furthest position. Picking the max
 // position made a deliberate backward seek (or an old row for a different
