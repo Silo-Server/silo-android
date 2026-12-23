@@ -9,6 +9,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpStatusCode
 import java.lang.reflect.Proxy
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -27,6 +28,7 @@ import org.siloserver.silo.android.auth.ActiveProfileReset
 import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.model.profile.ActiveProfileStore
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.EncryptedTokenManagerImpl
 import org.siloserver.silo.network.ServerRegistry
@@ -65,8 +67,43 @@ class ServerListViewModelRemovalTest {
         }
     }
 
-    private fun viewModel(unregisterPush: suspend (String) -> PushRemoval?): ServerListViewModel {
-        val servers = registry()
+    @Test
+    fun addingAnAccountWhereOneIsOpenSwitchesNothing() = runTest {
+        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
+        val open = AccountEntry(localAccountId = "alex", serverId = "home", addedAtEpochMs = 1)
+        val synced = CompletableDeferred<Unit>()
+        val viewModel = viewModel(
+            { null },
+            registry(beforeSwitch = { error("the open account must stay open") }, activeAccount = open),
+            flushPendingSettings = synced::await,
+        )
+        val expired = viewModel({ null }, registry(activeAccount = open.copy(needsSignIn = true)))
+        try {
+            // Its settings that still wait to sync go first, while it is the open one.
+            viewModel.onAddAccount("home")
+            assertEquals(false, viewModel.uiState.value.addsAccount)
+            synced.complete(Unit)
+            assertEquals(true, viewModel.uiState.value.addsAccount)
+            assertEquals(false, viewModel.uiState.value.isWorking)
+            assertEquals(null, viewModel.uiState.value.failedSwitch)
+            assertEquals(null, viewModel.uiState.value.switchedTo)
+
+            // Nothing to keep open: sign-in must not refresh the expired account by itself.
+            expired.onAddAccount("home")
+            assertEquals(false, expired.uiState.value.addsAccount)
+            assertEquals(ServerSwitchDestination.Login, expired.uiState.value.switchedTo)
+        } finally {
+            viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            expired.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
+            Dispatchers.resetMain()
+        }
+    }
+
+    private fun viewModel(
+        unregisterPush: suspend (String) -> PushRemoval?,
+        servers: ServerRegistry = registry(),
+        flushPendingSettings: suspend () -> Unit = {},
+    ): ServerListViewModel {
         val tokens = TokenManagerImpl()
         val profiles = ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), tokens)
         val launchPreferences = RuntimeEnvironment.getApplication().getSharedPreferences("launch", Context.MODE_PRIVATE)
@@ -79,6 +116,7 @@ class ServerListViewModelRemovalTest {
                 ActiveProfileStore(profiles), idle(), idle(), idle(), idle(),
             ),
             unregisterPush = unregisterPush,
+            flushPendingSettings = flushPendingSettings,
         )
     }
 
@@ -145,7 +183,10 @@ class ServerListViewModelRemovalTest {
     }
 
     /** "home" is active and "cabin" saved; records what is removed. */
-    private fun registry(beforeSwitch: () -> Unit = {}): ServerRegistry {
+    private fun registry(
+        beforeSwitch: () -> Unit = {},
+        activeAccount: AccountEntry? = null,
+    ): ServerRegistry {
         val home = ServerEntry(id = "home", url = "https://home.example")
         val entries = MutableStateFlow(listOf(home, ServerEntry(id = "cabin", url = "https://cabin.example")))
         val active = MutableStateFlow<String?>(home.id)
@@ -155,8 +196,9 @@ class ServerListViewModelRemovalTest {
                 "getActiveServerId" -> active
                 "getActiveEntry" -> MutableStateFlow(home)
                 // No signed-in accounts: removal has none to sign out first.
-                "getAccounts" -> MutableStateFlow(emptyList<org.siloserver.silo.model.server.AccountEntry>())
+                "getAccounts" -> MutableStateFlow(emptyList<AccountEntry>())
                 "getActiveAccountId" -> MutableStateFlow<String?>(null)
+                "getActiveAccount" -> MutableStateFlow(activeAccount)
                 "switchToAccount" -> {
                     beforeSwitch()
                     active.value = args[0] as String

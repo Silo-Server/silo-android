@@ -38,6 +38,9 @@ enum class ChangeAccountDestination {
 
     /** Sign-in on the now-active server: a new account, or an expired one with its username filled in. */
     SignIn,
+
+    /** Sign-in over this screen, for another account beside the open one. */
+    AddAccount,
 }
 
 data class FailedAccountSwitch(val serverId: String, val accountId: String?)
@@ -117,8 +120,22 @@ class ChangeAccountViewModel(
         switchTo(account.serverId, account.localAccountId)
     }
 
-    /** "Add an account" / "Sign in on {server}": the server becomes active with no account, and sign-in adds one. */
-    fun onAddAccount(serverId: String) = switchTo(serverId, accountId = null)
+    /**
+     * "Add an account" / "Sign in on {server}": the server becomes active with
+     * no account, and sign-in adds one. An account open there stays open until
+     * another signs in, so leaving sign-in returns to it.
+     */
+    fun onAddAccount(serverId: String) {
+        if (!registry.hasOpenAccountOn(serverId)) {
+            switchTo(serverId, accountId = null)
+        } else if (!_uiState.value.isWorking && !accountSwitch.isLocked) {
+            _uiState.update { it.copy(isWorking = true) }
+            viewModelScope.launch {
+                flushBeforeAddingAccount(flushPendingSettings)
+                _uiState.update { it.copy(isWorking = false, destination = ChangeAccountDestination.AddAccount) }
+            }
+        }
+    }
 
     fun dismissSwitchFailure() {
         _uiState.update { it.copy(failedSwitch = null) }
@@ -159,6 +176,25 @@ class ChangeAccountViewModel(
 
     fun onDestinationConsumed() {
         _uiState.update { it.copy(destination = null) }
+    }
+}
+
+/** [serverId] is the active server and an account is open there: signing in to another needs no switch first. */
+internal fun ServerRegistry.hasOpenAccountOn(serverId: String): Boolean =
+    activeServerId.value == serverId && activeAccount.value?.needsSignIn == false
+
+/**
+ * Pushes the open account's settings that still wait to sync, within
+ * [ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS]: once another account signs in they have
+ * nowhere to go. A failed push doesn't keep anyone from signing in.
+ */
+internal suspend fun flushBeforeAddingAccount(flushPendingSettings: suspend () -> Unit) {
+    try {
+        withTimeoutOrNull(ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS) { flushPendingSettings() }
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (_: Exception) {
+        // Best effort, like the timeout.
     }
 }
 
