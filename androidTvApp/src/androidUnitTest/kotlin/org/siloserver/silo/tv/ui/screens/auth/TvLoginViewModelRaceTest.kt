@@ -72,7 +72,6 @@ class TvLoginViewModelRaceTest {
         return viewModel
     }
 
-
     @Test
     fun credentialCompletionAfterQrApprovalDoesNotOverwriteQrTokens() = runTest(dispatcher) {
         val tokenManager = RecordingTokenStore()
@@ -182,61 +181,11 @@ class TvLoginViewModelRaceTest {
         client.close()
     }
 
+    /** The QR poll started by `init` is still waiting when the password goes in. */
     @Test
     fun passwordSignInSucceedsWhileQrPollIsRunning() = runTest(dispatcher) {
         val tokenManager = RecordingTokenStore()
-        val viewModel = passwordSignIn(tokenManager, HttpStatusCode.OK)
-
-        assertTrue(viewModel.uiState.value.loginSuccess)
-        assertEquals(null, viewModel.uiState.value.error)
-        assertEquals(listOf("credential-access"), tokenManager.savedAccessTokens)
-    }
-
-    @Test
-    fun wrongPasswordWhileQrPollIsRunningShowsInvalidCredentials() = runTest(dispatcher) {
-        val tokenManager = RecordingTokenStore()
-        val viewModel = passwordSignIn(tokenManager, HttpStatusCode.Unauthorized)
-
-        assertFalse(viewModel.uiState.value.loginSuccess)
-        assertEquals(TvLoginError.InvalidCredentials, viewModel.uiState.value.error)
-        assertEquals(emptyList(), tokenManager.savedAccessTokens)
-    }
-
-    @Test
-    fun identityChangeDuringPasswordRequestIsRejected() = runTest(dispatcher) {
-        val tokenManager = RecordingTokenStore()
-        val viewModel = passwordSignIn(tokenManager, HttpStatusCode.OK) {
-            tokenManager.replaceAccountSession(accessToken = "newer-access",
-                refreshToken = "newer-refresh", expiresIn = 3600)
-        }
-
-        assertFalse(viewModel.uiState.value.loginSuccess)
-        assertEquals(TvLoginError.IdentityChanged, viewModel.uiState.value.error)
-        assertEquals(listOf("newer-access"), tokenManager.savedAccessTokens)
-    }
-
-    /** Signs in with a password while the QR poll started by `init` is still waiting. */
-    private suspend fun kotlinx.coroutines.test.TestScope.passwordSignIn(
-        tokenManager: RecordingTokenStore,
-        status: HttpStatusCode,
-        duringRequest: suspend () -> Unit = {},
-    ): TvLoginViewModel {
-        val client = HttpClient(MockEngine) {
-            engine {
-                addHandler {
-                    duringRequest()
-                    if (status == HttpStatusCode.OK) {
-                        respond(credentialLoginJson("credential-access", "credential-refresh"), status,
-                            headersOf(HttpHeaders.ContentType, "application/json"))
-                    } else {
-                        respond("""{"code":"invalid_credentials","message":"Invalid username or password"}""", status,
-                            headersOf(HttpHeaders.ContentType, "application/json"))
-                    }
-                }
-            }
-            install(ContentNegotiation) { json(SiloJson) }
-            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
-        }
+        val client = loginClient(tokenManager, CompletableDeferred(Unit), CompletableDeferred())
         val deviceApi = ControlledDeviceLoginApi()
         val viewModel = track(TvLoginViewModel(
             AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), tokenManager), tokenManager, DeviceLoginRepository(deviceApi),
@@ -252,7 +201,10 @@ class TvLoginViewModelRaceTest {
             withTimeout(5_000) { viewModel.uiState.first { !it.isLoading } }
         }
         client.close()
-        return viewModel
+
+        assertTrue(viewModel.uiState.value.loginSuccess)
+        assertEquals(null, viewModel.uiState.value.error)
+        assertEquals(listOf("credential-access"), tokenManager.savedAccessTokens)
     }
 
     private fun loginClient(

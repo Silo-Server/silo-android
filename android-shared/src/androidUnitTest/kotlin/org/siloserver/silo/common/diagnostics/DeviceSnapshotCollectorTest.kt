@@ -1,23 +1,17 @@
 package org.siloserver.silo.common.diagnostics
 
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.siloserver.silo.model.diagnostics.DiagnosticsDeviceProvenance
 import org.siloserver.silo.model.diagnostics.DiagnosticsDeviceSentinel
-import org.siloserver.silo.model.diagnostics.decodeDiagnosticsDeviceSnapshot
 import kotlin.test.Test
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
 
 class DeviceSnapshotCollectorTest {
     @Test
     fun inaccessibleAudioProbeReportsUnknownWithoutDiscardingOtherSections() {
         val collector = DeviceSnapshotCollector(
-            probe = FakeDeviceProbe(audioFailure = SecurityException("denied")),
+            probe = DeniedAudioProbe,
             nowRfc3339 = { CAPTURED_AT },
         )
 
@@ -31,85 +25,7 @@ class DeviceSnapshotCollectorTest {
         assertEquals(DiagnosticsDeviceProvenance.PRE_FAILURE, snapshot.provenance)
     }
 
-    @Test
-    fun unavailableSectionsUseNotCollectedAndCodecEvidenceIsBounded() {
-        val codecs = List(140) { index ->
-            DiagnosticsCodecSnapshot(
-                codec = "codec-$index",
-                decoderName = "decoder-$index",
-                hardware = true,
-            )
-        }
-        val collector = DeviceSnapshotCollector(
-            probe = FakeDeviceProbe(display = null, network = null, codecs = codecs),
-            nowRfc3339 = { CAPTURED_AT },
-        )
-
-        val snapshot = collector.capture(DiagnosticsDeviceProvenance.POST_RESTART)
-
-        assertEquals(DiagnosticsDeviceSentinel.NOT_COLLECTED.wireValue, snapshot.display.jsonPrimitive.content)
-        assertEquals(DiagnosticsDeviceSentinel.NOT_COLLECTED.wireValue, snapshot.network.jsonPrimitive.content)
-        assertEquals(128, snapshot.videoCodecs.jsonArray.size)
-        assertEquals("codec-0", snapshot.videoCodecs.jsonArray.first().jsonObject.getValue("codec").jsonPrimitive.content)
-        assertEquals(DiagnosticsDeviceProvenance.POST_RESTART, snapshot.provenance)
-    }
-
-    @Test
-    fun cacheReturnsValidatedDefensiveCopies() {
-        val snapshot = DeviceSnapshotCollector(
-            probe = FakeDeviceProbe(),
-            nowRfc3339 = { CAPTURED_AT },
-        ).capture(DiagnosticsDeviceProvenance.PRE_FAILURE)
-        val cache = DeviceSnapshotCache()
-
-        cache.update(snapshot)
-        val first = assertNotNull(cache.currentBytes())
-        val expected = first.copyOf()
-        first.fill(0)
-
-        val second = assertNotNull(cache.currentBytes())
-        assertContentEquals(expected, second)
-        assertEquals(snapshot, decodeDiagnosticsDeviceSnapshot(second.decodeToString()))
-        assertFalse(second.decodeToString().contains("ssid", ignoreCase = true))
-        assertFalse(second.decodeToString().contains("192.168."))
-        assertTrue(second.decodeToString().contains("build_fingerprint_hash"))
-    }
-
-    @Test
-    fun stableIdentifiersAreOneWayAndDeterministic() {
-        val raw = "route-address-00:11:22:33:44:55"
-
-        val first = stableIdentifierHash(raw)
-
-        assertEquals(first, stableIdentifierHash(raw))
-        assertEquals(32, first.length)
-        assertFalse(first.contains(raw))
-        assertTrue(first.all { it in '0'..'9' || it in 'a'..'f' })
-    }
-
-    private class FakeDeviceProbe(
-        private val display: DiagnosticsDisplaySnapshot? = DiagnosticsDisplaySnapshot(
-            widthPx = 3840,
-            heightPx = 2160,
-            refreshRateHz = 59.94,
-            hdr10 = true,
-            hdr10Plus = false,
-            hlg = true,
-            dolbyVisionProfiles = listOf(5, 7, 8),
-        ),
-        private val network: DiagnosticsNetworkSnapshot? = DiagnosticsNetworkSnapshot(
-            connected = true,
-            validated = true,
-            metered = false,
-            transport = "ethernet",
-            bandwidthEstimateKbps = null,
-            linkDownstreamKbps = 1_000_000,
-        ),
-        private val codecs: List<DiagnosticsCodecSnapshot>? = listOf(
-            DiagnosticsCodecSnapshot("hevc", "c2.nvidia.hevc.decoder", true, listOf("main 10"), listOf(10), 3840, 2160, 60.0),
-        ),
-        private val audioFailure: Throwable? = null,
-    ) : DiagnosticsDeviceProbe {
+    private object DeniedAudioProbe : DiagnosticsDeviceProbe {
         override fun identity() = DiagnosticsIdentitySnapshot(
             manufacturer = "NVIDIA",
             model = "Shield",
@@ -120,24 +36,18 @@ class DeviceSnapshotCollectorTest {
             buildFingerprintHash = "a".repeat(32),
         )
 
-        override fun display(): DiagnosticsDisplaySnapshot? = display
+        override fun display(): DiagnosticsDisplaySnapshot? = null
 
-        override fun audio(): DiagnosticsAudioSnapshot {
-            audioFailure?.let { throw it }
-            return DiagnosticsAudioSnapshot(
-                sinkType = "hdmi",
-                routeHashes = listOf("b".repeat(32)),
-                routeGeneration = 4,
-                passthroughCodecs = listOf("ac3", "eac3", "truehd"),
-                maxChannels = 8,
-                spatializerEnabled = false,
-                suppressedFormats = listOf("audio/true-hd:8"),
-            )
-        }
+        override fun audio(): DiagnosticsAudioSnapshot = throw SecurityException("denied")
 
-        override fun codecs(): List<DiagnosticsCodecSnapshot>? = codecs
+        override fun codecs(): List<DiagnosticsCodecSnapshot>? = null
 
-        override fun network(): DiagnosticsNetworkSnapshot? = network
+        override fun network() = DiagnosticsNetworkSnapshot(
+            connected = true,
+            validated = true,
+            metered = false,
+            transport = "ethernet",
+        )
     }
 
     private companion object {

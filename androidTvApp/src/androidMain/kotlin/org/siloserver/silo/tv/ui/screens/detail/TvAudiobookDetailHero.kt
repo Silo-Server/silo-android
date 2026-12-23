@@ -291,7 +291,7 @@ private val FocusRoom = 8.dp
 
 // Sizes are tvOS points at half scale, raised to the TV app's 14sp floor except
 // the uppercase tracked chrome (eyebrow, series line), which keeps the
-// detail hero eyebrow's approved 12sp (TvTypographyReadabilityTest).
+// detail hero eyebrow's approved 12sp.
 
 /** tvOS `TVAudiobookStyle.gold`: the warm gold of the series locator. */
 private val SeriesGold = Color(0.913f, 0.835f, 0.635f).copy(alpha = 0.8f)

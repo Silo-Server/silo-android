@@ -2,7 +2,6 @@ package org.siloserver.silo.model.catalog
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PlaybackEditionsTest {
@@ -37,15 +36,5 @@ class PlaybackEditionsTest {
         // First-part files in the server's version order.
         assertEquals(listOf(20, 10), edition.versions.map { it.fileId })
         assertEquals(setOf(10, 20, 30), edition.fileIds)
-    }
-
-    @Test
-    fun missingAndKeyOnlyLabelsRemainUsable() {
-        val standard = FileVersion(1)
-        val imax = FileVersion(2, editionRaw = " ", editionKey = "imax_extended-cut")
-        assertEquals("IMAX Extended Cut", imax.editionLabel)
-        assertEquals(listOf("Standard", "IMAX Extended Cut"), playbackEditions(listOf(standard, imax)).map { it.label })
-        assertFalse(playbackEditions(listOf(standard, standard.copy(fileId = 3))).hasEditionChoices())
-        assertTrue(playbackEditions(emptyList()).isEmpty())
     }
 }

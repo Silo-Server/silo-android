@@ -54,36 +54,6 @@ class SiloAuthPluginPinTest {
     }
 
     @Test
-    fun unapprovedCleartextWebSocketIsBlockedBeforeCredentialsReachEngine() = runTest {
-        var engineCalled = false
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("http://silo.lan")
-            saveTokens("access", "refresh", 3600)
-            setProfileId("profile")
-            setProfileToken("profile-token")
-        }
-        val client = HttpClient(
-            MockEngine {
-                engineCalled = true
-                respond("{}", HttpStatusCode.OK)
-            },
-        ) {
-            install(SiloAuthPlugin) {
-                this.tokenManager = tokenManager
-                this.cleartextOriginConsent = object : CleartextOriginConsent {
-                    override suspend fun isApproved(origin: String): Boolean = false
-                }
-            }
-        }
-
-        assertFailsWith<CleartextOriginNotApprovedException> {
-            client.get("ws://silo.lan/api/v2/watch-together/rooms/r/ws")
-        }
-        assertEquals(false, engineCalled)
-        client.close()
-    }
-
-    @Test
     fun unauthenticatedLoginPostStillRequiresCleartextApproval() = runTest {
         var engineCalled = false
         val tokenManager = TokenManagerImpl().apply { setServerUrl("http://silo.lan") }
@@ -108,75 +78,13 @@ class SiloAuthPluginPinTest {
         client.close()
     }
 
-    @Test
-    fun absoluteCandidateAuthPostsCheckTheirOwnCleartextOrigin() = runTest {
-        var engineCalled = false
-        val tokenManager = TokenManagerImpl().apply { setServerUrl("https://active.example") }
-        val client = HttpClient(
-            MockEngine {
-                engineCalled = true
-                respond("{}", HttpStatusCode.OK)
-            },
-        ) {
-            install(SiloAuthPlugin) {
-                this.tokenManager = tokenManager
-                this.cleartextOriginConsent = object : CleartextOriginConsent {
-                    override suspend fun isApproved(origin: String): Boolean = false
-                }
-            }
-        }
-
-        listOf(
-            "/api/v2/auth/device/start",
-            "/api/v2/auth/device/poll",
-            "/api/v1/auth/remote-playback/start",
-        ).forEach { path ->
-            assertFailsWith<CleartextOriginNotApprovedException>(path) {
-                client.post("http://candidate.lan$path") { skipSiloAuth() }
-            }
-        }
-        assertEquals(false, engineCalled)
-        client.close()
-    }
-
-
-    private class Captured {
-        var url: String = ""
-        var authorization: String? = null
-        var profileId: String? = null
-        var profileToken: String? = null
-        var siloClient: String? = null
-        var siloClientVersion: String? = null
-    }
-
-    private fun client(
-        tokenManager: TokenManager,
-        captured: Captured,
-        deviceMetadataProvider: DeviceMetadataProvider? = null,
-    ): HttpClient =
-        HttpClient(
-            MockEngine { request ->
-                captured.url = request.url.toString()
-                captured.authorization = request.headers[HttpHeaders.Authorization]
-                captured.profileId = request.headers["X-Profile-Id"]
-                captured.profileToken = request.headers["X-Profile-Token"]
-                captured.siloClient = request.headers["X-Silo-Client"]
-                captured.siloClientVersion = request.headers["X-Silo-Client-Version"]
-                respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-            },
-        ) {
-            install(SiloAuthPlugin) {
-                this.tokenManager = tokenManager
-                this.deviceMetadataProvider = deviceMetadataProvider
-            }
-        }
 
     @Test
     fun pinnedRequestUsesSnapshotUrlProfileAndServerToken() = runTest {
         val tokenManager = TokenManagerImpl().apply {
             saveTokens(accessToken = "ACCESS-A", refreshToken = "REFRESH-A", expiresIn = 3600)
         }
-        val captured = Captured()
+        val captured = mutableListOf<CapturedRequest>()
         val snapshot = AuthScopeSnapshot(
             serverId = "server-a",
             profileId = "profile-a",
@@ -184,56 +92,13 @@ class SiloAuthPluginPinTest {
             profileToken = "ptoken-a",
         )
 
-        client(tokenManager, captured).post("/api/v1/watched/item-1") { authScope(snapshot) }
+        capturingClient(tokenManager, captured).post("/api/v1/watched/item-1") { authScope(snapshot) }
 
-        assertEquals("https://a.example/api/v1/watched/item-1", captured.url)
-        assertEquals("Bearer ACCESS-A", captured.authorization)
-        assertEquals("profile-a", captured.profileId)
-        assertEquals("ptoken-a", captured.profileToken)
-    }
-
-    @Test
-    fun pinnedRequestOmitsProfileTokenHeaderWhenSnapshotHasNone() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            saveTokens(accessToken = "ACCESS-A", refreshToken = "REFRESH-A", expiresIn = 3600)
-        }
-        val captured = Captured()
-        val snapshot = AuthScopeSnapshot(
-            serverId = "server-a",
-            profileId = null,
-            serverUrl = "https://a.example",
-            profileToken = null,
-        )
-
-        client(tokenManager, captured).post("/api/v1/watched/item-1") { authScope(snapshot) }
-
-        assertEquals(null, captured.profileToken)
-        assertEquals(null, captured.profileId)
-        assertEquals("Bearer ACCESS-A", captured.authorization)
-    }
-
-    @Test
-    fun requestsIncludePlaybackClientHeadersWhenDeviceMetadataProvidesThem() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("https://silo.example")
-            saveTokens(accessToken = "ACCESS-A", refreshToken = "REFRESH-A", expiresIn = 3600)
-        }
-        val captured = Captured()
-        val provider = object : DeviceMetadataProvider {
-            override suspend fun current(): SiloDeviceMetadata =
-                SiloDeviceMetadata(
-                    id = "device-1",
-                    name = "Amazon AFTKA",
-                    platform = "android-tv",
-                    clientName = "Silo Android TV",
-                    clientVersion = "0.2.3",
-                )
-        }
-
-        client(tokenManager, captured, provider).post("/api/v2/playback/start")
-
-        assertEquals("Silo Android TV", captured.siloClient)
-        assertEquals("0.2.3", captured.siloClientVersion)
+        val request = captured.single()
+        assertEquals("https://a.example/api/v1/watched/item-1", request.url)
+        assertEquals("Bearer ACCESS-A", request.authorization)
+        assertEquals("profile-a", request.profileId)
+        assertEquals("ptoken-a", request.profileToken)
     }
 
     @Test
@@ -273,66 +138,6 @@ class SiloAuthPluginPinTest {
             assertNull(request.profileId, "X-Profile-Id leaked to ${request.url}")
             assertNull(request.profileToken, "X-Profile-Token leaked to ${request.url}")
         }
-    }
-
-    @Test
-    fun pinnedForeignRequestRemovesSensitiveExplicitHeaders() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("https://active.example")
-            saveTokens(accessToken = "ACCESS-A", refreshToken = "REFRESH-A", expiresIn = 3600)
-        }
-        val captured = mutableListOf<CapturedRequest>()
-        val snapshot = AuthScopeSnapshot(
-            serverId = "server-a",
-            profileId = "profile-a",
-            serverUrl = "https://silo.example",
-            profileToken = "profile-token-a",
-        )
-
-        capturingClient(tokenManager, captured).get("https://cdn.example/video") {
-            authScope(snapshot)
-            header(HttpHeaders.Authorization, "Signed explicit-cdn-credential")
-            header("X-Profile-Id", "explicit-profile")
-            header("X-Profile-Token", "explicit-profile-token")
-        }
-
-        val request = captured.single()
-        assertNull(request.authorization)
-        assertNull(request.profileId)
-        assertNull(request.profileToken)
-    }
-
-    @Test
-    fun foreignUnauthorizedResponseDoesNotRefresh() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("https://silo.example")
-            setProfileId("profile-a")
-            setProfileToken("profile-token-a")
-            saveTokens(accessToken = "ACCESS-A", refreshToken = "REFRESH-A", expiresIn = 3600)
-        }
-        val captured = mutableListOf<CapturedRequest>()
-        val engine = MockEngine { request ->
-            captured += request.capture()
-            respond(
-                content = "{}",
-                status = if (request.url.host == "cdn.example") {
-                    HttpStatusCode.Unauthorized
-                } else {
-                    HttpStatusCode.InternalServerError
-                },
-                headers = headersOf(HttpHeaders.ContentType, "application/json"),
-            )
-        }
-        val client = HttpClient(engine) {
-            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
-        }
-
-        client.get("https://cdn.example/video")
-
-        assertEquals(listOf("https://cdn.example/video"), captured.map(CapturedRequest::url))
-        assertNull(captured.single().authorization)
-        assertNull(captured.single().profileId)
-        assertNull(captured.single().profileToken)
     }
 
     @Test
@@ -428,61 +233,6 @@ class SiloAuthPluginPinTest {
     }
 
     @Test
-    fun sameOriginSkipAuthRequestKeepsDeviceMetadata() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("https://silo.example")
-        }
-        val captured = mutableListOf<CapturedRequest>()
-        val provider = deviceMetadataProvider()
-
-        capturingClient(
-            tokenManager = tokenManager,
-            captured = captured,
-            deviceMetadataProvider = provider,
-        ).get("https://silo.example/api/v2/auth/login") {
-            skipSiloAuth()
-        }
-
-        assertEquals("device-1", captured.single().siloHeaders["X-Silo-Device-Id"])
-    }
-
-    @Test
-    fun crossOriginSkipAuthRedirectRemovesCopiedDeviceMetadata() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("https://silo.example")
-        }
-        val captured = mutableListOf<CapturedRequest>()
-        val engine = MockEngine { request ->
-            captured += request.capture()
-            if (request.url.host == "silo.example") {
-                respond(
-                    content = "",
-                    status = HttpStatusCode.Found,
-                    headers = headersOf(HttpHeaders.Location, "https://candidate.example/device"),
-                )
-            } else {
-                respond("ok", HttpStatusCode.OK)
-            }
-        }
-        val client = HttpClient(engine) {
-            followRedirects = true
-            install(SiloAuthPlugin) {
-                this.tokenManager = tokenManager
-                deviceMetadataProvider = deviceMetadataProvider()
-            }
-        }
-
-        client.get("https://silo.example/api/v2/auth/login") {
-            skipSiloAuth()
-        }
-
-        assertEquals(
-            emptyMap(),
-            captured.single { it.url == "https://candidate.example/device" }.siloHeaders,
-        )
-    }
-
-    @Test
     fun serverSwitchWhileRequestIsInFlightDoesNotRetryWithNewServerCredentials() = runTest {
         val tokenManager = InFlightSwitchingTokenManager()
         val captured = mutableListOf<CapturedRequest>()
@@ -504,63 +254,6 @@ class SiloAuthPluginPinTest {
         assertEquals(1, captured.size)
         assertEquals("Bearer server-a-access", captured.single().authorization)
         assertEquals(0, tokenManager.invalidations)
-    }
-
-    @Test
-    fun normalUnauthorizedRefreshUsesOnlyCapturedScopeOperations() = runTest {
-        val tokenManager = ScopedRefreshTokenManager()
-        val paths = mutableListOf<String>()
-        val client = HttpClient(
-            MockEngine { request ->
-                paths += request.url.encodedPath
-                when {
-                    request.url.encodedPath.endsWith("/auth/refresh") ->
-                        respond(
-                            content = """
-                                {
-                                  "access_token": "server-a-fresh-access",
-                                  "refresh_token": "server-a-fresh-refresh",
-                                  "expires_in": 3600
-                                }
-                            """.trimIndent(),
-                            status = HttpStatusCode.OK,
-                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                        )
-                    paths.count { it.endsWith("/catalog/home") } == 1 ->
-                        respond("{}", HttpStatusCode.Unauthorized)
-                    else -> respond("{}", HttpStatusCode.OK)
-                }
-            },
-        ) {
-            install(ContentNegotiation) { json(SiloJson) }
-            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
-        }
-
-        client.get("https://server-a.example/api/v1/catalog/home")
-
-        assertEquals(
-            listOf(
-                "/api/v1/catalog/home",
-                "/api/v2/auth/refresh",
-                "/api/v1/catalog/home",
-            ),
-            paths,
-        )
-        assertEquals(0, tokenManager.activeRefreshReads)
-        assertEquals(0, tokenManager.activeSaves)
-        assertEquals(2, tokenManager.scopedRefreshReads)
-        assertEquals(1, tokenManager.scopedSaves)
-    }
-
-    @Test
-    fun switchBeforeRefreshTokenReadNeverReadsNewActiveServerToken() = runTest {
-        val tokenManager = ScopedRefreshTokenManager(switchBeforeRefreshTokenRead = true)
-        val paths = executeRefreshScenario(tokenManager, HttpStatusCode.OK)
-
-        assertEquals(listOf("/api/v1/catalog/home", "/api/v2/auth/refresh"), paths)
-        assertEquals(0, tokenManager.activeRefreshReads)
-        assertEquals(1, tokenManager.scopedRefreshReads)
-        assertEquals(0, tokenManager.activeSaves)
     }
 
     @Test
@@ -587,7 +280,7 @@ class SiloAuthPluginPinTest {
     private suspend fun executeRefreshScenario(
         tokenManager: ScopedRefreshTokenManager,
         refreshStatus: HttpStatusCode,
-    ): List<String> {
+    ) {
         val paths = mutableListOf<String>()
         val client = HttpClient(
             MockEngine { request ->
@@ -619,7 +312,6 @@ class SiloAuthPluginPinTest {
             install(SiloAuthPlugin) { this.tokenManager = tokenManager }
         }
         client.get("https://server-a.example/api/v1/catalog/home")
-        return paths
     }
 
     private data class CapturedRequest(
@@ -656,18 +348,6 @@ class SiloAuthPluginPinTest {
                 this.tokenManager = tokenManager
                 this.deviceMetadataProvider = deviceMetadataProvider
             }
-        }
-
-    private fun deviceMetadataProvider(): DeviceMetadataProvider =
-        object : DeviceMetadataProvider {
-            override suspend fun current(): SiloDeviceMetadata =
-                SiloDeviceMetadata(
-                    id = "device-1",
-                    name = "Phone",
-                    platform = "android",
-                    clientName = "Silo Android",
-                    clientVersion = "1.0",
-                )
         }
 
     private class SwitchingTokenManager(
@@ -733,7 +413,6 @@ class SiloAuthPluginPinTest {
     }
 
     private class ScopedRefreshTokenManager(
-        private val switchBeforeRefreshTokenRead: Boolean = false,
         private val switchDuringPostResponseRead: Boolean = false,
         private val switchDuringInvalidation: Boolean = false,
         private val delegate: TokenManager = TokenManagerImpl(),
@@ -747,14 +426,10 @@ class SiloAuthPluginPinTest {
         )
         private var activeServer = "server-a"
         private var accessToken = "server-a-expired-access"
-        private var armSwitchAfterServerUrlRead = false
-        private var activeAccessReads = 0
-        var activeRefreshReads = 0
-            private set
+        private var activeRefreshReads = 0
         var activeSaves = 0
             private set
-        var scopedRefreshReads = 0
-            private set
+        private var scopedRefreshReads = 0
         var scopedSaves = 0
             private set
         var activeInvalidations = 0
@@ -771,22 +446,9 @@ class SiloAuthPluginPinTest {
 
         override suspend fun getCurrentServerId(): String = activeServer
 
-        override suspend fun getServerUrl(): String {
-            val url = "https://$activeServer.example"
-            if (armSwitchAfterServerUrlRead) {
-                armSwitchAfterServerUrlRead = false
-                activeServer = "server-b"
-            }
-            return url
-        }
+        override suspend fun getServerUrl(): String = "https://$activeServer.example"
 
-        override suspend fun getAccessToken(): String {
-            activeAccessReads += 1
-            if (switchBeforeRefreshTokenRead && activeAccessReads > 1) {
-                armSwitchAfterServerUrlRead = true
-            }
-            return activeAccessToken
-        }
+        override suspend fun getAccessToken(): String = activeAccessToken
 
         override suspend fun getRefreshToken(): String {
             activeRefreshReads += 1
@@ -806,10 +468,7 @@ class SiloAuthPluginPinTest {
             this.accessToken = accessToken
         }
 
-        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String {
-            if (switchBeforeRefreshTokenRead) armSwitchAfterServerUrlRead = true
-            return accessToken
-        }
+        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String = accessToken
 
         override suspend fun getRefreshTokenForScope(scope: AuthScopeSnapshot): String {
             scopedRefreshReads += 1

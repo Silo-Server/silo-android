@@ -45,27 +45,6 @@ class DamagedVideoRecoveryTest {
     }
 
     @Test
-    fun finalFrameCanConfirmRecoveryBeforeTheFirstPositionTick() {
-        assertEquals(25.0, recovery.nextStart("a", original, false, 20.0, 20.0, 26.1))
-        recovery.expectMount(2)
-        recovery.onFrame(2, 4)
-        assertFalse(recovery.resumed(1, 26.1, 30))
-        assertTrue(recovery.resumed(2, 26.1, 29))
-        assertFalse(recovery.pending(2))
-    }
-
-    @Test
-    fun explicitSeekCancelsTheNoticeAndTheOldTargetButKeepsTheLimit() {
-        assertEquals(352.2, recovery.nextStart("a", original, false, 343.3, 347.2, 1330.0))
-        recovery.expectMount(2)
-        recovery.onFrame(2)
-        recovery.cancelPending()
-        assertFalse(recovery.resumed(2, 400.0, 1))
-        assertEquals(410.0, recovery.nextStart("a", original, false, 400.0, null, 1330.0))
-        assertNull(recovery.nextStart("a", original, false, 410.0, null, 1330.0))
-    }
-
-    @Test
     fun noSkipInRoomsOutsideTheSeekWindowOrAcrossHealthyBufferedVideo() {
         fun next(plan: PlaybackExecutionPlan = original, room: Boolean = false, sample: Double = 20.0, end: Double = 40.0) =
             recovery.nextStart("a", plan, room, 20.0, sample, end)

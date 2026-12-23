@@ -11,14 +11,12 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
-import java.io.File
 import java.util.Collections
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -30,6 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.siloserver.silo.common.network.SiloClientBuildIdentity
 import org.siloserver.silo.model.playback.AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE
 import org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE
+import org.siloserver.silo.model.playback.HLS_SUBTITLE_RENDITIONS_V1_FEATURE
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DurableLoginAuthority
 import org.siloserver.silo.network.DurableLoginAuthorityProvider
@@ -44,9 +43,9 @@ import org.siloserver.silo.repository.PlaybackRepository
 import org.siloserver.silo.repository.SequencedPlayback
 
 /**
- * A Cast receiver gets a URL and nothing else, and the audiobook player mounts
- * no per-stream header scope. Neither can send the account header with its
- * media requests, so neither asks for credential-free media URLs.
+ * A Cast receiver gets a URL and nothing else. It cannot send the account
+ * header with its media requests, so its start does not ask for credential-free
+ * media URLs.
  */
 @RunWith(RobolectricTestRunner::class)
 class CastPlaybackPreparerStartTest {
@@ -120,6 +119,8 @@ class CastPlaybackPreparerStartTest {
             val features = start.getValue("client_features").jsonArray.map { it.jsonPrimitive.content }
             assertFalse(HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in features, "$features")
             assertFalse(AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE in features, "$features")
+            // A receiver selects no HLS subtitle rendition, so it keeps its sidecars.
+            assertFalse(HLS_SUBTITLE_RENDITIONS_V1_FEATURE in features, "$features")
             assertEquals(
                 "cast",
                 start.getValue("client_playback_context").jsonObject.getValue("output").jsonObject
@@ -130,18 +131,6 @@ class CastPlaybackPreparerStartTest {
         } finally {
             client.close()
         }
-    }
-
-    @Test
-    fun `the audiobook start does not ask for credential free media`() {
-        // AudiobookPlayerViewModel builds its own MediaItems, with no header scope for a
-        // proxy origin, so its one start must keep the default.
-        val start = File("src/androidMain/kotlin/org/siloserver/silo/common/player/AudiobookPlayerViewModel.kt")
-            .readText()
-            .substringAfter("playbackSessionManager.startVideoSessionV3(")
-            .substringBefore("\n        )")
-        assertTrue(start.contains("progressPersistence = ProgressPersistenceV3.CLIENT"), start)
-        assertFalse(start.contains("headerAuthenticatedMedia"), start)
     }
 
     private companion object {

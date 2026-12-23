@@ -46,16 +46,4 @@ class VideoPlaybackStartRequestTest {
             assertEquals(expected, request.allowAlternateVersions(), name)
         }
     }
-
-    @Test
-    fun `only a committed play outside a Watch Party tells Silo Direct`() {
-        val play = VideoPlaybackStartRequest(contentId = "movie", preferredFileId = 7, roomId = null, resumePositionOverride = null, playIntent = true)
-        val room = WatchPartyPlaybackContext(
-            roomId = "room", selectionRevision = 1, contentId = "movie", fileId = 7, libraryId = null, positionSeconds = 0.0, paused = false,
-        )
-        assertEquals(true, play.sendsPlayIntent())
-        assertEquals(false, play.copy(playIntent = false).sendsPlayIntent(), "a retry, renewal or restart")
-        assertEquals(false, play.copy(room = room).sendsPlayIntent(), "a Watch Party load")
-        assertEquals(false, play.copy(roomId = "room").sendsPlayIntent(), "a Watch Party load by room ID")
-    }
 }

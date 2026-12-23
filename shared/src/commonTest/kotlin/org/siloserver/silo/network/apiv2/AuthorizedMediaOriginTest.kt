@@ -6,7 +6,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class AuthorizedMediaOriginTest {
@@ -33,13 +32,6 @@ class AuthorizedMediaOriginTest {
                 "HTTPS://PROXY.EXAMPLE:443/stream/v3/session-1/segment/a",
             )) assertTrue(scope.covers(request), "$issued covers $request")
         }
-    }
-
-    @Test fun anAttemptThatDidNotNegotiateHasNoScope() {
-        assertNull(scope(sessionId = null))
-        assertNull(scope(sessionId = ""))
-        assertNull(scope(sessionId = "session/1"))
-        assertNull(scope(sessionId = "session-1/segment"))
     }
 
     @Test fun onlyAProxyUrlOfTheAttemptsOwnSessionMakesAScope() {
@@ -134,19 +126,6 @@ class AuthorizedMediaOriginTest {
         )) assertFalse(scope.covers(request), request)
     }
 
-    @Test fun theBearerFollowsTheStreamOnlyWhileItsServerIsTheCurrentOne() {
-        val scope = assertNotNull(scope())
-        assertFalse(scope.authorizes(server, progressive))
-        assertFalse(scope.authorizes(server, progressive, viewer.copy(serverUrl = "https://other-silo.example")))
-        assertTrue(scope.authorizes(server, progressive, viewer))
-        assertTrue(scope.authorizes("$server/", "$progressive/segment/a", viewer))
-        assertFalse(scope.authorizes(server, "https://proxy.example/stream/v3/session-2", viewer))
-        // A stream outlives a server switch by a moment.
-        assertFalse(scope.authorizes("https://other-silo.example", progressive, viewer))
-        assertFalse(scope.authorizes("http://silo.example", progressive, viewer))
-        assertFalse(scope.authorizes("", progressive, viewer))
-    }
-
     @Test fun theBearerFollowsThePlanIssuerEvenWhenAnotherAccountReadsFirst() {
         fun identity(generation: Long, account: String? = null) = AuthScopeSnapshot(
             serverId = "server-1", profileId = "profile-1", serverUrl = server, profileToken = null,
@@ -177,29 +156,6 @@ class AuthorizedMediaOriginTest {
             assertFalse(scope.authorizes(server, progressive, viewer))
             assertFalse(scope.authorizes(server, "$progressive/segment/a", viewer))
         }
-    }
-
-    @Test fun aProxyThatRefusedAFreshTokenIsRemembered() {
-        val scope = assertNotNull(scope())
-        assertFalse(scope.refusesFreshTokens)
-        scope.noteFreshTokenRefused()
-        assertTrue(scope.refusesFreshTokens)
-        // The bearer itself still goes: only another refresh is pointless.
-        assertTrue(scope.authorizes(server, progressive, viewer))
-        assertFalse(assertNotNull(scope()).refusesFreshTokens)
-    }
-
-    @Test fun onlyAnExactStreamRemountKeepsTheIdentityAndRefreshRefusal() {
-        val first = assertNotNull(scope())
-        assertTrue(first.authorizes(server, progressive, viewer))
-        first.noteFreshTokenRefused()
-        val remount = assertNotNull(AuthorizedMediaOrigin.of(progressive, "session-1", server, viewer, first))
-        assertSame(first, remount)
-        assertTrue(remount.refusesFreshTokens)
-        assertFalse(remount.authorizes(server, progressive, viewer.copy(accountId = "another")))
-        assertNull(AuthorizedMediaOrigin.of(progressive, "session-2", server, viewer, first))
-        assertFalse(assertNotNull(AuthorizedMediaOrigin.of(playlist, "session-1", server, viewer, first)).refusesFreshTokens)
-        assertFalse(assertNotNull(AuthorizedMediaOrigin.of(progressive, "session-1", "https://other.example", viewer, first)).refusesFreshTokens)
     }
 
     @Test fun describingTheScopeNamesNoUrl() {

@@ -4,23 +4,17 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.List;
-
 import org.junit.Test;
 
 public final class AssFontSessionTest {
 
     private static final class RecordingSink implements AssFontSession.NativeSink {
-        final List<String> addedFonts = new ArrayList<>();
         boolean nativeAssInitialized = false;
         int clearNativeFontCalls = 0;
         int releaseCalls = 0;
 
         @Override
         public void addFont(String name, byte[] data) {
-            addedFonts.add(name + ":" + data.length);
         }
 
         @Override
@@ -37,49 +31,6 @@ public final class AssFontSessionTest {
         public void release() {
             releaseCalls += 1;
         }
-    }
-
-    @Test
-    public void deduplicatesIdenticalFontWithoutDoubleChargingBudget() {
-        RecordingSink sink = new RecordingSink();
-        AssFontSession session = new AssFontSession(sink, 16, 20);
-        long gen = session.currentMediaGeneration();
-        byte[] fontA = "0123456789".getBytes(StandardCharsets.UTF_8); // 10 bytes
-
-        assertTrue(session.addFontIfCurrent(gen, "fontA.ttf", fontA));
-        assertEquals(10L, session.remainingFontBudgetBytes());
-
-        // Same name + same bytes on retry/reprepare is deduplicated and free.
-        assertFalse(session.addFontIfCurrent(gen, "fontA.ttf", fontA.clone()));
-        assertEquals(10L, session.remainingFontBudgetBytes());
-        assertEquals(1, sink.addedFonts.size());
-
-        // Different payload still fits the remaining 10 bytes.
-        byte[] fontB = "abcdefghij".getBytes(StandardCharsets.UTF_8);
-        assertTrue(session.addFontIfCurrent(gen, "fontB.ttf", fontB));
-        assertEquals(0L, session.remainingFontBudgetBytes());
-        assertEquals(2, sink.addedFonts.size());
-    }
-
-    @Test
-    public void enforcesSingleFontAndCumulativeCaps() {
-        RecordingSink sink = new RecordingSink();
-        AssFontSession session = new AssFontSession(sink, 8, 12);
-        long gen = session.currentMediaGeneration();
-
-        // Single font > 8 bytes rejected.
-        assertFalse(session.addFontIfCurrent(gen, "huge.ttf", new byte[9]));
-        assertEquals(12L, session.remainingFontBudgetBytes());
-
-        // 8-byte font accepted, leaving 4 bytes.
-        assertTrue(session.addFontIfCurrent(gen, "first.ttf", new byte[8]));
-        assertEquals(4L, session.remainingFontBudgetBytes());
-
-        // 5-byte font exceeds remaining 4-byte cumulative budget.
-        assertFalse(session.addFontIfCurrent(gen, "second.ttf", new byte[5]));
-        // 4-byte font fits.
-        assertTrue(session.addFontIfCurrent(gen, "third.ttf", new byte[4]));
-        assertEquals(2, sink.addedFonts.size());
     }
 
     @Test

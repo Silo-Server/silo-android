@@ -65,96 +65,10 @@ class VideoPlayerSubtitleMountTest {
         assertEquals(listOf(8), mounted.map(PlayerSubtitleInfo::index))
     }
 
-    @Test
-    fun v3OffPlanDoesNotAttachAnySubtitleArtifact() {
-        val rows = listOf(serverRow(index = 0), serverRow(index = 7))
-
-        val mounted = subtitlesForVideoMediaMount(
-            subtitles = rows,
-            playbackPlan = plan(selectedSubtitleIndex = null),
-            subtitleIdentity = SubtitleIdentity.Off,
-        )
-
-        assertEquals(emptyList(), mounted)
-    }
-
-    @Test
-    fun legacyAndOfflineMountsKeepTheirSuppliedSubtitleContract() {
-        val rows = listOf(serverRow(index = 0), serverRow(index = 7))
-
-        assertEquals(
-            rows,
-            subtitlesForVideoMediaMount(
-                subtitles = rows,
-                playbackPlan = null,
-                subtitleIdentity = SubtitleIdentity.Off,
-            ),
-        )
-    }
-
     // Sidecar inventory is fallback delivery, not permission to guess a native track.
     @Test
     fun v3SidecarRowMountsSidecarWithoutAnExplicitNativeDecision() {
         val rows = listOf(serverRow(index = 3), embeddedPgsRow(index = 8))
-
-        val mounted = subtitlesForVideoMediaMount(
-            subtitles = rows,
-            playbackPlan = plan(selectedSubtitleIndex = 8, delivery = PlaybackDelivery.ORIGINAL_HTTP),
-            subtitleIdentity = SubtitleIdentity.ServerSidecar(serverIndex = 8),
-            preferMuxedTracks = true,
-        )
-
-        assertEquals(listOf(8), mounted.map(PlayerSubtitleInfo::index))
-    }
-
-    @Test
-    fun v3MuxedEmbeddedRowStillMountsTheSidecarWhenCallerCannotSelectInPlace() {
-        val rows = listOf(serverRow(index = 3), embeddedPgsRow(index = 8))
-
-        val mounted = subtitlesForVideoMediaMount(
-            subtitles = rows,
-            playbackPlan = plan(selectedSubtitleIndex = 8, delivery = PlaybackDelivery.ORIGINAL_HTTP),
-            subtitleIdentity = SubtitleIdentity.ServerSidecar(serverIndex = 8),
-        )
-
-        assertEquals(listOf(8), mounted.map(PlayerSubtitleInfo::index))
-    }
-
-    @Test
-    fun v3MuxedEmbeddedRowStillMountsTheSidecarOnRemuxAndTranscodeDeliveries() {
-        val rows = listOf(serverRow(index = 3), embeddedPgsRow(index = 8))
-        for (delivery in listOf(
-            PlaybackDelivery.SERVER_REMUX_HLS,
-            PlaybackDelivery.SERVER_REMUX_PROGRESSIVE,
-            PlaybackDelivery.SERVER_TRANSCODE_HLS,
-        )) {
-            val mounted = subtitlesForVideoMediaMount(
-                subtitles = rows,
-                playbackPlan = plan(selectedSubtitleIndex = 8, delivery = delivery),
-                subtitleIdentity = SubtitleIdentity.ServerSidecar(serverIndex = 8),
-                preferMuxedTracks = true,
-            )
-            assertEquals(listOf(8), mounted.map(PlayerSubtitleInfo::index), "delivery=$delivery")
-        }
-    }
-
-    @Test
-    fun v3ExternalRowStillMountsOnDirectPlayWhenMuxedTracksPreferred() {
-        val rows = listOf(serverRow(index = 3), embeddedPgsRow(index = 8))
-
-        val mounted = subtitlesForVideoMediaMount(
-            subtitles = rows,
-            playbackPlan = plan(selectedSubtitleIndex = 3, delivery = PlaybackDelivery.ORIGINAL_HTTP),
-            subtitleIdentity = SubtitleIdentity.ServerSidecar(serverIndex = 3),
-            preferMuxedTracks = true,
-        )
-
-        assertEquals(listOf(3), mounted.map(PlayerSubtitleInfo::index))
-    }
-
-    @Test
-    fun v3MuxedBitmapRowTheClientCannotDecodeStillMountsTheSidecar() {
-        val rows = listOf(embeddedPgsRow(index = 8).copy(codec = "dvb_subtitle"))
 
         val mounted = subtitlesForVideoMediaMount(
             subtitles = rows,

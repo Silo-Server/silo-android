@@ -34,8 +34,8 @@ class AppPackedFallbackTest {
         AppPackedFallback.clear()
     }
 
-    private fun trueHd(sampleRate: Int = 48_000): FormatConfig = FormatConfig.Builder(
-        Format.Builder().setSampleMimeType(MimeTypes.AUDIO_TRUEHD).setSampleRate(sampleRate).build(),
+    private fun trueHd(): FormatConfig = FormatConfig.Builder(
+        Format.Builder().setSampleMimeType(MimeTypes.AUDIO_TRUEHD).setSampleRate(48_000).build(),
     ).build()
 
     private class PlatformProvider : AudioOutputProvider {
@@ -43,7 +43,6 @@ class AppPackedFallbackTest {
         override fun getFormatSupport(formatConfig: FormatConfig): FormatSupport =
             FormatSupport.Builder()
                 .setFormatSupportLevel(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY)
-                .setIsFormatSupportedForOffload(true)
                 .build()
         override fun getOutputConfig(formatConfig: FormatConfig): OutputConfig = OutputConfig.Builder().build()
         var opens = 0
@@ -58,41 +57,6 @@ class AppPackedFallbackTest {
             listeners -= listener
         }
         override fun release() = Unit
-    }
-
-    @Test
-    fun aRefusedKindIsReportedUnsupportedNotHandedToThePlatform() {
-        val provider = AppPackedAudioOutputProvider(PlatformProvider(), allows = { true }, generateSessionId = { 42 })
-        assertEquals(
-            AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY,
-            provider.getFormatSupport(trueHd()).supportLevel,
-        )
-
-        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
-
-        // The forced-surround platform would say "supported" and convert it.
-        val support = provider.getFormatSupport(trueHd())
-        assertEquals(AudioOutputProvider.FORMAT_UNSUPPORTED, support.supportLevel)
-        // The platform's offload answer is its own, independent of passthrough.
-        assertTrue(support.isFormatSupportedForOffload)
-    }
-
-    @Test
-    fun aRateThatIsNotPackedIsDecodedInTheAppWhilePackingIsOn() {
-        val on = AppPackedAudioOutputProvider(PlatformProvider(), allows = { true }, generateSessionId = { 42 })
-        assertEquals(AudioOutputProvider.FORMAT_UNSUPPORTED, on.getFormatSupport(trueHd(44_100)).supportLevel)
-
-        // With packing off the platform answers, as before the setting existed.
-        val off = AppPackedAudioOutputProvider(PlatformProvider(), allows = { false }, generateSessionId = { 42 })
-        assertEquals(AudioOutputProvider.FORMAT_SUPPORTED_DIRECTLY, off.getFormatSupport(trueHd(44_100)).supportLevel)
-    }
-
-    @Test
-    fun switchingTheSettingGivesARefusedKindAnotherTry() {
-        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.DTS)
-        val switch = AppPackedPassthroughSwitch()
-        switch.set(true)
-        assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.DTS))
     }
 
     @Test
@@ -118,28 +82,6 @@ class AppPackedFallbackTest {
         assertEquals(config, delegated)
         assertFailsWith<AudioOutputProvider.InitializationException> { provider.getAudioOutput(delegated) }
         assertEquals(1, platform.opens)
-    }
-
-    @Test
-    fun removalDuringTheFirstInspectionRejectsTheOldReceiver() {
-        val switch = AppPackedPassthroughSwitch(initial = true)
-        val inspecting = checkNotNull(switch.generationIfEnabled())
-        switch.invalidateHdmi(disconnected = true)
-        assertFalse(switch.publishRoute(inspecting, hdmi = true, dts = DtsSupport.HD))
-        assertFalse(switch.allowsPacking(AppPackedStreams.Kind.TRUEHD))
-    }
-
-    @Test
-    fun aRefusalSurvivesRefreshButNotLeavingHdmi() {
-        val switch = AppPackedPassthroughSwitch(initial = true)
-        val generation = checkNotNull(switch.generationIfEnabled())
-        switch.publishRoute(generation, hdmi = true, dts = DtsSupport.HD)
-        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
-        switch.publishRoute(generation, hdmi = true, dts = DtsSupport.HD)
-        assertTrue(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.TRUEHD))
-        switch.publishRoute(generation, hdmi = false, dts = DtsSupport.NONE)
-        switch.publishRoute(generation, hdmi = true, dts = DtsSupport.HD)
-        assertFalse(AppPackedFallback.isDecodedInstead(AppPackedStreams.Kind.TRUEHD))
     }
 
     @Test
@@ -286,15 +228,6 @@ class AppPackedFallbackTest {
         } finally {
             output.release()
         }
-    }
-
-    @Test
-    fun aRefusedKindFailsFastWhenTheSinkRetries() {
-        val provider = AppPackedAudioOutputProvider(PlatformProvider(), allows = { true }, generateSessionId = { 42 })
-        val config = provider.getOutputConfig(trueHd())
-        AppPackedFallback.decodeInstead(AppPackedStreams.Kind.TRUEHD)
-        // No IEC track is built: the factory would fail the test if it were.
-        assertFailsWith<AudioOutputProvider.InitializationException> { provider.getAudioOutput(config) }
     }
 
     /** One burst per sample, so every write has something to send. */

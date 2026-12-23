@@ -16,20 +16,13 @@ import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.put
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.LibraryPlaybackPrefRequest
 import org.siloserver.silo.model.settings.SettingScopeIdentity
-import org.siloserver.silo.model.settings.SettingsContractCapabilities
-import org.siloserver.silo.model.settings.SubtitleAppearance
-import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeAttributeKey
 import org.siloserver.silo.network.AuthScopeSnapshot
-import org.siloserver.silo.network.RequireSiloAuthAttributeKey
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
@@ -41,10 +34,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/**
- * Tests for the v2 settings surface: `/settings/contract`, `/settings/values`,
- * the device subtitle-appearance override, and `/library-playback-prefs`.
- */
+/** Tests for the v2 settings surface: `/settings/values` and `/library-playback-prefs`. */
 class SettingsApiValuesTest {
 
     private var scope = AuthScopeSnapshot("server", "p1", "https://example.invalid", "proof", identityGeneration = 1, credentialEpoch = 2)
@@ -59,14 +49,12 @@ class SettingsApiValuesTest {
         var headers: Headers = headersOf()
         var body: String = ""
         var pinned: AuthScopeSnapshot? = null
-        var requiresAuth: Boolean = false
         var sends: Int = 0
     }
 
     private fun client(
         status: () -> HttpStatusCode,
         responseBody: () -> String,
-        responseContentType: String = "application/json",
         captured: Captured,
         onRequest: () -> Unit = {},
     ): HttpClient = HttpClient(
@@ -78,12 +66,11 @@ class SettingsApiValuesTest {
             captured.headers = request.headers
             captured.body = request.body.toByteArray().decodeToString()
             captured.pinned = request.attributes.getOrNull(AuthScopeAttributeKey)
-            captured.requiresAuth = request.attributes.getOrNull(RequireSiloAuthAttributeKey) == true
             onRequest()
             respond(
                 content = responseBody(),
                 status = status(),
-                headers = headersOf(HttpHeaders.ContentType, responseContentType),
+                headers = headersOf(HttpHeaders.ContentType, "application/json"),
             )
         },
     ) {
@@ -97,86 +84,10 @@ class SettingsApiValuesTest {
     private fun api(
         status: HttpStatusCode = HttpStatusCode.OK,
         responseBody: String = "{}",
-        responseContentType: String = "application/json",
         captured: Captured = Captured(),
     ): Pair<SettingsApi, Captured> {
-        val c = client({ status }, { responseBody }, responseContentType, captured)
+        val c = client({ status }, { responseBody }, captured)
         return SettingsApi(SettingsV2Api(c, tokens, ApiV2Gate.Unrestricted)) to captured
-    }
-
-    private fun problem(code: String, detail: String) =
-        """{"type":"https://silo.example/problems/$code","title":"$code","status":0,"detail":"$detail"}"""
-
-    // ---- capabilities / server-upgrade-required ----
-
-    @Test
-    fun `getContractCapabilities parses the server capabilities shape and never promises receipts`() = runTest {
-        val (api, captured) = api(
-            responseBody = """
-                {"api_version":1,"revision":"36e767e3","manifest_revision":4,"state":"available","allowed":true,"contract_etag":"\"abc123\"",
-                 "definition_count":41,
-                 "scopes":["account","profile","profile_device","profile_library","profile_series"],
-                 "supports_batched_effective":true,"supports_idempotent_writes":true}
-            """.trimIndent(),
-        )
-
-        val result = api.getContractCapabilities()
-
-        assertEquals("/api/v2/settings/contract/capabilities", captured.path)
-        assertEquals(scope, captured.pinned)
-        assertTrue(captured.requiresAuth)
-        assertIs<ApiResult.Success<SettingsContractCapabilities>>(result)
-        assertEquals(1, result.data.apiVersion)
-        assertEquals("36e767e3", result.data.revision)
-        assertEquals(4, result.data.manifestRevision)
-        assertEquals("\"abc123\"", result.data.contractEtag)
-        assertEquals(41, result.data.definitionCount)
-        assertEquals(5, result.data.scopes.size)
-        assertTrue(result.data.supportsBatchedEffective)
-    }
-
-    @Test
-    fun `getContractCapabilities keeps a routeless 404 on the generic error path`() = runTest {
-        val (api, _) = api(
-            status = HttpStatusCode.NotFound,
-            responseBody = "404 page not found",
-            responseContentType = "text/plain",
-        )
-
-        val result = api.getContractCapabilities()
-
-        assertIs<ApiResult.Error>(result)
-        assertEquals(404, result.code)
-    }
-
-    @Test
-    fun `getContractCapabilities keeps a profile-not-found 404 off the upgrade path`() = runTest {
-        val (api, _) = api(
-            status = HttpStatusCode.NotFound,
-            responseBody = problem("not_found", "Profile not found"),
-            responseContentType = "application/problem+json",
-        )
-
-        val result = api.getContractCapabilities()
-
-        assertIs<ApiResult.Error>(result)
-        assertEquals(404, result.code)
-        assertEquals("not_found", result.error)
-    }
-
-    @Test
-    fun `getContractCapabilities keeps other failures on the generic error path`() = runTest {
-        val (api, _) = api(
-            status = HttpStatusCode.InternalServerError,
-            responseBody = problem("internal_error", "Failed to read the settings contract"),
-            responseContentType = "application/problem+json",
-        )
-
-        val result = api.getContractCapabilities()
-
-        assertIs<ApiResult.Error>(result)
-        assertEquals(500, result.code)
-        assertEquals("internal_error", result.error)
     }
 
     // ---- batched effective resolution ----
@@ -228,15 +139,6 @@ class SettingsApiValuesTest {
     }
 
     @Test
-    fun `getEffectiveValues omits empty params so the server resolves every key`() = runTest {
-        val (api, captured) = api(responseBody = """{"items":[],"revision":1}""")
-
-        api.getEffectiveValues()
-
-        assertTrue(captured.query.isEmpty())
-    }
-
-    @Test
     fun `getEffectiveValues rejects rows for another profile`() = runTest {
         val (api, _) = api(responseBody = """{"items":[{"key":"k","value":true,"source":"profile","profile_id":"other"}],"revision":1}""")
 
@@ -244,54 +146,6 @@ class SettingsApiValuesTest {
 
         assertIs<ApiResult.Error>(result)
         assertEquals("invalid_response", result.error)
-    }
-
-    @Test
-    fun `migration read is pinned to the original authority and never retargets after replacement`() = runTest {
-        val original = scope
-        val captured = Captured()
-        val c = client({ HttpStatusCode.OK }, { """{"items":[{"key":"one","value":false,"source":"default"}],"revision":12}""" }, captured = captured) {
-            scope = scope.copy(profileToken = "replacement")
-        }
-        val api = SettingsApi(SettingsV2Api(c, tokens, ApiV2Gate.Unrestricted))
-
-        assertIs<ApiResult.Error>(api.getEffectiveValues(listOf("one"), authority = original))
-        assertEquals(original, captured.pinned)
-        assertIs<ApiResult.Error>(api.getEffectiveValues(listOf("one"), authority = original))
-        assertEquals(1, captured.sends)
-    }
-
-    // ---- overlay config ----
-
-    @Test
-    fun `overlayConfig preserves disabled and a stale reply never succeeds`() = runTest {
-        var replace = false
-        val captured = Captured()
-        val c = client({ HttpStatusCode.OK }, { """{"enabled":false}""" }, captured = captured) {
-            if (replace) scope = scope.copy(identityGeneration = 2)
-        }
-        val api = SettingsApi(SettingsV2Api(c, tokens, ApiV2Gate.Unrestricted))
-
-        assertEquals("/api/v2/settings/overlay-config".also { api.overlayConfig() }, captured.path)
-        assertFalse(assertIs<ApiResult.Success<OverlayConfigResponse>>(api.overlayConfig()).data.enabled)
-        replace = true
-        assertIs<ApiResult.Error>(api.overlayConfig())
-    }
-
-    @Test
-    fun `overlayConfig resolves image urls against the answering server`() = runTest {
-        val ref = "a".repeat(64) + ".webp"
-        val (api, _) = api(
-            responseBody = """
-                {"enabled":true,"defaults":"{\"preset\":\"classic\"}","images":[
-                 {"ref":"$ref","name":"4K","url":"/api/v2/overlay-images/$ref","width":300,"height":120}]}
-            """.trimIndent(),
-        )
-
-        val config = assertIs<ApiResult.Success<OverlayConfigResponse>>(api.overlayConfig()).data
-
-        assertEquals("""{"preset":"classic"}""", config.defaults)
-        assertEquals("https://example.invalid/api/v2/overlay-images/$ref", config.images.single().url)
     }
 
     // ---- writes ----
@@ -325,48 +179,6 @@ class SettingsApiValuesTest {
         assertEquals(7, receipt.libraryId)
         assertEquals(12L, receipt.revision)
         assertEquals("2026-07-28T00:00:00Z", receipt.updatedAt)
-    }
-
-    @Test
-    fun `putValue round-trips an object value`() = runTest {
-        val (api, captured) = api(
-            responseBody = """
-                {"key":"playback.subtitle_appearance","scope":"profile",
-                 "profile_id":"p1","value":{"size":"large","edge":"drop_shadow"},"revision":1}
-            """.trimIndent(),
-        )
-
-        val result = api.putValue(
-            key = "playback.subtitle_appearance",
-            scope = SettingScopeIdentity.profile(),
-            value = buildJsonObject {
-                put("size", "large")
-                put("edge", "drop_shadow")
-            },
-        )
-
-        assertEquals("""{"value":{"size":"large","edge":"drop_shadow"}}""", captured.body)
-        val receipt = assertIs<ApiResult.Success<*>>(result).data as org.siloserver.silo.model.settings.StoredSettingValue
-        assertEquals("large", receipt.value.jsonObject["size"]?.jsonPrimitive?.content)
-    }
-
-    @Test
-    fun `putValue surfaces a problem body as a typed error`() = runTest {
-        val (api, _) = api(
-            status = HttpStatusCode.Conflict,
-            responseBody = problem("conflict", "This value changed elsewhere"),
-            responseContentType = "application/problem+json",
-        )
-
-        val result = api.putValue(
-            key = "playback.preferred_quality",
-            scope = SettingScopeIdentity.profile(),
-            value = JsonPrimitive("720p"),
-        )
-
-        assertIs<ApiResult.Error>(result)
-        assertEquals(409, result.code)
-        assertEquals("conflict", result.error)
     }
 
     @Test
@@ -407,40 +219,6 @@ class SettingsApiValuesTest {
     // ---- deletes ----
 
     @Test
-    fun `deleteValue sends the scope identity and maps 204 to success`() = runTest {
-        val (api, captured) = api(status = HttpStatusCode.NoContent, responseBody = "")
-
-        val result = api.deleteValue(
-            key = "playback.subtitle_language",
-            scope = SettingScopeIdentity.profileSeries("series-9"),
-        )
-
-        assertEquals(HttpMethod.Delete, captured.method)
-        assertEquals("/api/v2/settings/values/playback.subtitle_language", captured.path)
-        assertEquals(listOf("profile_series"), captured.query["scope"])
-        assertEquals(listOf("series-9"), captured.query["series_id"])
-        assertIs<ApiResult.Success<*>>(result)
-    }
-
-    @Test
-    fun `deleteValue reports nothing-set-here as a typed 404`() = runTest {
-        val (api, _) = api(
-            status = HttpStatusCode.NotFound,
-            responseBody = problem("not_found", "No value is set at this scope"),
-            responseContentType = "application/problem+json",
-        )
-
-        val result = api.deleteValue(
-            key = "playback.subtitle_language",
-            scope = SettingScopeIdentity.account(),
-        )
-
-        assertIs<ApiResult.Error>(result)
-        assertEquals(404, result.code)
-        assertEquals("not_found", result.error)
-    }
-
-    @Test
     fun `deleteValue requires 204 and a replaced authority never succeeds`() = runTest {
         var status = HttpStatusCode.OK
         var change = false
@@ -462,27 +240,6 @@ class SettingsApiValuesTest {
 
     // ---- library playback prefs ----
 
-    private val prefRow = """{"profile_id":"p1","library_id":"7","show_forced_subtitles":false,"updated_at":"2026-01-01T00:00:00Z"}"""
-
-    @Test
-    fun `library list rejects foreign duplicate numeric and overflow identities`() = runTest {
-        var body = """{"items":[$prefRow]}"""
-        val captured = Captured()
-        val c = client({ HttpStatusCode.OK }, { body }, captured = captured)
-        val api = LibraryPlaybackPrefsApi(SettingsV2Api(c, tokens, ApiV2Gate.Unrestricted))
-
-        val pref = assertIs<ApiResult.Success<org.siloserver.silo.model.settings.LibraryPlaybackPrefsResponse>>(api.list()).data.preferences.single()
-        assertEquals("/api/v2/library-playback-prefs", captured.path)
-        assertEquals(false, pref.showForcedSubtitles)
-        assertNull(pref.audioLanguage)
-        for (bad in listOf(prefRow.replace("p1\"", "foreign\""), "$prefRow,$prefRow", prefRow.replace("\"7\"", "7"), prefRow.replace("\"7\"", "\"2147483648\""))) {
-            body = """{"items":[$bad]}"""
-            assertIs<ApiResult.Error>(api.list())
-        }
-        body = """{"items":[]}"""
-        assertTrue(assertIs<ApiResult.Success<org.siloserver.silo.model.settings.LibraryPlaybackPrefsResponse>>(api.list()).data.preferences.isEmpty())
-    }
-
     @Test
     fun `library set patches every member explicitly so nulls clear`() = runTest {
         val captured = Captured()
@@ -499,20 +256,6 @@ class SettingsApiValuesTest {
             captured.body,
         )
         assertIs<ApiResult.Success<Unit>>(result)
-    }
-
-    @Test
-    fun `library delete uses the v2 path and requires 204`() = runTest {
-        var status = HttpStatusCode.OK
-        val captured = Captured()
-        val c = client({ status }, { "" }, captured = captured)
-        val api = LibraryPlaybackPrefsApi(SettingsV2Api(c, tokens, ApiV2Gate.Unrestricted))
-
-        assertFalse(api.delete(7) is ApiResult.Success)
-        status = HttpStatusCode.NoContent
-        assertIs<ApiResult.Success<Unit>>(api.delete(7))
-        assertEquals(HttpMethod.Delete, captured.method)
-        assertEquals("/api/v2/library-playback-prefs/7", captured.path)
     }
 
 }

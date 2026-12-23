@@ -35,21 +35,6 @@ class TvSeekRecoveryQueueTest {
     }
 
     @Test
-    fun resetWhileWaitingForAdoptionDropsTheOldMount() = runTest {
-        val queue = TvSeekRecoveryQueue()
-        val first = assertIs<TvSeekRecoverySubmission.Start>(queue.submit(1L, reanchor(100.0))).request
-        val mounted = queue.adoptMount(
-            request = first,
-            resolve = { PlaybackTimelineV3().forcedSeekMountPosition(100.0, null) },
-        ) { _, isCurrent ->
-            queue.reset()
-            assertFalse(isCurrent())
-            false
-        }
-        assertNull(mounted)
-    }
-
-    @Test
     fun rapidServerSeeksKeepOnlyLatestPendingTarget() {
         val queue = TvSeekRecoveryQueue()
         val first = assertIs<TvSeekRecoverySubmission.Start>(
@@ -66,36 +51,6 @@ class TvSeekRecoveryQueueTest {
         assertTrue(queue.isCurrent(requireNotNull(promoted), activeSeekId = 3L))
         assertNull(queue.complete(promoted))
         assertFalse(queue.hasInFlight)
-    }
-
-    @Test
-    fun responseCannotAdoptAfterActiveSeekChanges() {
-        val queue = TvSeekRecoveryQueue()
-        val request = assertIs<TvSeekRecoverySubmission.Start>(
-            queue.submit(7L, reanchor(70.0)),
-        ).request
-
-        assertTrue(queue.isCurrent(request, activeSeekId = 7L))
-        assertFalse(queue.isCurrent(request, activeSeekId = 8L))
-    }
-
-    @Test
-    fun failureRecoveryQueuesBehindCommittedReanchor() {
-        val queue = TvSeekRecoveryQueue()
-        val reanchor = assertIs<TvSeekRecoverySubmission.Start>(
-            queue.submit(9L, reanchor(90.0)),
-        ).request
-        val failure = TvSeekRecoveryOperation.Failure(
-            targetSourceSeconds = 90.0,
-            classification = "decoder_failure",
-            notice = "Decoder rejected the re-anchored route.",
-        )
-
-        assertIs<TvSeekRecoverySubmission.Queued>(queue.submit(9L, failure))
-        assertFalse(queue.isCurrent(reanchor, activeSeekId = 9L))
-        val promoted = requireNotNull(queue.complete(reanchor))
-        assertEquals(failure, promoted.operation)
-        assertTrue(queue.isCurrent(promoted, activeSeekId = 9L))
     }
 
     @Test

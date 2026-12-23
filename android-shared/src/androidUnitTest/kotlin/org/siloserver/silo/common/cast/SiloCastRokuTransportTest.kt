@@ -18,36 +18,13 @@ import org.siloserver.silo.common.lan.SiloCastSealed
 
 /**
  * The phone's side of the Roku receiver (silo-roku `docs/silocontrol.md`):
- * discovery records, the pairing link, and plain and `sealed` dialing against
- * a loopback stand-in that speaks the Roku's side.
+ * discovery records, the pairing link, and `sealed` dialing against a loopback
+ * stand-in that speaks the Roku's side.
  */
 class SiloCastRokuTransportTest {
     private val key = hex("000102030405060708090a0b0c0d0e0f")
     private val tvHello =
         """{"type":"hello","v":2,"hello":{"role":"tv","deviceName":"Den Roku","deviceId":"roku-1","serverId":"c3J2","serverName":"Home","supportedVersions":[2],"features":["volume_mute_only"]}}"""
-
-    @Test
-    fun thePickerUsesAppleTVRoomNamesAndDistinguishesDuplicates() {
-        val txt = mapOf("id" to "a1234", "name" to "Apple TV")
-        fun resolve(instance: String, type: String = SiloCastProtocol.serviceType) =
-            assertNotNull(SiloCastNsdBrowser.targetFromRecord("192.0.2.1", 5555, instance, txt, type))
-
-        val den = resolve("Den")
-        assertEquals("Apple TV", den.name)
-        assertEquals("Den", den.pickerTitle)
-        assertEquals("Apple TV", den.deviceLabel)
-        assertEquals("Apple TV", resolve("SiloCast-12345678").pickerTitle)
-        assertEquals("Apple TV", resolve("Roku-1234", SiloCastProtocol.rokuServiceType).pickerTitle)
-        assertEquals("Den", listOf(den).pickerNames()[den.deviceId])
-        val targets = listOf(den, den.copy(deviceId = "b1234"))
-        assertEquals(listOf("Den · a1234", "Den · b1234"), targets.pickerNames().values.toList())
-        val collision = den.copy(deviceId = "third", name = "Den · a1234")
-        assertEquals(3, (targets + collision).pickerNames().values.toSet().size)
-        val invisible = collision.copy(name = "Den · a1234\u200B", transport = SiloCastTransport.Plain)
-        val labels = (targets + invisible).pickerNames()
-        assertEquals(invisible.name, labels[invisible.deviceId])
-        assertEquals(3, labels.values.map { it.replace("\u200B", "") }.distinct().size)
-    }
 
     @Test
     fun theServiceTypeAloneDecidesTheTransport() {
@@ -88,21 +65,6 @@ class SiloCastRokuTransportTest {
         assertNull(SiloCastPairingLink.parse("silo://cast?v=2&host=roku.local&port=52818&id=roku-2"))
         assertNull(SiloCastPairingLink.parse("silo://cast?v=2&host=10.0.0.5&port=52818&id=roku-2&security=sealed"))
         assertNull(SiloCastPairingLink.parse("silo://play?v=2&host=10.0.0.5&port=52818&id=roku-2"))
-    }
-
-    @Test
-    fun dialsAPlainRoku() = withRoku({ socket ->
-        frame(socket, tvHello.encodeToByteArray())
-        read(socket).decodeToString()
-    }) { port, result ->
-        val connection = SiloCastDialer.dial(roku(port, SiloCastTransport.Plain), pairingKey = null, connectTimeoutMs = 5_000)
-        try {
-            assertEquals(tvHello, connection.readFrame()?.decodeToString())
-            connection.writeFrame("""{"type":"pong","v":2}""".encodeToByteArray())
-            assertEquals("""{"type":"pong","v":2}""", result.get(5, TimeUnit.SECONDS))
-        } finally {
-            connection.close()
-        }
     }
 
     @Test

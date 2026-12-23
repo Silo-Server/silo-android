@@ -27,18 +27,9 @@ import kotlin.test.assertTrue
 class TrackReselectionGuardTest {
 
     @Test
-    fun `withholds reselection from an idle player`() {
+    fun `withholds reselection from an idle player or an empty timeline`() {
         assertTrue(shouldSkipTrackReselection(Player.STATE_IDLE, timelineEmpty = false))
-    }
-
-    @Test
-    fun `withholds reselection when the timeline is empty`() {
         assertTrue(shouldSkipTrackReselection(Player.STATE_READY, timelineEmpty = true))
-    }
-
-    @Test
-    fun `withholds reselection from an idle player with an empty timeline`() {
-        assertTrue(shouldSkipTrackReselection(Player.STATE_IDLE, timelineEmpty = true))
     }
 
     @Test

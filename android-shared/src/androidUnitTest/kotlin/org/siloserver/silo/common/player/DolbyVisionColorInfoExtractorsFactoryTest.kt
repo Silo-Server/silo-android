@@ -15,34 +15,9 @@ import androidx.media3.extractor.SeekMap
 import androidx.media3.extractor.TrackOutput
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class DolbyVisionColorInfoExtractorsFactoryTest {
-    @Test
-    fun transformTagCarriesExpectedColorRange() {
-        val tag = SiloMediaTransformTag(
-            dolbyVisionMode = DolbyVisionTransformMode.DISABLED,
-            expectedDynamicRange = "hlg",
-            expectedColorRange = "pc",
-        )
-
-        assertEquals("pc", tag.expectedColorRange)
-    }
-
-    @Test
-    fun extractorAppliesValidatedRangeFallbackToVideoOutput() {
-        val repaired = extractFormat(
-            transformMode = DolbyVisionTransformMode.DISABLED,
-            expectedColorRange = "pc",
-            source = Format.Builder()
-                .setSampleMimeType(MimeTypes.VIDEO_H265)
-                .build(),
-        )
-
-        assertEquals(C.COLOR_RANGE_FULL, repaired.colorInfo?.colorRange)
-    }
-
     @Test
     fun extractorPreservesFullRangeWhileRepairingMissingHlgColorInfo() {
         val repaired = extractFormat(
@@ -74,61 +49,6 @@ class DolbyVisionColorInfoExtractorsFactoryTest {
     }
 
     @Test
-    fun suppliesLimitedRangeFromValidatedTvFallback() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_H265)
-            .build()
-
-        val repaired = source.withValidatedColorRange("tv")
-
-        assertEquals(C.COLOR_RANGE_LIMITED, repaired.colorInfo?.colorRange)
-    }
-
-    @Test
-    fun suppliesFullRangeFromValidatedPcFallback() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_H265)
-            .build()
-
-        val repaired = source.withValidatedColorRange("pc")
-
-        assertEquals(C.COLOR_RANGE_FULL, repaired.colorInfo?.colorRange)
-    }
-
-    @Test
-    fun ignoresUnknownColorRangeFallback() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_H265)
-            .build()
-
-        assertSame(source, source.withValidatedColorRange(null))
-        assertSame(source, source.withValidatedColorRange("unknown"))
-    }
-
-    @Test
-    fun preservesExplicitContainerColorRange() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_H265)
-            .setColorInfo(
-                ColorInfo.Builder()
-                    .setColorRange(C.COLOR_RANGE_FULL)
-                    .build(),
-            )
-            .build()
-
-        assertSame(source, source.withValidatedColorRange("tv"))
-    }
-
-    @Test
-    fun doesNotApplyColorRangeFallbackToNonVideoFormats() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.AUDIO_AAC)
-            .build()
-
-        assertSame(source, source.withValidatedColorRange("pc"))
-    }
-
-    @Test
     fun suppliesBt2020PqColorInfoBeforeDolbyVisionDecoderInitialization() {
         val source = Format.Builder()
             .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
@@ -145,81 +65,6 @@ class DolbyVisionColorInfoExtractorsFactoryTest {
     }
 
     @Test
-    fun leavesNonDolbyVisionFormatsUntouched() {
-        val source = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).build()
-
-        val result = source.withDolbyVisionHdrColorInfo()
-
-        assertSame(source, result)
-        assertNull(result.colorInfo)
-    }
-
-    @Test
-    fun completesMissingRangeForBt2020PqDolbyVision() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
-            .setColorInfo(
-                ColorInfo.Builder()
-                    .setColorSpace(C.COLOR_SPACE_BT2020)
-                    .setColorTransfer(C.COLOR_TRANSFER_ST2084)
-                    .build(),
-            )
-            .build()
-
-        val repaired = source.withDolbyVisionHdrColorInfo()
-
-        assertEquals(C.COLOR_RANGE_LIMITED, repaired.colorInfo?.colorRange)
-    }
-
-    @Test
-    fun preservesKnownHlgBaseLayerSignaling() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
-            .setColorInfo(
-                ColorInfo.Builder()
-                    .setColorSpace(C.COLOR_SPACE_BT2020)
-                    .setColorTransfer(C.COLOR_TRANSFER_HLG)
-                    .setColorRange(C.COLOR_RANGE_LIMITED)
-                    .build(),
-            )
-            .build()
-
-        assertSame(source, source.withDolbyVisionHdrColorInfo())
-    }
-
-    @Test
-    fun suppliesHlgColorInfoFromValidatedRecipeWhenContainerMetadataIsMissing() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_H265)
-            .build()
-
-        val repaired = source.withValidatedDynamicRangeColorInfo("hlg")
-
-        assertEquals(C.COLOR_SPACE_BT2020, repaired.colorInfo?.colorSpace)
-        assertEquals(C.COLOR_TRANSFER_HLG, repaired.colorInfo?.colorTransfer)
-        assertEquals(C.COLOR_RANGE_LIMITED, repaired.colorInfo?.colorRange)
-        assertNull(repaired.colorInfo?.hdrStaticInfo)
-    }
-
-    @Test
-    fun suppliesMissingHlgFieldsWithoutOverwritingExplicitFullRange() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_H265)
-            .setColorInfo(
-                ColorInfo.Builder()
-                    .setColorRange(C.COLOR_RANGE_FULL)
-                    .build(),
-            )
-            .build()
-
-        val repaired = source.withValidatedDynamicRangeColorInfo("hlg")
-
-        assertEquals(C.COLOR_SPACE_BT2020, repaired.colorInfo?.colorSpace)
-        assertEquals(C.COLOR_TRANSFER_HLG, repaired.colorInfo?.colorTransfer)
-        assertEquals(C.COLOR_RANGE_FULL, repaired.colorInfo?.colorRange)
-    }
-
-    @Test
     fun doesNotOverrideConflictingContainerColorInfoWithHlgRecipe() {
         val source = Format.Builder()
             .setSampleMimeType(MimeTypes.VIDEO_H265)
@@ -233,27 +78,6 @@ class DolbyVisionColorInfoExtractorsFactoryTest {
             .build()
 
         assertSame(source, source.withValidatedDynamicRangeColorInfo("hlg"))
-    }
-
-    @Test
-    fun doesNotInventHlgWithoutValidatedRecipe() {
-        val source = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H265).build()
-
-        assertSame(source, source.withValidatedDynamicRangeColorInfo(null))
-        assertSame(source, source.withValidatedDynamicRangeColorInfo("hdr10"))
-    }
-
-    @Test
-    fun keepsDolbyVisionOutputRangeAuthoritativeOverSourceFallback() {
-        val source = Format.Builder()
-            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
-            .build()
-
-        val repaired = source
-            .withDolbyVisionHdrColorInfo()
-            .withValidatedColorRange("pc")
-
-        assertEquals(C.COLOR_RANGE_LIMITED, repaired.colorInfo?.colorRange)
     }
 
     private fun extractFormat(

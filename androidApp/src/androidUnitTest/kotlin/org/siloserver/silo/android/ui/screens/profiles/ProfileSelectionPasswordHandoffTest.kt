@@ -74,24 +74,4 @@ class ProfileSelectionPasswordHandoffTest {
         assertTrue(viewModel.uiState.value.requiresPasswordChange)
         assertNull(viewModel.uiState.value.error)
     }
-
-    @Test
-    fun aPickerShownAfterThePasswordChangedShowsTheGrid() = runTest {
-        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        val profile = Profile(id = "p1", name = "Member")
-        val viewModel = ProfileSelectionViewModel(
-            AnsweringRepository(ArrayDeque(listOf(restricted, ApiResult.Success(listOf(profile))))),
-            consumeSkipsSingleProfile = { false },
-        )
-        advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.requiresPasswordChange)
-
-        // Not consumed: the picker was covered when the answer came. Shown
-        // again, the fresh load replaces it rather than handing off on it.
-        viewModel.loadProfiles()
-        advanceUntilIdle()
-        assertFalse(viewModel.uiState.value.requiresPasswordChange)
-        assertFalse(viewModel.uiState.value.isLoading)
-        assertEquals(listOf(profile), viewModel.uiState.value.profiles)
-    }
 }

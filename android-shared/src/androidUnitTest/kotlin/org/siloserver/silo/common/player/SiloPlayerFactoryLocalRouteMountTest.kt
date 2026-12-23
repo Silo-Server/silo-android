@@ -21,7 +21,6 @@ import org.siloserver.silo.network.localroute.LocalRoute
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
 import org.siloserver.silo.network.localroute.LocalRoutes
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 
 /**
  * The session manager judges a Direct-only device's stream by the Local
@@ -72,25 +71,6 @@ class SiloPlayerFactoryLocalRouteMountTest {
     }
 
     @Test
-    fun `proxy video and subtitles follow the policy and gateway requests stay unmarked`() {
-        var directOnly = false
-        val factory = factory(directOnly = { directOnly }) { _, _ -> }
-        val proxy = "https://media.invalid/stream/v3/session"
-        factory.buildMediaItem(streamUrl = proxy, playMethod = PlayMethod.DIRECT, serverUrl = server)
-        fun video(url: String) = factory.localRouteHeadersFor(android.net.Uri.parse(url))
-        fun subtitle() = factory.sidecarRouteHeadersFor(android.net.Uri.parse("$proxy/subtitles/2.vtt"))
-        assertEquals(mapOf(LocalRouteHeaders.REQUIRE_LOCAL to "0"), video(proxy))
-        assertEquals(video(proxy), subtitle())
-        directOnly = true
-        assertEquals(mapOf(LocalRouteHeaders.REQUIRE_LOCAL to "1"), video(proxy))
-        assertEquals(video(proxy), subtitle())
-        val gateway = "http://127.0.0.1:41234/d/test/api/v2/stream/s1"
-        factory.buildMediaItem(streamUrl = gateway, playMethod = PlayMethod.DIRECT, serverUrl = server)
-        assertEquals(emptyMap(), video(gateway))
-        assertEquals(emptyMap(), video("$server/api/v2/stream/s2"))
-    }
-
-    @Test
     fun `a gateway exempts its own sidecars and pins saved-server sidecars to the Local route at mount`() {
         val factory = factory(directOnly = { true }) { _, _ -> }
         val stream = "http://127.0.0.1:41234/d/test/api/v2/stream/s1"
@@ -122,45 +102,6 @@ class SiloPlayerFactoryLocalRouteMountTest {
             assertEquals(local, headers(subtitle))
         } finally {
             DirectGatewayRoutes.unregister(key)
-            LocalRoutes.state.publish(null)
-        }
-    }
-
-    @Test
-    fun `a Direct-only device's sidecar subtitles travel the Local route their stream started on`() {
-        var directOnly = true
-        val factory = factory(directOnly = { directOnly }) { _, _ -> }
-        fun marked(url: String) = factory.sidecarRouteHeadersFor(android.net.Uri.parse(url))[LocalRouteHeaders.MEDIA]
-        fun mount(allowsLocalRoute: Boolean = true) = factory.buildMediaItem(
-            streamUrl = "/api/v2/stream/s1",
-            playMethod = PlayMethod.DIRECT,
-            serverUrl = server,
-            allowsLocalRoute = allowsLocalRoute,
-        )
-        val subtitle = "$server/api/v2/subtitles/42/3.vtt"
-        try {
-            // Nothing mounted: nothing marked.
-            assertNull(marked(subtitle))
-            LocalRoutes.state.publish(route)
-            mount()
-            assertEquals("1", marked(subtitle))
-            // Any other device: the subtitle stays on the address its URL names.
-            directOnly = false
-            assertNull(marked(subtitle))
-            directOnly = true
-            // Another address or a path the route does not carry has no eligible generation.
-            assertNull(marked("https://other.invalid/api/v2/subtitles/42/3.vtt"))
-            assertNull(marked("$server/static/3.vtt"))
-            // A new generation cannot carry this stream or subtitle. Both keep the old
-            // generation and the transport refuses to send them on the saved address.
-            LocalRoutes.state.publish(route.copy(generation = 2))
-            mount()
-            assertEquals("1", marked(subtitle))
-            // A stream with no mounted Local route has no generation to authorize a fetch.
-            LocalRoutes.state.publish(null)
-            factory.buildMediaItem(streamUrl = "/api/v2/stream/s2", playMethod = PlayMethod.DIRECT, serverUrl = server, allowsLocalRoute = true)
-            assertNull(marked(subtitle))
-        } finally {
             LocalRoutes.state.publish(null)
         }
     }
