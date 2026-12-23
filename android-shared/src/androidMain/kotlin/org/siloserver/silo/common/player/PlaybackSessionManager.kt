@@ -4887,6 +4887,9 @@ open class PlaybackSessionManager(
     ): ApiResult<Unit> =
         playbackRepository.updateProgress(sessionId, position, isPaused)
 
+    /** The server no longer has [sessionId]: nothing sends a stop for it from here on. */
+    suspend fun dropLostSession(sessionId: String): ApiResult<Unit> = playbackRepository.dropLostPlayback(sessionId)
+
     /**
      * Stops an active playback session.
      * Must be called when exiting the player or when playback completes.

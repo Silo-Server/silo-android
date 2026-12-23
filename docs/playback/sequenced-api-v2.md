@@ -54,6 +54,18 @@ expires any session the lost request did open. Retained requests recorded under
 an origin, account or installation this server no longer reports can never be
 acted on again, so the next start drops them as well.
 
+A 404 that names the session means the server no longer has it, after a restart
+or an expiry. The progress report, a failure recovery or a seek can each learn
+that first, and all replace the session the same way. The old attempt leaves the
+journal without a stop, and nothing sends one later. The server can still hold
+that attempt, and only its own expiry leaves a newer saved position alone: a stop
+would put the old position over what the new session stored. The new session
+starts at once with the same file, confirmed tracks and pause state, at the newest
+seek or where playback was, with the device's capabilities detected again. This
+happens once until something plays, so sessions that vanish before playing end in
+an error. The client writes no position of its own for the lost session, because
+the server saved one with every report it accepted. A 410 leaves playback instead.
+
 Route events are journaled before they are sent and leave the journal when the
 server accepts them, or refuses one with HTTP 429. One whose send fails on the
 network stays, as does the phone's `plan_summary` for the playing plan, which

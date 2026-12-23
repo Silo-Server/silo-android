@@ -256,6 +256,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             viewModel.awaitState { it.sessionId == "session-2" && !it.isLoading }
             assertTrue(viewModel.uiState.value.isPaused, "paused renewal must stay paused")
             assertFalse(viewModel.uiState.value.isPlaying, "paused renewal must not report isPlaying")
+            viewModel.onFirstVideoFrameRendered(viewModel.uiState.value.mediaMountGeneration)
 
             // Trigger another renewal while paused, and have the viewer press Play mid-load:
             // explicit viewer intent during load must win over the initial paused state.
