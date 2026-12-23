@@ -90,7 +90,8 @@ private fun meaningfulSubtitleRowTitle(
 ): String? {
     val label = (row.catalogLabel ?: row.label)?.trim()?.takeIf { it.isNotBlank() } ?: return null
     val lowered = label.lowercase(Locale.US)
-    if (isSubtitleReleaseName(label)) return null
+    // The track's own title: a label shortened for display can lose what marks a file name.
+    if (isSubtitleReleaseName((row.catalogLabel ?: row.label).orEmpty())) return null
     if (lowered in GENERIC_SUBTITLE_LABELS) return null
     if (language != null && lowered == language.lowercase(Locale.US)) return null
     // Server labels name the language in English, whatever the interface shows.
