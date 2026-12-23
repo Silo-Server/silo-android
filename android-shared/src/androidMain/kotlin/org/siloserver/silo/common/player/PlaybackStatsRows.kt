@@ -147,16 +147,14 @@ private fun PlaybackExecutionPlan?.mediaBitrateKbps(): Int? = when (this?.delive
 /** The range on screen, or "source → screen" when the server or this device converts it. */
 private fun PlayerStatsSnapshot.dynamicRangeLabel(plan: PlaybackExecutionPlan?, resources: Resources): String? {
     // Media3 reports HDR10+ as plain PQ; the plan knows the stream carries it.
-    val shown = if (hdrMode == "HDR10" && plan?.claims?.video?.hdr10Plus == true) "HDR10+" else hdrMode
-    val source = when (plan?.sourceFile?.dynamicRange?.trim()?.lowercase(Locale.US)) {
-        "sdr" -> "SDR"
-        "hdr10" -> "HDR10"
-        "hdr10_plus", "hdr10+" -> "HDR10+"
-        "hlg" -> "HLG"
-        "dolby_vision" -> "Dolby Vision"
-        else -> null
+    // Until the decoder reports a range, the plan's own output range stands in.
+    val shown = when {
+        hdrMode == null -> planRangeName(plan?.effectiveRecipe?.dynamicRange)
+        hdrMode == "HDR10" && plan?.claims?.video?.hdr10Plus == true -> "HDR10+"
+        else -> hdrMode
     }
-    fun named(range: String): String = plan?.source?.dolbyVisionProfile
+    val source = planRangeName(plan?.sourceFile?.dynamicRange)
+    fun named(range: String): String = plan?.sourceFile?.dolbyVisionProfile
         ?.takeIf { range == "Dolby Vision" }
         ?.let { resources.getString(R.string.player_stats_dolbyVisionProfile, LocaleFormat.integer(it)) }
         ?: range
@@ -165,6 +163,15 @@ private fun PlayerStatsSnapshot.dynamicRangeLabel(plan: PlaybackExecutionPlan?, 
         source == null || source == shown -> named(shown)
         else -> "${named(source)} → $shown"
     }
+}
+
+private fun planRangeName(range: String?): String? = when (range?.trim()?.lowercase(Locale.US)) {
+    "sdr" -> "SDR"
+    "hdr10" -> "HDR10"
+    "hdr10_plus", "hdr10+" -> "HDR10+"
+    "hlg" -> "HLG"
+    "dolby_vision" -> "Dolby Vision"
+    else -> null
 }
 
 /** The server's reason code in words: `video_codec_unsupported` reads "Video codec unsupported". */
