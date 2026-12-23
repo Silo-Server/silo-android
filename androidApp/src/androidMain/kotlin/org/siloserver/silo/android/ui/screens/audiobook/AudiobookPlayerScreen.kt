@@ -18,11 +18,13 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -33,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.audiobook.AudioPlayerBackground
 import org.siloserver.silo.common.audiobook.rememberAudioCoverPalette
@@ -40,6 +45,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.player.AudiobookPlayerViewModel
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.theme.SiloBackground
 import org.siloserver.silo.common.player.errorText
 import org.siloserver.silo.common.player.skipIntervalErrorText
@@ -101,6 +107,20 @@ fun AudiobookPlayerScreen(
             baseColor = SiloBackground,
             modifier = Modifier.fillMaxSize(),
         )
+        val error = state.errorText().takeUnless { state.offerSwitchToAutomatic }
+        if (error != null && state.streamUrl == null) {
+            // Nothing is left to control, so the reason and a way on replace the
+            // player. Back keeps the book in the mini player only if its Play
+            // can start it again.
+            val onBack = if (state.canRetryPlayback && state.selectedFileId != null) onMinimize else onStop
+            BackHandler(onBack = onBack)
+            ErrorView(
+                message = error,
+                onRetry = if (state.canRetryPlayback) viewModel::retryPlayback else null,
+                onBack = onBack,
+            )
+            return@Box
+        }
         // Apple caps the player column at 560pt, centered, so a tablet or an
         // open foldable keeps the phone's proportions instead of stretching.
         Column(
@@ -170,7 +190,7 @@ fun AudiobookPlayerScreen(
             Spacer(modifier = Modifier.height(16.dp))
 
             AudiobookCoverHeader(
-                title = state.title,
+                title = state.title.ifBlank { stringResource(CommonR.string.audiobook_player_loading) },
                 author = state.author,
                 chapterTitle = chapterTitle,
                 coverUrl = state.coverUrl,
@@ -180,6 +200,29 @@ fun AudiobookPlayerScreen(
             )
 
             Spacer(modifier = Modifier.height(24.dp))
+
+            if (state.isStarting) {
+                val loading = stringResource(CommonR.string.audiobook_player_loading)
+                Box(
+                    // About as tall as the controls, so the page doesn't jump when they come.
+                    modifier = Modifier.fillMaxWidth().height(230.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(color = accent, modifier = Modifier.semantics { contentDescription = loading })
+                }
+                AboutBook(state.overview)
+                return@Column
+            }
+            // Playback goes on, so this doesn't take over the page.
+            error?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                )
+            }
 
             ChapterProgressBar(
                 chapters = state.chapters,
@@ -279,36 +322,29 @@ fun AudiobookPlayerScreen(
                 )
             }
 
-            // About / description — shown in the player itself so it's available
-            // offline too, where there's no detail screen to read it from.
-            state.overview?.takeIf { it.isNotBlank() }?.let { overview ->
-                Spacer(modifier = Modifier.height(28.dp))
-                Text(
-                    text = stringResource(CommonR.string.audiobook_about_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = overview,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            // Loading / error states.
-            if (state.isLoading) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(stringResource(CommonR.string.audiobook_player_loading))
-                }
-            }
-            if (!state.offerSwitchToAutomatic) {
-                state.errorText()?.let { err ->
-                    Spacer(modifier = Modifier.height(16.dp))
-                    Text(text = err, color = MaterialTheme.colorScheme.error)
-                }
-            }
+            AboutBook(state.overview)
         }
     }
+}
+
+/**
+ * The book's description. Shown in the player itself so it's available
+ * offline too, where there's no detail screen to read it from.
+ */
+@Composable
+private fun AboutBook(overview: String?) {
+    if (overview.isNullOrBlank()) return
+    Spacer(modifier = Modifier.height(28.dp))
+    Text(
+        text = stringResource(CommonR.string.audiobook_about_title),
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+    )
+    Spacer(modifier = Modifier.height(6.dp))
+    Text(
+        text = overview,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
