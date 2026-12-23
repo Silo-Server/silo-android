@@ -67,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -735,6 +736,18 @@ private fun TvDetailContent(
         }
     }
 
+    // The series' first viewport rests this far down while a failed season's
+    // message pushes the rail past the bottom of the screen.
+    var seriesErrorHeightPx by remember(detail.contentId) { mutableStateOf(0) }
+    val shownSeriesErrorHeightPx = remember(detail.contentId) { mutableIntStateOf(0) }
+    LaunchedEffect(seriesErrorHeightPx) {
+        val change = seriesErrorHeightPx - shownSeriesErrorHeightPx.intValue
+        shownSeriesErrorHeightPx.intValue = seriesErrorHeightPx
+        if (change != 0 && listState.firstVisibleItemIndex == 0) {
+            listState.animateScrollBy(change.toFloat(), DetailAnchorScrollSpec)
+        }
+    }
+
     val isEpisodicType = detail.type in setOf("series", "season", "episode")
     val showsEpisodeRail = isEpisodicType && state.episodes.isNotEmpty()
     val showsSeasonChips = isEpisodicType && if (isSeriesDetail) {
@@ -746,11 +759,14 @@ private fun TvDetailContent(
     // mounted whenever the series has seasons, so selecting an empty or failed
     // season can't unmount the chips and strand the user (T15). The rail itself
     // reserves its footprint from the first Series frame, before seasons arrive.
-    val showsEpisodesSection = isEpisodicType && (isSeriesDetail || state.seasons.isNotEmpty() || state.episodes.isNotEmpty())
-    // Whether a focusable episode-navigation element (the rail or the season
-    // chips) sits above the cast / similar rails — drives their
+    // A failed read alone keeps it too, for its Retry.
+    val showsSeasonLoadError = isEpisodicType && state.seasonLoadErrorRes() != null
+    val showsEpisodesSection = isEpisodicType &&
+        (isSeriesDetail || state.seasons.isNotEmpty() || state.episodes.isNotEmpty() || showsSeasonLoadError)
+    // Whether a focusable episode-navigation element (the rail, the season
+    // chips or Retry) sits above the cast / similar rails — drives their
     // Up-return-to-hero fallback.
-    val hasEpisodeNavAbove = showsEpisodeRail || showsSeasonChips
+    val hasEpisodeNavAbove = showsEpisodeRail || showsSeasonChips || showsSeasonLoadError
     val showsBoxSetRow = !isAudiobook && detail.type == "movie" && state.boxSet != null && state.boxSetItems.isNotEmpty()
     val showsCastSection = !isAudiobook && detail.cast.isNotEmpty()
     // The collections row: below Cast & Crew on a series page, below the box
@@ -1424,7 +1440,7 @@ private fun TvDetailContent(
                                                         seriesPrimaryViewportActive.value &&
                                                         seriesPrimaryFocusGeneration == generation
                                                     ) {
-                                                        listState.animateSeriesPrimaryViewport(seriesHeroHeightPx)
+                                                        listState.animateSeriesPrimaryViewport(seriesHeroHeightPx, seriesErrorHeightPx)
                                                     }
                                                 }
                                             }
@@ -1540,6 +1556,9 @@ private fun TvDetailContent(
                                 onCarouselFocusLost = viewModel::onCarouselFocusLost,
                                 onSetEpisodeWatched = viewModel::onSetEpisodeWatched,
                                 onSetEpisodeFavorite = viewModel::onSetEpisodeFavorite,
+                                onRetrySeasonLoad = viewModel::retrySeasonLoad,
+                                onFocusedRetryDone = { if (!viewModel.focusEpisodeRail()) returnToHero() },
+                                onInlineErrorHeight = { seriesErrorHeightPx = it },
                             )
                             }
                         }
@@ -2732,6 +2751,11 @@ private fun EpisodesSection(
     onCarouselFocusLost: () -> Unit,
     onSetEpisodeWatched: (contentId: String, watched: Boolean) -> Unit,
     onSetEpisodeFavorite: (contentId: String, favorite: Boolean) -> Unit,
+    onRetrySeasonLoad: () -> Unit,
+    /** A retry worked while its button had focus, which leaves with the button. */
+    onFocusedRetryDone: () -> Unit,
+    /** How far a failed season's message, over a rail still showing, moves that rail down; 0 without one. */
+    onInlineErrorHeight: (px: Int) -> Unit,
 ) {
     val isSeries = detail.type == "series"
     // A selected season the library has none of has no episodes, only gaps.
@@ -2757,7 +2781,9 @@ private fun EpisodesSection(
             pickerFocus = TvSeasonPickerFocus(season.contentId, (pickerFocus?.revision ?: 0) + 1)
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(if (isSeries) 7.dp else 20.dp)) {
+    val sectionGap = if (isSeries) 7.dp else 20.dp
+    val sectionGapPx = with(LocalDensity.current) { sectionGap.roundToPx() }
+    Column(verticalArrangement = Arrangement.spacedBy(sectionGap)) {
         if (!isSeries) {
             Row(
                 modifier = Modifier
@@ -2784,12 +2810,21 @@ private fun EpisodesSection(
             }
         }
 
+        val loadError = state.seasonLoadErrorRes()
+        val retryFocus = remember { FocusRequester() }
         if (showsSeasonChips) {
+            // Retry sits at the start of the row below, so from a later season
+            // Down would pass it by for the rail.
+            val downToRetry = Modifier.onPreviewKeyEvent { event ->
+                loadError != null && event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown &&
+                    retryFocus.claimFocusOrReport(target = "detail_season_retry", action = "season_tab_down")
+            }
             if (isSeries) {
                 TvSeriesModePicker(
                     seasons = state.seasons,
                     selectedSeason = state.selectedSeason,
                     onSeasonSelected = onSeasonSelected,
+                    modifier = downToRetry,
                     picker = seasonPicker,
                     focusRequest = pickerFocus,
                     // Return to the hero action the viewer left, else Play.
@@ -2801,10 +2836,43 @@ private fun EpisodesSection(
                     seasons = state.seasons,
                     selectedSeason = state.selectedSeason,
                     onSeasonSelected = onSeasonSelected,
+                    modifier = downToRetry,
                     onDirectionUp = onReturnToHero,
                     horizontalContentPadding = TvDetailHorizontalInset,
                 )
             }
+        }
+
+        // In the rail's place while it has no episodes; above it otherwise. A
+        // season the library has none of keeps its gap cards. The error stays
+        // where it is while a retry runs, so its focused button isn't replaced.
+        val retrying = state.seasonsLoading || state.episodesLoading
+        val replacesRail = railEpisodes.isEmpty() && selectedUnavailableSeason == null
+        var errorReplacesRail by remember { mutableStateOf(replacesRail) }
+        if (loadError == null || !retrying) errorReplacesRail = replacesRail
+        var retryFocused by remember { mutableStateOf(false) }
+        val seasonLoadError: @Composable () -> Unit = {
+            TvSeasonLoadError(
+                message = loadError!!,
+                inline = !errorReplacesRail,
+                retrying = retrying,
+                onRetry = onRetrySeasonLoad,
+                retryFocus = retryFocus,
+                onRetryFocusChanged = { retryFocused = it },
+                onDirectionUp = onReturnToHero.takeIf {
+                    !showsSeasonChips || (seasonPicker?.entries ?: state.seasons).isEmpty()
+                },
+            )
+        }
+        // Read while the button is still there: it loses focus as it leaves.
+        val retryLeavesWithFocus = loadError == null && retryFocused
+        LaunchedEffect(loadError == null) { if (retryLeavesWithFocus) onFocusedRetryDone() }
+
+        // Right under the season tab that failed, one Down away. It pushes the
+        // rail down by its height, which the page scrolls to keep in view.
+        if (loadError != null && !errorReplacesRail) {
+            Box(Modifier.onSizeChanged { onInlineErrorHeight(it.height + sectionGapPx) }) { seasonLoadError() }
+            DisposableEffect(Unit) { onDispose { onInlineErrorHeight(0) } }
         }
 
         // Reserve the rail's measured height while a newly-selected season
@@ -2818,6 +2886,7 @@ private fun EpisodesSection(
                 .heightIn(min = railMinHeight),
         ) {
             when {
+                loadError != null && errorReplacesRail -> seasonLoadError()
                 isSeries && railEpisodes.isEmpty() &&
                     (state.isLoading || state.seasonsLoading || state.episodesLoading || awaitsUnavailableSeasonGaps) -> {
                     TvSeriesEpisodeRailSkeleton()
@@ -2833,10 +2902,9 @@ private fun EpisodesSection(
                         CircularProgressIndicator()
                     }
                 }
-                // A season that legitimately has zero episodes (or a load that failed
-                // and left nothing to show): keep the section and chips mounted and
-                // say so, rather than unmounting everything and stranding the user
-                // (T15a).
+                // A season that legitimately has zero episodes: keep the section and
+                // chips mounted and say so, rather than unmounting everything and
+                // stranding the user (T15a).
                 // A season with gap cards and no episodes shows the cards alone.
                 railEpisodes.isEmpty() && gapRail == null -> {
                     Text(
@@ -2865,9 +2933,9 @@ private fun EpisodesSection(
                             onSeasonGapSelected = onSeasonGapSelected,
                             onSetWatched = onSetEpisodeWatched,
                             onSetFavorite = onSetEpisodeFavorite,
-                            // Up returns to the hero only when the season chips aren't above
-                            // the rail (the chips own the Up traversal when present).
-                            onDirectionUp = if (showsSeasonChips) null else onReturnToHero,
+                            // Up returns to the hero only when neither the season chips nor
+                            // Retry are above the rail (they own the Up traversal when present).
+                            onDirectionUp = if (showsSeasonChips || loadError != null) null else onReturnToHero,
                             usesSeriesGeometry = isSeries,
                             carouselJump = state.carouselJump.takeIf { isSeries },
                             hasPreviousEpisodes = isSeries && state.carouselPreviousSeason != null,
@@ -2883,7 +2951,6 @@ private fun EpisodesSection(
                 }
             }
         }
-
     }
 }
 
@@ -3572,16 +3639,17 @@ private suspend fun LazyListState.animateScrollToItemPaced(index: Int) {
  * Restores the complete Series primary viewport without the stock LazyList
  * snap that otherwise appears when the hero item has already been disposed.
  * This page has two vertical list items (hero + body), so the measured hero
- * height plus the body's current offset gives the exact distance back to zero.
+ * height plus the body's current offset gives the exact distance back to the
+ * top, or to [restOffsetPx] while a failed season's message is showing.
  */
-private suspend fun LazyListState.animateSeriesPrimaryViewport(heroHeightPx: Int) {
+private suspend fun LazyListState.animateSeriesPrimaryViewport(heroHeightPx: Int, restOffsetPx: Int) {
     if (heroHeightPx <= 0) {
         animateScrollToItemPaced(0)
         return
     }
     val distance = when (firstVisibleItemIndex) {
-        0 -> -firstVisibleItemScrollOffset.toFloat()
-        1 -> -(heroHeightPx + firstVisibleItemScrollOffset).toFloat()
+        0 -> (restOffsetPx - firstVisibleItemScrollOffset).toFloat()
+        1 -> (restOffsetPx - heroHeightPx - firstVisibleItemScrollOffset).toFloat()
         else -> {
             animateScrollToItem(0)
             return

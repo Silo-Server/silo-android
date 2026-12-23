@@ -121,6 +121,14 @@ data class TvItemDetailUiState(
     val entryEpisodeSelectionApplied: Boolean = false,
     val seasonsLoading: Boolean = false,
     val episodesLoading: Boolean = false,
+    /**
+     * The last read of the season list failed. Like [failedSeason] it stays
+     * set while a retry runs, so the page keeps its error and Retry until the
+     * retry has an answer.
+     */
+    val seasonsLoadFailed: Boolean = false,
+    /** The season whose episodes the viewer asked for and could not be read. */
+    val failedSeason: Int? = null,
     // Version selection for multi-file items.
     val selectedFileId: Int? = null,
     // Pre-playback track selection (null = use server/auto default). Subtitle
@@ -1317,7 +1325,9 @@ class TvItemDetailViewModel(
 
     /**
      * Quietly re-reads the season list (series page) and the selected season's
-     * episodes. [fresh]: see [CatalogRepository.getEpisodes].
+     * episodes. [fresh]: see [CatalogRepository.getEpisodes]. A page still
+     * without its season list opens it in full instead: a quiet read would add
+     * the tabs and select none of them.
      */
     private fun refreshEpisodeRails(current: ItemDetail, fresh: Boolean) {
         val seriesId = when (current.type.lowercase()) {
@@ -1325,7 +1335,12 @@ class TvItemDetailViewModel(
             "season", "episode" -> current.seriesId?.takeIf { it.isNotBlank() }
             else -> null
         }
-        val season = _uiState.value.selectedSeason
+        val state = _uiState.value
+        if (seriesId != null && (state.seasonsLoading || state.seasonsLoadFailed)) {
+            if (!state.seasonsLoading) reloadSeasons(seriesId)
+            return
+        }
+        val season = state.selectedSeason
         // Coming back from an episode's own screen: the favourite may have been
         // toggled in there, and this view model still holds the old answer. Only
         // the items actually changed are re-asked about.
@@ -2002,6 +2017,56 @@ class TvItemDetailViewModel(
      * so focus can't land on them.
      */
     fun onSeasonSelected(seasonNumber: Int, unavailable: Boolean = false) {
+        _uiState.update { it.copy(failedSeason = null) }
+        selectSeason(seasonNumber, unavailable)
+    }
+
+    /**
+     * Reads again whatever could not be read: the season list, or the season
+     * the viewer asked for, which a failed switch left for the one on screen.
+     */
+    fun retrySeasonLoad() {
+        val state = _uiState.value
+        if (state.seasonsLoading || state.episodesLoading) return
+        val seriesContentId = state.detail?.seriesContentId() ?: return
+        val failedSeason = state.failedSeason
+        when {
+            state.seasonsLoadFailed -> reloadSeasons(seriesContentId)
+            failedSeason == null -> Unit
+            failedSeason == state.selectedSeason -> loadEpisodes(seriesContentId, failedSeason)
+            else -> selectSeason(failedSeason)
+        }
+    }
+
+    /** Reads the season list again after it failed, and opens the season the page was meant to open on. */
+    private fun reloadSeasons(seriesContentId: String) {
+        val state = _uiState.value
+        loadSeasons(seriesContentId, preferredSeasonNumber = state.selectedSeason ?: state.detail?.seasonNumber)
+    }
+
+    /**
+     * Retry had focus and its error is gone: focus moves to the episode the
+     * rail opens on. False when the rail has none.
+     */
+    fun focusEpisodeRail(): Boolean {
+        val state = _uiState.value
+        if (state.detail?.type?.lowercase() != "series") return false
+        val rowId = EpisodeRange.rowIdFor(state.episodes, state.nextUpEpisode?.contentId)
+            ?.takeIf { id -> state.episodes.any { it.contentId == id } }
+            ?: return false
+        _uiState.update {
+            it.copy(carouselJump = TvEpisodeCarouselJump(rowId, ++carouselJumpRevision, requestFocus = true))
+        }
+        return true
+    }
+
+    private fun ItemDetail.seriesContentId(): String? = when (type.lowercase()) {
+        "series" -> contentId
+        "season", "episode" -> seriesId
+        else -> null
+    }?.takeIf { it.isNotBlank() }
+
+    private fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
         val current = _uiState.value
         if (current.selectedSeason == seasonNumber && !current.awaitsGainedSeasonEpisodes()) {
             // A focused gap selects its season but keeps the Play target in
@@ -2032,13 +2097,7 @@ class TvItemDetailViewModel(
                 nextUpTargetReady = false,
             )
         }
-        val detail = _uiState.value.detail ?: return
-        val seriesContentId = when (detail.type.lowercase()) {
-            "series" -> detail.contentId
-            "season" -> detail.seriesId
-            "episode" -> detail.seriesId
-            else -> null
-        } ?: return
+        val seriesContentId = _uiState.value.detail?.seriesContentId() ?: return
         loadEpisodes(seriesContentId, seasonNumber)
     }
 
@@ -2103,6 +2162,7 @@ class TvItemDetailViewModel(
                 selectedSeason = seasonNumber,
                 episodes = episodeWindow.get(seasonNumber).orEmpty(),
                 episodesLoading = false,
+                failedSeason = null,
             )
         }
     }
@@ -2241,6 +2301,13 @@ class TvItemDetailViewModel(
                     val edge = episodeWindow.snapshot(live.seasons, live.selectedSeason ?: return@launch)
                     if (distance <= 2 || season == edge.previousSeason || season == edge.nextSeason) {
                         episodeWindow.put(season, episodes)
+                        // Reached along the rail after all. While the season is
+                        // being read again, that read decides: clearing the error
+                        // now would end Retry with the old episodes on screen.
+                        _uiState.update {
+                            val beingRetried = it.selectedSeason == season && it.episodesLoading
+                            if (it.failedSeason == season && !beingRetried) it.copy(failedSeason = null) else it
+                        }
                         publishCarousel()
                         // Empty seasons are traversed, never mistaken for the end of the series.
                         if (episodes.isEmpty()) {
@@ -2282,22 +2349,26 @@ class TvItemDetailViewModel(
                     } else {
                         plan.selectedSeasonNumber
                     }
+                    val gainsSeason = keepsUnavailableSeason && plan.seasons.any { it.seasonNumber == currentSelection }
+                    val readsEpisodes = selectedSeasonNumber != null && (!preservesNewerSelection || gainsSeason)
                     _uiState.update {
                         it.copy(
                             seasonsLoading = false,
+                            // A retried list is only half the answer: the error
+                            // stays until the episodes are in too.
+                            seasonsLoadFailed = it.seasonsLoadFailed && readsEpisodes,
                             seasons = plan.seasons,
                             selectedSeason = selectedSeasonNumber,
                             episodesLoading = it.episodesLoading || (!preservesNewerSelection && selectedSeasonNumber != null),
                         )
                     }
-                    val gainsSeason = keepsUnavailableSeason && plan.seasons.any { it.seasonNumber == currentSelection }
-                    if (!preservesNewerSelection || gainsSeason) {
+                    if (readsEpisodes) {
                         selectedSeasonNumber?.let { seasonNumber ->
                             loadEpisodes(seriesContentId, seasonNumber)
                         }
                     }
                 }
-                else -> _uiState.update { it.copy(seasonsLoading = false) }
+                else -> _uiState.update { it.copy(seasonsLoading = false, seasonsLoadFailed = true) }
             }
         }
     }
@@ -2400,7 +2471,8 @@ class TvItemDetailViewModel(
     /**
      * Loads a season's episodes. [quiet] suppresses the loading spinner and is
      * used by [refreshOnReturn], whose contract is a no-flash background refresh
-     * of the season already on screen.
+     * of the season already on screen. One that replaces a read the page is
+     * still waiting for reports a failure as that read would have.
      */
     private fun loadEpisodes(
         seriesContentId: String,
@@ -2420,6 +2492,7 @@ class TvItemDetailViewModel(
         episodeLoadRequestGeneration += 1
         val requestGeneration = episodeLoadRequestGeneration
         val descriptionRevision = episodeDescriptionRevisions[seasonNumber] ?: 0L
+        val reportsFailure = !quiet || _uiState.value.episodesLoading
         episodeLoadJob?.cancel()
         episodeLoadJob = viewModelScope.launch {
             fun ownsRequest(): Boolean =
@@ -2451,7 +2524,12 @@ class TvItemDetailViewModel(
                         val rows = if (descriptionRevision != (episodeDescriptionRevisions[seasonNumber] ?: 0L)) {
                             episodes.map { row -> current[row.contentId]?.let(row::withTranslatedDescription) ?: row }
                         } else episodes
-                        state.copy(episodesLoading = false, episodes = rows)
+                        state.copy(
+                            episodesLoading = false,
+                            episodes = rows,
+                            seasonsLoadFailed = false,
+                            failedSeason = state.failedSeason.takeIf { it != seasonNumber },
+                        )
                     }
                     val publishedEpisodes = _uiState.value.episodes
                     refreshNextUp(publishedEpisodes)
@@ -2473,10 +2551,13 @@ class TvItemDetailViewModel(
                     // kills the hero Play button and the rail). Keep what's shown
                     // and revert the optimistic season selection to the season the
                     // loaded episodes actually belong to, so the chips and the
-                    // rail stay in agreement.
+                    // rail stay in agreement. A read the viewer is waiting for
+                    // says so and offers Retry.
                     _uiState.update {
                         it.copy(
                             episodesLoading = false,
+                            seasonsLoadFailed = !reportsFailure && it.seasonsLoadFailed,
+                            failedSeason = if (reportsFailure) seasonNumber else it.failedSeason,
                             selectedSeason = loadedSeason ?: it.selectedSeason,
                         )
                     }
