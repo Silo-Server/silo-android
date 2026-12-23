@@ -56,11 +56,12 @@ LLVM libc++
 Libraries under the Apache License 2.0
   AndroidX, with Jetpack Compose, Room, DataStore and WorkManager
   AndroidX Media3 1.11.0, with the FFmpeg extension's Java classes
-  Kotlin, kotlinx.coroutines, kotlinx.serialization and Compose Multiplatform
+  Kotlin, kotlinx.coroutines, kotlinx.serialization, kotlinx-datetime, atomicfu
+  and Compose Multiplatform
     Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
   Ktor, Koin, Coil, Stately, OkHttp and Okio
   Accompanist, Guava and its annotation libraries, Gson, Tink and ZXing
-  AndroidSVG and JSpecify
+  AndroidSVG, JSpecify, kaml, snakeyaml-engine-kmp and urlencoder
   In the phone app only: Firebase Cloud Messaging, javax.inject and Haze
   OkHttp includes the Public Suffix List, which is under the Mozilla Public
   License 2.0:
@@ -70,7 +71,7 @@ Libraries under the Apache License 2.0
 Other libraries
   Bouncy Castle 1.87: MIT
   Protocol Buffers, in DataStore and Tink: BSD 3-Clause
-  SLF4J 2.0.16: MIT
+  SLF4J 2.0.20: MIT
   jsoup 1.24.1, in the phone app: MIT
   ThumbHash: MIT. Silo's decoder is a Kotlin port of the reference decoder.
     https://github.com/evanw/thumbhash
