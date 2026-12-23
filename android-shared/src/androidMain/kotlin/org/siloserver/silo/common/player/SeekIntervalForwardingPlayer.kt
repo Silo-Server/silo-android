@@ -26,19 +26,22 @@ val LEGACY_PLAYER_SEEK_INTERVALS = SeekIntervalPair(backSeconds = 10, forwardSec
  * pre-revision-9 behavior when [intervals] answers null.
  *
  * Positions and durations are the title's, not the stream's: a server remux
- * starts part way in and its player counts from there. Video skips and seeks
+ * starts part way in and its player counts from there, and a book can be in
+ * several files. Seeks on a book go to [audiobookSeekTo], and video skips and seeks
  * go to [videoSkip] and [videoSeek] first (see [VideoSeekRouter]); without a
  * handler they stay within the playing stream.
  *
  * On an audiobook item with profile intervals, [audiobookSeek] gets the seek
- * first so it can cross part files (see [AudiobookSeekRouter]); the
- * file-local seek below is the fallback when nothing handles it. Previous and
- * Next skip too.
+ * first so it can cross part files (see [AudiobookSeekRouter]). Without them
+ * the built-in increments go to [audiobookSkip], which can too.
+ * Previous and Next skip too.
  */
 @UnstableApi
 class SeekIntervalForwardingPlayer(
     player: Player,
     private val audiobookSeek: (SeekDirection) -> Boolean = { false },
+    private val audiobookSkip: (deltaSeconds: Double) -> Boolean = { false },
+    private val audiobookSeekTo: (bookSeconds: Double) -> Boolean = { false },
     private val videoSeek: (titleSeconds: Double) -> Boolean = { false },
     private val videoSkip: (deltaSeconds: Double) -> Boolean = { false },
     private val intervals: () -> SeekIntervalState,
@@ -81,7 +84,8 @@ class SeekIntervalForwardingPlayer(
     override fun isCurrentMediaItemLive(): Boolean = false
 
     override fun seekTo(positionMs: Long) {
-        if (!routesToAudiobook() && videoSeek(positionMs.coerceAtLeast(0L) / 1000.0)) return
+        val seconds = positionMs.coerceAtLeast(0L) / 1000.0
+        if (if (routesToAudiobook()) audiobookSeekTo(seconds) else videoSeek(seconds)) return
         super.seekTo((positionMs - offsetMs()).coerceAtLeast(0L))
     }
 
@@ -116,20 +120,21 @@ class SeekIntervalForwardingPlayer(
         activePair()?.forwardMs ?: super.getSeekForwardIncrement()
 
     override fun seekBack() {
-        if (routesToAudiobook() && activePair() == null) return super.seekBack()
-        if (routesToAudiobook() && audiobookSeek(SeekDirection.Back)) return
+        if (routesToAudiobook() && activePair() != null && audiobookSeek(SeekDirection.Back)) return
         if (!isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
-        if (!routesToAudiobook() && videoSkip(-seekBackIncrement / 1000.0)) return
+        if (skipByRouter(-seekBackIncrement / 1000.0)) return
         seekTo(clampedTarget(currentPosition, -seekBackIncrement, duration))
     }
 
     override fun seekForward() {
-        if (routesToAudiobook() && activePair() == null) return super.seekForward()
-        if (routesToAudiobook() && audiobookSeek(SeekDirection.Forward)) return
+        if (routesToAudiobook() && activePair() != null && audiobookSeek(SeekDirection.Forward)) return
         if (!isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
-        if (!routesToAudiobook() && videoSkip(seekForwardIncrement / 1000.0)) return
+        if (skipByRouter(seekForwardIncrement / 1000.0)) return
         seekTo(clampedTarget(currentPosition, seekForwardIncrement, duration))
     }
+
+    private fun skipByRouter(deltaSeconds: Double): Boolean =
+        if (routesToAudiobook()) audiobookSkip(deltaSeconds) else videoSkip(deltaSeconds)
 
     private fun routesToAudiobook(): Boolean = mediaType() == MediaMetadata.MEDIA_TYPE_AUDIO_BOOK
 

@@ -13,7 +13,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import android.content.ComponentName
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -66,6 +65,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import org.koin.compose.koinInject
+import org.siloserver.silo.audiobook.audiobookChapterLabel
+import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.player.ActivePlayerHolder
+import org.siloserver.silo.common.player.chapterPlaying
+import org.siloserver.silo.common.player.mediaMetadata
 import org.siloserver.silo.audiobook.AudiobookChapters
 import org.siloserver.silo.common.audiobook.AudioPlayerBackground
 import org.siloserver.silo.common.audiobook.AudiobookText
@@ -84,7 +89,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -133,6 +137,8 @@ fun TvAudiobookPlayerScreen(
     viewModel: AudiobookPlayerViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    // A seek that failed leaves the book playing, with its controls.
+    val hasStopped = state.error != null && state.streamUrl == null
     val currentChapterIndex by viewModel.currentChapterIndex.collectAsState()
     val chapterCountLabel by viewModel.chapterCountLabel.collectAsState()
     val hasNextChapter by viewModel.hasNextChapter.collectAsState()
@@ -143,6 +149,14 @@ fun TvAudiobookPlayerScreen(
     // The activity can show a refused start without ever owning the shared player.
     fun Player.holdsBook(): Boolean = currentMediaItem?.mediaId == viewModel.mediaId
     fun bookController(): MediaController? = controller?.takeIf { it.holdsBook() }
+    // The controller sees the book as the lock screen does, in whole-book time
+    // (SeekIntervalForwardingPlayer). The loaded file's own time, and seeks in
+    // it, go to the engine.
+    val activePlayer: ActivePlayerHolder = koinInject()
+    fun bookEngine(): Player? = activePlayer.player.value?.takeIf { it.holdsBook() }
+    val chapterName = state.chapterPlaying(currentChapterIndex)
+        ?.let { audiobookChapterLabel(currentChapterIndex, it.title).text() }
+    val metadata = state.mediaMetadata(currentChapterIndex, chapterName)
     var activePanel by remember { mutableStateOf(AudiobookPanel.None) }
     var exitRequested by remember { mutableStateOf(false) }
     val playPauseFocus = remember { FocusRequester() }
@@ -186,18 +200,7 @@ fun TvAudiobookPlayerScreen(
         val mediaItem = MediaItem.Builder()
             .setMediaId(viewModel.mediaId)
             .setUri(url)
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    // Tags the item so session seeks (headset, lock screen)
-                    // use the audiobook intervals rather than the video ones.
-                    .setMediaType(MediaMetadata.MEDIA_TYPE_AUDIO_BOOK)
-                    .setTitle(state.title)
-                    .setArtist(state.author ?: state.narrator)
-                    .also { mb ->
-                        state.coverUrl?.takeIf { it.isNotBlank() }?.let { mb.setArtworkUri(Uri.parse(it)) }
-                    }
-                    .build(),
-            )
+            .setMediaMetadata(metadata)
             .build()
         // Resume position goes on the media item's start position, not a
         // post-prepare seekTo (which is dropped before the timeline window is
@@ -211,6 +214,17 @@ fun TvAudiobookPlayerScreen(
         // while paused can load another file, and the book stays paused there.
         c.playWhenReady = !viewModel.uiState.value.isPaused
         preparedUrl = url
+    }
+
+    // Name the chapter as it changes. Only the metadata is new, so the engine
+    // keeps playing the stream it has.
+    LaunchedEffect(controller, metadata, preparedUrl) {
+        val engine = bookEngine() ?: return@LaunchedEffect
+        val item = engine.currentMediaItem ?: return@LaunchedEffect
+        if (item.localConfiguration?.uri?.toString() != state.streamUrl || item.mediaMetadata == metadata) {
+            return@LaunchedEffect
+        }
+        engine.replaceMediaItem(engine.currentMediaItemIndex, item.buildUpon().setMediaMetadata(metadata).build())
     }
 
     LaunchedEffect(controller, state.isPaused) {
@@ -253,7 +267,7 @@ fun TvAudiobookPlayerScreen(
     // stream identity, not just engine time.
     LaunchedEffect(controller) {
         while (true) {
-            bookController()?.let {
+            bookEngine()?.let {
                 viewModel.onPositionChanged(
                     it.currentPosition / 1000.0,
                     it.currentMediaItem?.localConfiguration?.uri?.toString(),
@@ -266,13 +280,6 @@ fun TvAudiobookPlayerScreen(
     LaunchedEffect(controller, state.isPaused, preparedUrl) { bookController()?.playWhenReady = !state.isPaused }
     LaunchedEffect(controller, state.playbackSpeed, preparedUrl) {
         bookController()?.playbackParameters = PlaybackParameters(state.playbackSpeed)
-    }
-    val pendingSeek by viewModel.pendingSeekToSeconds.collectAsState()
-    LaunchedEffect(controller, pendingSeek, preparedUrl) {
-        val seconds = pendingSeek ?: return@LaunchedEffect
-        val c = bookController() ?: return@LaunchedEffect
-        c.seekTo((seconds * 1000).toLong())
-        viewModel.consumePendingSeek()
     }
 
     // Initial / restored focus lands on play/pause when no panel is open.
@@ -288,11 +295,11 @@ fun TvAudiobookPlayerScreen(
     // the player behind a panel that then holds no focus is worse than the
     // escape this whole change is about, so that case hands the player back.
     var panelFocusFailed by remember(activePanel) { mutableStateOf(false) }
-    LaunchedEffect(state.isLoading, state.error != null, activePanel, panelFocusFailed) {
+    LaunchedEffect(state.isLoading, hasStopped, activePanel, panelFocusFailed) {
         // The error branch replaces the transport entirely, so there is nothing
         // to acquire and retrying just burns the budget. Keyed, not just
         // guarded, so clearing an error re-runs acquisition.
-        if (state.isLoading || state.error != null) return@LaunchedEffect
+        if (state.isLoading || hasStopped) return@LaunchedEffect
         // A panel that could not take focus has to CLOSE, not merely hand the
         // player back. Unsuppressing the transport while the panel and its
         // scrim are still drawn puts focus on controls the viewer cannot see —
@@ -352,8 +359,8 @@ fun TvAudiobookPlayerScreen(
     // the whole content branch for TvErrorScreen, so an open panel would be left
     // floating over content it no longer belongs to. Close the panel with that
     // content and move focus to the error screen's actions.
-    LaunchedEffect(state.error != null) {
-        if (state.error != null) {
+    LaunchedEffect(hasStopped) {
+        if (hasStopped) {
             activePanel = AudiobookPanel.None
             requestFocusUntilObserved(
                 maxAttempts = TvAudiobookTransportFocusMaxAttempts,
@@ -394,7 +401,7 @@ fun TvAudiobookPlayerScreen(
                 state.isLoading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = Color.White)
                 }
-                state.error != null -> TvErrorScreen(
+                hasStopped -> TvErrorScreen(
                     message = state.errorText().orEmpty(),
                     // The first button receives focus. Never change the path by
                     // accident when a stop arrives under a remote press.
