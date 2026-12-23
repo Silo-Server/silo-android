@@ -11,6 +11,8 @@ package org.siloserver.silo.tv.ui.focus
  *
  * [previousIds] and [currentIds] are profile IDs in display order.
  * [focusedId] is the profile that owned focus before the change, if any.
+ * [initialIds] are the profiles to start on, best first; the first one listed
+ * wins, else the first profile.
  *
  * Returns the profile ID to focus, or `null` to leave focus alone — which is
  * what an already-correct focus position or an empty list both call for.
@@ -20,11 +22,12 @@ internal fun tvProfileFocusTarget(
     currentIds: List<String>,
     focusedId: String?,
     hasMaterialized: Boolean,
+    initialIds: List<String>,
 ): String? {
     if (currentIds.isEmpty()) return null
 
     // First time the list has ever arrived: anchor so the D-pad has a home.
-    if (!hasMaterialized) return currentIds.first()
+    if (!hasMaterialized) return initialIds.firstOrNull { it in currentIds } ?: currentIds.first()
 
     // Nothing was focused here — a refresh must not seize focus from wherever
     // the viewer actually is, which may be another part of the screen entirely.
