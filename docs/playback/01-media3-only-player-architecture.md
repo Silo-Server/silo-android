@@ -188,7 +188,9 @@ one as playback goes on. It finds its way with reads of 10 KiB, because a new
 connection needs a second round trip for more, or 128 KiB where short tracks
 such as subtitles follow each other. A part of 64 KiB or more from a remote
 server takes an HTTP/1.1 connection of its own, so the short ones do not wait
-behind it on a shared HTTP/2 one. Media3 reads the whole index itself when that
+behind it on a shared HTTP/2 one. The player's sockets send each short request at
+once instead of holding it back until the server confirms the one before
+(`PromptSockets`). Media3 reads the whole index itself when that
 is under 2 MiB or has something in it that this extractor does not know.
 
 A range request copies the headers of the request that opened the stream. When

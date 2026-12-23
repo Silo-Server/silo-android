@@ -96,6 +96,7 @@ internal fun buildPlayerOkHttpClient(
             chain.proceed(safeRequest)
         }
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+        .socketFactory(PromptSockets)
         // FilmParts reads a film's index with several short requests at once. OkHttp's default is five.
         .connectionPool(ConnectionPool(maxIdleConnections = 12, keepAliveDuration = 5, timeUnit = TimeUnit.MINUTES))
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 16 })

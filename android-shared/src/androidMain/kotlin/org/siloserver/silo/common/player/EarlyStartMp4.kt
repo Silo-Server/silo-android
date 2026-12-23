@@ -52,7 +52,7 @@ internal class EarlyStartMp4Extractor(
     private var betweenSamples = false
     private var seekUs = C.TIME_UNSET
 
-    /** Where in the film the player has enough of it that other reads are no longer in its way. */
+    /** Where in the film the player has enough of it to play, so that other reads are no longer in its way. */
     private var settledAt = 0L
     private val outputs = HashMap<Mp4Track, StretchTrackOutput>()
 
@@ -148,7 +148,7 @@ internal class EarlyStartMp4Extractor(
         this.reader = reader
         this.stretch = stretch
         if (first) {
-            settledAt = stretch.start + SETTLED_BYTES
+            settledAt = stretch.start + index!!.bytesOf(SETTLED_US, place!!.filmLength).coerceAtMost(SETTLED_BYTES)
             lead = stretch.pictures().maxOfOrNull { (timeUs, chunk) -> chunk - stretch.position(timeUs) }?.coerceIn(0, MAX_LEAD) ?: 0
         }
         subtitles = emptyList()
@@ -179,7 +179,8 @@ internal class EarlyStartMp4Extractor(
         subtitles = stretch!!.subtitlesBefore(position, timeUs).map { (place, size) ->
             Subtitle(place, parts.load(place, size.toLong()) { it.readFully(size) })
         }
-        settledAt = position + SETTLED_BYTES
+        // One skip is often followed by another.
+        settledAt = position + PICTURE_BYTES
         seekPosition.position = position
         return goTo(input, seekPosition)
     }
@@ -332,7 +333,9 @@ internal class EarlyStartMp4Extractor(
     private companion object {
         /** A shorter index is read sooner in one go than by asking for parts of it. */
         const val PARTIAL_INDEX_BYTES = 2L * 1024 * 1024
+        const val SETTLED_US = 2_000_000L
         const val SETTLED_BYTES = 8L * 1024 * 1024
+        const val PICTURE_BYTES = 256L * 1024
         const val MAX_LEAD = 1024L * 1024
     }
 }

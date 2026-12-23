@@ -145,12 +145,16 @@ internal class Mp4Index private constructor(
         video.averageBitrate = (all - tracks.sumOf { if (it === video) 0L else it.averageBitrate }).coerceAtLeast(0)
     }
 
+    /** About how much of the film [durationUs] of it takes. */
+    fun bytesOf(durationUs: Long, filmLength: Long): Long =
+        Util.scaleLargeValue(filmLength, durationUs, tracks.maxOf { it.info.mediaDurationUs }.coerceAtLeast(durationUs), java.math.RoundingMode.CEILING)
+
     companion object {
         private const val STRETCH_US = 90_000_000L
 
         /** Short, as Media3 goes through all of a stretch before its first picture. */
         private const val START_STRETCH_US = 30_000_000L
-        private const val SEEK_STRETCH_US = 10_000_000L
+        private const val SEEK_STRETCH_US = 4_000_000L
 
         /** A shorter start would have the next stretch come too late. */
         private const val LEAST_STRETCH_US = 5_000_000L
