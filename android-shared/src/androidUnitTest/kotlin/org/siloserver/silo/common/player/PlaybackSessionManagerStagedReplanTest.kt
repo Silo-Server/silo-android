@@ -11,7 +11,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import java.io.File
-import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -2556,12 +2556,12 @@ class PlaybackSessionManagerStagedReplanTest {
         private val replanResponse: suspend (Int, JsonObject) -> PlaybackDecisionResponseV3,
         private val stopBehavior: suspend (String) -> Unit = {},
     ) {
-        val stoppedSessions: MutableList<String> = Collections.synchronizedList(mutableListOf())
-        val stopAttempts: MutableList<String> = Collections.synchronizedList(mutableListOf())
-        val replanBodies: MutableList<JsonObject> = Collections.synchronizedList(mutableListOf())
-        val replanBaseSessions: MutableList<String> =
-            Collections.synchronizedList(mutableListOf())
-        val routeEvents: MutableList<JsonObject> = Collections.synchronizedList(mutableListOf())
+        // The mock server adds from another thread while a test loops over these.
+        val stoppedSessions: MutableList<String> = CopyOnWriteArrayList()
+        val stopAttempts: MutableList<String> = CopyOnWriteArrayList()
+        val replanBodies: MutableList<JsonObject> = CopyOnWriteArrayList()
+        val replanBaseSessions: MutableList<String> = CopyOnWriteArrayList()
+        val routeEvents: MutableList<JsonObject> = CopyOnWriteArrayList()
         private val stoppedEvents = Channel<String>(Channel.UNLIMITED)
         private val stopAttemptEvents = Channel<String>(Channel.UNLIMITED)
         private val routeEventSignals = Channel<Unit>(Channel.UNLIMITED)
@@ -2575,7 +2575,7 @@ class PlaybackSessionManagerStagedReplanTest {
                 this.entries = SiloJson.decodeFromString(SiloJson.encodeToString(entries))
             }
         }
-        val stopBodies: MutableList<JsonObject> = Collections.synchronizedList(mutableListOf())
+        val stopBodies: MutableList<JsonObject> = CopyOnWriteArrayList()
         fun journalStopFor(sessionId: String) = journal.entries.find { it.sessionId == sessionId }?.stop
         private val client = HttpClient(
             MockEngine { request ->
