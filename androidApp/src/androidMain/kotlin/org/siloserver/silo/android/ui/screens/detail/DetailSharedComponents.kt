@@ -1516,16 +1516,7 @@ internal fun TitleMenuActions(
     onDownloadOptions: (() -> Unit)? = null,
 ) {
     AddToCollectionRow(addToCollection, dismiss)
-    if (onDownloadOptions != null) {
-        MediaActionRow(
-            text = stringResource(CommonR.string.detail_more_downloadOptions),
-            icon = Icons.Outlined.FileDownload,
-            onClick = {
-                dismiss()
-                onDownloadOptions()
-            },
-        )
-    }
+    if (onDownloadOptions != null) DownloadOptionsRow(onDownloadOptions, dismiss)
     if (trailerFetch.visible) {
         MediaActionRow(
             text = stringResource(CommonR.string.detail_more_findTrailers),
@@ -1538,6 +1529,18 @@ internal fun TitleMenuActions(
         )
     }
     NotInterestedActionRow(detail.contentId, detail.type, detail.userState?.notInterested, dismiss)
+}
+
+@Composable
+internal fun DownloadOptionsRow(onDownloadOptions: () -> Unit, dismiss: () -> Unit) {
+    MediaActionRow(
+        text = stringResource(CommonR.string.detail_more_downloadOptions),
+        icon = Icons.Outlined.FileDownload,
+        onClick = {
+            dismiss()
+            onDownloadOptions()
+        },
+    )
 }
 
 @Composable

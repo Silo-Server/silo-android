@@ -421,6 +421,7 @@ fun ItemDetailScreen(
     var pendingLargeDownload by remember { mutableStateOf<LargeDownload?>(null) }
     val savedDownloadQuality by playerSettingsStore.defaultDownloadQualityFlow
         .collectAsState(initial = DownloadQuality.Original.wire)
+    val defaultDownloadQuality = downloadCapability.effectiveDefault(DownloadQuality.fromWire(savedDownloadQuality))
     /** The Download Options sheet on screen, if any. */
     var downloadOptions by remember(state.detail?.contentId) { mutableStateOf<DownloadOptionsRequest?>(null) }
     val withDownloadPermission = rememberLegacyPublicDownloadPermission()
@@ -429,45 +430,28 @@ fun ItemDetailScreen(
         if (requirePermission) withDownloadPermission(action) else action()
     }
 
-    fun runDownloadQualityAction(
-        requirePermission: Boolean = true,
-        version: FileVersion,
-        options: DownloadOptionsRequest? = null,
-        allowedQualities: List<DownloadQuality> = allowedVideoQualities,
-        action: (DownloadQuality) -> Unit,
-    ) {
-        runDownloadAction(requirePermission = requirePermission) {
-            val presets = allowedQualities.ifEmpty { listOf(DownloadQuality.Original) }
-            if (presets.size <= 1 || options == null) {
-                // A single choice (books, or a transcode-disabled account) needs
-                // no sheet — download it directly at the only allowed quality,
-                // after the size warning the sheet would have shown.
-                val quality = presets.first()
-                val large = LargeDownload.of(version, quality, downloadStorage.usableSpaceBytes()) { action(quality) }
-                if (large != null) pendingLargeDownload = large else action(quality)
-            } else {
-                downloadOptions = options
-            }
-        }
-    }
-
     fun runDownloadTap(
         downloadState: DetailDownloadState,
         version: FileVersion,
         directAction: () -> Unit,
         qualityAction: (DownloadQuality) -> Unit,
+        quality: DownloadQuality = defaultDownloadQuality,
         options: DownloadOptionsRequest? = null,
-        allowedQualities: List<DownloadQuality> = allowedVideoQualities,
+        asksFirst: Boolean = false,
     ) {
         when {
-            !downloadState.isDownloaded && downloadState.progress == null -> {
-                runDownloadQualityAction(
-                    requirePermission = true,
+            !downloadState.isDownloaded && downloadState.progress == null -> runDownloadAction {
+                if (asksFirst && options != null && allowedVideoQualities.size > 1) {
+                    downloadOptions = options
+                    return@runDownloadAction
+                }
+                val large = LargeDownload.of(
                     version = version,
-                    options = options,
-                    allowedQualities = allowedQualities,
-                    action = qualityAction,
-                )
+                    quality = quality,
+                    availableBytes = downloadStorage.usableSpaceBytes(),
+                    options = options?.takeIf { allowedVideoQualities.size > 1 || it.source.versions.size > 1 },
+                ) { qualityAction(quality) }
+                if (large != null) pendingLargeDownload = large else qualityAction(quality)
             }
             // In flight — the tap cancels, so confirm before discarding
             // the partial download (iOS parity).
@@ -695,9 +679,8 @@ fun ItemDetailScreen(
                                                 startOnly = true,
                                             )
                                         },
-                                        // Bitrate presets are video-only; audiobooks
-                                        // download at Original (no picker). GAP 4.
-                                        allowedQualities = listOf(DownloadQuality.Original),
+                                        // Bitrate presets are video-only.
+                                        quality = DownloadQuality.Original,
                                     )
                                 }
                             },
@@ -760,9 +743,8 @@ fun ItemDetailScreen(
                                                 startOnly = true,
                                             )
                                         },
-                                        // eBooks have no bitrate variants — download
-                                        // at Original with no picker. GAP 4.
-                                        allowedQualities = listOf(DownloadQuality.Original),
+                                        // Bitrate presets are video-only.
+                                        quality = DownloadQuality.Original,
                                     )
                                 }
                             },
@@ -1124,6 +1106,8 @@ fun ItemDetailScreen(
                                                     )
                                                 },
                                             ),
+                                            // A series page always asks: it has no other way to the options.
+                                            asksFirst = true,
                                         )
                                     }
                                 }
@@ -1199,7 +1183,7 @@ fun ItemDetailScreen(
                         )
 
                         val movieResume = detailResumePosition(detail.userData, selectedVersion, detail.versions)
-                        val canChooseDownload = detail.type == "movie" && downloadCapability?.isUsable == true &&
+                        val canChooseDownload = detail.type in setOf("movie", "episode") && downloadCapability?.isUsable == true &&
                             selectedVersion != null && !downloadState.isDownloaded && downloadState.progress == null
                         val movieDownloadOptions = selectedVersion?.let { version ->
                             DownloadOptionsRequest(
@@ -1380,7 +1364,7 @@ fun ItemDetailScreen(
             DownloadOptionsSheet(
                 request = request,
                 qualities = allowedVideoQualities,
-                defaultQuality = downloadCapability.effectiveDefault(DownloadQuality.fromWire(savedDownloadQuality)),
+                defaultQuality = defaultDownloadQuality,
                 qualityLabel = { quality -> downloadQualityLabel(quality, downloadCapability) },
                 availableBytes = remember { downloadStorage.usableSpaceBytes() },
                 onDownload = { version, quality ->
@@ -1413,6 +1397,12 @@ fun ItemDetailScreen(
                 onConfirm = {
                     pendingLargeDownload = null
                     large.start()
+                },
+                onChooseOptions = large.options?.let { options ->
+                    {
+                        pendingLargeDownload = null
+                        downloadOptions = options
+                    }
                 },
                 onDismiss = { pendingLargeDownload = null },
             )

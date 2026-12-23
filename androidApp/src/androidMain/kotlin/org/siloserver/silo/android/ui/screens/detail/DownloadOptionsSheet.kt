@@ -36,7 +36,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import org.siloserver.silo.android.ui.components.SiloConfirmDialog
+import org.siloserver.silo.android.ui.components.SiloDialog
+import org.siloserver.silo.android.ui.components.SiloDialogAction
+import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.android.ui.components.SiloMenuItem
 import org.siloserver.silo.android.ui.theme.DarkOutline
 import org.siloserver.silo.android.ui.theme.DarkSurface
@@ -465,31 +467,50 @@ private const val SHOWN_LANGUAGES = 3
 internal class LargeDownload private constructor(
     val estimate: DownloadSizeEstimate,
     val availableBytes: Long,
+    /** What Choose Options opens, or null when there is nothing else to pick. */
+    val options: DownloadOptionsRequest?,
     val start: () -> Unit,
 ) {
     companion object {
         /** Null when there is nothing to warn about, including when the size or the free space is unknown. */
-        fun of(version: FileVersion, quality: DownloadQuality, availableBytes: Long, start: () -> Unit): LargeDownload? {
+        fun of(
+            version: FileVersion,
+            quality: DownloadQuality,
+            availableBytes: Long,
+            options: DownloadOptionsRequest?,
+            start: () -> Unit,
+        ): LargeDownload? {
             val estimate = DownloadSizeEstimate.estimate(listOf(version), version.fileId) ?: return null
             if (!estimate.exceedsLargeThreshold && !estimate.exceedsAvailableSpace(availableBytes)) return null
             // The size of a prepared file isn't known yet; it is at most the source's.
-            return LargeDownload(estimate.copy(isRange = quality != DownloadQuality.Original), availableBytes, start)
+            return LargeDownload(estimate.copy(isRange = quality != DownloadQuality.Original), availableBytes, options, start)
         }
     }
 }
 
 @Composable
-internal fun LargeDownloadDialog(large: LargeDownload, onConfirm: () -> Unit, onDismiss: () -> Unit) {
-    SiloConfirmDialog(
+internal fun LargeDownloadDialog(
+    large: LargeDownload,
+    onConfirm: () -> Unit,
+    onChooseOptions: (() -> Unit)?,
+    onDismiss: () -> Unit,
+) {
+    SiloDialog(
         title = stringResource(CommonR.string.downloads_large_title),
-        body = stringResource(
+        message = stringResource(
             CommonR.string.downloads_large_message,
             downloadEstimateWarning(large.estimate, large.availableBytes).orEmpty(),
         ),
-        confirmLabel = stringResource(CommonR.string.downloads_large_downloadAnyway),
-        onConfirm = onConfirm,
-        onDismiss = onDismiss,
-        destructive = false,
+        onDismissRequest = onDismiss,
+        actions = listOfNotNull(
+            SiloDialogAction(
+                label = stringResource(CommonR.string.downloads_large_downloadAnyway),
+                onClick = onConfirm,
+                style = SiloDialogActionStyle.Primary,
+            ),
+            onChooseOptions?.let { SiloDialogAction(label = stringResource(CommonR.string.downloads_large_chooseOptions), onClick = it) },
+            SiloDialogAction(label = stringResource(CommonR.string.common_cancel), onClick = onDismiss),
+        ),
     )
 }
 
