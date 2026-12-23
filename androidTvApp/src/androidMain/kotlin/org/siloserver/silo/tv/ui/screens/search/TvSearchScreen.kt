@@ -81,6 +81,8 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.tv.material3.Button
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
@@ -132,6 +134,9 @@ fun TvSearchScreen(
     onOpenPersonDetail: (personId: Long) -> Unit,
     searchFieldFocusRequester: FocusRequester? = null,
     backToSearchFieldRequest: Int = 0,
+    /** A query from outside the app, searched as if it had been spoken here; empty clears the field. */
+    requestedQuery: String? = null,
+    onRequestedQueryTaken: () -> Unit = {},
     onSearchFieldFocusChanged: (Boolean) -> Unit = {},
     viewModel: TvSearchViewModel = koinViewModel(),
     requestSearchViewModel: RequestSearchViewModel = koinViewModel(),
@@ -303,6 +308,21 @@ fun TvSearchScreen(
             voiceUnavailable = true
         },
     )
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(requestedQuery) {
+        if (requestedQuery == null) return@LaunchedEffect
+        // While a title page or player is still sliding away, focus belongs to
+        // it, and the results could not take it.
+        lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        voiceUnavailable = false
+        // The new results replace any card a return was heading for.
+        returnTarget = null
+        returnPending = false
+        viewModel.onQueryChanged(requestedQuery)
+        if (requestedQuery.isNotEmpty()) submitQuery(requestedQuery)
+        onRequestedQueryTaken()
+    }
 
     LaunchedEffect(requestsEnabled, state.query, requestMediaType) {
         val query = state.query.trim()
@@ -608,6 +628,9 @@ fun TvSearchScreen(
             visibleRequestResults.isNotEmpty() -> TvSearchFocusRegion.RequestResults
             else -> TvSearchFocusRegion.Chips
         }
+        // A card replaced by these results while it held focus never reported
+        // losing it, so what the last search left here proves nothing.
+        focusedRegion = null
         requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
             awaitAttempt = { withFrameNanos { } },

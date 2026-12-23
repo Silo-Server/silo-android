@@ -66,7 +66,8 @@ internal fun WatchPartyHostLeaveDialog(onConfirm: () -> Unit, onDismiss: () -> U
 
 /**
  * The D5 guard: while this device is in a Watch Party, starting anything
- * else on the shared player first asks the user to leave the party.
+ * else on the shared player, or closing it for a search, first asks the user
+ * to leave the party.
  */
 @Stable
 class WatchPartySoloGuard internal constructor(
@@ -76,14 +77,19 @@ class WatchPartySoloGuard internal constructor(
 ) {
     internal var pending by mutableStateOf<(() -> Unit)?>(null)
     internal var pendingFromHost by mutableStateOf(false)
+    internal var pendingPlays by mutableStateOf(true)
 
-    /** Runs [start] now, or after the user agrees to leave the party. */
-    fun run(start: () -> Unit) {
+    /**
+     * Runs [start] now, or after the user agrees to leave the party. [plays]
+     * says whether it starts another title, which the question then names.
+     */
+    fun run(plays: Boolean = true, start: () -> Unit) {
         val room = repository.roomSnapshot.value
         if (room == null) {
             start()
         } else {
             pendingFromHost = room.selfRole == MemberRole.Host
+            pendingPlays = plays
             pending = start
         }
     }
@@ -109,14 +115,19 @@ fun rememberWatchPartySoloGuard(): WatchPartySoloGuard {
 @Composable
 fun WatchPartySoloGuardDialog(guard: WatchPartySoloGuard) {
     if (guard.pending == null) return
+    val plays = guard.pendingPlays
     SiloConfirmDialog(
-        title = stringResource(CommonR.string.watchParty_soloGuard_title),
-        body = if (guard.pendingFromHost) {
-            stringResource(CommonR.string.watchParty_leave_hostBody)
-        } else {
-            stringResource(CommonR.string.watchParty_soloGuard_guestBody)
+        title = stringResource(
+            if (plays) CommonR.string.watchParty_soloGuard_title else CommonR.string.watchParty_leave_title,
+        ),
+        body = when {
+            guard.pendingFromHost -> stringResource(CommonR.string.watchParty_leave_hostBody)
+            plays -> stringResource(CommonR.string.watchParty_soloGuard_guestBody)
+            else -> null
         },
-        confirmLabel = stringResource(CommonR.string.watchParty_soloGuard_confirm),
+        confirmLabel = stringResource(
+            if (plays) CommonR.string.watchParty_soloGuard_confirm else CommonR.string.watchParty_leave_confirm,
+        ),
         onConfirm = guard::leaveAndRun,
         onDismiss = { guard.pending = null },
     )

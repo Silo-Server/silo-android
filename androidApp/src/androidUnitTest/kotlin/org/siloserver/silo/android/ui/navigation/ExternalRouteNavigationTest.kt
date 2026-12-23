@@ -98,4 +98,32 @@ class ExternalRouteNavigationTest {
             scope.matches(serverId = "server-a", profileId = "kids", identityGeneration = 8L),
         )
     }
+
+    /** Only a search that waited for a profile moves on to the one chosen, and never to another account. */
+    @Test
+    fun onlyAWaitingSearchOpensForAnotherProfile() = runTest {
+        // Switch Profile keeps the last profile open under the picker.
+        val adults = ExternalRouteScope.Identity("server-a", profileId = "adults", identityGeneration = 7L, accountId = "one")
+
+        /** Whether [route] opens for "kids", chosen on [account] after it arrived at [via]. */
+        suspend fun opens(route: String, account: String, via: String = Route.ProfileSelection.route): Boolean {
+            var opened = false
+            consumeExternalRouteOnce(
+                pendingExternalRoute = ExternalRouteRequest(generation = 1, route = route, scope = adults),
+                currentDestinationRoutes = flowOf(via, Route.Home.route),
+                isStillValidForScope = { scope ->
+                    (scope as ExternalRouteScope.Identity)
+                        .matches("server-a", profileId = "kids", identityGeneration = 9L, accountId = account)
+                },
+                navigate = { opened = true },
+                onConsumed = {},
+            )
+            return opened
+        }
+
+        assertTrue(opens("search?query=term", account = "one"))
+        assertFalse(opens("search?query=term", account = "two"))
+        assertFalse(opens("search?query=term", account = "one", via = Route.Home.route))
+        assertFalse(opens("item/movie-1", account = "one"))
+    }
 }

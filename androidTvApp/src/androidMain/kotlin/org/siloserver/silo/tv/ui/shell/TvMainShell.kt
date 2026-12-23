@@ -198,6 +198,9 @@ private const val CONTENT_HANDOFF_ATTEMPTS = 3
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun TvMainShell(
+    /** A term to open Search with, from a search link; empty opens it blank. */
+    searchRequest: String? = null,
+    onSearchRequestConsumed: () -> Unit = {},
     returnToManageServers: Boolean = false,
     onManageServersReturnFocusConsumed: () -> Unit = {},
     onManageServers: () -> Unit,
@@ -1046,6 +1049,15 @@ fun TvMainShell(
         }
     }
 
+    // Opens Search; the screen then takes the term itself. With no term, focus
+    // goes to the field, as the Search button does.
+    LaunchedEffect(searchRequest) {
+        if (searchRequest == null) return@LaunchedEffect
+        focusState.closePanel()
+        focusState.closeProfileMenuForContent()
+        if (searchRequest.isEmpty() || currentRoute != TvMainRoute.Search.route) onSearchPressed()
+    }
+
     fun closeMenuAnd(action: () -> Unit): () -> Unit = {
         focusState.closeProfileMenuForContent()
         action()
@@ -1446,6 +1458,8 @@ fun TvMainShell(
                         onOpenPersonDetail = onOpenPersonDetail,
                         searchFieldFocusRequester = searchInputFocusRequester,
                         backToSearchFieldRequest = searchBackToInputRequest,
+                        requestedQuery = searchRequest,
+                        onRequestedQueryTaken = onSearchRequestConsumed,
                         onSearchFieldFocusChanged = {
                             searchInputHasFocus = it
                             // The field answered; the outstanding attempt is settled.

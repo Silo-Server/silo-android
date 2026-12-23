@@ -70,6 +70,8 @@ fun SearchScreen(
     viewModel: SearchViewModel,
     modifier: Modifier = Modifier,
     initialMediaType: MobileSearchMediaType? = null,
+    /** Searched once, when the screen first opens. */
+    initialQuery: String? = null,
 ) {
     val state by viewModel.uiState.collectAsState()
     val voiceAvailableState = rememberVoiceSearchAvailability()
@@ -105,6 +107,8 @@ fun SearchScreen(
     LaunchedEffect(availableModes) {
         viewModel.setAvailableModes(availableModes)
     }
+
+    LaunchedEffect(initialQuery) { viewModel.searchInitialQuery(initialQuery) }
 
     LaunchedEffect(initialMediaType, state.availableMediaTypes) {
         viewModel.selectInitialMediaType(initialMediaType)

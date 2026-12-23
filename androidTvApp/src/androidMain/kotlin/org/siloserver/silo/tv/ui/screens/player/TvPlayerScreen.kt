@@ -354,6 +354,8 @@ fun TvPlayerScreen(
     shuffleId: String? = null,
     // The phone launch that opened this player, checked when it registers.
     castLaunchId: String? = null,
+    // Something else needs the screen: leave as on the viewer's own Back.
+    closeRequested: Boolean = false,
     // Called when that launch went stale before this player registered. It
     // runs stopPlayback and leaves only while this player is still on top.
     onStaleCastLaunch: (stopPlayback: () -> Unit) -> Unit = { stopPlayback ->
@@ -771,6 +773,9 @@ fun TvPlayerScreen(
     val leavePlayerOnTv = {
         if (!exitRequested) siloCastReceiver.returnControlToTv()
         stopPlaybackAndExit()
+    }
+    LaunchedEffect(closeRequested) {
+        if (closeRequested) leavePlayerOnTv()
     }
     val latestOnPlayOnDeckItem by rememberUpdatedState(onPlayOnDeckItem)
     val latestOnStaleCastLaunch by rememberUpdatedState(onStaleCastLaunch)

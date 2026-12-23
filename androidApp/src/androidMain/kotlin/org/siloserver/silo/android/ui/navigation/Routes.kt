@@ -123,14 +123,16 @@ sealed class Route(val route: String) {
     data object Downloads : Route("downloads")
     data class Search(
         val mediaType: String? = null,
+        /** Searched as soon as the screen opens. */
+        val query: String? = null,
     ) : Route(
-        mediaType
-            ?.takeIf { it.isNotBlank() }
-            ?.let { "search?mediaType=${Uri.encode(it)}" }
-            ?: "search",
+        listOfNotNull(
+            mediaType?.takeIf { it.isNotBlank() }?.let { "mediaType=${Uri.encode(it)}" },
+            query?.takeIf { it.isNotBlank() }?.let { "query=${it.routeEncode()}" },
+        ).joinToString("&").let { if (it.isEmpty()) "search" else "search?$it" },
     ) {
         companion object {
-            const val ROUTE = "search?mediaType={mediaType}"
+            const val ROUTE = "search?mediaType={mediaType}&query={query}"
         }
     }
     data object Settings : Route("settings")

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Long-press on the app icon: Search, as in Apple's app shortcut. -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:icon="@drawable/ic_shortcut_search"
+        android:shortcutId="search"
+        android:shortcutLongLabel="@string/search_initial"
+        android:shortcutShortLabel="@string/tab_search">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="silo://search"
+            android:targetClass="org.siloserver.silo.android.MainActivity"
+            android:targetPackage="org.siloserver.silo" />
+    </shortcut>
+</shortcuts>
