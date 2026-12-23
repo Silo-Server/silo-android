@@ -55,7 +55,7 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 
 private enum class MiniBarPlacement(val posterWidth: Dp, val verticalPadding: Dp) {
     Card(34.dp, 8.dp),
-    AboveTabs(24.dp, 4.dp),
+    AboveTabs(24.dp, 0.dp),
     Inline(22.dp, 0.dp),
 }
 
@@ -135,7 +135,7 @@ private fun CastBarRow(
     val connecting = launch != null && (state.isConnecting || !state.isConnected)
     Row(
         modifier = modifier
-            .then(if (inline) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+            .then(if (placement == MiniBarPlacement.Card) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
             .clickable(
                 role = Role.Button,
                 onClickLabel = stringResource(CommonR.string.topBar_remote_title),
