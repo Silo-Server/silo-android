@@ -94,7 +94,7 @@ private fun PlayerStatsSnapshot.streamRows(context: PlaybackStatsContext, resour
         row(resources, R.string.player_stats_playbackStatus, resources.getString(statusLabel(context)))
     }
     row(resources, R.string.player_stats_forwardBuffer, context.bufferedAheadSeconds
-        ?.let { LocaleFormat.decimal(it.coerceAtLeast(0.0), maxFractionDigits = 1) + " s" })
+        ?.let { LocaleFormat.decimal(it.coerceAtLeast(0.0), maxFractionDigits = 1) + "${NBSP}s" })
     // Media3's bandwidth estimate: the network's speed, never the media's bitrate.
     row(resources, R.string.player_stats_networkThroughput, bitrateBps?.let(::formatStatsBitrate))
     if (hasPerformanceEvidence()) {

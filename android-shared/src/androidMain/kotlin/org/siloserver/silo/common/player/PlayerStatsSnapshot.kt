@@ -23,7 +23,6 @@ data class PlayerStatsSnapshot(
     val backendDisplayName: String? = null,
     val backendRoute: String? = null,
     val subtitleRendering: String? = null,
-    val hardContainers: String? = null,
     val videoDecoderName: String? = null,
     val videoDecoderInitializationMs: Long? = null,
     val audioDecoderName: String? = null,
