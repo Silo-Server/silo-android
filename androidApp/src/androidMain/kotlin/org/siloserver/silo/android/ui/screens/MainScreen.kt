@@ -546,6 +546,7 @@ fun MainScreen(
                 // chrome.
                 SiloBottomNavBar(
                     currentTab = currentTab,
+                    hazeState = hazeState,
                     minimizedToCurrentTab = bottomNavMinimized,
                     onTabSelected = { tab ->
                         if (tab == currentTab) {

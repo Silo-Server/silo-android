@@ -11,9 +11,13 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.ArrayDeque
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -30,7 +34,13 @@ import org.siloserver.silo.network.localroute.LocalRoute
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
 
 private const val CONNECTIONS = 4
+
+/** Those of a film, the ones [prewarmMediaConnections] opened, and a spare. */
+private const val MAX_IDLE = 8
 private const val CHUNK = 4 * 1024 * 1024
+
+/** Enough for the tracks and a first picture. A player that resumes elsewhere then still finds a connection for it. */
+private const val PREFETCH_AFTER_BYTES = 512 * 1024
 // While the extractor consumes a piece, the next four can be in flight.
 internal const val RANGE_READ_AHEAD_BYTES = (CONNECTIONS + 1) * CHUNK
 
@@ -48,8 +58,12 @@ internal fun HttpUrl.isRemoteMedia(): Boolean {
         !name.startsWith("127.") && !name.startsWith("169.254.") && !LocalRoute.isPrivateIPv4(name)
 }
 
-internal fun DataSpec.canSplitRanges(): Boolean =
-    httpMethod == DataSpec.HTTP_METHOD_GET && length == C.LENGTH_UNSET.toLong() &&
+/** Marks a read of a long part of a film, which would hold up others on a shared HTTP/2 connection. */
+internal object OwnConnection
+
+/** Whether a read goes over the HTTP/1.1 connections: in pieces, or as it is when it asks for an [OwnConnection]. */
+internal fun DataSpec.usesRangeConnections(): Boolean =
+    httpMethod == DataSpec.HTTP_METHOD_GET && (length == C.LENGTH_UNSET.toLong() || customData === OwnConnection) &&
         LocalRouteHeaders.MEDIA !in httpRequestHeaders && httpRequestHeaders[LocalRouteHeaders.REQUIRE_LOCAL] != "1" &&
         uri.isRemoteMediaUri()
 
@@ -72,7 +86,26 @@ fun interface RangeDataSourceFactory {
 private class RangeAuthorization(val current: (String) -> String)
 
 internal fun parallelRangeFactory(base: OkHttpClient): RangeDataSourceFactory =
-    rangeDataSourceFactory(auxiliaryAwareCallFactory(parallelRangeClient(base)))
+    rangeDataSourceFactory(auxiliaryAwareCallFactory(parallelRangeClient(base, SpareConnection(http11Only(base)))))
+
+/**
+ * Keeps a connection free for the next skip. A skip gives up the reads it interrupts and their
+ * connections with them, so a few in a row use up those [prewarmMediaConnections] opened, and each
+ * one after that would wait for a new connection.
+ */
+internal class SpareConnection(private val client: OkHttpClient) {
+    /** Whether none is left once [reads] more have theirs. */
+    fun isMissing(reads: Int) = client.connectionPool.idleConnectionCount() <= reads
+
+    /** A short request to the server of [film] leaves its connection behind. */
+    fun open(film: HttpUrl) {
+        val probe = Request.Builder().url(film.newBuilder().encodedPath(MEDIA_PROBE_PATH).query(null).build()).build()
+        // Not enqueue(), which crashes the app when an origin turns out not to be approved.
+        client.dispatcher.executorService.execute {
+            runCatching { client.newCall(probe).execute().use { it.body?.bytes() } }
+        }
+    }
+}
 
 internal fun rangeDataSourceFactory(calls: Call.Factory): RangeDataSourceFactory =
     RangeDataSourceFactory { sessionAuthorization ->
@@ -90,7 +123,7 @@ internal fun rangeDataSourceFactory(calls: Call.Factory): RangeDataSourceFactory
  * A slice inherits the opening request's headers. Only a session credential
  * carries a [RangeAuthorization] tag that can replace its bearer.
  */
-internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
+internal fun parallelRangeClient(base: OkHttpClient, spare: SpareConnection? = null): OkHttpClient {
     val transport = http11Only(base).newBuilder()
         .dispatcher(Dispatcher().apply { maxRequestsPerHost = CONNECTIONS })
         .build()
@@ -103,7 +136,11 @@ internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
             if (start == null || start > Long.MAX_VALUE - CHUNK || original.method != "GET") {
                 return@add chain.proceed(original)
             }
+            // The spare opens beside this read when both need a new connection, or else after it has one.
+            val opensNow = spare?.isMissing(reads = 0) == true
+            if (opensNow) spare?.open(original.url)
             val first = chain.proceed(original.slice(start, start + CHUNK - 1, null))
+            if (!opensNow && spare?.isMissing(reads = 0) == true) spare.open(original.url)
             if (first.code == 400 || first.code == 416 || first.code == 501) {
                 first.close()
                 return@add chain.proceed(original.withCurrentAuthorization())
@@ -122,7 +159,7 @@ internal fun parallelRangeClient(base: OkHttpClient): OkHttpClient {
 
             // The extractor sees the complete requested suffix, never an artificial EOF at a chunk boundary.
             val body = checkNotNull(first.body)
-            val source = RangeSource(transport, original, body, start, size, tag).buffer()
+            val source = RangeSource(transport, original, body, start, size, tag, spare).buffer()
             first.newBuilder()
                 .request(original)
                 .header("Content-Length", (size - start).toString())
@@ -166,12 +203,13 @@ private class RangeSource(
     start: Long,
     private val size: Long,
     private val tag: String,
+    private val spare: SpareConnection?,
 ) : Source {
     private val queue = ArrayDeque<Piece>()
     private var next = start + CHUNK
     private var position = start
     private val firstEnd = next
-    private val prefetchAfter = start + 64 * 1024
+    private val prefetchAfter = start + PREFETCH_AFTER_BYTES
     private var current = Buffer()
     private var closed = false
 
@@ -243,7 +281,10 @@ private class RangeSource(
         if (position == size) return -1
         if (position < firstEnd) {
             // Don't send a wave of requests for a header-only extractor seek.
-            if (position >= prefetchAfter) fill(CONNECTIONS - 1)
+            if (position >= prefetchAfter && queue.isEmpty() && next < size) {
+                if (spare?.isMissing(reads = CONNECTIONS - 1) == true) spare.open(original.url)
+                fill(CONNECTIONS - 1)
+            }
             val n = first.source().read(sink, minOf(byteCount, firstEnd - position))
             if (n < 0) throw EOFException()
             position += n
@@ -279,13 +320,20 @@ private class RangeSource(
     }
 }
 
+/** The connections of each client's [http11Only], which OkHttp would not use for the client itself either. */
+private val http11Pools = Collections.synchronizedMap(WeakHashMap<ConnectionPool, ConnectionPool>())
+
 /**
  * [base] restricted to HTTP/1.1: the parallel range reads, and the media of a
  * session Silo Direct moved to the regular path with `require_http11`. Same
- * interceptors and pool; a connection it opens never negotiates HTTP/2.
+ * interceptors; a connection it opens never negotiates HTTP/2. The pool is one
+ * of its own, so that [SpareConnection] can tell how many are free.
  */
 internal fun http11Only(base: OkHttpClient): OkHttpClient =
-    base.newBuilder().protocols(listOf(Protocol.HTTP_1_1)).build()
+    base.newBuilder()
+        .protocols(listOf(Protocol.HTTP_1_1))
+        .connectionPool(http11Pools.computeIfAbsent(base.connectionPool) { ConnectionPool(MAX_IDLE, 5, TimeUnit.MINUTES) })
+        .build()
 
 /**
  * The player's data sources for a session pinned to HTTP/1.1 ([Http11SwitchingDataSourceFactory]):

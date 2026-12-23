@@ -37,6 +37,7 @@ import java.lang.ref.WeakReference;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -78,6 +79,8 @@ public final class LibassBridge {
     private ExoPlayer initializedPlayer;
     private Player.Listener activeMediaLifecycleListener;
     private AssHandler activeAssListener;
+    /** The initialized player's selected ASS/SSA track, which may not have loaded yet, or null. */
+    private Format selectedAssFormat;
     /** Colour scale for the overlay, 0.1..1; kept so a later overlay starts dimmed. */
     private float brightness = 1f;
     /** The colour filter for {@link #brightness}; null at full brightness. */
@@ -119,16 +122,18 @@ public final class LibassBridge {
     }
 
     /**
-     * Whether libass is actively rendering the currently selected ASS/SSA track.
-     * When true, subtitle sync adjustments take effect on the next rendered frame
-     * without repreparing the MediaItem.
+     * Whether libass renders the currently selected ASS/SSA track, or will once
+     * its script has loaded. When true, subtitle sync adjustments take effect on
+     * the next rendered frame without repreparing the MediaItem.
      */
     public boolean isRenderingSelectedTrack() {
-        ManagedHandler current = currentHandler();
-        return renderingSupported
-                && current != null
-                && !current.isRetired()
-                && current.handler.getTrack() != null;
+        return selectedAssFormat != null && !isUnsupportedEmbeddedAss(selectedAssFormat);
+    }
+
+    /** Embedded MKV ASS that Media3 draws as plain text; see {@link #buildParserFactory()}. */
+    private boolean isUnsupportedEmbeddedAss(Format format) {
+        return !embeddedFontsSupported
+                && MimeTypes.VIDEO_MATROSKA.equals(format.containerMimeType);
     }
 
     public SubtitleParser.Factory getParserFactory() {
@@ -153,6 +158,7 @@ public final class LibassBridge {
         }
         activeMediaLifecycleListener = null;
         activeAssListener = null;
+        selectedAssFormat = null;
         retireOverlay();
     }
 
@@ -216,9 +222,8 @@ public final class LibassBridge {
 
             @Override
             public SubtitleParser create(Format format) {
-                boolean unsupportedEmbeddedAss = MimeTypes.TEXT_SSA.equals(format.sampleMimeType)
-                        && MimeTypes.VIDEO_MATROSKA.equals(format.containerMimeType);
-                return unsupportedEmbeddedAss
+                return MimeTypes.TEXT_SSA.equals(format.sampleMimeType)
+                        && isUnsupportedEmbeddedAss(format)
                         ? media3Factory.create(format)
                         : currentAssFactory.create(format);
             }
@@ -323,6 +328,21 @@ public final class LibassBridge {
                     current.fontSession.onPlaylistReplaced();
                 }
             }
+
+            @Override
+            public void onTracksChanged(Tracks tracks) {
+                Format selected = findSelectedAssFormat(tracks);
+                // AssHandler ignores a newly selected track until its script
+                // has loaded and keeps drawing the previous one, for as long as
+                // the server takes to extract a sidecar. Reporting no tracks
+                // first makes it drop the previous one; it then draws the new
+                // one from its own callback, or when the script arrives.
+                if (current.handler.getTrack() != null
+                        && !Objects.equals(formatId(selected), formatId(selectedAssFormat))) {
+                    current.handler.onTracksChanged(Tracks.EMPTY);
+                }
+                selectedAssFormat = selected;
+            }
         };
         activeMediaLifecycleListener = lifecycleListener;
         activeAssListener = current.handler;
@@ -331,6 +351,26 @@ public final class LibassBridge {
         // Registered after AssHandler so its track update creates the render
         // before we correct the frame size to Silo's visible-video subtitle box.
         player.addListener(frameSizeSyncListener);
+    }
+
+    private static Format findSelectedAssFormat(Tracks tracks) {
+        for (Tracks.Group group : tracks.getGroups()) {
+            for (int index = 0; index < group.length; index++) {
+                Format format = group.getTrackFormat(index);
+                if (group.isTrackSelected(index) && isAss(format)) return format;
+            }
+        }
+        return null;
+    }
+
+    /** A parsed track keeps its original type in {@code codecs}. */
+    private static boolean isAss(Format format) {
+        return MimeTypes.TEXT_SSA.equals(format.sampleMimeType)
+                || MimeTypes.TEXT_SSA.equals(format.codecs);
+    }
+
+    private static String formatId(Format format) {
+        return format == null ? null : format.id;
     }
 
     /**

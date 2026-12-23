@@ -3965,11 +3965,16 @@ class PlayerViewModel(
         val mappedBufferedSec = (timeline?.sourcePositionForPlayer(rawBufferedSec) ?: rawBufferedSec)
             .let { position -> serverDuration?.let { position.coerceAtMost(it) } ?: position }
         val nowMs = SystemClock.elapsedRealtime()
-        val positionDecision = seekPresentationGuard.onPositionReport(
-            positionMs = (mappedPositionSec * 1_000.0).toLong().coerceAtLeast(0L),
-            nowElapsedRealtimeMs = nowMs,
-        )
-        if (positionDecision is SeekPositionDecision.Suppress) {
+        // Until a burst of skips is over, a report can be from before its first tap or from between two.
+        val positionDecision = if (quickSkipAccumulator.pending != null) {
+            null
+        } else {
+            seekPresentationGuard.onPositionReport(
+                positionMs = (mappedPositionSec * 1_000.0).toLong().coerceAtLeast(0L),
+                nowElapsedRealtimeMs = nowMs,
+            )
+        }
+        if (positionDecision == null || positionDecision is SeekPositionDecision.Suppress) {
             _uiState.update { state ->
                 state.copy(
                     duration = maxOf(state.duration, mappedDurationSec),
@@ -4239,8 +4244,12 @@ class PlayerViewModel(
         beginAndExecuteSeek(position)
     }
 
-    /** Apple-parity quick skip: preview every tap, commit one engine command
-     * after the 200ms trailing edge, and base repeats on the pending target. */
+    /**
+     * Sends the first skip to the player at once, and rapid taps after it as one
+     * seek 200 ms after the last. Every tap is previewed and builds on the one
+     * before. For a remux or transcode the server would start again at every
+     * target, so those wait for the last tap.
+     */
     fun onSkipBy(deltaSeconds: Double) {
         damageRecovery.cancelPending()
         autoPlayGuard.recordUserAction()
@@ -4248,7 +4257,8 @@ class PlayerViewModel(
         if (_uiState.value.showUpNext) dismissUpNext()
         val state = _uiState.value
         val nowMs = SystemClock.elapsedRealtime()
-        if (quickSkipAccumulator.pending == null) {
+        val startsBurst = quickSkipAccumulator.pending == null
+        if (startsBurst) {
             quickSkipOriginMs = (state.position * 1_000.0).toLong().coerceAtLeast(0L)
             activeSeekId = ++seekSequence
             sameRouteSeekRecoveryAttempted = false
@@ -4262,12 +4272,16 @@ class PlayerViewModel(
             ),
             nowElapsedRealtimeMs = nowMs,
         )
+        val targetSec = pending.targetPositionMs / 1_000.0
         armSeekPresentation(
-            originSourceMs = quickSkipOriginMs,
+            originSourceMs = pending.committedPositionMs ?: quickSkipOriginMs,
             targetSourceMs = pending.targetPositionMs,
             nowMs = nowMs,
         )
-        _uiState.update { it.copy(position = pending.targetPositionMs / 1_000.0) }
+        _uiState.update { it.copy(position = targetSec) }
+        if (startsBurst && canSeekAtOnce(targetSec)) {
+            quickSkipAccumulator.commitNow()?.let { commit -> executeSeekTarget(commit.targetPositionMs / 1_000.0) }
+        }
         quickSkipCommitJob?.cancel()
         quickSkipCommitJob = viewModelScope.launch {
             delay((pending.commitAtElapsedRealtimeMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
@@ -4278,6 +4292,18 @@ class PlayerViewModel(
                 executeSeekTarget(commit.targetPositionMs / 1_000.0)
             }
         }
+    }
+
+    /** Whether the player has the original file, and [executeSeekTarget] would seek in it right away. */
+    private fun canSeekAtOnce(targetSourceSec: Double): Boolean {
+        if (serverSeekRecoveryInFlight || recoveryJob?.isActive == true ||
+            positionReportsBlockedForPendingLoad || awaitingMediaMountGeneration != null
+        ) {
+            return false
+        }
+        val plan = _uiState.value.playbackPlan ?: return true
+        return plan.delivery == PlaybackDelivery.ORIGINAL_HTTP &&
+            plan.timeline.decideSeek(targetSourceSec) is PlaybackSeekDecision.NativeSeek
     }
 
     /**
