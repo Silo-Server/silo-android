@@ -31,10 +31,10 @@ internal object TvPlayerChrome {
     val PanelGlass = Color(0xFF1A1A1A).copy(alpha = 0.88f)
     val GlassStroke = Color.White.copy(alpha = 0.14f)
 
-    /** Pills with a few large words, as light as tvOS's glass over the same picture. */
-    val PillGlass = Color(0xFF2C2C2C).copy(alpha = 0.62f)
+    /** Pills with a few large words: tvOS's glass, a little denser so they read over a white frame. */
+    val PillGlass = Color(0xFF2C2C2C).copy(alpha = 0.72f)
 
-    /** [PillGlass] under the 35% black tvOS tints its seek indicators with. */
+    /** tvOS's glass under the 35% black it tints its seek indicators with. */
     val SeekGlass = Color(0xFF181818).copy(alpha = 0.75f)
 
     /** Dialog and anchored-menu cards outside the player: fully opaque. */

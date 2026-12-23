@@ -106,6 +106,9 @@ internal object PlayerChrome {
     val Disc = Color(0xFF808080).copy(alpha = 0.24f)
     val DiscActive = Color(0xFFB4B4B4).copy(alpha = 0.40f)
 
+    /** The resting fill where the picture isn't dimmed: dark enough for Paper to read over a white frame. */
+    val DiscUndimmed = Color(0xFF2C2C2C).copy(alpha = 0.72f)
+
     /** The edge of the glass, lit from above and below as in the rest of the app. */
     val DiscRim = Brush.verticalGradient(
         0f to Color.White.copy(alpha = 0.34f),
@@ -179,10 +182,19 @@ internal object PlayerType {
 // Controls that sit directly on the picture
 // ---------------------------------------------------------------------------
 
-/** The glass of a control on the video, outlined in Paper while it is on. */
-internal fun Modifier.playerGlass(shape: Shape, active: Boolean = false): Modifier = this
+/**
+ * The glass of a control on the video, outlined in Paper while it is on. Pass
+ * [dimmed] false for anything shown without the controls, which dim the picture.
+ */
+internal fun Modifier.playerGlass(shape: Shape, active: Boolean = false, dimmed: Boolean = true): Modifier = this
     .clip(shape)
-    .background(if (active) PlayerChrome.DiscActive else PlayerChrome.Disc)
+    .background(
+        when {
+            active -> PlayerChrome.DiscActive
+            dimmed -> PlayerChrome.Disc
+            else -> PlayerChrome.DiscUndimmed
+        },
+    )
     .then(
         if (active) Modifier.border(1.5.dp, PlayerChrome.Paper, shape) else Modifier.border(1.dp, PlayerChrome.DiscRim, shape),
     )
@@ -291,6 +303,7 @@ internal fun PlayerActionPill(
     showIcon: Boolean = true,
     showLabel: Boolean = true,
     active: Boolean = false,
+    dimmed: Boolean = true,
     stateDescription: String? = null,
 ) {
     val shape = RoundedCornerShape(percent = 50)
@@ -298,7 +311,7 @@ internal fun PlayerActionPill(
         modifier = modifier
             .heightIn(min = PlayerChrome.TouchSize)
             .widthIn(min = PlayerChrome.TouchSize)
-            .playerGlass(shape, active)
+            .playerGlass(shape, active, dimmed)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
                 if (active) selected = true
