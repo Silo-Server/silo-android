@@ -49,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -230,22 +231,43 @@ fun TvCalendarScreen(
     // documented reset to the controls. The cost is that process death while
     // merely browsing forgets the position — which is the lesser of the two.
     var returnPending by rememberSaveable { mutableStateOf(false) }
-    // Bumped when the destination resumes, whether or not it was recreated.
-    var resumeGeneration by remember { mutableIntStateOf(0) }
-    CalendarResumeSignal { resumeGeneration++ }
+    // Bumped when the destination resumes, whether or not it was recreated, and
+    // when a reload takes away the card that had focus.
+    var restoreGeneration by remember { mutableIntStateOf(0) }
+    CalendarResumeSignal {
+        restoreGeneration++
+        viewModel.onShown()
+    }
     // What the restoration is waiting to see take focus, and what last did.
     // Confirmation is by identity: having called requestFocus() is not evidence
     // that anything received it.
-    var focusedItemId by remember { mutableStateOf<String?>(null) }
+    var focusedCard by remember { mutableStateOf<TvReturnTarget?>(null) }
 
-    val recordReturnTarget: (String, CalendarItem, Int) -> Unit = { date, item, index ->
-        returnPending = true
-        returnTarget = TvReturnTarget(
+    val cardTarget: (String, CalendarItem, Int) -> TvReturnTarget = { date, item, index ->
+        TvReturnTarget(
             sectionId = date,
             itemId = item.contentId,
             sectionIndex = state.weekDates.indexOf(date).coerceAtLeast(0),
             itemIndex = index,
         )
+    }
+
+    // Coming back reloads the week behind its rows, and the answer can move the
+    // focused card to another day or drop it after focus has settled there.
+    // Focus then goes where a return would send it. The card is read while
+    // composing because removing it can clear focusedCard before an effect runs.
+    val cardFocusedBeforeRows = remember(state.days) {
+        Snapshot.withoutReadObservation { focusedCard }
+    }
+    LaunchedEffect(state.days) {
+        val card = cardFocusedBeforeRows ?: return@LaunchedEffect
+        if (returnPending || state.itemsFor(card.sectionId).any { it.contentId == card.itemId }) {
+            return@LaunchedEffect
+        }
+        if (focusedCard == card) focusedCard = null
+        returnTarget = card
+        returnPending = true
+        restoreGeneration++
     }
 
     // Explicit shell-to-screen handoff. The shell bumps this token whenever
@@ -261,7 +283,7 @@ fun TvCalendarScreen(
     // seven dates while replacing everything inside them, so weekDates alone
     // could not tell a completed refresh from no change at all — and the effect
     // would never re-resolve.
-    LaunchedEffect(resumeGeneration, state.isLoading, state.isRefreshing, state.days) {
+    LaunchedEffect(restoreGeneration, state.isLoading, state.isRefreshing, state.days) {
         // isRefreshing as well as isLoading. Resolving mid-refresh answers
         // against cards the refresh is about to replace, and both
         // FollowAcrossSections and treatAbsenceAsFinal are claims about a FINAL
@@ -310,15 +332,15 @@ fun TvCalendarScreen(
         // unattached requester, a shelf still composing, a focus transaction
         // that rolls back — and every one of those returns without telling us.
         val landed = withTimeoutOrNull(TvFocusAcquisitionBudgetMillis) {
-            // Settled on the target, not merely seen there. focusedItemId now
+            // Settled on the target, not merely seen there. focusedCard now
             // tracks CURRENT focus, but a snapshot of it is still only a moment
             // — focus traversal can pass through the target on its way
             // somewhere else, and a bare first { } would call that a landing.
             // Holding the value across a short window is what distinguishes
             // arriving from passing by.
-            snapshotFlow { focusedItemId }
-                .transformLatest { id ->
-                    if (id == located.itemId) {
+            snapshotFlow { focusedCard }
+                .transformLatest { card ->
+                    if (card != null && card.sectionId == located.sectionId && card.itemId == located.itemId) {
                         delay(TvCalendarReturnSettleMillis)
                         emit(Unit)
                     }
@@ -345,8 +367,10 @@ fun TvCalendarScreen(
     // the week failed to load, or came back empty — would otherwise leave the
     // screen with no claimant at all, because this effect had already run and
     // returned early. When the restoration does drive, it claims the token
-    // first, so the re-run stops at the line above instead.
-    LaunchedEffect(focusRequest, state.isLoading, returnPending) {
+    // first, so the re-run stops at the line above instead. restoreGeneration is
+    // a key because a restoration can start and give up within one frame, which
+    // leaves returnPending looking unchanged.
+    LaunchedEffect(focusRequest, state.isLoading, returnPending, restoreGeneration) {
         if (focusRequest == lastAppliedFocusRequest) return@LaunchedEffect
         if (state.isLoading) return@LaunchedEffect
         if (returnPending) return@LaunchedEffect
@@ -488,7 +512,10 @@ fun TvCalendarScreen(
                     // delayed focus pass, the bar-suppression release and
                     // onInitialContentFocus() never ran.
                     calendarFilterHasFocus = zone == CalendarControlFocusZone.Filter
-                    if (zone != null) snapControlsToInitialPosition()
+                    // Not while focus is being restored to a card. Android parks
+                    // focus on a control when the focused card disappears, and
+                    // scrolling up to it would undo the scroll to the new card.
+                    if (zone != null && !returnPending) snapControlsToInitialPosition()
                 },
                 onFocusRequestAcknowledged = {
                     if (lastAppliedFocusRequest != focusRequest) {
@@ -516,19 +543,20 @@ fun TvCalendarScreen(
                     shelfFocusRequest = 0
                     shelfFocusItemIndex = 0
                 },
-                onItemFocused = { _, item, _, focused ->
+                onItemFocused = { date, item, index, focused ->
                     if (focused) {
                         tintState.set(null, item.posterUrl)
-                        focusedItemId = item.contentId
-                    } else if (focusedItemId == item.contentId) {
+                        focusedCard = cardTarget(date, item, index)
+                    } else if (focusedCard?.sectionId == date && focusedCard?.itemId == item.contentId) {
                         // Only if this card is still the one on record. A gain
                         // elsewhere lands before this loss arrives, and an
                         // unconditional clear would wipe the new position.
-                        focusedItemId = null
+                        focusedCard = null
                     }
                 },
                 onItemClicked = { date, item, index ->
-                    recordReturnTarget(date, item, index)
+                    returnPending = true
+                    returnTarget = cardTarget(date, item, index)
                 },
                 onOpenItemDetailSelection = onOpenItemDetailSelection,
             )
