@@ -88,6 +88,7 @@ import org.siloserver.silo.android.ui.components.SeekIntervalIcon
 import org.siloserver.silo.common.R as CommonR
 import java.util.Locale
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.model.catalog.EpisodeLabel
 
 private val PlayButtonSize = 64.dp
@@ -174,6 +175,8 @@ fun PlayerControls(
     // composable stays test-friendly and decoupled from the Cast SDK. The
     // modifier dresses it as a player disc.
     castSlot: @Composable (Modifier) -> Unit = {},
+    /** Opens the rooms picker. Null while no other screen can play this. */
+    onOpenRooms: (() -> Unit)? = null,
     // The skip pill clears the timeline. Captions also need to clear Play.
     onBottomReachChanged: (timeline: Dp, captions: Dp) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
@@ -328,6 +331,7 @@ fun PlayerControls(
                         subtitlesActive = subtitlesActive,
                         onOpenTracks = onOpenTracks,
                         onOpenSettings = onOpenSettings,
+                        onOpenRooms = onOpenRooms,
                         modifier = Modifier.alpha(chromeAlpha),
                     )
                 }
@@ -558,12 +562,19 @@ private fun PlayerActionPillRow(
     subtitlesActive: Boolean,
     onOpenTracks: (TrackPicker) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenRooms: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val rooms = stringResource(CommonR.string.remote_devices_title)
     val audio = stringResource(CommonR.string.player_tracks_audio)
     val subtitles = stringResource(CommonR.string.player_tracks_subtitles)
     val playback = stringResource(CommonR.string.player_hud_playback)
-    val labels = listOfNotNull(audio.takeIf { audioLabel != null }, subtitles.takeIf { subtitleLabel != null }, playback)
+    val labels = listOfNotNull(
+        rooms.takeIf { onOpenRooms != null },
+        audio.takeIf { audioLabel != null },
+        subtitles.takeIf { subtitleLabel != null },
+        playback,
+    )
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     LeftToRight {
@@ -576,13 +587,26 @@ private fun PlayerActionPillRow(
             val textOnly = widths.fold(0.dp) { sum, width -> sum + maxOf(width, PlayerChrome.TouchSize) }
             val full = textOnly + 28.dp * labels.size
             val available = maxWidth - gap * (labels.size - 1)
-            val showLabels = textOnly <= available
+            // Play on is known by its icon, so names without icons are no option beside it.
+            val showLabels = (if (onOpenRooms == null) textOnly else full) <= available
             val showIcons = !showLabels || full <= available
+            // Play on keeps its name when the others have only their icons, as on iOS.
+            val showRoomsLabel = showLabels ||
+                onOpenRooms != null && widths.first() + 28.dp + PlayerChrome.TouchSize * (labels.size - 1) <= available
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onOpenRooms != null) {
+                    PlayerActionPill(
+                        icon = RoomsIcon,
+                        label = rooms,
+                        onClick = onOpenRooms,
+                        showIcon = showIcons,
+                        showLabel = showRoomsLabel,
+                    )
+                }
                 if (audioLabel != null) {
                     PlayerActionPill(
                         icon = Icons.AutoMirrored.Rounded.VolumeUp,

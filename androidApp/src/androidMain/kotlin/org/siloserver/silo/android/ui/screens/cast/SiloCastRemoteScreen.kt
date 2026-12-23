@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -46,7 +48,6 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.ClosedCaption
-import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.outlined.Speed
@@ -54,18 +55,31 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.TvOff
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalView
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import org.siloserver.silo.android.ui.components.GlassBackdrop
+import org.siloserver.silo.android.ui.components.LocalGlassBackdrop
+import org.siloserver.silo.android.ui.components.SiloGlassCapsule
+import org.siloserver.silo.android.ui.components.TopBarGlassButton
+import org.siloserver.silo.android.ui.components.TvRemoteIcon
 import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
 import org.siloserver.silo.android.ui.components.SiloMenuHeader
 import org.siloserver.silo.android.ui.screens.player.formatDelayMs
 import org.siloserver.silo.cast.SiloCastContextAction
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -133,7 +147,6 @@ import org.siloserver.silo.android.ui.screens.player.mobileVideoGravityLabel
 import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
 import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
-import org.siloserver.silo.android.ui.theme.SiloOverlayPillSurface
 import org.siloserver.silo.android.ui.util.formatClockTime
 import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.common.R as CommonR
@@ -141,6 +154,7 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.remote.names
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.model.settings.SeekIntervalPair
@@ -326,6 +340,38 @@ fun SiloCastRemoteScreen(
     }
 }
 
+/** The backdrop and poster, for the glass that floats over them. */
+private val LocalRemoteGlass = staticCompositionLocalOf<HazeState?> { null }
+
+/** A capsule of glass around [content], or a rounded panel when [cornerRadius] is set. */
+@Composable
+private fun RemoteGlass(modifier: Modifier = Modifier, cornerRadius: Dp? = null, content: @Composable () -> Unit) {
+    Box(modifier) {
+        SiloGlassCapsule(LocalRemoteGlass.current, Modifier.matchParentSize(), cornerRadius = cornerRadius)
+        content()
+    }
+}
+
+@Composable
+private fun RemoteGlassButton(
+    onClick: () -> Unit,
+    onClickLabel: String? = null,
+    content: @Composable RowScope.() -> Unit,
+) {
+    RemoteGlass(Modifier.minimumInteractiveComponentSize()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
+                .heightIn(min = 40.dp)
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            content = content,
+        )
+    }
+}
+
 /** Pull at the top of a scrollable pane or swipe toward the trailing edge to minimize. */
 @Composable
 private fun RemoteSurface(
@@ -334,20 +380,34 @@ private fun RemoteSurface(
     content: @Composable () -> Unit,
 ) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        DetailPageSurface(
-            backdropUrl = artwork.backdropUrl ?: artwork.posterUrl,
-            backdropThumbhash = if (artwork.backdropUrl != null) artwork.backdropThumbhash else artwork.posterThumbhash,
-            tint = SiloNavPillSurface,
-            modifier = Modifier.remoteDismissGestures(constraints.maxWidth, constraints.maxHeight, onMinimize),
+        val glass = rememberHazeState()
+        val menuGlass = rememberHazeState()
+        val window = LocalView.current.rootView
+        Box(
+            Modifier
+                .remoteDismissGestures(constraints.maxWidth, constraints.maxHeight, onMinimize)
+                .hazeSource(menuGlass),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.42f), Color.Black.copy(alpha = 0.82f))))
-                    .safeDrawingPadding(),
-                horizontalAlignment = Alignment.CenterHorizontally,
+            Box(Modifier.fillMaxSize().hazeSource(glass)) {
+                DetailPageSurface(
+                    backdropUrl = artwork.backdropUrl ?: artwork.posterUrl,
+                    backdropThumbhash = if (artwork.backdropUrl != null) artwork.backdropThumbhash else artwork.posterThumbhash,
+                    tint = SiloNavPillSurface,
+                ) {
+                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)))
+                }
+            }
+            // The remote has a window of its own, so its menus and sheets show it and not the page below.
+            CompositionLocalProvider(
+                LocalRemoteGlass provides glass,
+                LocalGlassBackdrop provides remember(menuGlass, window) { GlassBackdrop(menuGlass, window) },
             ) {
-                content()
+                Column(
+                    modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    content()
+                }
             }
         }
     }
@@ -372,7 +432,7 @@ private fun RemoteTopBar(
             .padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onMinimize, modifier = Modifier.background(SiloOverlayPillSurface, CircleShape)) {
+        TopBarGlassButton(LocalRemoteGlass.current, onMinimize) {
             Icon(
                 Icons.Filled.KeyboardArrowDown,
                 contentDescription = stringResource(CommonR.string.cast_remote_minimize),
@@ -381,7 +441,7 @@ private fun RemoteTopBar(
         }
         Spacer(modifier = Modifier.weight(1f))
         Box {
-            IconButton(onClick = { menuExpanded = true }, modifier = Modifier.background(SiloOverlayPillSurface, CircleShape)) {
+            TopBarGlassButton(LocalRemoteGlass.current, { menuExpanded = true }) {
                 Icon(
                     Icons.Filled.MoreHoriz,
                     contentDescription = stringResource(CommonR.string.cast_remote_moreOptions),
@@ -482,16 +542,14 @@ private fun RemoteStatus(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
     ) {
-        Box(
-            modifier = Modifier.size(88.dp).background(SiloOverlayPillSurface, CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (busy) CircularProgressIndicator(color = SiloAccent.Blue, strokeWidth = 3.dp)
-            else Icon(
-                if (error == null) Icons.Outlined.SettingsRemote else Icons.Outlined.TvOff,
+        if (busy) {
+            CircularProgressIndicator(color = RemoteOnSurface, strokeWidth = 3.dp)
+        } else {
+            Icon(
+                if (error == null) TvRemoteIcon else Icons.Outlined.TvOff,
                 contentDescription = null,
-                tint = if (error == null) SiloAccent.Blue else SiloAccent.Red,
-                modifier = Modifier.size(40.dp),
+                tint = if (error == null) RemoteOnSurface else SiloAccent.Red,
+                modifier = Modifier.size(52.dp),
             )
         }
         Text(
@@ -508,7 +566,7 @@ private fun RemoteStatus(
         if (!error.isNullOrBlank()) RemoteErrorBanner(error)
         rooms()
         if (action != null) {
-            OutlinedButton(onClick = onClick) { Text(action, color = RemoteOnSurface) }
+            RemoteGlassButton(onClick) { RemoteButtonLabel(action) }
         }
     }
 }
@@ -579,7 +637,15 @@ private fun RemoteNowPlaying(
         val compact = maxHeight < 540.dp
         val gap = if (compact) 6.dp else 14.dp
         val scroll = rememberScrollState()
-        val controlsHeight = (if (subtitle == null) 468.dp else 496.dp) + if (rooms == null) 0.dp else 16.dp
+        val active = playback?.takeUnless { transitioning }
+        // Over the poster, so a prompt that comes and goes moves nothing.
+        val poster: @Composable (Dp) -> Unit = { height ->
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                RemotePoster(artwork, transitioning, maxHeight = height)
+                RemoteActions(active, controller, Modifier.align(Alignment.BottomCenter).padding(bottom = 6.dp))
+            }
+        }
+        val controlsHeight = (if (subtitle == null) 400.dp else 428.dp) + if (rooms == null) 0.dp else 16.dp
         val panel: @Composable () -> Unit = {
             Column(
                 modifier = Modifier.widthIn(max = 460.dp).fillMaxSize().verticalScroll(scroll)
@@ -588,18 +654,11 @@ private fun RemoteNowPlaying(
                 verticalArrangement = Arrangement.spacedBy(gap, Alignment.CenterVertically),
             ) {
                 if (!split) {
-                    RemotePoster(
-                        artwork,
-                        transitioning,
-                        maxHeight = (paneHeight - controlsHeight).coerceIn(120.dp, 340.dp),
-                    )
+                    poster((paneHeight - controlsHeight).coerceIn(120.dp, 340.dp))
                 }
                 if (!split || !compact) {
                     heading(split)
                 }
-                val active = playback?.takeUnless { transitioning }
-                // Give an outgoing prompt its fade even when Next changes the transport key.
-                RemoteActions(active, controller)
                 // Remove the old sliders and menus immediately on a launch.
                 // This also cancels a queued scrub for a previous episode.
                 key(state.connectedTarget?.deviceId, playback?.contentId, playback?.sessionId, transitioning) {
@@ -613,7 +672,7 @@ private fun RemoteNowPlaying(
                     if (active == null) {
                         Spacer(Modifier.height(60.dp))
                     } else {
-                        RemoteSecondaryControls(active, !state.noPlaybackSpeed, controller)
+                        RemoteSecondaryControls(active, !state.noPlaybackSpeed, split, controller)
                     }
                 }
                 if (!error.isNullOrBlank()) RemoteErrorBanner(error)
@@ -637,7 +696,7 @@ private fun RemoteNowPlaying(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(gap, Alignment.CenterVertically),
                 ) {
-                    RemotePoster(artwork, transitioning, maxHeight = artHeight)
+                    poster(artHeight)
                     if (compact) {
                         heading(false)
                     }
@@ -663,7 +722,7 @@ private fun RemoteHeading(title: String, subtitle: String?, split: Boolean, plac
         Text(
             title,
             style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
+            fontWeight = if (split) FontWeight.Bold else FontWeight.SemiBold,
             color = RemoteOnSurface,
             textAlign = align,
             maxLines = 2,
@@ -685,21 +744,22 @@ private fun RemoteHeading(title: String, subtitle: String?, split: Boolean, plac
 
 @Composable
 private fun RemoteStatusChip(status: String, transitioning: Boolean, switching: Boolean) {
-    val color = if (transitioning) SiloAccent.Blue else RemoteOnSurface
+    val color = if (transitioning) RemoteOnSurface else RemoteSecondary
+    val fill = if (transitioning) SiloAccent.Blue.copy(alpha = 0.18f) else RemoteOnSurface.copy(alpha = 0.10f)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier
             .padding(vertical = 4.dp)
-            .background(color.copy(alpha = 0.10f), CircleShape)
-            .border(1.dp, color.copy(alpha = 0.13f), CircleShape)
+            .background(fill, CircleShape)
+            .then(if (transitioning) Modifier.border(1.dp, SiloAccent.Blue.copy(alpha = 0.4f), CircleShape) else Modifier)
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
     ) {
         Icon(
-            if (switching) Icons.Filled.SkipNext else Icons.Outlined.Tv,
+            if (switching) Icons.Filled.SkipNext else TvRemoteIcon,
             contentDescription = null,
-            tint = if (transitioning) color else SiloAccent.Mint,
+            tint = if (transitioning) SiloAccent.Blue else color,
             modifier = Modifier.size(16.dp),
         )
         Text(
@@ -715,26 +775,9 @@ private fun RemoteStatusChip(status: String, transitioning: Boolean, switching: 
 /** Says where playback is, and opens the rooms picker to change that. Mirrors silo-apple's `SiloRemoteRoomsButton`. */
 @Composable
 private fun RoomsButton(label: String, onClick: () -> Unit) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier
-            .minimumInteractiveComponentSize()
-            .clip(CircleShape)
-            .background(RemoteOnSurface.copy(alpha = 0.12f))
-            .clickable(role = Role.Button, onClickLabel = stringResource(CommonR.string.remote_devices_title), onClick = onClick)
-            .heightIn(min = 38.dp)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-    ) {
-        Icon(Icons.Outlined.Devices, contentDescription = null, tint = SiloAccent.Mint, modifier = Modifier.size(18.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            color = RemoteOnSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
+    RemoteGlassButton(onClick, onClickLabel = stringResource(CommonR.string.remote_devices_title)) {
+        Icon(RoomsIcon, contentDescription = null, tint = RemoteOnSurface, modifier = Modifier.size(20.dp))
+        RemoteButtonLabel(label, Modifier.weight(1f, fill = false))
         Icon(
             Icons.Filled.KeyboardArrowDown,
             contentDescription = null,
@@ -745,8 +788,22 @@ private fun RoomsButton(label: String, onClick: () -> Unit) {
 }
 
 @Composable
+private fun RemoteButtonLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
+        color = RemoteOnSurface,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
 private fun RemotePoster(artwork: SiloCastArtwork, transitioning: Boolean, maxHeight: Dp) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
+    val glass = LocalRemoteGlass.current
     val wide = artwork.wideForeground
     val url = if (wide) artwork.backdropUrl else artwork.posterUrl
     val reduce = rememberReduceMotion()
@@ -765,6 +822,7 @@ private fun RemotePoster(artwork: SiloCastArtwork, transitioning: Boolean, maxHe
                 scaleY = scale
             }
             .shadow(elevation = 18.dp, shape = shape)
+            .then(if (glass == null) Modifier else Modifier.hazeSource(glass, zIndex = 1f))
             .clip(shape)
             .background(Brush.radialGradient(listOf(Color(0xFF1C385D), RemoteSurfaceElevated)))
             .border(1.dp, SiloNavPillBorder, shape),
@@ -849,14 +907,13 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
                     Box(Modifier.fillMaxWidth().height(4.dp).background(RemoteChipFill, CircleShape))
                 }
             } else {
-                Slider(
+                RemoteSlider(
                     value = live.toFloat(),
-                    interactionSource = interactions,
+                    interactions = interactions,
                     onValueChange = { preview = it },
                     onValueChangeFinished = { commit() },
                     valueRange = 0f..duration.coerceAtLeast(1.0).toFloat(),
                     enabled = duration > 0.0,
-                    colors = remoteSliderColors(),
                     modifier = Modifier.fillMaxWidth().semantics {
                         contentDescription = position
                         stateDescription = positionState
@@ -880,19 +937,18 @@ private fun RemoteScrubber(playback: SiloCastPlaybackState?, deviceId: String?, 
 }
 
 @Composable
-private fun RemoteActions(playback: SiloCastPlaybackState?, controller: SiloCastController) {
+private fun RemoteActions(playback: SiloCastPlaybackState?, controller: SiloCastController, modifier: Modifier) {
     val actions = playback?.contextActions.orEmpty()
     val duration = if (rememberReduceMotion()) 0 else 140
-    Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.Center) {
-        AnimatedVisibility(
-            visible = actions.isNotEmpty(),
-            enter = fadeIn(tween(duration)),
-            exit = fadeOut(tween(duration)),
-        ) {
-            val shown = remember { mutableStateOf(actions) }
-            if (actions.isNotEmpty()) androidx.compose.runtime.SideEffect { shown.value = actions }
-            RemoteActionButtons(shown.value, controller)
-        }
+    AnimatedVisibility(
+        visible = actions.isNotEmpty(),
+        modifier = modifier,
+        enter = fadeIn(tween(duration)),
+        exit = fadeOut(tween(duration)),
+    ) {
+        val shown = remember { mutableStateOf(actions) }
+        if (actions.isNotEmpty()) androidx.compose.runtime.SideEffect { shown.value = actions }
+        RemoteActionButtons(shown.value, controller)
     }
 }
 
@@ -908,11 +964,9 @@ private fun RemoteActionButtons(actions: List<SiloCastContextAction>, controller
                 SiloCastContextAction.PlayNext -> CommonR.string.upNext_playNow
                 else -> continue
             }
-            OutlinedButton(onClick = { controller.performAction(action) }) {
-                Text(stringResource(label), color = RemoteOnSurface)
-                action.remainingSeconds?.takeIf { it >= 0 }?.let {
-                    Text(formatClockTime(it.toDouble()), color = SiloAccent.Blue, modifier = Modifier.padding(start = 8.dp))
-                }
+            RemoteGlassButton({ controller.performAction(action) }) {
+                RemoteButtonLabel(stringResource(label))
+                action.remainingSeconds?.takeIf { it >= 0 }?.let { RemoteButtonLabel(formatClockTime(it.toDouble())) }
             }
         }
     }
@@ -1084,16 +1138,15 @@ internal fun RemoteVolumeRow(
                 tint = RemoteOnSurface,
             )
         }
-        Slider(
+        RemoteSlider(
             value = shown,
-            interactionSource = interactions,
+            interactions = interactions,
             enabled = playback != null,
             onValueChange = { preview = it },
             onValueChangeFinished = {
                 flush()
                 clearPreview()
             },
-            colors = remoteSliderColors(),
             modifier = Modifier.weight(1f).semantics { contentDescription = volumeLabel },
         )
         Icon(
@@ -1108,27 +1161,65 @@ internal fun RemoteVolumeRow(
 @Composable
 internal fun RemoteMuteToggle(playback: SiloCastPlaybackState?, controller: SiloCastController) {
     val muted = playback?.isMuted == true
-    OutlinedButton(enabled = playback != null, onClick = { controller.setMuted(!muted) }) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .background(RemoteOnSurface.copy(alpha = 0.10f))
+            .clickable(enabled = playback != null, role = Role.Button) { controller.setMuted(!muted) }
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+    ) {
         Icon(
             if (muted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
             contentDescription = null,
             tint = RemoteOnSurface,
             modifier = Modifier.size(18.dp),
         )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            stringResource(if (muted) CommonR.string.cast_remote_unmute else CommonR.string.cast_remote_mute),
-            color = RemoteOnSurface,
-        )
+        RemoteButtonLabel(stringResource(if (muted) CommonR.string.cast_remote_unmute else CommonR.string.cast_remote_mute))
     }
 }
 
+/** iOS's slider: a thin track from edge to edge under a white capsule. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun remoteSliderColors() = SliderDefaults.colors(
-    thumbColor = RemoteOnSurface,
-    activeTrackColor = RemoteOnSurface,
-    inactiveTrackColor = RemoteChipFill,
-)
+private fun RemoteSlider(
+    value: Float,
+    interactions: MutableInteractionSource,
+    enabled: Boolean,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    modifier: Modifier = Modifier,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+) {
+    val state = remember(valueRange) { SliderState(trackRange = valueRange) }
+    state.value = value
+    Slider(
+        state = state,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        interactionSource = interactions,
+        enabled = enabled,
+        thumb = {
+            Box(Modifier.size(SliderThumbWidth, 22.dp).shadow(3.dp, CircleShape).background(RemoteOnSurface, CircleShape))
+        },
+        track = {
+            val played = ((it.value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
+            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+                // Material ends the track at the middle of the thumb.
+                val overhang = SliderThumbWidth.toPx() / 2
+                val radius = CornerRadius(size.height / 2)
+                val start = Offset(-overhang, 0f)
+                drawRoundRect(RemoteChipFill, start, size.copy(width = size.width + overhang * 2), radius)
+                drawRoundRect(RemoteOnSurface, start, size.copy(width = size.width * played + overhang), radius)
+            }
+        },
+        modifier = modifier.height(48.dp),
+    )
+}
+
+private val SliderThumbWidth = 34.dp
 
 // --- Secondary controls: horizontal row of icon-caption chips, each opening
 // --- a dropdown menu (Apple's Menu equivalents).
@@ -1144,6 +1235,7 @@ private data class MenuEntry(
 private fun RemoteSecondaryControls(
     playback: SiloCastPlaybackState,
     showSpeed: Boolean,
+    split: Boolean,
     controller: SiloCastController,
 ) {
     if (playback.qualityOptions.isEmpty() && playback.audioTracks.isEmpty() &&
@@ -1164,62 +1256,62 @@ private fun RemoteSecondaryControls(
     val subtitles = remember(controller, playback.subtitleTracks, playback.selectedSubtitleTrackId, off) {
         subtitleMenuEntries(playback, controller, off)
     }
-    val shape = RoundedCornerShape(22.dp)
-    FlowRow(
-        maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.25f) 2 else 4,
-        modifier = Modifier.fillMaxWidth()
-            .background(SiloOverlayPillSurface, shape)
-            .border(1.dp, SiloNavPillBorder, shape)
-            .padding(4.dp),
-    ) {
-        if (playback.qualityOptions.isNotEmpty()) {
-            RemoteChipMenu(
-                icon = Icons.Outlined.Tune,
-                caption = stringResource(CommonR.string.cast_remote_quality),
-                enabled = !playback.isQualitySwitching,
-                entries = quality,
-                modifier = Modifier.weight(1f),
-            )
-        }
+    val menus: @Composable () -> Unit = {
+        FlowRow(
+            maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.25f) 2 else 4,
+            modifier = Modifier.fillMaxWidth().padding(4.dp),
+        ) {
+            if (playback.qualityOptions.isNotEmpty()) {
+                RemoteChipMenu(
+                    icon = Icons.Outlined.Tune,
+                    caption = stringResource(CommonR.string.cast_remote_quality),
+                    enabled = !playback.isQualitySwitching,
+                    entries = quality,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
-        if (playback.audioTracks.isNotEmpty()) {
-            RemoteChipMenu(
-                icon = Icons.Outlined.GraphicEq,
-                caption = stringResource(CommonR.string.cast_remote_audio),
-                entries = audio,
-                modifier = Modifier.weight(1f),
-            )
-        }
+            if (playback.audioTracks.isNotEmpty()) {
+                RemoteChipMenu(
+                    icon = Icons.Outlined.GraphicEq,
+                    caption = stringResource(CommonR.string.cast_remote_audio),
+                    entries = audio,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
-        if (playback.subtitleTracks.isNotEmpty()) {
-            RemoteChipMenu(
-                icon = Icons.Outlined.ClosedCaption,
-                caption = stringResource(CommonR.string.cast_subtitles_title),
-                entries = subtitles,
-                modifier = Modifier.weight(1f),
-            ) {
-                if (playback.selectedSubtitleTrackId != null) {
-                    SubtitleAdjustments(playback, controller)
+            if (playback.subtitleTracks.isNotEmpty()) {
+                RemoteChipMenu(
+                    icon = Icons.Outlined.ClosedCaption,
+                    caption = stringResource(CommonR.string.cast_subtitles_title),
+                    entries = subtitles,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    if (playback.selectedSubtitleTrackId != null) {
+                        SubtitleAdjustments(playback, controller)
+                    }
                 }
             }
-        }
 
-        // A TV that lists `no_playback_speed` (Roku) has no speed to change.
-        if (showSpeed) {
-            RemoteChipMenu(
-                icon = Icons.Outlined.Speed,
-                caption = stringResource(CommonR.string.player_settings_speed),
-                entries = listOf(0.75, 1.0, 1.25, 1.5, 2.0).map { speed ->
-                    MenuEntry(
-                        label = "${formatPlaybackSpeed(speed)}×",
-                        selected = kotlin.math.abs(playback.playbackSpeed - speed) < 0.01,
-                        onClick = { controller.setPlaybackSpeed(speed) },
-                    )
-                },
-                modifier = Modifier.weight(1f),
-            )
+            // A TV that lists `no_playback_speed` (Roku) has no speed to change.
+            if (showSpeed) {
+                RemoteChipMenu(
+                    icon = Icons.Outlined.Speed,
+                    caption = stringResource(CommonR.string.player_settings_speed),
+                    entries = listOf(0.75, 1.0, 1.25, 1.5, 2.0).map { speed ->
+                        MenuEntry(
+                            label = "${formatPlaybackSpeed(speed)}×",
+                            selected = kotlin.math.abs(playback.playbackSpeed - speed) < 0.01,
+                            onClick = { controller.setPlaybackSpeed(speed) },
+                        )
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
+    // Beside the poster the menus sit on a panel of glass, as in silo-apple.
+    if (split) RemoteGlass(cornerRadius = 20.dp, content = menus) else menus()
 }
 
 private fun subtitleMenuEntries(

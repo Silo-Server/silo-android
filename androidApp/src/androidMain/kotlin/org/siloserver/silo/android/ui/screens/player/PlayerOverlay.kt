@@ -141,6 +141,7 @@ fun PlayerOverlay(
     // Google Cast (Chromecast) button rendered in the transport top bar; the
     // modifier dresses it as a player disc.
     castSlot: @Composable (Modifier) -> Unit = {},
+    onOpenRooms: (() -> Unit)? = null,
     pictureInPictureAvailable: Boolean = false,
     onEnterPictureInPicture: () -> Unit = {},
     // Left edge (root px) of an open docked menu, null when none is open, so
@@ -638,6 +639,7 @@ fun PlayerOverlay(
                 scrubThumbnail = trickplayThumbnail,
                 onScrubTarget = viewModel::showTrickplay,
                 castSlot = castSlot,
+                onOpenRooms = onOpenRooms,
                 onBottomReachChanged = { timeline, captions ->
                     bottomReach = timeline
                     captionReach = captions

@@ -13,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -59,6 +59,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
+import org.siloserver.silo.common.ui.components.RoomsIcon
 
 /** Recompose the player on membership changes, without following the roster's position samples. */
 @Composable
@@ -109,16 +110,20 @@ private fun Label(label: String, modifier: Modifier = Modifier, title: Boolean =
 private fun Choice(
     text: String,
     modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
     click: () -> Unit,
 ) {
     var focus by remember { mutableStateOf(false) }
-    Box(
+    val color = if (focus) Sheet else Ink
+    Row(
         modifier.clip(RoundedCornerShape(18.dp)).background(if (focus) Accent else Color.White.copy(.09f))
             .onFocusChanged { focus = it.hasFocus }.clickable(role = Role.Button, onClick = click)
             .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
-        BasicText(text, style = TextStyle(color = if (focus) Sheet else Ink, fontSize = 15.sp, fontWeight = FontWeight.Medium))
+        if (icon != null) Image(icon, null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(color))
+        BasicText(text, style = TextStyle(color = color, fontSize = 15.sp, fontWeight = FontWeight.Medium))
     }
 }
 
@@ -281,7 +286,7 @@ fun RemoteControls(
     onOpen: () -> Unit = {},
 ) {
     if (devices.activeRooms(session).isEmpty()) return
-    Choice(stringResource(R.string.remote_devices_title), modifier) {
+    Choice(stringResource(R.string.remote_devices_title), modifier, RoomsIcon) {
         devices.openPicker(session)
         onOpen()
     }

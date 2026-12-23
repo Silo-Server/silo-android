@@ -50,7 +50,6 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Tv
@@ -150,6 +149,7 @@ import org.siloserver.silo.common.remote.rememberRoomsPicker
 import org.siloserver.silo.common.remote.statusText
 import org.siloserver.silo.common.remote.stopText
 import org.siloserver.silo.common.remote.text
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.model.settings.SeekIntervalPair
@@ -551,7 +551,7 @@ private fun RoomList(
     ) {
         Title(actions.onClose, failure?.text())
         picker.everywhere?.let { on ->
-            RoomRow(Icons.Outlined.Devices, stringResource(CommonR.string.remote_devices_all), on = on) {
+            RoomRow(RoomsIcon, stringResource(CommonR.string.remote_devices_all), on = on) {
                 touch.switched(!on)
                 devices.playEverywhere(!on)
             }
