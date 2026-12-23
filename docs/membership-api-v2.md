@@ -13,11 +13,12 @@ Its GET answers `marked_at` rather than `added_at`; otherwise it follows the sam
 outbox, projection, reconciliation and notice behavior below. Cards and title
 pages offer it only for movies and series whose `user_state.not_interested` the
 server sent. A confirmed mark drops the title from the Home and library rows in
-`NotInterested.hidingSectionTypes` (the server's `sections.HidesNotInterested`).
+`NotInterested.hidingSectionTypes`: the server's `sections.HidesNotInterested`
+types plus the four recommendation types, which the server filters as it reads them.
 Settings > General > Not Interested reads `GET /api/v2/not-interested` through
-`NotInterestedV2Api`. `NotInterestedActions` asks
-`GET /api/v2/capabilities/not-interested` once per identity; the menus and the
-Settings entry show only while it answers `available`.
+`NotInterestedV2Api`. The menus and the Settings entry show only once
+`GET /api/v2/capabilities/not-interested` answers `available` for the current
+identity. `NotInterestedActions` keeps that answer and asks again after any other.
 
 GET requires the typed `item_id` and `added_at` entry. Only HTTP 404 becomes an
 absent membership; authorization, server, and malformed-response failures remain

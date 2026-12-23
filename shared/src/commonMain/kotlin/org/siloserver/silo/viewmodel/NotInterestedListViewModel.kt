@@ -76,6 +76,8 @@ class NotInterestedListViewModel(
     /** The identity generation the listed rows were read under. */
     private var rowsIdentity: Long? = null
     private var cursor: String? = null
+    /** Changes already confirmed when the first page was read. */
+    private var listWitnesses: Set<MembershipActions.Intent> = emptySet()
     private var generation = 0
 
     init {
@@ -112,6 +114,17 @@ class NotInterestedListViewModel(
         if (!state.value.isLoading) load(reset = true)
     }
 
+    /** Reads the list again if a title was marked since, as from a title page opened here. */
+    fun reloadIfMarked() {
+        val listed = state.value.items.map { it.contentId }.toSet()
+        val marked = memberships.actions.value.values.any { action ->
+            val baseline = action.baseline
+            action.intent.key.kind == MembershipPort.Kind.NOT_INTERESTED && memberships.current(action.intent) &&
+                baseline?.present == true && baseline !in listWitnesses && action.intent.key.itemId !in listed
+        }
+        if (marked) reloadIfSettled()
+    }
+
     fun loadMore() {
         val current = state.value
         if (current.isLoading || current.isLoadingMore || current.loadFailed || !current.hasMore) return
@@ -145,7 +158,10 @@ class NotInterestedListViewModel(
             if (requestGeneration != generation) return@launch
             if (result is ApiResult.Success) {
                 owner = pageOwner
-                if (reset) rowsIdentity = pageIdentity
+                if (reset) {
+                    rowsIdentity = pageIdentity
+                    listWitnesses = witnesses
+                }
                 cursor = result.data.nextCursor
                 state.update { current ->
                     val known = if (reset) emptyList() else current.items

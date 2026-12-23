@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.settings
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -36,6 +38,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.catalog.notInterestedCaption
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.settings.TheatreGlassColors
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.viewmodel.NotInterestedListUiState
 import org.siloserver.silo.viewmodel.NotInterestedListViewModel
@@ -51,6 +54,7 @@ fun SettingsNotInterestedScreen(
     viewModel: NotInterestedListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    LaunchedEffect(viewModel) { viewModel.reloadIfMarked() }
     SettingsPageScaffold(
         title = stringResource(CommonR.string.settings_notInterested_title),
         onBackClick = onBackClick,
@@ -65,8 +69,7 @@ internal fun SettingsNotInterestedPane(
     viewModel: NotInterestedListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    // The view model outlives the pane, so each opening reads the marks again.
-    LaunchedEffect(viewModel) { viewModel.reloadIfSettled() }
+    LaunchedEffect(viewModel) { viewModel.reloadIfMarked() }
     SettingsSplitDetailLazyColumn(itemGap = TitleGap) { notInterestedTitles(state, viewModel, onItemClick) }
 }
 
@@ -151,7 +154,9 @@ private fun NotInterestedRow(
             modifier = Modifier
                 .width(40.dp)
                 .height(60.dp)
-                .clip(RoundedCornerShape(4.dp)),
+                .clip(RoundedCornerShape(4.dp))
+                // Holds the poster's place while it loads.
+                .background(TheatreGlassColors.Glass),
         )
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SettingsDimens.rowLabelGap)) {
             Text(
@@ -171,7 +176,11 @@ private fun NotInterestedRow(
             }
             // Below the text rather than beside it, so a long title or a long
             // translation of the label never squeezes the title column.
-            OutlinedButton(onClick = onRestore, enabled = !restoring) {
+            OutlinedButton(
+                onClick = onRestore,
+                enabled = !restoring,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = SiloOnSurface),
+            ) {
                 Text(stringResource(CommonR.string.settings_notInterested_restore))
             }
         }

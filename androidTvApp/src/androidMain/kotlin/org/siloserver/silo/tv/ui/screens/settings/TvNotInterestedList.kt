@@ -84,6 +84,12 @@ internal fun TvNotInterestedList(
     var previousIds by remember { mutableStateOf(emptyList<String>()) }
     val rowFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
+    // Focus left the restored row before the server confirmed it. The viewer has
+    // moved on, so the row leaving later must not pull focus back.
+    fun forgetRestoredRow() {
+        if (state.items.any { it.contentId == restoredId }) restoredId = null
+    }
+
     BackHandler(onBack = onDismiss)
 
     LaunchedEffect(Unit) {
@@ -109,8 +115,10 @@ internal fun TvNotInterestedList(
         previousIds = ids
         val gone = listOfNotNull(restoredId, focusedId).firstOrNull { it !in ids } ?: return@LaunchedEffect
         if (gone == restoredId) restoredId = null
-        focusedId = null
         val nextId = tvProfileFocusTarget(before, ids, gone, hasMaterialized = true)
+        // Compose already moved focus there, and asking again reports no change.
+        if (nextId != null && focusedId == nextId) return@LaunchedEffect
+        focusedId = null
         val requester = nextId?.let { rowFocusRequesters.getOrPut(it) { FocusRequester() } } ?: doneFocusRequester
         if (nextId != null) listState.scrollToItem(ids.indexOf(nextId))
         requestFocusUntilObserved(
@@ -157,7 +165,13 @@ internal fun TvNotInterestedList(
                         label = stringResource(CommonR.string.common_done),
                         onClick = onDismiss,
                         focusRequester = doneFocusRequester,
-                        onFocusChanged = { doneHasFocus = it },
+                        onFocusChanged = { focused ->
+                            doneHasFocus = focused
+                            if (focused) {
+                                forgetRestoredRow()
+                                focusedId = null
+                            }
+                        },
                     )
                 }
 
@@ -184,6 +198,7 @@ internal fun TvNotInterestedList(
                                 restoreFailed = item.contentId in state.restoreFailed,
                                 focusRequester = rowFocusRequesters.getOrPut(item.contentId) { FocusRequester() },
                                 onFocused = {
+                                    if (item.contentId != restoredId) forgetRestoredRow()
                                     focusedId = item.contentId
                                     // Fetching the next page early keeps a long list moving under the remote.
                                     if (index >= state.items.size - 5) viewModel.loadMore()
@@ -273,7 +288,9 @@ private fun NotInterestedRow(
                 modifier = Modifier
                     .width(36.dp)
                     .height(54.dp)
-                    .clip(RoundedCornerShape(4.dp)),
+                    .clip(RoundedCornerShape(4.dp))
+                    // Holds the poster's place while it loads.
+                    .background(Color.White.copy(alpha = 0.07f)),
             )
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(

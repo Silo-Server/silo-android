@@ -1161,11 +1161,7 @@ private fun TvGeneralSettingsPane(
                     },
                     caption = stringResource(CommonR.string.settings_general_watchPartySubtitle),
                 )
-            }
-        }
-        if (notInterestedAvailable) {
-            item {
-                SettingsGroup(title = stringResource(CommonR.string.settings_notInterested_title)) {
+                if (notInterestedAvailable) {
                     SettingsValueRow(
                         label = stringResource(CommonR.string.settings_notInterested_title),
                         value = "",
