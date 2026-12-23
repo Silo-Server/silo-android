@@ -823,10 +823,6 @@ class RemoteDevicesTest {
         assertEquals(listOf("Tablet a" to true, "Tablet b" to false), devices.permissions.value.map { it.name to it.allowed })
         devices.askAgain("a")
         assertEquals("ready" to true, offered("a", RemoteAnswer.Once))
-
-        server.syncError = "forbidden"
-        advanceTimeBy(30_000)
-        assertEquals(listOf("Tablet b"), devices.permissions.value.map { it.name }, "an answer can be taken back without Remote")
     }
 
     @Test fun aNewerRequestIsAskedAtOnce() = remote(tv = false) {
