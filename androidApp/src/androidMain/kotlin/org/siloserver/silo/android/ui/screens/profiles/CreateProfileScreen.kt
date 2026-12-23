@@ -119,7 +119,7 @@ fun CreateProfileScreen(
 
             // Preview
             ProfileAvatar(
-                avatar = ProfileAvatarRef(state.selectedAvatar),
+                avatar = ProfileAvatarRef(state.selectedAvatar, state.selectedAvatarUrl),
                 name = state.name.ifBlank { "?" },
                 size = 80.dp,
                 modifier = Modifier.align(Alignment.CenterHorizontally),

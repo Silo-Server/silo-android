@@ -16,7 +16,8 @@ import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.network.api.ProfileApi
 import org.siloserver.silo.network.getOrNull
 
-data class FarmAvatar(val id: String, val label: UiText) {
+/** [url] is the server's signed picture, null for the bundled choices and older servers. */
+data class FarmAvatar(val id: String, val label: UiText, val url: String? = null) {
     constructor(name: String, @StringRes label: Int) : this("farm-$name", uiText(label))
 
     val ref = "preset:$id"
@@ -39,6 +40,12 @@ class FarmAvatars internal constructor(private val initialRef: String?) {
             ?: categories.firstOrNull { group -> group.presets.any { it.ref == initialRef } }
             ?: categories.first()
 
+    /** False until the server answers, so an updated server is never asked for its public pictures. */
+    internal var loaded by mutableStateOf(false)
+
+    fun picture(preset: FarmAvatar): ProfileAvatarRef =
+        if (loaded) ProfileAvatarRef(preset.ref, preset.url) else ProfileAvatarRef.None
+
     fun browse(category: FarmCategory) {
         browsedId = category.id
     }
@@ -58,10 +65,11 @@ fun rememberFarmAvatars(selectedAvatar: String?): FarmAvatars {
                 FarmCategory(
                     category.id,
                     UiText.Raw(category.label),
-                    category.presets.map { FarmAvatar(it.id, UiText.Raw(it.label)) },
+                    category.presets.map { FarmAvatar(it.id, UiText.Raw(it.label), it.imageUrl) },
                 )
             }
         }
+        avatars.loaded = true
     }
     return avatars
 }

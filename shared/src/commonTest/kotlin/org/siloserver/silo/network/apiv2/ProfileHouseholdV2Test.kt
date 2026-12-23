@@ -55,11 +55,11 @@ class ProfileHouseholdV2Test {
                 """{"categories":[
                     {"id":"empty","label":"Empty","presets":[]},
                     {"id":"new","label":"Ferme","presets":[
-                        {"id":"farm-red-tractor","label":"Tracteur","url":"/profile-avatars/farm-red-tractor.png"},
+                        {"id":"farm-red-tractor","label":"Tracteur","url":"/profile-avatars/farm-red-tractor.png","image_url":"/api/v2/profile-avatars/farm-red-tractor.0a.png?sig=a"},
                         {"id":"farm-red-tractor","label":"Duplicate","url":"/profile-avatars/farm-red-tractor.png"},
                         {"id":"farm-cow","label":"Remote","url":"https://example.invalid/cow.png"},
                         {"id":"farm-../other","label":"Invalid","url":"/profile-avatars/farm-../other.png"},
-                        {"id":"farm-hen","label":"Poule","url":"/profile-avatars/farm-hen.png"}
+                        {"id":"farm-hen","label":"Poule","url":"/profile-avatars/farm-hen.png","image_url":"https://example.invalid/api/v2/profile-avatars/farm-hen.0a.png"}
                     ]}
                 ]}""",
                 HttpStatusCode.OK,
@@ -71,6 +71,7 @@ class ProfileHouseholdV2Test {
             val category = assertIs<ApiResult.Success<List<AvatarCategory>>>(result).data.single()
             assertEquals("Ferme", category.label)
             assertEquals(listOf("Tracteur", "Poule"), category.presets.map { it.label })
+            assertEquals(listOf("/api/v2/profile-avatars/farm-red-tractor.0a.png?sig=a", null), category.presets.map { it.imageUrl })
         } finally { c.close() }
     }
 

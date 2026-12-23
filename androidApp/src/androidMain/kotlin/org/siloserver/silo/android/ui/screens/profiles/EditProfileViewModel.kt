@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.ui.components.FarmAvatar
 import org.siloserver.silo.model.profile.AssignableLibraries
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.profile.ProfileAccessLimits
@@ -147,10 +148,10 @@ class EditProfileViewModel(
         _uiState.update { it.copy(name = value, error = null) }
     }
 
-    fun onAvatarSelected(avatarRef: String) {
-        // Drop the loaded avatar's URL: it points at the stored image, which is
-        // no longer what the preview should show.
-        _uiState.update { it.copy(selectedAvatar = avatarRef, selectedAvatarUrl = null) }
+    fun onAvatarSelected(preset: FarmAvatar?) {
+        // Replace the loaded avatar's URL too: it points at the stored image,
+        // which is no longer what the preview should show.
+        _uiState.update { it.copy(selectedAvatar = preset?.ref.orEmpty(), selectedAvatarUrl = preset?.url) }
     }
 
     fun onChildToggled(checked: Boolean) {

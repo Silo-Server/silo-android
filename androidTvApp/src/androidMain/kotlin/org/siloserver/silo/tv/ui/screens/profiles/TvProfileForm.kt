@@ -48,6 +48,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -68,6 +69,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
@@ -118,9 +120,8 @@ data class TvProfileFormState(
     val selectedAvatar: String?,
     val farmAvatarsSupported: Boolean,
     /**
-     * Server-supplied URL for [selectedAvatar] as it was LOADED, so an uploaded
-     * avatar shows in the preview tile. Null for create, and ignored once the
-     * picker moves the selection off the stored ref.
+     * Server-supplied URL for [selectedAvatar], loaded with the profile or taken
+     * from the chosen preset, for the preview tile.
      */
     val selectedAvatarUrl: String? = null,
     val access: ProfileAccessLimits,
@@ -139,7 +140,7 @@ data class TvProfileFormState(
 
 data class TvProfileFormCallbacks(
     val onNameChanged: (String) -> Unit,
-    val onAvatarSelected: (String) -> Unit,
+    val onAvatarSelected: (FarmAvatar?) -> Unit,
     val onChildToggled: (Boolean) -> Unit,
     val onContentRatingSelected: (String?) -> Unit,
     val onLibraryRestrictionsToggled: (Boolean) -> Unit,
@@ -317,10 +318,11 @@ fun TvProfileForm(
                                     )
                                     TvPresetAvatarCell(
                                         preset = preset,
+                                        picture = avatars.picture(preset),
                                         isSelected = preset.ref == state.selectedAvatar,
                                         onSelect = {
                                             avatars.browse(category)
-                                            callbacks.onAvatarSelected(if (state.selectedAvatar == preset.ref) "" else preset.ref)
+                                            callbacks.onAvatarSelected(preset.takeUnless { state.selectedAvatar == preset.ref })
                                         },
                                         modifier = if (isBottomRow) {
                                             cell
@@ -768,6 +770,7 @@ internal fun TvChoiceChip(
 @Composable
 private fun TvPresetAvatarCell(
     preset: FarmAvatar,
+    picture: ProfileAvatarRef,
     isSelected: Boolean,
     onSelect: () -> Unit,
     modifier: Modifier = Modifier,
@@ -813,8 +816,15 @@ private fun TvPresetAvatarCell(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center,
         ) {
+            val image = rememberProfileAvatarImage(picture)
+            val context = LocalContext.current
             AsyncImage(
-                model = rememberProfileAvatarImage(ProfileAvatarRef(preset.ref))?.url,
+                model = remember(image, context) {
+                    image?.let {
+                        ImageRequest.Builder(context).data(it.url)
+                            .memoryCacheKey(it.cacheKey).diskCacheKey(it.cacheKey).build()
+                    }
+                },
                 contentDescription = preset.label.text(),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
