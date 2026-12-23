@@ -33,6 +33,7 @@ import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -448,8 +449,6 @@ internal fun TvPrivacyPolicyDialog(onDismiss: () -> Unit) {
 @Composable
 internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
     BackHandler(onBack = onDismiss)
-    // Short enough that a focused block always fits in the dialog.
-    val licenseBlocks = rememberOpenSourceLicenseBlocks(linesPerBlock = 14)
     val closeFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         repeat(TvFrameRelocationMaxAttempts) {
@@ -461,6 +460,14 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // The remote moves from block to block, so a whole block has to fit in
+        // the dialog, also with larger text. A dialog has the device's text
+        // size, not SiloTvTheme's, so this is read inside it.
+        val fontScale = LocalDensity.current.fontScale
+        val licenseBlocks = rememberOpenSourceLicenseBlocks(
+            linesPerBlock = (14 / fontScale).toInt(),
+            columns = (80 / fontScale).toInt(),
+        )
         Box(
             modifier = Modifier.fillMaxSize().background(TvDialogDefaults.Scrim),
             contentAlignment = Alignment.Center,

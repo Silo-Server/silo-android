@@ -75,17 +75,49 @@ object OpenSourceLicenses {
     /**
      * Every text in order, in blocks of [linesPerBlock] lines at most: the
      * Go notices alone run past 3,000 lines, too long to lay out at once.
+     * A line longer than [columns] counts as the lines it wraps to.
      */
-    fun blocks(resources: Resources, linesPerBlock: Int): List<Block> {
+    fun blocks(resources: Resources, linesPerBlock: Int, columns: Int): List<Block> {
         val texts = listOf(siloNotice) + licenses.map { license ->
             val body = resources.openRawResource(license.text).bufferedReader().use { it.readText() }.trim('\n')
             "${license.title}\n${"=".repeat(license.title.length)}\n\n$body"
         }
         return texts.flatMap { text ->
-            text.lines().chunked(linesPerBlock).mapIndexed { index, lines ->
+            text.lines().chunkedAsWrapped(linesPerBlock, columns).mapIndexed { index, lines ->
                 Block(text = lines.joinToString("\n"), startsLicense = index == 0)
             }
         }
+    }
+
+    private fun List<String>.chunkedAsWrapped(maxLines: Int, columns: Int): List<List<String>> {
+        val chunks = mutableListOf(mutableListOf<String>())
+        var chunkLines = 0
+        for (line in this) {
+            val wrappedLines = wrappedLineCount(line, columns)
+            if (chunkLines > 0 && chunkLines + wrappedLines > maxLines) {
+                chunks.add(mutableListOf())
+                chunkLines = 0
+            }
+            chunks.last().add(line)
+            chunkLines += wrappedLines
+        }
+        return chunks
+    }
+
+    /** Text breaks at spaces, so an indent before a long link gets a line of its own. */
+    private fun wrappedLineCount(line: String, columns: Int): Int {
+        var count = 1
+        var column = 0
+        for (word in line.split(' ')) {
+            if (column > 0 && column + word.length > columns) {
+                count++
+                column = 0
+            }
+            // A word longer than a whole line breaks inside.
+            count += (word.length - 1).coerceAtLeast(0) / columns
+            column += word.length + 1
+        }
+        return count
     }
 
     data class Block(val text: String, val startsLicense: Boolean)
@@ -93,10 +125,13 @@ object OpenSourceLicenses {
 
 /** [OpenSourceLicenses.blocks], read off the main thread; empty until then. */
 @Composable
-fun rememberOpenSourceLicenseBlocks(linesPerBlock: Int): List<OpenSourceLicenses.Block> {
+fun rememberOpenSourceLicenseBlocks(
+    linesPerBlock: Int,
+    columns: Int = Int.MAX_VALUE,
+): List<OpenSourceLicenses.Block> {
     val resources = LocalContext.current.resources
-    val blocks by produceState(emptyList<OpenSourceLicenses.Block>(), resources, linesPerBlock) {
-        value = withContext(Dispatchers.IO) { OpenSourceLicenses.blocks(resources, linesPerBlock) }
+    val blocks by produceState(emptyList<OpenSourceLicenses.Block>(), resources, linesPerBlock, columns) {
+        value = withContext(Dispatchers.IO) { OpenSourceLicenses.blocks(resources, linesPerBlock, columns) }
     }
     return blocks
 }
