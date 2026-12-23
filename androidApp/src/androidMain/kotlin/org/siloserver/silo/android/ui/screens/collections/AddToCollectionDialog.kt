@@ -17,7 +17,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.runtime.mutableStateOf
 import org.siloserver.silo.android.ui.components.MediaActionRow
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.Warning
@@ -73,7 +72,6 @@ internal fun AddToCollectionRow(open: () -> Unit, dismiss: () -> Unit) {
     MediaActionRow(
         text = stringResource(CommonR.string.collections_addTo_menuAction),
         icon = Icons.Outlined.CreateNewFolder,
-        accent = SiloAccent.Amber,
         onClick = {
             dismiss()
             open()

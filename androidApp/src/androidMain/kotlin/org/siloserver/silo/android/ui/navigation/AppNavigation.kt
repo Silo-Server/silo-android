@@ -1,6 +1,11 @@
 package org.siloserver.silo.android.ui.navigation
 
+import androidx.compose.animation.AnimatedContentTransitionScope
 import android.widget.Toast
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import org.siloserver.silo.android.ui.components.GlassBackdrop
+import org.siloserver.silo.android.ui.components.LocalGlassBackdrop
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
@@ -48,6 +53,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -241,6 +247,10 @@ private val AudiobookSessionEndingRoutes: Set<String> = setOf(
 
 /** Page-to-page cross-fade duration (ms). Snappier than Compose Nav's 700ms default. */
 private const val PageFadeDurationMs = 200
+
+/** Both ends of this navigation are pages of the tab bar. */
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.switchesTabs(): Boolean =
+    listOf(initialState, targetState).all { entry -> entry.destination.route?.let(::tabForRoute) != null }
 
 /** Longest the Profile Selection cover stays up while Who's Watching replaces the previous profile's screens. */
 private const val PROFILE_COVER_MAX_MS = 2_000L
@@ -834,6 +844,10 @@ fun AppNavigation(
     // One hand-off shared by every media source. It also carries the browse
     // deck used by the horizontally paged detail sheet.
     val heroSourceHandoff = remember { HeroSourceHandoff() }
+    val tabBarMotion = rememberTabBarMotion()
+    val glassContent = rememberHazeState()
+    val window = LocalView.current.rootView
+    val glassBackdrop = remember(glassContent, window) { GlassBackdrop(glassContent, window) }
     CompositionLocalProvider(
         LocalManagement provides metadata.management,
         LocalSharedTransitionScope provides this,
@@ -842,8 +856,12 @@ fun AppNavigation(
         LocalTabSwitch provides switchTab,
         LocalAddProfile provides addProfile,
         LocalAudiobookSession provides audiobookSession,
+        LocalTabBarMotion provides tabBarMotion,
+        LocalGlassBackdrop provides glassBackdrop,
     ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    // Menus open in their own window over this one, and their glass samples it.
+    // It is only captured while a menu is open.
+    Box(modifier = Modifier.fillMaxSize().hazeSource(glassContent)) {
     // The first-run screens draw over one shared brand-light backdrop that
     // lives outside the destinations, so it keeps moving while they fade.
     AnimatedVisibility(
@@ -863,13 +881,19 @@ fun AppNavigation(
         modifier = Modifier.fillMaxSize(),
         // A detail pull already animates the departing page. Keep the source
         // visible underneath it, and use the usual fades for other navigation.
-        enterTransition = { fadeIn(tween(PageFadeDurationMs)) },
-        exitTransition = { fadeOut(tween(PageFadeDurationMs)) },
+        // Tabs swap at once, as on iOS: each page draws its own glass tab bar,
+        // and fading one into the other would make the bar flicker.
+        enterTransition = {
+            if (switchesTabs()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+        },
+        exitTransition = {
+            if (switchesTabs()) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+        },
         popEnterTransition = {
-            if (detailPull?.owns(initialState) == true) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+            if (switchesTabs() || detailPull?.owns(initialState) == true) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
         },
         popExitTransition = {
-            if (detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+            if (switchesTabs() || detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
         },
     ) {
         // ---- Auth flow ----
@@ -2385,6 +2409,8 @@ fun AppNavigation(
                     }
                 }
             }
+            // Nothing can sample the video, so menus over it stay opaque.
+            CompositionLocalProvider(LocalGlassBackdrop provides null) {
             PlayerScreen(
                 libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull(),
                 contentId = backStackEntry.arguments?.getString("contentId") ?: "",
@@ -2403,6 +2429,7 @@ fun AppNavigation(
                 navController = navController,
                 viewModel = playerViewModel,
             )
+            }
         }
 
         // ---- Personal data ----

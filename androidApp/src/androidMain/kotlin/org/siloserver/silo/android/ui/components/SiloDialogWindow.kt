@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
@@ -34,6 +35,7 @@ internal fun SiloDialogWindow(
             return@Dialog
         }
 
+        val side = remember(press) { DialogSideHolder() }
         // A full window shares the activity's coordinates. Android still dims the
         // activity and handles Back, but outside taps now land inside this window.
         Box(Modifier.fillMaxSize()) {
@@ -43,7 +45,7 @@ internal fun SiloDialogWindow(
             Box(
                 Modifier.safeDrawingPadding()
                     .padding(horizontal = 22.dp, vertical = verticalMargin)
-                    .placeDialog(press)
+                    .placeDialog(press, side)
                     .trackMenuPress(),
             ) {
                 content()
@@ -52,7 +54,15 @@ internal fun SiloDialogWindow(
     }
 }
 
-private fun Modifier.placeDialog(press: IntOffset?) = layout { measurable, constraints ->
+private enum class DialogSide { Below, Above, Right, Left, Over }
+
+private class DialogSideHolder(var side: DialogSide? = null)
+
+/**
+ * Opens the card beside the tap. It stays on the side it opened on, so a list
+ * that loads or a keyboard that opens slides the card instead of flipping it.
+ */
+private fun Modifier.placeDialog(press: IntOffset?, holder: DialogSideHolder) = layout { measurable, constraints ->
     val card = measurable.measure(constraints)
     val width = constraints.maxWidth
     val height = constraints.maxHeight
@@ -65,19 +75,29 @@ private fun Modifier.placeDialog(press: IntOffset?) = layout { measurable, const
             card.place(maxX / 2, maxY / 2)
         } else {
             val point = press - origin
-            val x = (point.x - card.width / 2).coerceIn(0, maxX)
-            val y = (point.y - card.height / 2).coerceIn(0, maxY)
             val below = point.y + gap
             val above = point.y - gap - card.height
             val right = point.x + gap
             val left = point.x - gap - card.width
-            when {
-                below <= maxY -> card.place(x, below.coerceAtLeast(0))
-                above >= 0 -> card.place(x, above.coerceAtMost(maxY))
-                right <= maxX -> card.place(right.coerceAtLeast(0), y)
-                left >= 0 -> card.place(left.coerceAtMost(maxX), y)
-                else -> card.place(x, if (point.y <= height / 2) maxY else 0)
+            val side = holder.side ?: when {
+                below <= maxY -> DialogSide.Below
+                above >= 0 -> DialogSide.Above
+                right <= maxX -> DialogSide.Right
+                left >= 0 -> DialogSide.Left
+                else -> DialogSide.Over
+            }.also { holder.side = it }
+            val x = when (side) {
+                DialogSide.Right -> right
+                DialogSide.Left -> left
+                else -> point.x - card.width / 2
             }
+            val y = when (side) {
+                DialogSide.Below -> below
+                DialogSide.Above -> above
+                DialogSide.Over -> if (point.y <= height / 2) maxY else 0
+                else -> point.y - card.height / 2
+            }
+            card.place(x.coerceIn(0, maxX), y.coerceIn(0, maxY))
         }
     }
 }

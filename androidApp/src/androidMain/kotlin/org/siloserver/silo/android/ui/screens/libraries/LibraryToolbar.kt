@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.libraries
 
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -17,8 +19,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apps
-import androidx.compose.material.icons.filled.ViewAgenda
-import androidx.compose.material.icons.filled.AutoAwesomeMotion
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -189,9 +189,9 @@ internal fun LibrarySectionMenu(
 
 private val LibrariesSubtab.icon: ImageVector
     get() = when (this) {
-        LibrariesSubtab.Recommended -> Icons.Filled.ViewAgenda
+        LibrariesSubtab.Recommended -> Icons.Outlined.ViewAgenda
         LibrariesSubtab.Browse -> Icons.Filled.Apps
-        LibrariesSubtab.Collections -> Icons.Filled.AutoAwesomeMotion
+        LibrariesSubtab.Collections -> Icons.Outlined.Layers
     }
 
 private val LibrariesSubtab.labelRes: Int
