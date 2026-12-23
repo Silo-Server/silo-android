@@ -209,7 +209,15 @@ fun SiloCastTargetPickerSheet(
                         modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 8.dp),
                     )
                 }
-                if (displayedTargets.isEmpty()) {
+                if (displayedTargets.isEmpty() && phones.isNotEmpty()) {
+                    // There is something to pick, so the search takes a line instead of the sheet.
+                    Text(
+                        rokuHint ?: stringResource(if (searchTimedOut) CommonR.string.cast_picker_noneFound else CommonR.string.cast_picker_searching),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                } else if (displayedTargets.isEmpty()) {
                     PickerStatus(searchTimedOut, rokuHint)
                 } else {
                     displayedTargets.forEach { target ->
@@ -245,7 +253,7 @@ fun SiloCastTargetPickerSheet(
                     phones.forEach { phone ->
                         key(phone.id) {
                             PhoneRow(phone.name) {
-                                devices.launch(phone, launchRequest.playback)
+                                controller.launchOnPhone(devices, phone, launchRequest.playback)
                                 onDismiss()
                             }
                         }

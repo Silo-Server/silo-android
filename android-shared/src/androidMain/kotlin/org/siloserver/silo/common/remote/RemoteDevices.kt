@@ -639,7 +639,10 @@ class RemoteDevices(
         active.stop()
     }
 
-    /** Starts [title] on a phone or tablet that has the app open. Whoever holds it is asked first. */
+    /**
+     * Starts [title] on a phone or tablet that has the app open. Whoever holds it is asked first. Its
+     * subtitle is the server's number for it, not the place in the list of the film page.
+     */
     fun launch(device: RemoteDevice, title: SiloCastPlaybackRequest) {
         val file = title.fileId ?: return
         connection?.launch(device, RemoteOperation(
@@ -1200,7 +1203,9 @@ class RemoteDevices(
         private fun launched(asked: RemoteLaunch) {
             mutable.value = mutable.value.copy(asking = null)
             val session = mutable.value.roster?.devices?.find { it.id == asked.device.id }?.sessionId
-            if (session != null && player == null) openPicker(session)
+            // The picker controls one playback at a time. It must not drop rooms that still change on another.
+            val settled = mutable.value.rooms.let { it.on == it.playing && !it.moving }
+            if (session != null && player == null && !pickerOpen.value && settled) openPicker(session)
         }
 
         fun stop() {
@@ -1431,8 +1436,11 @@ class RemoteDevices(
                 matching = command?.takeIf { it.action in transportActions }?.id
                 joined = null
             }
+            // Withdrawn, or replaced by a newer one that has to be asked right away.
+            mutable.value.invite?.let { invite ->
+                if (snapshot.commands.none { it.id == invite.id }) answer?.complete(RemoteAnswer.Decline)
+            }
             if (command == null) {
-                if (mutable.value.invite != null) answer?.complete(RemoteAnswer.Decline)
                 if (settle()) realign()
                 return true
             }

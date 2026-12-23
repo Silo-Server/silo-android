@@ -147,6 +147,7 @@ fun IncomingRemotePlayback(devices: RemoteDevices) {
             Choice(stringResource(R.string.remote_devices_always), Modifier.fillMaxWidth()) { answer(RemoteAnswer.Always) }
             Choice(stringResource(R.string.remote_devices_once), Modifier.fillMaxWidth()) { answer(RemoteAnswer.Once) }
             Choice(stringResource(R.string.remote_devices_never), Modifier.fillMaxWidth()) { answer(RemoteAnswer.Never) }
+            Choice(stringResource(R.string.remote_devices_decline), Modifier.fillMaxWidth()) { answer(RemoteAnswer.Decline) }
         } else {
             // An older server does not say who asks, so there is nothing to remember.
             invite.sourceName?.let { Label(it) }

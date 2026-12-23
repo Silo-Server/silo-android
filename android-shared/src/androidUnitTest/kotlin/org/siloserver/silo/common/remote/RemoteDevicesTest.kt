@@ -825,6 +825,22 @@ class RemoteDevicesTest {
         assertEquals("ready" to true, offered("a", RemoteAnswer.Once))
     }
 
+    @Test fun aNewerRequestIsAskedAtOnce() = remote(tv = false) {
+        server.publish(devices = listOf(self.idleCopy(), leader))
+        player.close()
+        settle()
+        val first = command("offer", operationAction = "launch", content = "a")
+        val second = command("offer", operationAction = "launch", content = "b")
+        server.publish(commands = listOf(first))
+        settle()
+        server.publish(commands = listOf(second))
+        settle()
+        assertEquals("b", devices.state.value.invite?.contentId, "the old question stays, and its answer goes nowhere")
+        devices.confirm(second.id, RemoteAnswer.Once)
+        settle()
+        assertEquals(listOf(second.id to "ready"), server.replies.map { it.commandId to it.result })
+    }
+
     @Test fun rememberedAnswersOutliveTheAppAndStayWithTheirProfile() {
         val saved = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("answers", Context.MODE_PRIVATE)
         val mine = AuthScopeSnapshot("server", "p1", "https://fixture.example", null)

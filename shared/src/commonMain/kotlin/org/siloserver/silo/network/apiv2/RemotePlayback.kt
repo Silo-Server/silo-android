@@ -167,7 +167,7 @@ data class RemoteCommand(
     @SerialName("execute_at_ms") val executeAtMs: Long? = null,
     @SerialName("expires_at_ms") val expiresAtMs: Long? = null,
     @SerialName("source_name") val sourceName: String? = null,
-    /** The device whose viewer asks for this. Stays the same for as long as it uses this profile. */
+    /** The device whose viewer asks for this, for as long as it stays signed in. Not its id in the roster. */
     @SerialName("requested_by") val requestedBy: String? = null,
     @SerialName("requested_by_name") val requestedByName: String? = null,
 ) {
