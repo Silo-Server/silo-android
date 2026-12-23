@@ -115,6 +115,7 @@ fun SeriesDetailContent(
     onSeriesDownloadClick: (() -> Unit)? = null,
     onEpisodeDownloadClick: (() -> Unit)? = null,
     episodeDownloadState: DetailDownloadState = DetailDownloadState(),
+    downloadOffer: DetailDownloadOffer = DetailDownloadOffer.Available,
     /** Series-level roll-up across ALL seasons: isDownloaded when every episode
      *  is downloaded, progress = downloaded/total fraction while partial. */
     seriesDownloadState: DetailDownloadState = DetailDownloadState(),
@@ -491,7 +492,11 @@ fun SeriesDetailContent(
                         TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss)
                         ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)
                     },
-                    downloadSlot = if (onSeriesDownloadClick != null || onEpisodeDownloadClick != null) {
+                    downloadSlot = if (downloadOffer == DetailDownloadOffer.Restricted) {
+                        { DownloadUnavailableButton() }
+                    } else if (
+                        onSeriesDownloadClick != null || onEpisodeDownloadClick != null || downloadOffer == DetailDownloadOffer.Loading
+                    ) {
                         {
                             var showDownloadMenu by remember { mutableStateOf(false) }
                             val downloadState = if (onEpisodeDownloadClick != null) {
@@ -505,7 +510,8 @@ fun SeriesDetailContent(
                                     progress = downloadState.progress,
                                     // A selected episode must never fall back to
                                     // downloading the whole series while it loads.
-                                    enabled = selectedEpisodeContentId == null || onEpisodeDownloadClick != null,
+                                    enabled = downloadOffer != DetailDownloadOffer.Loading &&
+                                        (selectedEpisodeContentId == null || onEpisodeDownloadClick != null),
                                     onClick = {
                                         if (onEpisodeDownloadClick != null && onSeriesDownloadClick != null) {
                                             showDownloadMenu = true

@@ -68,6 +68,9 @@ import org.siloserver.silo.viewmodel.DetailSeeds
 
 private const val MISSING_SERIES_ERROR = "missing_series"
 
+/** Waits between attempts to learn what the viewer may download, about two minutes in all. */
+private val DOWNLOAD_RIGHTS_RETRY_MS = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000)
+
 /**
  * UI state for the item detail screen.
  */
@@ -365,11 +368,25 @@ class ItemDetailViewModel(
         // lands on the detail screen (e.g., to show 'Downloaded' on a file
         // that was downloaded in a previous app session).
         viewModelScope.launch { downloadsRepository.refresh() }
-        // Fetch download capability so the quality picker only offers presets
-        // this account may request (issue #20 GAP 4). Best-effort: on failure
-        // the picker falls back to an optimistic list; the server still rejects
-        // a disallowed quality. Cached in the repo, so this is cheap per detail.
-        viewModelScope.launch { downloadsRepository.refreshCapability() }
+    }
+
+    private var downloadRightsJob: Job? = null
+
+    /**
+     * Asks what this viewer may download. Until the first answer the page
+     * offers no download, so a failed read is asked again a few times: someone
+     * who may download would otherwise be left with a dead button.
+     */
+    private fun refreshDownloadRights(afterAccessChange: Boolean = false) {
+        downloadRightsJob?.cancel()
+        downloadRightsJob = viewModelScope.launch {
+            var result = downloadsRepository.refreshCapability(afterAccessChange)
+            for (wait in DOWNLOAD_RIGHTS_RETRY_MS) {
+                if (result is ApiResult.Success || downloadCapability.value != null || !routeActive) return@launch
+                delay(wait)
+                result = downloadsRepository.refreshCapability()
+            }
+        }
     }
 
     /**
@@ -550,7 +567,11 @@ class ItemDetailViewModel(
 
     fun findTrailers() = trailers.start(detailOwner)
 
-    fun loadDetail() = loadDetail(afterAccessChange = false)
+    /** The first load, and the page's Retry. */
+    fun loadDetail() {
+        refreshDownloadRights()
+        loadDetail(afterAccessChange = false)
+    }
 
     /**
      * [afterAccessChange] skips joining a Home warm-up still in flight, whose
@@ -746,6 +767,7 @@ class ItemDetailViewModel(
      */
     fun refreshAfterAccessChange() {
         trailers.reset()
+        refreshDownloadRights(afterAccessChange = true)
         val state = _uiState.value
         // A load still in flight may have been answered under the old policy:
         // replace it rather than letting the change pass unapplied.
@@ -1040,6 +1062,8 @@ class ItemDetailViewModel(
             // The selected episode's effective fields predate the playback;
             // the parent refresh below does not re-read them.
             refreshSelectedEpisodeDetail()
+            // Whether this viewer may download can have changed, or never been answered.
+            refreshDownloadRights()
         }
         refreshOnReturn()
         settleReturnAfterRefresh()

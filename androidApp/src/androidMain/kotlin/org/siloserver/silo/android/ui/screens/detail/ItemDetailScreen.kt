@@ -387,6 +387,8 @@ fun ItemDetailScreen(
         action: (DownloadQuality) -> Unit,
     ) {
         runDownloadAction(requirePermission = requirePermission) {
+            // The right can be withdrawn while the storage prompt is up.
+            if (!mayStartDownloads(viewModel.downloadCapability.value)) return@runDownloadAction
             val presets = allowedQualities.ifEmpty { listOf(DownloadQuality.Original) }
             if (presets.size <= 1) {
                 // A single choice (books, or a transcode-disabled account) needs
@@ -579,6 +581,7 @@ fun ItemDetailScreen(
                             records = downloadRecords,
                             hasLocalMedia = audiobookVersion?.let { audiobookLocalDownload != null },
                         )
+                        val downloadOffer = detailDownloadOffer(downloadCapability, downloadState.hasDownload)
 
                         org.siloserver.silo.android.ui.screens.audiobook.AudiobookDetailContent(
                             detail = detail,
@@ -609,7 +612,8 @@ fun ItemDetailScreen(
                             onPersonClick = onPersonClick,
                             onItemClick = onSimilarItemClick,
                             translation = translationSlot,
-                            onDownloadClick = audiobookVersion?.let { version ->
+                            downloadOffer = downloadOffer,
+                            onDownloadClick = audiobookVersion?.takeIf { downloadOffer != DetailDownloadOffer.Hidden }?.let { version ->
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
@@ -660,6 +664,7 @@ fun ItemDetailScreen(
                             records = downloadRecords,
                             hasLocalMedia = selectedBookVersion?.let { selectedBookLocalDownload != null },
                         )
+                        val downloadOffer = detailDownloadOffer(downloadCapability, downloadState.hasDownload)
 
                         org.siloserver.silo.android.ui.screens.book.BookDetailContent(
                             detail = detail,
@@ -674,7 +679,11 @@ fun ItemDetailScreen(
                             onReadClick = { fileId -> onBookReadClick(detail.contentId, fileId) },
                             onFavoriteClick = { viewModel.toggleFavorite() },
                             onWatchlistClick = { viewModel.toggleWatchlist() },
-                            onDownloadClick = selectedBookVersion?.takeIf { it.isSupportedEbookVersion() }?.let { version ->
+                            // Without an action the book page's own button reads "Download Unavailable".
+                            isDownloadLoading = downloadOffer == DetailDownloadOffer.Loading,
+                            onDownloadClick = selectedBookVersion?.takeIf {
+                                downloadOffer == DetailDownloadOffer.Available && it.isSupportedEbookVersion()
+                            }?.let { version ->
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
@@ -791,6 +800,7 @@ fun ItemDetailScreen(
                             records = episodeDownloadRecords,
                             hasLocalMedia = selectedEpisodeVersion?.let { localDownloadFor(it.fileId) != null },
                         )
+                        val downloadOffer = detailDownloadOffer(downloadCapability, episodeDownloadState.hasDownload)
                         val selectedEpisodeResume = detailResumePosition(
                             selectedEpisode?.userData, selectedEpisodeDisplayed, selectedEpisodeVersions,
                         )
@@ -940,7 +950,9 @@ fun ItemDetailScreen(
                             onPlayExtra = { extra ->
                                 guardedPlay(extra.contentId, extra.fileId, false, null, null, 0.0)
                             },
-                            onSeriesDownloadClick = {
+                            downloadOffer = downloadOffer,
+                            // A saved episode keeps its own control; that doesn't offer the rest of the show.
+                            onSeriesDownloadClick = if (!mayStartDownloads(downloadCapability)) null else ({
                                 // Series/season batches are Original-only server-side
                                 // (501 bulk_quality_unavailable otherwise), so no
                                 // quality picker — just start the batch. GAP 3.
@@ -953,10 +965,10 @@ fun ItemDetailScreen(
                                         viewModel.onSeriesDownloadTapped()
                                     }
                                 }
-                            },
+                            }),
                             seriesDownloadState = seriesDownloadState,
                             episodeDownloadState = episodeDownloadState,
-                            onEpisodeDownloadClick = selectedEpisodeVersion?.let { version ->
+                            onEpisodeDownloadClick = selectedEpisodeVersion?.takeIf { downloadOffer != DetailDownloadOffer.Hidden }?.let { version ->
                                 selectedEpisodeDetail?.let { episode ->
                                     {
                                         runDownloadTap(
@@ -1077,6 +1089,7 @@ fun ItemDetailScreen(
                             records = downloadRecords,
                             hasLocalMedia = selectedVersion?.let { selectedLocalDownload != null },
                         )
+                        val downloadOffer = detailDownloadOffer(downloadCapability, downloadState.hasDownload)
 
                         val movieResume = detailResumePosition(detail.userData, selectedVersion, detail.versions)
                         val canChooseDownload = detail.type == "movie" && downloadCapability?.isUsable == true &&
@@ -1192,7 +1205,8 @@ fun ItemDetailScreen(
                             },
                             isDownloaded = downloadState.isDownloaded,
                             downloadProgress = downloadState.progress,
-                            onDownloadTapped = selectedVersion?.let { v ->
+                            downloadOffer = downloadOffer,
+                            onDownloadTapped = selectedVersion?.takeIf { downloadOffer != DetailDownloadOffer.Hidden }?.let { v ->
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
@@ -1252,6 +1266,11 @@ fun ItemDetailScreen(
             }
         }
 
+        // An open sheet follows the server: it closes when downloads are withdrawn,
+        // and drops a quality that is no longer offered.
+        LaunchedEffect(downloadCapability) {
+            if (!mayStartDownloads(downloadCapability)) showDownloadQualityPicker = false
+        }
         if (showDownloadQualityPicker) {
             DownloadQualityPickerSheet(
                 onQualitySelected = { quality ->
@@ -1272,7 +1291,7 @@ fun ItemDetailScreen(
                 },
                 estimate = pendingDownloadEstimate,
                 availableBytes = remember { downloadStorage.usableSpaceBytes() },
-                allowedQualities = pendingDownloadAllowedQualities,
+                allowedQualities = pendingDownloadAllowedQualities.filter { it in allowedVideoQualities },
                 qualityLabel = { quality -> downloadCapability.labelFor(quality) },
             )
         }

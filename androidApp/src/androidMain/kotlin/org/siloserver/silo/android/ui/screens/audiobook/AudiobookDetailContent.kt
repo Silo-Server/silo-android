@@ -56,7 +56,9 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.screens.detail.AdaptiveDetailHero
 import org.siloserver.silo.android.ui.screens.detail.DetailFactsList
 import org.siloserver.silo.android.ui.screens.detail.DetailPageSurface
+import org.siloserver.silo.android.ui.screens.detail.DetailDownloadOffer
 import org.siloserver.silo.android.ui.screens.detail.DownloadCircleButton
+import org.siloserver.silo.android.ui.screens.detail.DownloadUnavailableButton
 import org.siloserver.silo.android.ui.screens.detail.HeaderSettledDp
 import org.siloserver.silo.android.ui.screens.detail.HeroActionStack
 import org.siloserver.silo.android.ui.screens.detail.HeroToggleLabels
@@ -125,6 +127,7 @@ fun AudiobookDetailContent(
     /** Opens another book: a series entry, another narration, or a related title. */
     onItemClick: (String) -> Unit = {},
     onDownloadClick: (() -> Unit)? = null,
+    downloadOffer: DetailDownloadOffer = DetailDownloadOffer.Available,
     translation: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -279,11 +282,14 @@ fun AudiobookDetailContent(
                         turnOff = stringResource(CommonR.string.detail_audiobook_markNotFinished),
                     ),
                     // Apple offers Download only for a book stored as one file.
-                    downloadSlot = if (onDownloadClick != null && parts.size <= 1) {
+                    downloadSlot = if (downloadOffer == DetailDownloadOffer.Restricted && parts.size <= 1) {
+                        { DownloadUnavailableButton() }
+                    } else if (onDownloadClick != null && parts.size <= 1) {
                         {
                             DownloadCircleButton(
                                 isDownloaded = isDownloaded,
                                 progress = downloadProgress,
+                                enabled = downloadOffer != DetailDownloadOffer.Loading,
                                 onClick = onDownloadClick,
                             )
                         }

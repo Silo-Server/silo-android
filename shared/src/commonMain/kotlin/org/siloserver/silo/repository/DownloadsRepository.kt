@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Mirrors the server's download list into a [StateFlow] so the Downloads
@@ -59,15 +61,41 @@ class DownloadsRepository(
     private val _capability = MutableStateFlow<DownloadCapability?>(null)
     val capability: StateFlow<DownloadCapability?> = _capability.asStateFlow()
 
-    /** Fetch + cache the server's download capability. Best-effort: on failure
-     *  the cache keeps its previous value (or null) and the picker falls back
-     *  to an optimistic preset list. */
-    suspend fun refreshCapability(): ApiResult<DownloadCapability> {
+    /** Orders capability reads: the last one asked, and the newest one whose answer counts. */
+    private val capabilityLock = Mutex()
+    private var capabilityReads = 0L
+    private var newestCapabilityRead = 0L
+
+    /**
+     * Fetch + cache the server's download capability. Best-effort: on failure
+     * the cache keeps its previous value (or null). Reads can overlap, and an
+     * answer older than the one shown is dropped, so a permission that was
+     * withdrawn can't come back with a slow reply.
+     *
+     * [afterAccessChange] forgets what was allowed before: until the server
+     * answers again, nothing asked earlier counts.
+     */
+    suspend fun refreshCapability(afterAccessChange: Boolean = false): ApiResult<DownloadCapability> {
+        // First, before anything can suspend: a newer read may cancel this one.
+        if (afterAccessChange) {
+            capabilityLock.withLock {
+                newestCapabilityRead = capabilityReads
+                _capability.value = null
+            }
+        }
         val authority = authorities?.snapshotDurableLoginAuthority()
         if (!current(authority)) return changed()
+        val read = capabilityLock.withLock { ++capabilityReads }
         val result = api.capability()
         if (!current(authority)) return changed()
-        if (result is ApiResult.Success && !localWrite(authority) { _capability.value = result.data }) return changed()
+        if (result is ApiResult.Success && !localWrite(authority) {
+                capabilityLock.withLock {
+                    if (read > newestCapabilityRead) {
+                        newestCapabilityRead = read
+                        _capability.value = result.data
+                    }
+                }
+            }) return changed()
         return result
     }
 
