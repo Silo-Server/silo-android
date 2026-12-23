@@ -178,6 +178,28 @@ class RoomsPlanTest {
         assertEquals(setOf("phone"), plan.state.playing)
     }
 
+    @Test fun aMoveTakenBackBeforeTheServerConfirmsItEndsWhereTheViewerWants() {
+        start()
+        plan.set(setOf("bed"))
+        val move = send(answer = false).single()
+        assertEquals("move", move.action)
+        plan.set(setOf("phone"))
+        assertEquals(emptyList(), send(), "the server may not have the move yet")
+        assertEquals(setOf("phone"), plan.state.on)
+        // Only its answer was lost. The move went through.
+        hear(move)
+        val asked = send()
+        finish(move)
+        val back = (asked + send()).single()
+        assertEquals("phone", back.targetIds?.single())
+        assertEquals("s-bed", back.sessionId, "it takes over from the room that plays now")
+        finish(back)
+        if (playing().size > 1) finish(send().single())
+        assertEquals(setOf("phone"), playing())
+        assertEquals(setOf("phone"), plan.state.on)
+        assertEquals(emptyList(), send())
+    }
+
     @Test fun theLastRoomStaysOnUntilAnotherHasJoined() {
         start()
         assertFalse(plan.turn("phone", false))
