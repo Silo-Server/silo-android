@@ -143,6 +143,7 @@ import org.siloserver.silo.model.playback.resolvePlaybackStartPosition
 import org.siloserver.silo.model.playback.deliveredAs
 import org.siloserver.silo.model.playback.playsAs
 import org.siloserver.silo.playback.PlaybackMarkersUpdate
+import org.siloserver.silo.playback.RemoteCommandNotice
 import org.siloserver.silo.playback.PlaybackSubtitleReady
 import org.siloserver.silo.playback.PlaybackSubtitleTimingChanged
 import org.siloserver.silo.playback.PlaybackSubtitleSyncUpdated
@@ -324,7 +325,7 @@ internal val PlayerMessage.debugText: String
     }
 
 /** A transient remote "display_message"; [id] makes repeats re-trigger the toast. */
-data class RemoteMessage(val id: Long, val text: String)
+data class RemoteMessage(val id: Long, val notice: RemoteCommandNotice)
 
 internal fun selectedServerSubtitleTrackIndex(
     selectedOrdinal: Int,
@@ -5516,7 +5517,7 @@ class PlayerViewModel(
     }
     fun remoteTogglePlayPause() { onPlayPause() }
     fun remoteSeek(positionSeconds: Double) { seekImmediate(positionSeconds) }
-    fun remoteStop(notice: String? = null) { _remoteStopRequests.tryEmit(notice?.let(UiText::Raw)) }
+    fun remoteStop(notice: UiText? = null) { _remoteStopRequests.tryEmit(notice) }
 
     /**
      * The server ended this session for good: an administrator stopped it
@@ -5530,8 +5531,8 @@ class PlayerViewModel(
     }
     // Carry a monotonic id so an identical message repeated within the toast
     // window still re-triggers (StateFlow would dedup equal values otherwise).
-    fun remoteDisplayMessage(message: String) {
-        _remoteMessage.value = RemoteMessage(++remoteMessageCounter, message)
+    fun showRemoteNotice(notice: RemoteCommandNotice) {
+        _remoteMessage.value = RemoteMessage(++remoteMessageCounter, notice)
     }
     fun clearRemoteMessage() { _remoteMessage.value = null }
 

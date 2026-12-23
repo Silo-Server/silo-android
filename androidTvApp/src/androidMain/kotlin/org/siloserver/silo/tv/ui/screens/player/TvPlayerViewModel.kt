@@ -174,6 +174,7 @@ import org.siloserver.silo.model.playback.videoQualityPreference
 import org.siloserver.silo.model.playback.deliveredAs
 import org.siloserver.silo.model.playback.playsAs
 import org.siloserver.silo.playback.PlaybackMarkersUpdate
+import org.siloserver.silo.playback.RemoteCommandNotice
 import org.siloserver.silo.playback.PlaybackSubtitleReady
 import org.siloserver.silo.playback.PlaybackSubtitleTimingChanged
 import org.siloserver.silo.playback.PlaybackSubtitleSyncUpdated
@@ -843,6 +844,8 @@ data class RemoteMessage(
     val durationMs: Long = 5_000L,
     /** When set, the toast shows this catalog string; [text] keeps the English. */
     @StringRes val textRes: Int? = null,
+    /** A remote command's titled notice, shown instead of [text]. */
+    val notice: RemoteCommandNotice? = null,
 )
 
 /** The resolved next episode for auto-advance / "Up next". */
@@ -5884,7 +5887,7 @@ class TvPlayerViewModel(
     fun remoteUnpause() = setPausedByViewer(false)
     fun remoteTogglePlayPause() = onPlayPause()
     fun remoteSeek(positionSeconds: Double) = seekImmediate(positionSeconds)
-    fun remoteStop(notice: String? = null) { _remoteStopRequests.tryEmit(notice?.let(UiText::Raw)) }
+    fun remoteStop(notice: UiText? = null) { _remoteStopRequests.tryEmit(notice) }
 
     /**
      * The server ended this session for good: an administrator stopped it
@@ -5896,8 +5899,13 @@ class TvPlayerViewModel(
         Log.i(TAG, "The server ended this playback session ($end); leaving playback")
         _remoteStopRequests.tryEmit(end.exitNotice)
     }
-    fun remoteDisplayMessage(message: String) {
-        _remoteMessage.value = RemoteMessage(++remoteMessageCounter, message)
+    fun showRemoteNotice(notice: RemoteCommandNotice) {
+        _remoteMessage.value = RemoteMessage(
+            id = ++remoteMessageCounter,
+            text = "",
+            durationMs = notice.seconds * 1_000L,
+            notice = notice,
+        )
     }
     fun clearRemoteMessage() { _remoteMessage.value = null }
 

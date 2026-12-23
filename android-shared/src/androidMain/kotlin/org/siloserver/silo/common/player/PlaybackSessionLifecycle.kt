@@ -16,7 +16,6 @@ import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.HealthApi
-import org.siloserver.silo.playback.ADMIN_ENDED_PLAYBACK_NOTICE
 import org.siloserver.silo.repository.PersonalDataRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -1194,7 +1193,7 @@ enum class PlaybackServerEnd(val problemCode: String) {
     /** The notice the player shows as it leaves. */
     val exitNotice: UiText
         get() = when (this) {
-            ADMIN -> UiText.Raw(ADMIN_ENDED_PLAYBACK_NOTICE)
+            ADMIN -> UiText.Res(R.string.player_notice_adminEnded)
             PAUSED_TIMEOUT -> UiText.Res(R.string.player_notice_pausedTimeout)
         }
 }

@@ -94,6 +94,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -4783,7 +4785,7 @@ private fun TvPlayerOverlays(
             }
         }
 
-        // Remote-control "display_message" toast (top-center), shown a few
+        // Remote command notice or player message (top-center), shown a few
         // seconds regardless of controls visibility.
         if (!isInPictureInPictureMode) remoteMessage?.let { message ->
             Box(
@@ -4793,18 +4795,37 @@ private fun TvPlayerOverlays(
                     .zIndex(10f),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                Box(
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
+                        .widthIn(max = 640.dp)
                         .background(
                             color = Color.Black.copy(alpha = 0.82f),
                             shape = RoundedCornerShape(12.dp),
                         )
                         .padding(horizontal = 24.dp, vertical = 14.dp),
                 ) {
+                    message.notice?.let { notice ->
+                        Text(
+                            text = notice.title.text(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    // The server lets a message run to 2,048 characters.
                     Text(
-                        text = message.textRes?.let { stringResource(it) } ?: tvPlayerMessageText(message.text),
+                        text = message.notice?.text?.text()
+                            ?: message.textRes?.let { stringResource(it) }
+                            ?: tvPlayerMessageText(message.text),
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
