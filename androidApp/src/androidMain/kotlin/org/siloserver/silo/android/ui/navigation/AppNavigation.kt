@@ -126,6 +126,7 @@ import org.siloserver.silo.android.ui.screens.auth.PasswordChangeScreen
 import org.siloserver.silo.android.ui.screens.auth.DevicePairingScreen
 import org.siloserver.silo.android.ui.screens.auth.ServerSetupScreen
 import org.siloserver.silo.android.ui.screens.auth.SetupScreen
+import org.siloserver.silo.android.ui.screens.auth.ForgotPasswordScreen
 import org.siloserver.silo.android.ui.screens.auth.InviteClaimScreen
 import org.siloserver.silo.android.ui.screens.auth.SignupScreen
 import org.siloserver.silo.android.ui.screens.onboarding.OnboardingTourScreen
@@ -253,6 +254,7 @@ private val ProfilePromptDeferredRoutes: Set<String> = setOf(
     Route.ChangeAccount.ROUTE,
     Route.Setup.route,
     Route.Signup.route,
+    Route.ForgotPassword.ROUTE,
     Route.PairDevice.ROUTE,
     Route.InviteClaim.ROUTE,
     Route.PasswordChange.route,
@@ -272,6 +274,7 @@ private val AudiobookSessionEndingRoutes: Set<String> = setOf(
     Route.ServerSetupPrefilled.ROUTE,
     Route.Setup.route,
     Route.Signup.route,
+    Route.ForgotPassword.ROUTE,
     Route.ProfileSelection.route,
     Route.PasswordChange.route,
 )
@@ -312,6 +315,7 @@ private val MarqueeRoutes = setOf(
     Route.Login.route,
     Route.Setup.route,
     Route.Signup.route,
+    Route.ForgotPassword.ROUTE,
     Route.InviteClaim.ROUTE,
     Route.ProfileSelection.route,
     Route.ChangeAccount.ROUTE,
@@ -1234,6 +1238,9 @@ fun AppNavigation(
                 onNavigateToSignup = {
                     navController.navigate(Route.Signup.route)
                 },
+                onForgotPassword = { login, server ->
+                    navController.navigate(Route.ForgotPassword(login, server.id, server.url).route) { launchSingleTop = true }
+                },
                 onNavigateToProfiles = {
                     // A fresh Who's watching for the account just signed in to:
                     // whatever was below belonged to the account before it.
@@ -1279,6 +1286,22 @@ fun AppNavigation(
                         popUpTo(Route.Signup.route) { inclusive = true }
                     }
                 },
+            )
+        }
+        composable(
+            route = Route.ForgotPassword.ROUTE,
+            arguments = listOf("login", "serverId", "serverUrl").map { name ->
+                navArgument(name) {
+                    type = NavType.StringType
+                    defaultValue = ""
+                }
+            },
+        ) { backStackEntry ->
+            ForgotPasswordScreen(
+                login = backStackEntry.arguments?.getString("login").orEmpty(),
+                serverId = backStackEntry.arguments?.getString("serverId").orEmpty(),
+                serverUrl = backStackEntry.arguments?.getString("serverUrl").orEmpty(),
+                onBackToSignIn = { navController.popBackStack(Route.ForgotPassword.ROUTE, inclusive = true) },
             )
         }
         composable(
@@ -2886,6 +2909,7 @@ fun AppNavigation(
             Route.ServerSetupPrefilled.ROUTE,
             Route.Setup.route,
             Route.Signup.route,
+            Route.ForgotPassword.ROUTE,
             Route.ProfileSelection.route,
             Route.PasswordChange.route,
             Route.CreateProfile.route,

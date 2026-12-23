@@ -337,6 +337,21 @@ class AuthRepository(
     suspend fun getSignupStatus(serverUrl: String): ApiResult<SignupStatusResponse> =
         authApi.getSignupStatus(serverUrl)
 
+    /**
+     * Whether sign-in on [serverUrl] can offer "Forgot password?": false on a
+     * server without resets, null when it couldn't say right now.
+     */
+    suspend fun passwordResetAvailable(serverUrl: String): Boolean? =
+        when (val result = authApi.passwordResetAvailable(serverUrl)) {
+            is ApiResult.Success -> result.data
+            is ApiResult.Error -> if (result.code >= 500 || result.code == 429) null else false
+            is ApiResult.NetworkError -> null
+        }
+
+    /** Asks the server at [serverUrl] to email a reset link to the account [login] names. */
+    suspend fun requestPasswordReset(login: String, serverUrl: String): ApiResult<Unit> =
+        authApi.requestPasswordReset(login, serverUrl)
+
     /** Fetches the currently authenticated user. */
     suspend fun getCurrentUser(): ApiResult<User> =
         authApi.getMe()

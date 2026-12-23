@@ -16,6 +16,7 @@ import org.siloserver.silo.model.auth.NetworkSignInFailure
 import org.siloserver.silo.model.auth.PasswordLoginFailure
 import org.siloserver.silo.model.auth.SignInOptions
 import org.siloserver.silo.model.auth.SignInProvider
+import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
@@ -24,6 +25,7 @@ import org.siloserver.silo.repository.ExternalSignInRepository
 import org.siloserver.silo.repository.ServerIdentityRepository
 import java.net.URI
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,6 +51,8 @@ data class LoginUiState(
      * fallback, with a retry for the server's other ways to sign in.
      */
     val optionsUnavailable: Boolean = false,
+    /** The server, when it emails reset links on request: "Forgot password?" shows, and asks this one. */
+    val passwordResetServer: ServerEntry? = null,
     /** The provider whose browser sign-in is starting or finishing. */
     val providerBusy: String? = null,
     /**
@@ -68,6 +72,10 @@ data class LoginUiState(
     val replacePrompt: ReplaceExpiredPrompt? = null,
 ) {
     val showPasswordForm: Boolean get() = options?.showPasswordForm == true
+
+    /** The server "Forgot password?" asks: null where it is not offered, or the form takes only a directory's password. */
+    val forgotPasswordServer: ServerEntry? get() = passwordResetServer?.takeIf { options?.takesLocalPassword == true }
+
     val providers: List<SignInProvider> get() = options?.oauthProviders.orEmpty()
 
     /** "Continue as <owner>": the network provider the server listed for this device, above everything else. */
@@ -128,6 +136,8 @@ class LoginViewModel(
      */
     private var autoStartInFlight = false
 
+    private var passwordResetRead: Job? = null
+
     init {
         expiredAccount?.let { expired ->
             _uiState.update { it.copy(username = expired.username.orEmpty(), sessionExpired = true) }
@@ -149,6 +159,21 @@ class LoginViewModel(
                 it.copy(options = options ?: SignInOptions.PasswordOnly, optionsUnavailable = options == null)
             }
             if (options != null) startRequestedSignIn(options)
+        }
+    }
+
+    /**
+     * Reads whether the server emails password reset links. Apart from the
+     * sign-in options, so a slow answer holds nothing up, and each time this
+     * screen shows, because the server can stop offering it. A read that fails
+     * keeps what the last one said.
+     */
+    fun loadPasswordReset() {
+        val server = serverRegistry.activeEntry.value?.takeIf { it.id == screenServerId } ?: return
+        passwordResetRead?.cancel()
+        passwordResetRead = viewModelScope.launch {
+            val available = authRepository.passwordResetAvailable(server.url) ?: return@launch
+            _uiState.update { it.copy(passwordResetServer = server.takeIf { available }) }
         }
     }
 
