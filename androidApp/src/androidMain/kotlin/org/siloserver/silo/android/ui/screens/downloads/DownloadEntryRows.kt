@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.downloads
 
 import androidx.compose.ui.platform.LocalConfiguration
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.util.formatBytes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -17,12 +18,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,12 +45,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
+import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.R as CommonR
@@ -184,6 +190,55 @@ internal fun LazyListScope.renderSection(
                 content()
             }
         }
+    }
+}
+
+/**
+ * Downloads that ended without a playable file, above the media sections so
+ * they aren't lost among finished ones. Each says why and can be started again
+ * or removed. They hold nothing to free, so select mode leaves them out.
+ */
+internal fun LazyListScope.renderNeedsAttention(
+    items: List<DownloadItem>,
+    retryingIds: Set<String>,
+    onRetry: (DownloadItem) -> Unit,
+    onDelete: (DownloadItem) -> Unit,
+) {
+    if (items.isEmpty()) return
+    item(key = "needs_attention_header", contentType = "download-section-header") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) { heading() }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(CommonR.string.downloads_manager_sectionNeedsAttention).displayUppercase(),
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = LocaleFormat.integer(items.size),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+        }
+    }
+    items(items, key = { "needs_attention_${it.id}" }, contentType = { "download-attention" }) { item ->
+        SingleRow(
+            item = item,
+            onItemClick = {},
+            onReadEbook = {},
+            onOpenExternalDownload = {},
+            onDeleteClick = { onDelete(item) },
+            onRetryClick = { onRetry(item) },
+            retrying = item.id in retryingIds,
+        )
     }
 }
 
@@ -343,6 +398,8 @@ private fun SingleRow(
     onReadEbook: () -> Unit,
     onOpenExternalDownload: () -> Unit,
     onDeleteClick: () -> Unit,
+    onRetryClick: (() -> Unit)? = null,
+    retrying: Boolean = false,
 ) {
     val ebookDetail = if (item.mediaType == DownloadMediaType.Ebook) {
         listOfNotNull(item.displayName, item.container?.uppercase()).joinToString(" · ")
@@ -398,7 +455,16 @@ private fun SingleRow(
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // A reason needs the row's width, and a failed download has no size to show.
+            item.failure?.let { failure ->
+                Text(
+                    text = stringResource(failure.message),
+                    style = MaterialTheme.typography.labelSmall,
+                    // The scheme's error red is too dark to read at this size on the page.
+                    color = SiloAccent.Red,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } ?: Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = formatBytes(item.fileSizeBytes, currentFormatLocale()),
                     style = MaterialTheme.typography.labelSmall,
@@ -456,7 +522,15 @@ private fun SingleRow(
                 }
             }
         }
-        IconButton(onClick = onDeleteClick) {
+        onRetryClick?.let { retry ->
+            IconButton(onClick = retry, enabled = !retrying) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = stringResource(CommonR.string.common_retry),
+                )
+            }
+        }
+        IconButton(onClick = onDeleteClick, enabled = !retrying) {
             Icon(
                 imageVector = Icons.Default.Delete,
                 contentDescription = stringResource(CommonR.string.downloads_entry_remove),
