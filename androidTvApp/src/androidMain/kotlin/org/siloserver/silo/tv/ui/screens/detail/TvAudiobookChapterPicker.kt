@@ -15,8 +15,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
@@ -115,7 +115,8 @@ internal fun TvAudiobookChapterPicker(
     val initialFocus = remember { FocusRequester() }
     var initialRowFocused by remember { mutableStateOf(false) }
     // A few rows of context above the current one, so it opens mid-screen.
-    val listState = rememberLazyListState(initialFirstVisibleItemIndex = (focusIndex - 3).coerceAtLeast(0))
+    // Not saved: a restored scroll could leave that row off screen, where it can't take focus.
+    val listState = remember { LazyListState(firstVisibleItemIndex = (focusIndex - 3).coerceAtLeast(0)) }
 
     BackHandler(onBack = onDismiss)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
