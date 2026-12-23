@@ -326,6 +326,9 @@ class SiloPlaybackService : MediaSessionService() {
         val launch = packageManager.getLaunchIntentForPackage(packageName)
             ?: packageManager.getLeanbackLaunchIntentForPackage(packageName)
             ?: return null
+        // The icon's intent names no package. Up to Android 13 the difference
+        // opens a second Silo when another app's screen is on top of its task.
+        launch.setPackage(null)
         return PendingIntent.getActivity(this, 0, launch, PendingIntent.FLAG_IMMUTABLE)
     }
 
