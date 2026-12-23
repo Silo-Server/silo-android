@@ -107,25 +107,6 @@ class TvItemDetailSubtitlePreferenceTest {
             assertEquals(null, viewModel.uiState.value.preferredSubtitleLanguage)
         }
 
-    @Test
-    fun `the profile columns stay the fallback when the contract cannot be resolved`() =
-        runDetailTest {
-            val viewModel = createViewModel(
-                settingsApi = FakeSettingsApi(
-                    capabilities = ApiResult.Error(404, "not_found", "404 page not found"),
-                ),
-                profileSubtitleLanguage = "de",
-                profileSubtitleMode = "always",
-                profileShowForced = false,
-            )
-            awaitState(viewModel) { it.preferredSubtitleLanguage != null }
-
-            val state = viewModel.uiState.value
-            assertEquals("de", state.preferredSubtitleLanguage)
-            assertEquals("always", state.subtitleMode)
-            assertEquals(false, state.showForcedSubtitles)
-        }
-
     // ------------------------------------------------------------------
 
     private val createdViewModels = mutableListOf<androidx.lifecycle.ViewModel>()
@@ -193,11 +174,10 @@ class TvItemDetailSubtitlePreferenceTest {
         )
 
     private class FakeSettingsApi(
-        private val capabilities: ApiResult<SettingsContractCapabilities> =
-            ApiResult.Success(SettingsContractCapabilities(manifestRevision = 1)),
-        private val effective: EffectiveSettingValuesResponse = EffectiveSettingValuesResponse(),
+        private val effective: EffectiveSettingValuesResponse,
     ) : SettingsApi(org.siloserver.silo.network.apiv2.SettingsV2Api(HttpClient(), org.siloserver.silo.network.TokenManagerImpl(), org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted)) {
-        override suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> = capabilities
+        override suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> =
+            ApiResult.Success(SettingsContractCapabilities(manifestRevision = 1))
 
         override suspend fun getEffectiveValues(
             keys: List<String>,

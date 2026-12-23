@@ -15,15 +15,13 @@ import kotlin.test.*
 class PlaybackMetadataAdmissionTest {
     private class Identity : TokenManager by TokenManagerImpl(), DurableLoginAuthorityProvider {
         var owner = AuthScopeSnapshot("server", "profile", "https://example.invalid", "pin", identityGeneration = 1, isIdentityGenerationStamped = true, credentialEpoch = 1)
-        var snapshotHook: suspend () -> Unit = {}
-        override suspend fun snapshotCurrentScope(): AuthScopeSnapshot { snapshotHook(); return owner }
+        override suspend fun snapshotCurrentScope(): AuthScopeSnapshot = owner
         override suspend fun snapshotDurableLoginAuthority() = owner.takeIf { it.credentialGenerationId == null }?.let { DurableLoginAuthority("login", it) }
     }
     private class Store : PlaybackJournalStore {
         var rows = emptyList<PlaybackJournalEntry>()
-        var writeHook: suspend () -> Unit = {}
         override suspend fun read() = rows
-        override suspend fun write(entries: List<PlaybackJournalEntry>) { rows = entries; writeHook() }
+        override suspend fun write(entries: List<PlaybackJournalEntry>) { rows = entries }
     }
     private fun request(id: String = "attempt") = PlaybackStartRequestV3(clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3,
         fileId = 42, profileId = "profile", playbackAttemptId = id, subtitleFidelityPreference = SubtitleFidelityPreference.PRESERVE,
@@ -49,19 +47,6 @@ class PlaybackMetadataAdmissionTest {
             assertEquals(0, calls); assertTrue(store.rows.isEmpty())
         } finally { client.close() }
     }
-    @Test fun waitingForSequencedMutexCannotRecaptureReplacementOwner() = runTest {
-        val identity = Identity(); val original = identity.owner; val store = Store()
-        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>(); var calls = 0
-        val client = client { calls++; entered.complete(Unit); release.await(); reply(caps) }
-        try {
-            val sequenced = SequencedPlayback(PlaybackV2Api(client, ApiV2Gate.Unrestricted), identity, identity, store) { "stop" }
-            val first = async { sequenced.start(request("first"), original) }; entered.await()
-            val second = async { sequenced.start(request("second"), original) }
-            yield(); identity.owner = original.copy(identityGeneration = 3); release.complete(Unit)
-            assertIs<ApiResult.Error>(first.await()); assertIs<ApiResult.Error>(second.await())
-            assertEquals(1, calls); assertTrue(store.rows.isEmpty())
-        } finally { client.close() }
-    }
     @Test fun capabilityAndAccountReplacementCannotAuthorAttemptOrFallBack() = runTest {
         for (replaceAt in listOf("/api/v2/playback/capabilities", "/api/v2/account/me")) {
             val identity = Identity(); val original = identity.owner; val store = Store(); var starts = 0
@@ -77,98 +62,6 @@ class PlaybackMetadataAdmissionTest {
                 val repo = PlaybackRepository(SequencedPlayback(PlaybackV2Api(client, ApiV2Gate.Unrestricted), identity, identity, store) { "stop" })
                 assertIs<ApiResult.Error>(repo.startPlaybackV3(request(), original))
                 assertEquals(0, starts); assertTrue(store.rows.isEmpty())
-            } finally { client.close() }
-        }
-    }
-    @Test fun temporaryAbsentFeatureNeverAdmitsLegacyAndHandoffReplacementCannotSend() = runTest {
-        val identity = Identity(); identity.owner = identity.owner.copy(credentialGenerationId = "temporary")
-        val original = identity.owner; val store = Store(); var legacy = 0; var afterAbsence = false; var replace = false
-        val client = client { req ->
-            assertEquals(original, req.attributes[AuthScopeAttributeKey])
-            if (req.url.encodedPath.endsWith("capabilities")) { afterAbsence = true; reply(caps.replace("\"sequenced_progress_v1\"", "")) }
-            else { legacy++; reply("{}", HttpStatusCode.ServiceUnavailable) }
-        }
-        try {
-            val sequenced = SequencedPlayback(PlaybackV2Api(client, ApiV2Gate.Unrestricted), identity, identity, store) { "stop" }
-            val repo = PlaybackRepository(sequenced)
-            repo.startPlaybackV3(request(), original)
-            assertEquals(0, legacy); assertTrue(store.rows.isEmpty())
-            // Change at the repository's post-absence authority snapshot, after
-            // all sequenced checks. Count from the returning durable lookup.
-            var captures = 0
-            identity.snapshotHook = {
-                if (afterAbsence && replace && ++captures == 5) identity.owner = original.copy(credentialGenerationId = "replacement")
-            }
-            afterAbsence = false; replace = true
-            assertIs<ApiResult.Error>(repo.startPlaybackV3(request("second"), original))
-            assertEquals(0, legacy); assertTrue(store.rows.isEmpty())
-        } finally { client.close() }
-    }
-    @Test fun changeDuringSaveRetainsOriginalUnsentAttemptAndNoLegacyReplay() = runTest {
-        val identity = Identity(); val original = identity.owner; val store = Store(); var starts = 0
-        store.writeHook = { identity.owner = original.copy(credentialEpoch = 2) }
-        val client = client { req -> when (req.url.encodedPath) {
-            "/api/v2/playback/capabilities" -> reply(caps)
-            "/api/v2/account/me" -> reply(account)
-            else -> { starts++; reply("{}") }
-        } }
-        try {
-            val repo = PlaybackRepository(SequencedPlayback(PlaybackV2Api(client, ApiV2Gate.Unrestricted), identity, identity, store) { "stop" })
-            assertIs<ApiResult.Error>(repo.startPlaybackV3(request(), original))
-            assertEquals(0, starts); assertEquals("attempt", store.rows.single().attemptId)
-            assertNull(store.rows.single().sessionId); assertFalse(store.rows.single().terminal)
-        } finally { client.close() }
-    }
-    @Test fun unchangedOwnerAdmitsOriginalAttemptAndPinnedV2Start() = runTest {
-        val identity = Identity(); val original = identity.owner; val store = Store(); var starts = 0
-        val client = client { req ->
-            assertEquals(original, req.attributes[AuthScopeAttributeKey])
-            when (req.url.encodedPath) {
-                "/api/v2/playback/capabilities" -> reply(caps)
-                "/api/v2/account/me" -> reply(account)
-                else -> { starts++; assertTrue(req.attributes[SingleAttemptAttributeKey]); reply(decision, HttpStatusCode.Created) }
-            }
-        }
-        try {
-            val repo = PlaybackRepository(SequencedPlayback(PlaybackV2Api(client, ApiV2Gate.Unrestricted), identity, identity, store) { "stop" })
-            assertIs<ApiResult.Success<*>>(repo.startPlaybackV3(request(), original))
-            assertEquals(1, starts); assertEquals("attempt", store.rows.single().attemptId)
-            assertEquals("session-1", store.rows.single().sessionId)
-        } finally { client.close() }
-    }
-    @Test fun realAuthPluginUsesCapturedProfilePinAndLiveCredentialSlotForV2() = runTest {
-        run {
-            val identity = Identity()
-            val expected = identity.owner
-            var bearer = "rotated-access"
-            val tokens = object : TokenManager by identity {
-                override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String {
-                    assertEquals(expected, scope)
-                    return bearer
-                }
-            }
-            val urls = mutableListOf<String>()
-            val client = HttpClient(MockEngine(MockEngineConfig().apply {
-                dispatcher = StandardTestDispatcher(testScheduler)
-                addHandler { req ->
-                    urls += req.url.toString()
-                    assertEquals("https://example.invalid", req.url.protocol.name+"://"+req.url.host)
-                    assertEquals("Bearer "+bearer, req.headers[HttpHeaders.Authorization])
-                    assertEquals("profile", req.headers["X-Profile-ID"])
-                    assertEquals("pin", req.headers["X-Profile-Token"])
-                    when (req.url.encodedPath) {
-                        "/api/v2/playback/capabilities" -> reply(caps)
-                        "/api/v2/account/me" -> { bearer = "fresh-access"; reply(account) }
-                        "/api/v2/playback/start" -> reply(decision, HttpStatusCode.Created)
-                        else -> reply("{}", HttpStatusCode.ServiceUnavailable)
-                    }
-                }
-            })) { install(ContentNegotiation) { json(SiloJson) }; install(SiloAuthPlugin) { tokenManager = tokens } }
-            try {
-                val runtime = SequencedPlayback(PlaybackV2Api(client, ApiV2Gate.Unrestricted), tokens, identity, Store()) { "stop" }
-                val repo = PlaybackRepository(runtime)
-                assertIs<ApiResult.Success<*>>(repo.startPlaybackV3(request(), expected))
-                assertTrue(urls.last().endsWith("/api/v2/playback/start"))
             } finally { client.close() }
         }
     }

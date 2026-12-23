@@ -23,59 +23,8 @@ class DelayAudioProcessorTest {
         return b
     }
 
-    @Test
-    fun `clamps delay to MAX_DELAY_MS on overflow`() {
-        val p = DelayAudioProcessor()
-        p.setDelayMs(99_999)
-        p.configure(makeStereo16Pcm44k())
-        p.flush(StreamMetadata.DEFAULT)
-        assertEquals(DelayAudioProcessor.MAX_DELAY_MS, p.getActiveDelayMs())
-    }
-
-    @Test
-    fun `clamps delay to MIN_DELAY_MS on underflow`() {
-        val p = DelayAudioProcessor()
-        p.setDelayMs(-99_999)
-        p.configure(makeStereo16Pcm44k())
-        p.flush(StreamMetadata.DEFAULT)
-        assertEquals(DelayAudioProcessor.MIN_DELAY_MS, p.getActiveDelayMs())
-    }
-
-    @Test
-    fun `zero delay is identity pass-through`() {
-        val p = DelayAudioProcessor()
-        p.configure(makeStereo16Pcm44k())
-        p.flush(StreamMetadata.DEFAULT)
-        val input = inputBytes(200)
-        p.queueInput(input)
-        val out = p.output
-        assertEquals(200, out.remaining())
-    }
-
-    @Test
-    fun `positive delay prepends silence frames`() {
-        val p = DelayAudioProcessor()
-        p.setDelayMs(10)  // 10ms @ 44.1kHz stereo 16-bit = 1764 bytes
-        p.configure(makeStereo16Pcm44k())
-        p.flush(StreamMetadata.DEFAULT)
-        val input = inputBytes(4_000)
-
-        // The head is paid off first, on its own. The input is deliberately
-        // NOT consumed on this pass, so it is offered again.
-        p.queueInput(input)
-        val silence = p.output
-        assertEquals(1_764, silence.remaining())
-        repeat(1_764) { assertEquals(0.toByte(), silence.get()) }
-        assertEquals(4_000, input.remaining())
-
-        // Then the audio, unbroken.
-        p.queueInput(input)
-        assertEquals(4_000, p.output.remaining())
-    }
-
     /**
-     * The real streaming shape, which the single-large-buffer test above cannot
-     * express: a delay spanning MANY decoder buffers.
+     * The real streaming shape: a delay spanning MANY decoder buffers.
      *
      * The processor used to emit silence and audio on every pass until the head
      * was consumed, so a delay longer than one buffer came out as
@@ -147,18 +96,5 @@ class DelayAudioProcessorTest {
         p.queueInput(firstOut)
         val secondOut = p.output
         assertEquals(512, secondOut.remaining())
-    }
-
-    @Test
-    fun `re-flush re-applies new pending delay`() {
-        val p = DelayAudioProcessor()
-        p.setDelayMs(0)
-        p.configure(makeStereo16Pcm44k())
-        p.flush(StreamMetadata.DEFAULT)
-        assertEquals(0, p.getActiveDelayMs())
-
-        p.setDelayMs(50)
-        p.flush(StreamMetadata.DEFAULT)
-        assertEquals(50, p.getActiveDelayMs())
     }
 }

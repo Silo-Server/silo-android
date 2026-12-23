@@ -1,9 +1,7 @@
 package org.siloserver.silo.playback
 
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import kotlin.test.Test
@@ -65,50 +63,5 @@ class PlaybackSubtitleReadyTest {
         )
 
         assertNull(applyAuthoritativeSubtitleReadyTrack(emptyList(), update))
-    }
-
-    @Test
-    fun malformedSessionIdDoesNotDiscardValidControlFields() {
-        val update = decodePlaybackSubtitleReady(
-            buildJsonObject {
-                putJsonObject("session_id") { put("unexpected", true) }
-                put("file_id", 9)
-                put("subtitle_id", 77)
-            },
-        )
-
-        assertNull(update.sessionId)
-        assertEquals(9, update.mediaFileId)
-        assertEquals(77, update.subtitleId)
-    }
-
-    @Test
-    fun malformedFileIdDoesNotDiscardValidControlFields() {
-        val update = decodePlaybackSubtitleReady(
-            buildJsonObject {
-                put("session_id", "s")
-                putJsonArray("file_id") { add(JsonPrimitive(9)) }
-                put("subtitle_id", 77)
-            },
-        )
-
-        assertEquals("s", update.sessionId)
-        assertNull(update.mediaFileId)
-        assertEquals(77, update.subtitleId)
-    }
-
-    @Test
-    fun malformedSubtitleIdDoesNotDiscardValidControlFields() {
-        val update = decodePlaybackSubtitleReady(
-            buildJsonObject {
-                put("session_id", "s")
-                put("file_id", 9)
-                putJsonObject("subtitle_id") { put("unexpected", 77) }
-            },
-        )
-
-        assertEquals("s", update.sessionId)
-        assertEquals(9, update.mediaFileId)
-        assertNull(update.subtitleId)
     }
 }

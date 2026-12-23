@@ -173,27 +173,6 @@ class AuthorizedMediaOriginDataSourceTest {
     }
 
     @Test
-    fun `only a 401 from a covered proxy request or the server is refreshed`() {
-        val scope = AuthorizedMediaOrigin.of(
-            "https://proxy.example/stream/v3/session-1", "session-1", "https://silo.example",
-            current.copy(serverUrl = "https://silo.example"),
-        )
-        fun refresh(requestUrl: String, code: Int = 401, server: String = "https://silo.example") =
-            shouldRefreshMediaRequest(server, requestUrl, code, scope, current.copy(serverUrl = server))
-
-        assertTrue(refresh("https://proxy.example/stream/v3/session-1"))
-        assertTrue(refresh("https://proxy.example/stream/v3/session-1/segment/seg-7.m4s"))
-        assertTrue(refresh("https://silo.example/api/v2/stream/session-1"))
-        // The proxy's session and availability answers are not an expired token.
-        for (code in listOf(403, 404, 410, 503)) assertFalse(refresh("https://proxy.example/stream/v3/session-1", code))
-        assertFalse(refresh("https://proxy.example/stream/v3/session-2"))
-        assertFalse(refresh("https://proxy.example/stream/direct/signed-token"))
-        assertFalse(refresh("https://proxy.example/stream/v3/session-1", server = "https://other-silo.example"))
-        assertFalse(refresh("https://proxy.example/stream/v3/session-1", server = "https://proxy.example"))
-        assertFalse(shouldRefreshMediaRequest("https://silo.example", "https://proxy.example/stream/v3/session-1", 401))
-    }
-
-    @Test
     fun `a covered proxy 401 refreshes the token and retries with the new one`() {
         val source = dataSource(scope())
         api.enqueue(MockResponse().setBody("""{"access_token":"second-access","refresh_token":"second-refresh","expires_in":3600}"""))

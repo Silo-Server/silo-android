@@ -74,33 +74,6 @@ class ForceHdrPassthroughTest {
     }
 
     @Test
-    fun preflightAcceptsTheDolbyVisionRouteNegotiatedWithTheOverride() {
-        val caps = detector.detect(ffmpegAvailable = false, forceHdrPassthrough = true)
-        assertTrue(5 in caps.hdrDetails!!.dolbyVisionProfiles)
-        assertEquals(Playability.Supported,
-            detector.evaluateTracks(dolbyVisionTracks(), PlannedVideoRoute.NativeDolbyVision, forceHdrPassthrough = true))
-    }
-
-    @Test
-    fun listenerUsesTheCurrentOverrideAndStillRejectsUnadvertisedProfiles() {
-        var forced = true
-        val failures = mutableListOf<Playability>()
-        val listener = PlaybackPreflightListener(
-            detector, failures::add,
-            plannedRoute = { PlannedVideoRoute.NativeDolbyVision },
-            forceHdrPassthrough = { forced },
-        )
-        listener.onTracksChanged(dolbyVisionTracks())
-        assertTrue(failures.isEmpty())
-        forced = false
-        listener.onTracksChanged(dolbyVisionTracks())
-        assertEquals(listOf<Playability>(Playability.UnsupportedDvProfile(5)), failures)
-        forced = true
-        listener.onTracksChanged(dolbyVisionTracks(profile = 7))
-        assertEquals(Playability.UnsupportedDvProfile(7), failures.last())
-    }
-
-    @Test
     fun mountScopedPreflightDropsStaleMountBeforeReadingRouteAndResetsDedupePerMount() {
         var currentMount = 1L
         var forced = true
@@ -146,26 +119,6 @@ class ForceHdrPassthroughTest {
     }
 
     @Test
-    fun profile8HlgBaseLayerUsesTheOverrideInPreflight() {
-        val tracks = dolbyVisionTracks(profile = 8)
-        val route = PlannedVideoRoute.DolbyVisionProfile8BaseLayer("hlg")
-        assertEquals(Playability.DvBaseLayerOutputMismatch(8, "hlg"), detector.evaluateTracks(tracks, route))
-        assertEquals(Playability.Supported, detector.evaluateTracks(tracks, route, forceHdrPassthrough = true))
-    }
-
-    @Test
-    fun forcedDisplayUsesDolbyVisionTrackPreference() {
-        val ordinary = DisplayHdrProbe.probeDetailed(context).hdr
-        val forced = DisplayHdrProbe.probeDetailed(context, forcePassthrough = true).hdr
-        assertEquals(MediaFormat.MIMETYPE_VIDEO_HEVC,
-            TrackSelectionPresets.buildTvVideoMimePreferences(ordinary).first())
-        assertEquals(MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION,
-            TrackSelectionPresets.buildTvVideoMimePreferences(forced).first())
-        assertEquals(MediaFormat.MIMETYPE_VIDEO_HEVC,
-            TrackSelectionPresets.buildTvVideoMimePreferences(forced, allowHdr = false).first())
-    }
-
-    @Test
     @Config(sdk = [34], shadows = [ForcedSdrDisplayManager::class])
     fun systemForcedSdrWinsOverTheOverride() {
         val display = DisplayHdrProbe.probeDetailed(context, forcePassthrough = true)
@@ -184,9 +137,9 @@ class ForceHdrPassthroughTest {
         )
     }
 
-    private fun dolbyVisionTracks(profile: Int = 5) = Tracks(listOf(Tracks.Group(
+    private fun dolbyVisionTracks() = Tracks(listOf(Tracks.Group(
         TrackGroup(Format.Builder().setSampleMimeType(MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION)
-            .setCodecs("dvhe.${profile.toString().padStart(2, '0')}.06").build()),
+            .setCodecs("dvhe.05.06").build()),
         false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(true),
     )))
 

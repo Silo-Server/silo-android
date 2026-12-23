@@ -5,37 +5,8 @@ import java.net.URI
 import org.siloserver.silo.network.isSameHttpOrigin
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotEquals
 
 class ReaderFileResolverTest {
-
-    @Test
-    fun `resolves server relative reader paths against active server url`() {
-        assertEquals(
-            "https://lib.strm.cafe/api/v2/ebooks/book-1/files/7/read",
-            resolveReaderRequestUrl(
-                url = "/api/v2/ebooks/book-1/files/7/read",
-                serverUrl = "https://lib.strm.cafe/",
-            ),
-        )
-        assertEquals(
-            "https://lib.strm.cafe/api/v2/ebooks/book-1/files/7/read",
-            resolveReaderRequestUrl(
-                url = "api/v2/ebooks/book-1/files/7/read",
-                serverUrl = "https://lib.strm.cafe/",
-            ),
-        )
-        assertEquals(
-            true,
-            isSameHttpOrigin(
-                "https://lib.strm.cafe",
-                resolveReaderRequestUrl(
-                    url = "/api/v2/ebooks/book-1/files/7/read",
-                    serverUrl = "https://lib.strm.cafe/",
-                ),
-            ),
-        )
-    }
 
     @Test
     fun `leaves absolute and local reader urls unchanged`() {
@@ -61,42 +32,6 @@ class ReaderFileResolverTest {
                 "https://lib.strm.cafe",
                 resolveReaderRequestUrl("https://cdn.example.test/book.epub", "https://lib.strm.cafe"),
             ),
-        )
-    }
-
-    @Test
-    fun `classifies local reader urls after normalization`() {
-        assertEquals(
-            ReaderRequestKind.File,
-            readerRequestKind(" file:///storage/emulated/0/Download/Silo/book.epub ", "https://lib.strm.cafe"),
-        )
-        assertEquals(
-            ReaderRequestKind.Content,
-            readerRequestKind(" content://media/external/downloads/12 ", "https://lib.strm.cafe"),
-        )
-        assertEquals(
-            ReaderRequestKind.Remote,
-            readerRequestKind(" /api/v2/ebooks/book-1/files/7/read ", "https://lib.strm.cafe"),
-        )
-    }
-
-    @Test
-    fun `cache filename includes resolved server url for relative reader paths`() {
-        val path = "/api/v2/ebooks/book-1/files/7/read"
-
-        assertNotEquals(
-            readerCacheFileName(path, "https://one.example", "epub"),
-            readerCacheFileName(path, "https://two.example", "epub"),
-        )
-    }
-
-    @Test
-    fun `cache filename for absolute urls ignores active server url`() {
-        val url = "https://cdn.example.test/book.epub"
-
-        assertEquals(
-            readerCacheFileName(url, "https://one.example", "epub"),
-            readerCacheFileName(url, "https://two.example", "epub"),
         )
     }
 

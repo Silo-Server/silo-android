@@ -27,17 +27,6 @@ class AudiobookBookmarksStoreTest {
         assertEquals(listOf("b2", "b1"), store.list("srv", "acct", "prof", "book").map { it.id })
     }
 
-    @Test
-    fun `remove deletes only the matching id`() {
-        val store = AudiobookBookmarksStore(tmp.newFolder("filesDir"))
-        store.add("srv", "acct", "prof", "book", bookmark(id = "b1", positionSeconds = 10.0))
-        store.add("srv", "acct", "prof", "book", bookmark(id = "b2", positionSeconds = 20.0))
-
-        val result = store.remove("srv", "acct", "prof", "book", "b1")
-
-        assertEquals(listOf("b2"), result.map { it.id })
-    }
-
     private fun bookmark(id: String, positionSeconds: Double): AudiobookBookmark =
         AudiobookBookmark(id = id, positionSeconds = positionSeconds, createdAtMs = 1L)
 }

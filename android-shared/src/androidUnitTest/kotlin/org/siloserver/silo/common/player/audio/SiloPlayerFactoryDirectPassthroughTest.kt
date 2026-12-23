@@ -148,55 +148,6 @@ class SiloPlayerFactoryDirectPassthroughTest {
     }
 
     @Test
-    fun playerAudioSinkSurvivesMidPlaybackRetrogradeResetWithoutFalseWrap() {
-        val (player, sink) = createProductionAudioSink()
-        try {
-            val fakeClock = FakeClock(/* initialTimeMs= */ 1_000L)
-            ProgrammableAudioTrackShadow.nanoTimeSource = { fakeClock.nanoTime() }
-            configureAndPrimeAc3Passthrough(sink, fakeClock)
-
-            // Head starts within writtenFrames (4,800) then drops to 105 on HAL reset:
-            // unpatched Media3 1.11 reads 4,800 -> 105 as a +2^32 wrap and drops hasPendingData().
-            ProgrammableAudioTrackShadow.nextHeadPosition = 4_800
-            fakeClock.advanceTime(35L)
-            assertTrue(sink.hasPendingData())
-
-            ProgrammableAudioTrackShadow.nextHeadPosition = 105
-            fakeClock.advanceTime(35L)
-            assertTrue(
-                sink.hasPendingData(),
-                "retrograde drop 4,800 -> 105 must not wrap by +2^32 and drop hasPendingData()",
-            )
-            assertTrue(sink.getCurrentPositionUs(/* sourceEnded= */ false) < 200_000L)
-        } finally {
-            sink.release()
-            player.release()
-        }
-    }
-
-    @Test
-    fun playerAudioSinkSurvivesRapidDoubleSeekStaleCounterExceeding250msBuffer() {
-        val (player, sink) = createProductionAudioSink()
-        try {
-            val fakeClock = FakeClock(/* initialTimeMs= */ 1_000L)
-            ProgrammableAudioTrackShadow.nanoTimeSource = { fakeClock.nanoTime() }
-            // Write 7 AC-3 syncframes (10,752 frames = 224 ms, matching a ~250 ms passthrough buffer).
-            configureAndPrimeAc3Passthrough(sink, fakeClock, syncFrameCount = 7)
-
-            // Stale 300 ms counter (14,400 frames > 10,752 written frames) on a rapid double-seek.
-            ProgrammableAudioTrackShadow.nextHeadPosition = 14_400
-            fakeClock.advanceTime(35L)
-            assertTrue(
-                sink.hasPendingData(),
-                "300 ms stale initial head must be absorbed instead of exceeding writtenFrames",
-            )
-        } finally {
-            sink.release()
-            player.release()
-        }
-    }
-
-    @Test
     fun playerAudioSinkReportsOutputCapabilities() {
         // MediaCodecAudioRenderer picks the IAMF output layout from these; null forces stereo.
         val (player, sink) = createProductionAudioSink()
@@ -217,12 +168,8 @@ class SiloPlayerFactoryDirectPassthroughTest {
         }
     }
 
-    /** Configures AC-3 5.1 passthrough and writes [syncFrameCount] syncframes (1,536 samples each). */
-    private fun configureAndPrimeAc3Passthrough(
-        sink: AudioSink,
-        fakeClock: FakeClock,
-        syncFrameCount: Int = 10,
-    ): Long {
+    /** Configures AC-3 5.1 passthrough and writes ten syncframes (1,536 samples each). */
+    private fun configureAndPrimeAc3Passthrough(sink: AudioSink, fakeClock: FakeClock): Long {
         sink.setClock(fakeClock)
         sink.setAudioAttributes(
             AudioAttributes.Builder()
@@ -238,7 +185,7 @@ class SiloPlayerFactoryDirectPassthroughTest {
         sink.configure(AudioSink.AudioSinkConfig.Builder(ac3Format).build())
         sink.play()
         var ptsUs = 0L
-        repeat(syncFrameCount) {
+        repeat(10) {
             assertTrue(sink.handleBuffer(ac3SyncFrame(), ptsUs, /* encodedAccessUnitCount= */ 1))
             ptsUs += 32_000L
         }

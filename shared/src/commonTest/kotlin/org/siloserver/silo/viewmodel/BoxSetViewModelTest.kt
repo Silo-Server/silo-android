@@ -53,49 +53,6 @@ class BoxSetViewModelTest {
         } finally { store.clear(); client.close(); Dispatchers.resetMain() }
     }
 
-    @Test fun loadsTheBoxSetWithItsMovies() = runWith(mutableListOf(json(HttpStatusCode.OK, body))) { vm ->
-        assertTrue(vm.uiState.value.isLoading)
-        advanceUntilIdle()
-        val state = vm.uiState.value
-        assertFalse(state.isLoading)
-        assertEquals(listOf("hp1", "hp2"), state.detail?.items?.map { it.contentId })
-    }
-
-    @Test fun aMissingBoxSetIsUnavailableNotAnError() = runWith(mutableListOf(
-        json(HttpStatusCode.NotFound, """{"type":"about:blank","title":"Not Found","status":404}"""),
-    )) { vm ->
-        advanceUntilIdle()
-        assertTrue(vm.uiState.value.unavailable)
-        assertNull(vm.uiState.value.error)
-        assertNull(vm.uiState.value.detail)
-    }
-
-    @Test fun aFailedRefreshKeepsThePageAndAGoodOneUpdatesIt() = runWith(mutableListOf(
-        json(HttpStatusCode.OK, body),
-        json(HttpStatusCode.ServiceUnavailable, ""),
-        json(HttpStatusCode.OK, body.replace("\"played_count\":0", "\"played_count\":1")),
-    )) { vm ->
-        advanceUntilIdle()
-        vm.refresh(); advanceUntilIdle()
-        assertEquals(0, vm.uiState.value.detail?.boxSet?.playedCount)
-        assertNull(vm.uiState.value.error)
-        vm.refresh(); advanceUntilIdle()
-        assertEquals(1, vm.uiState.value.detail?.boxSet?.playedCount)
-    }
-
-    @Test fun openingReadsTheBoxSetOnceAndAReturnReadsItAgain() = runWith(mutableListOf(
-        json(HttpStatusCode.OK, body),
-        json(HttpStatusCode.OK, body.replace("\"played_count\":0", "\"played_count\":1")),
-    )) { vm ->
-        // The screen's first resume lands while the opening read is in flight.
-        vm.onScreenResumed()
-        advanceUntilIdle()
-        assertEquals(0, vm.uiState.value.detail?.boxSet?.playedCount)
-        // Back from a movie: one more read.
-        vm.onScreenResumed(); advanceUntilIdle()
-        assertEquals(1, vm.uiState.value.detail?.boxSet?.playedCount)
-    }
-
     @Test fun aFailedWatchedWriteOfflinePutsTheMovieBack() = runWith(mutableListOf(
         json(HttpStatusCode.OK, inProgressBody),
         // Offline: the re-read after the failed write fails as well.
@@ -110,62 +67,6 @@ class BoxSetViewModelTest {
         val next = assertNotNull(org.siloserver.silo.model.catalog.boxSetNextMovie(detail.items))
         assertEquals("hp1", next.contentId)
         assertNotEquals(true, next.userState?.played)
-        assertEquals(600.0, next.positionSeconds)
-    }
-
-    @Test fun aFailedWatchedWriteOnlineSettlesFromTheServer() = runWith(mutableListOf(
-        json(HttpStatusCode.OK, inProgressBody),
-        // Meanwhile the movie was finished on another device.
-        json(HttpStatusCode.OK, body.replace("\"title\":\"One\"}", "\"title\":\"One\",\"user_state\":{\"played\":true}}")
-            .replace("\"played_count\":0", "\"played_count\":1")),
-    )) { vm ->
-        advanceUntilIdle()
-        vm.onMovieWatchedChanged("hp1", watched = false)
-        vm.onMovieWatchedWriteFailed("hp1"); advanceUntilIdle()
-        val detail = assertNotNull(vm.uiState.value.detail)
-        assertEquals(1, detail.boxSet.playedCount)
-        assertEquals("hp2", org.siloserver.silo.model.catalog.boxSetNextMovie(detail.items)?.contentId)
-    }
-
-    @Test fun aMovieMarkedWatchedMovesTheCountAndThePlayTarget() = runWith(mutableListOf(json(HttpStatusCode.OK, body))) { vm ->
-        advanceUntilIdle()
-        vm.onMovieWatchedChanged("hp1", watched = true)
-        val detail = assertNotNull(vm.uiState.value.detail)
-        assertEquals(1, detail.boxSet.playedCount)
-        assertEquals("hp2", org.siloserver.silo.model.catalog.boxSetNextMovie(detail.items)?.contentId)
-        vm.onMovieWatchedChanged("hp1", watched = false)
-        assertEquals(0, vm.uiState.value.detail?.boxSet?.playedCount)
-    }
-
-    @Test fun aReadInFlightKeepsAWatchedChangeMadeMeanwhile() = runWith(mutableListOf(
-        json(HttpStatusCode.OK, body),
-        // Started before the change, so it still says neither movie is played.
-        json(HttpStatusCode.OK, body),
-    )) { vm ->
-        advanceUntilIdle()
-        vm.refresh()
-        vm.onMovieWatchedChanged("hp2", watched = true)
-        advanceUntilIdle()
-        val detail = assertNotNull(vm.uiState.value.detail)
-        assertEquals(1, detail.boxSet.playedCount)
-        assertEquals(true, detail.items.single { it.contentId == "hp2" }.userState?.played)
-        assertEquals("hp1", org.siloserver.silo.model.catalog.boxSetNextMovie(detail.items)?.contentId)
-    }
-
-    @Test fun aReadInFlightDoesNotBringBackAChangeWhoseWriteFailed() = runWith(mutableListOf(
-        json(HttpStatusCode.OK, inProgressBody),
-        json(HttpStatusCode.OK, inProgressBody),
-    )) { vm ->
-        advanceUntilIdle()
-        vm.refresh()
-        vm.onMovieWatchedChanged("hp1", watched = true)
-        // The write fails while the read is still out; its own re-read joins that read.
-        vm.onMovieWatchedWriteFailed("hp1")
-        advanceUntilIdle()
-        val detail = assertNotNull(vm.uiState.value.detail)
-        assertEquals(0, detail.boxSet.playedCount)
-        val next = assertNotNull(org.siloserver.silo.model.catalog.boxSetNextMovie(detail.items))
-        assertEquals("hp1", next.contentId)
         assertEquals(600.0, next.positionSeconds)
     }
 

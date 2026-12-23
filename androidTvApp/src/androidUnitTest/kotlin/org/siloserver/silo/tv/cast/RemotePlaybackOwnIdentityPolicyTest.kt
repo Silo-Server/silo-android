@@ -18,10 +18,6 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 @Config(sdk = [34], application = Application::class)
 class RemotePlaybackOwnIdentityPolicyTest {
 
-    @Test fun acceptsTheTvsOwnProfileOnItsOwnServer() {
-        assertTrue(accepts())
-    }
-
     @Test fun differentAddressesRequireTheSameVerifiedDeployment() {
         assertTrue(accepts(ownServerId = OTHER_SERVER_ID, ownIdentity = "home", offerIdentity = "home"))
         assertFalse(accepts(ownServerId = OTHER_SERVER_ID, ownIdentity = "home", offerIdentity = "away"))
@@ -49,6 +45,7 @@ class RemotePlaybackOwnIdentityPolicyTest {
     }
 
     @Test fun refusesEachMissingCondition() {
+        assertTrue(accepts(), "the TV's own profile on its own server")
         assertFalse(accepts(authorizedAtHello = false), "a controller not authorized at hello")
         assertFalse(accepts(holdsTemporaryIdentity = true), "a phone's identity installed or ending")
         assertFalse(accepts(signedIn = false), "a TV that is signed out")

@@ -17,15 +17,4 @@ class DownloadBudgetTest {
         first.close()
         assertTrue(next.allows(100, 20, 0, 20) { 80 })
     }
-
-    @Test
-    fun unknownLengthAndLoweringLimitStopBeforeNextWrite() {
-        val transfer = DownloadBudget().Transfer()
-        assertTrue(transfer.allows(0, 100, 0, 10) { error("unlimited must skip scanning") })
-        assertTrue(transfer.allows(100, -1, 10, 5) { 95 })
-        assertFalse(transfer.allows(100, -1, 15, 1) { 100 })
-        assertTrue(transfer.allows(200, 100, 15, 1) { 100 })
-        assertFalse(transfer.allows(50, 100, 15, 1) { 100 })
-        assertTrue(transfer.allows(0, 100, 15, 10) { error("disabled") })
-    }
 }

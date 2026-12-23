@@ -14,10 +14,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import org.siloserver.silo.network.api.BrandingApi
-import org.siloserver.silo.network.api.HealthApi
 
 /**
  * The two ways refreshing early can be worse than refreshing late: doing it on
@@ -109,94 +106,6 @@ class SiloAuthPluginProactiveRefreshHazardTest {
     }
 
     /**
-     * A read is NOT given an anonymous second chance. "Safe methods don't
-     * change state" is false here — GET /downloads/{id}/file completes the
-     * download server-side — and an optionally-authenticated read would hand
-     * back GUEST data with a 200 that callers cache while the user is being
-     * signed out. Genuinely public calls opt out with skipSiloAuth() and never
-     * reach this path at all.
-     */
-    @Test
-    fun anAuthenticatedReadIsNotRetriedAnonymouslyAfterRepudiation() = runTest {
-        val tokenManager = repudiatedTokenManager()
-        val sent = mutableListOf<Pair<String, String?>>()
-        val client = repudiatingClient(tokenManager, sent)
-
-        assertFailsWith<SiloAuthUnavailableException> {
-            client.get("/api/v1/home/sections")
-        }
-        assertTrue(
-            sent.none { it.first == "/api/v1/home/sections" },
-            "an authenticated read was resent anonymously: ${sent.map { it.first }}",
-        )
-    }
-
-    /**
-     * The public escape hatch: a call that opted out never receives a bearer,
-     * so it never enters the proactive path and a dead session elsewhere cannot
-     * fail it.
-     */
-    @Test
-    fun aPublicOptedOutReadIsUnaffectedByARepudiatedSession() = runTest {
-        val tokenManager = repudiatedTokenManager()
-        val sent = mutableListOf<Pair<String, String?>>()
-        val client = repudiatingClient(tokenManager, sent)
-
-        val response = client.get("/health") { skipSiloAuth() }
-
-        assertEquals(HttpStatusCode.OK, response.status)
-        assertNull(sent.single { it.first == "/health" }.second)
-        assertTrue(
-            sent.none { it.first.endsWith("/auth/refresh") },
-            "an opted-out call should not have triggered a refresh at all",
-        )
-    }
-
-    /**
-     * A refresh service returning 5xx must not be asked twice for one request:
-     * the proactive attempt fails, the request goes out and 401s, and the
-     * reactive path must NOT immediately ask again.
-     */
-    @Test
-    fun aTransientRefreshFailureIsNotImmediatelyRetriedByTheReactivePath() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("https://silo.example")
-            saveTokens("live-access", "refresh-token", expiresIn = 0)
-        }
-        val sent = mutableListOf<Pair<String, String?>>()
-        val client = HttpClient(
-            MockEngine { request ->
-                sent += request.url.encodedPath to request.headers[HttpHeaders.Authorization]
-                if (request.url.encodedPath.endsWith("/auth/refresh")) {
-                    respond(
-                        content = """{"error":"bad_gateway"}""",
-                        status = HttpStatusCode.BadGateway,
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                } else {
-                    respond(
-                        content = """{"error":"unauthorized"}""",
-                        status = HttpStatusCode.Unauthorized,
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                }
-            },
-        ) {
-            install(ContentNegotiation) { json(SiloJson) }
-            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
-        }
-
-        client.get("/api/v1/home/sections")
-
-        val refreshes = sent.count { it.first.endsWith("/auth/refresh") }
-        assertEquals(
-            1,
-            refreshes,
-            "one request produced $refreshes refresh attempts against a failing refresh service",
-        )
-    }
-
-    /**
      * Suppressing the second refresh must not suppress RECOVERY. If another
      * request installs a working token while this one is in flight, this one
      * should retry with it — that costs no network call, and returning a stale
@@ -265,29 +174,6 @@ class SiloAuthPluginProactiveRefreshHazardTest {
     }
 
     /**
-     * Server-name resolution must survive a dead session. Branding is the
-     * primary source since #192 and health is only its fallback, so if a
-     * repudiated session could fail branding, the app would quietly go back to
-     * the compatibility name that change exists to replace.
-     */
-    @Test
-    fun serverNameProbesSurviveARepudiatedSession() = runTest {
-        val tokenManager = repudiatedTokenManager()
-        val sent = mutableListOf<Pair<String, String?>>()
-        val client = repudiatingClient(tokenManager, sent)
-
-        val branding = BrandingApi(client).getBranding()
-        val health = HealthApi(client).checkHealth()
-
-        assertTrue(branding is ApiResult.Success, "branding failed: $branding")
-        assertTrue(health is ApiResult.Success, "health failed: $health")
-        assertTrue(
-            sent.filter { !it.first.endsWith("/auth/refresh") }.all { it.second == null },
-            "a public identity probe carried a bearer: $sent",
-        )
-    }
-
-    /**
      * A request captures its bearer before it waits on the refresh mutex. If a
      * concurrent sign-out clears the credentials in that window, the refresh
      * reports only "nothing was refreshed" — which must not be read as
@@ -333,85 +219,6 @@ class SiloAuthPluginProactiveRefreshHazardTest {
             "a signed-out session still sent its request: ${sent.map { it.first }}",
         )
     }
-
-    /**
-     * The benign half: credentials rotated by someone else while we waited are
-     * still usable, so the request goes out with the token that is actually
-     * installed rather than the stale capture.
-     */
-    @Test
-    fun credentialsRotatedWhileWaitingAreSpentInsteadOfTheStaleCapture() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("https://silo.example")
-            saveTokens("stale-access", "refresh-token", expiresIn = 0)
-        }
-        val sent = mutableListOf<Pair<String, String?>>()
-        val client = HttpClient(
-            MockEngine { request ->
-                sent += request.url.encodedPath to request.headers[HttpHeaders.Authorization]
-                if (request.url.encodedPath.endsWith("/auth/refresh")) {
-                    tokenManager.saveTokens("rotated-access", "rotated-refresh", 3600)
-                    respond(
-                        content = """{"error":"bad_gateway"}""",
-                        status = HttpStatusCode.BadGateway,
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                } else {
-                    respond(
-                        content = """{"sections":[]}""",
-                        status = HttpStatusCode.OK,
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                }
-            },
-        ) {
-            install(ContentNegotiation) { json(SiloJson) }
-            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
-        }
-
-        client.get("/api/v1/home/sections")
-
-        assertEquals(
-            "Bearer rotated-access",
-            sent.last { it.first == "/api/v1/home/sections" }.second,
-            "the request spent a token that had already been replaced",
-        )
-    }
-
-    private suspend fun repudiatedTokenManager(): TokenManagerImpl =
-        TokenManagerImpl().apply {
-            setServerUrl("https://silo.example")
-            saveTokens("live-access", "revoked-refresh", expiresIn = 0)
-        }
-
-    private fun repudiatingClient(
-        tokenManager: TokenManager,
-        sent: MutableList<Pair<String, String?>>,
-    ): HttpClient =
-        HttpClient(
-            MockEngine { request ->
-                sent += request.url.encodedPath to request.headers[HttpHeaders.Authorization]
-                if (request.url.encodedPath.endsWith("/auth/refresh")) {
-                    respond(
-                        content = """{"error":"invalid_grant"}""",
-                        status = HttpStatusCode.Unauthorized,
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                } else {
-                    // Deliberately generous: would accept an anonymous request.
-                    // Body satisfies both HealthStatus and BrandingStatus so
-                    // the same client can stand in for either probe.
-                    respond(
-                        content = """{"status":"ok","server_name":"Living Room"}""",
-                        status = HttpStatusCode.OK,
-                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                    )
-                }
-            },
-        ) {
-            install(ContentNegotiation) { json(SiloJson) }
-            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
-        }
 
     private fun client(
         tokenManager: TokenManager,

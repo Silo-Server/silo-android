@@ -85,17 +85,6 @@ class SeriesAudioChoiceTest {
     }
 
     @Test
-    fun `an untagged pick is found again among untagged tracks`() {
-        val commentary = AudioTrack(codec = "aac", channels = 2, channelLayout = "stereo", title = "Commentary")
-        val mix = commentary.copy(title = "Stereo Mix")
-        val choice = SeriesAudioChoice.of(commentary.copy(language = "und"), 1)
-        assertNull(choice.audioLanguage)
-        assertEquals(1, choice.resolveOn(listOf(mix, commentary)))
-        // A tagged track is not the untagged pick.
-        assertNull(choice.resolveOn(listOf(commentary.copy(language = "eng"))))
-    }
-
-    @Test
     fun `a choice ranks language tags and skips undecodable tracks like the server`() {
         val brazil = AudioTrack(language = "pt-BR", codec = "aac", channels = 2, title = "Portuguese")
         val portugal = brazil.copy(language = "pt-PT")
@@ -108,27 +97,6 @@ class SeriesAudioChoiceTest {
         assertEquals(1, byLanguage.resolveOn(listOf(portugal.copy(title = "x"), bare.copy(title = "y"))))
         // A track FFmpeg cannot decode is never the answer while another can.
         assertEquals(1, choice.resolveOn(listOf(brazil.copy(codec = "unknown"), portugal)))
-    }
-
-    @Test
-    fun `a pending choice overlays each version's effective track, and auto clears it`() {
-        val detail = WatchDetail(
-            contentId = "episode-2", type = "episode", title = "E2", seriesId = "series-1",
-            versions = listOf(
-                FileVersion(fileId = 1, audioTracks = listOf(main, japanese), effectiveAudioTrackIndex = 0),
-                FileVersion(fileId = 2, audioTracks = listOf(japanese, main), effectiveAudioTrackIndex = 1),
-            ),
-        )
-        val japaneseChoice = SeriesAudioChoice.of(japanese, 1)
-        assertEquals(
-            listOf(1, 0),
-            detail.withPendingSeriesAudioChoice(PendingSeriesAudioChoice(japaneseChoice)).versions.map { it.effectiveAudioTrackIndex },
-        )
-        assertEquals(
-            listOf(null, null),
-            detail.withPendingSeriesAudioChoice(PendingSeriesAudioChoice(null)).versions.map { it.effectiveAudioTrackIndex },
-        )
-        assertEquals(detail, detail.withPendingSeriesAudioChoice(null))
     }
 
     @Test

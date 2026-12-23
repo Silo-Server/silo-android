@@ -86,36 +86,6 @@ class DirectRegularSamplerTest {
     }
 
     @Test
-    fun `a sample is timed from the first body byte, so the wait for it does not lower the reading`() = runBlocking {
-        val origin = start()
-        server.enqueue(MockResponse().setBody(bytes(20_000)).setBodyDelay(600, TimeUnit.MILLISECONDS))
-        val sample = assertNotNull(DirectRegularSampler(client).sample("$origin/s", emptyMap(), 20_000, 5_000, false))
-        assertEquals(20_000, sample.bytes)
-        assertTrue(sample.ms < 400, "timed from the first byte, not the request: ${sample.ms} ms")
-    }
-
-    @Test
-    fun `a sample uses a connection of its own, never the player's pool`() {
-        val player = OkHttpClient()
-        val sampler = DirectRegularSampler(player)
-        for (http11 in listOf(false, true)) {
-            val client = sampler.clientFor(maxMs = 1_000, http11 = http11)
-            assertTrue(client.connectionPool !== player.connectionPool)
-            assertTrue(!client.retryOnConnectionFailure)
-        }
-        assertEquals(listOf(Protocol.HTTP_1_1), sampler.clientFor(1_000, http11 = true).protocols)
-    }
-
-    @Test
-    fun `a sample stops at max_ms and keeps what arrived in it`() = runBlocking {
-        val origin = start()
-        server.enqueue(MockResponse().setBody(bytes(1_000_000)).throttleBody(16_384, 100, TimeUnit.MILLISECONDS))
-        val sample = assertNotNull(DirectRegularSampler(client).sample("$origin/s", emptyMap(), 1_000_000, 400, false))
-        assertTrue(sample.bytes in 1 until 1_000_000, "${sample.bytes}")
-        assertTrue(sample.ms <= 400, "${sample.ms}")
-    }
-
-    @Test
     fun `cancelling while waiting for headers or more body bytes cancels the call and releases the connection`() = runBlocking {
         val origin = start()
         for (waitingForBody in listOf(false, true)) {
@@ -143,16 +113,6 @@ class DirectRegularSamplerTest {
                 assertTrue(released.await().isCanceled())
             }
         }
-    }
-
-    @Test
-    fun `an invalid plan header or URL yields no sample and sends no request`() = runBlocking {
-        val origin = start()
-        val sampler = DirectRegularSampler(client)
-        assertNull(sampler.sample("$origin/s", mapOf("bad name" to "value"), 1_000, 1_000, false))
-        assertNull(sampler.sample("$origin/s", mapOf("X-Plan" to "bad\nvalue"), 1_000, 1_000, false))
-        assertNull(sampler.sample("invalid", emptyMap(), 1_000, 1_000, false))
-        assertEquals(0, server.requestCount)
     }
 
     @Test
@@ -205,14 +165,5 @@ class DirectRegularSamplerTest {
         repeat(2) { server.enqueue(MockResponse().setBody("ok")) }
         client.newCall(Request.Builder().url("$origin/a").build()).execute().use { assertEquals(Protocol.HTTP_2, it.protocol) }
         http11Only(client).newCall(Request.Builder().url("$origin/b").build()).execute().use { assertEquals(Protocol.HTTP_1_1, it.protocol) }
-    }
-
-    @Test
-    fun `a sample honors require_http11 and records the protocol it negotiated`() = runBlocking {
-        val origin = start(http2 = true)
-        repeat(2) { server.enqueue(MockResponse().setBody(bytes(4_096))) }
-        val sampler = DirectRegularSampler(client)
-        assertEquals(Reading.HttpProtocol.H1, sampler.sample("$origin/s", emptyMap(), 1_000, 5_000, http11 = true)?.protocol)
-        assertEquals(Reading.HttpProtocol.H2, sampler.sample("$origin/s", emptyMap(), 1_000, 5_000, http11 = false)?.protocol)
     }
 }

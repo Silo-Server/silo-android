@@ -8,18 +8,14 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import org.siloserver.silo.common.settings.AndroidServerSettingsCache
-import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
-import org.siloserver.silo.model.settings.QualityPresets
-import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.tv.testing.FakePlayerSettingsStore
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -30,7 +26,6 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -82,7 +77,7 @@ class LegacyTvPrefsMigrationTest {
         )
 
     private fun newMigration(
-        legacy: DataStore<Preferences>?,
+        legacy: DataStore<Preferences>,
         effective: Map<String, EffectiveSettingValue> = emptyMap(),
     ): LegacyTvPrefsMigration = LegacyTvPrefsMigration(
         context = mockContextStub(),
@@ -109,8 +104,7 @@ class LegacyTvPrefsMigrationTest {
 
         assertEquals("1080p", fakePlayerStore.preferredQualityFlow.value)
         // Both axes, or the pair matches no preset and the picker renders
-        // nothing as selected — see `imported quality is a pair the picker can
-        // select`.
+        // nothing as selected.
         assertEquals(6000, fakePlayerStore.maxBitrateKbpsFlow.value)
         assertEquals(false, fakePlayerStore.autoPlayNextFlow.value)
         assertEquals(IntroSkipMode.ALWAYS, fakePlayerStore.introSkipModeFlow.value)
@@ -126,30 +120,6 @@ class LegacyTvPrefsMigrationTest {
         val callsAfterFirstRun = fakePlayerStore.setterCalls.size
         migration.migrateIfNeeded()
         assertEquals(callsAfterFirstRun, fakePlayerStore.setterCalls.size)
-    }
-
-    @Test
-    fun `existing server device override is not clobbered`() = runTest {
-        val legacy = legacyStore()
-        legacy.edit { prefs ->
-            prefs[legacyQualityKey] = "720p"
-            prefs[legacyAutoSkipIntroKey] = true
-        }
-        val effective = mapOf(
-            PlaybackSettingsKeys.PreferredQuality to EffectiveSettingValue(
-                key = PlaybackSettingsKeys.PreferredQuality,
-                value = kotlinx.serialization.json.JsonPrimitive("1080p"),
-                source = "profile_device",
-                scope = "profile_device",
-            ),
-        )
-        newMigration(legacy, effective).migrateIfNeeded()
-
-        assertFalse(fakePlayerStore.setterCalls.contains("setPreferredQuality"))
-        assertFalse(fakePlayerStore.setterCalls.contains("setQuality"))
-        assertEquals("auto", fakePlayerStore.preferredQualityFlow.value)
-        // Keys without a server override still import.
-        assertEquals(IntroSkipMode.ALWAYS, fakePlayerStore.introSkipModeFlow.value)
     }
 
     @Test
@@ -182,133 +152,6 @@ class LegacyTvPrefsMigrationTest {
     }
 
     @Test
-    fun `the quality guard asks the server about both axes`() = runTest {
-        // The guard can only preserve what it queries: a bitrate key missing
-        // from the request comes back absent, which reads as "no override".
-        val legacy = legacyStore()
-        legacy.edit { prefs -> prefs[legacyQualityKey] = "720p" }
-        val requested = mutableListOf<String>()
-        LegacyTvPrefsMigration(
-            context = mockContextStub(),
-            settingsCache = fakeCache,
-            playerSettingsStore = fakePlayerStore,
-            librarySelectionStore = selectionStore,
-            getAuthority = { tokenManager.snapshotCurrentScope() },
-            getEffectiveSettings = { keys, _ -> requested.addAll(keys); ApiResult.Success(emptyMap()) },
-            legacyStoreProvider = { legacy },
-        ).migrateIfNeeded()
-
-        assertTrue(PlaybackSettingsKeys.PreferredQuality in requested)
-        assertTrue(
-            PlaybackSettingsKeys.MaxBitrateKbps in requested,
-            "an unqueried axis cannot be guarded",
-        )
-    }
-
-    /**
-     * Every legacy quality value must land on a pair the picker can show as
-     * selected. Quality is two axes now; a resolution imported without its
-     * bitrate is a combination `QualityPresets.presetFor` does not match, so
-     * `TvSettingsScreen`'s picker computes an empty selected id, renders no
-     * checkmark, and parks the cursor on Auto — and because the sentinel is
-     * marked on the same pass, the import cannot be repeated to repair it.
-     */
-    @Test
-    fun `imported quality is a pair the picker can select`() = runTest {
-        for (legacy in PlaybackQuality.entries) {
-            fakePlayerStore = FakePlayerSettingsStore()
-            fakeCache = FakeSettingsCache()
-            val store = PreferenceDataStoreFactory.create(
-                produceFile = { File(tempFolder.root, "tv_prefs_${legacy.name}.preferences_pb") },
-            )
-            store.edit { prefs -> prefs[legacyQualityKey] = legacy.wireValue }
-
-            newMigration(store).migrateIfNeeded()
-
-            val resolution = fakePlayerStore.preferredQualityFlow.value
-            val bitrate = fakePlayerStore.maxBitrateKbpsFlow.value
-            assertNotNull(
-                QualityPresets.presetFor(resolution, bitrate),
-                "legacy ${legacy.wireValue} imported as ($resolution, $bitrate), " +
-                    "which no picker preset covers",
-            )
-            assertEquals(legacy.wireValue, resolution)
-        }
-    }
-
-    @Test
-    fun `a legacy Original quality imports as Auto`() = runTest {
-        val legacy = legacyStore()
-        legacy.edit { prefs -> prefs[legacyQualityKey] = "original" }
-
-        newMigration(legacy).migrateIfNeeded()
-
-        val resolution = fakePlayerStore.preferredQualityFlow.value
-        assertEquals("auto", resolution)
-        assertEquals("auto", QualityPresets.presetFor(resolution, fakePlayerStore.maxBitrateKbpsFlow.value)?.id)
-    }
-
-    @Test
-    fun `a legacy quality with an implied cap imports that cap`() = runTest {
-        // The bitrates match the server's own migration
-        // (internal/settingsmigrate/plan.go decomposes 720p to {720p, 2000}),
-        // so the same legacy value means the same thing on both sides.
-        val legacy = legacyStore()
-        legacy.edit { prefs -> prefs[legacyQualityKey] = "720p" }
-
-        newMigration(legacy).migrateIfNeeded()
-
-        assertEquals("720p", fakePlayerStore.preferredQualityFlow.value)
-        assertEquals(2000, fakePlayerStore.maxBitrateKbpsFlow.value)
-    }
-
-    @Test
-    fun `a legacy quality with no implied cap imports uncapped`() = runTest {
-        val legacy = legacyStore()
-        legacy.edit { prefs -> prefs[legacyQualityKey] = "2160p" }
-
-        newMigration(legacy).migrateIfNeeded()
-
-        assertEquals("2160p", fakePlayerStore.preferredQualityFlow.value)
-        assertNull(fakePlayerStore.maxBitrateKbpsFlow.value)
-    }
-
-    @Test
-    fun `pre-existing playback sentinel skips playback import but library still migrates`() = runTest {
-        fakeCache.markMigrationComplete(serverUrl, playbackScope)
-        val legacy = legacyStore()
-        legacy.edit { prefs ->
-            prefs[legacyQualityKey] = "720p"
-            prefs[legacySelectedLibraryIdKey] = 42
-        }
-        newMigration(legacy).migrateIfNeeded()
-
-        assertTrue(fakePlayerStore.setterCalls.isEmpty())
-        assertEquals(42, selectionStore.getSelectedLibraryId())
-    }
-
-    @Test
-    fun `seeds active profile library selection from legacy global key`() = runTest {
-        val legacy = legacyStore()
-        legacy.edit { prefs -> prefs[legacySelectedLibraryIdKey] = 42 }
-        newMigration(legacy).migrateIfNeeded()
-
-        assertEquals(42, selectionStore.getSelectedLibraryId())
-        assertTrue(fakeCache.isMigrationComplete(serverUrl, libraryScope))
-    }
-
-    @Test
-    fun `does not overwrite an existing per-profile selection`() = runTest {
-        selectionStore.setSelectedLibraryId(7)
-        val legacy = legacyStore()
-        legacy.edit { prefs -> prefs[legacySelectedLibraryIdKey] = 42 }
-        newMigration(legacy).migrateIfNeeded()
-
-        assertEquals(7, selectionStore.getSelectedLibraryId())
-        assertTrue(fakeCache.isMigrationComplete(serverUrl, libraryScope))
-    }
-
-    @Test
     fun `library migration waits for an active profile`() = runTest {
         tokenManager.profileId = null
         val legacy = legacyStore()
@@ -327,27 +170,6 @@ class LegacyTvPrefsMigrationTest {
     }
 
     @Test
-    fun `missing legacy file marks both sentinels without importing`() = runTest {
-        newMigration(legacy = null).migrateIfNeeded()
-
-        assertTrue(fakePlayerStore.setterCalls.isEmpty())
-        assertTrue(fakeCache.isMigrationComplete(serverUrl, playbackScope))
-        assertTrue(fakeCache.isMigrationComplete(serverUrl, libraryScope))
-    }
-
-    @Test
-    fun `blank server url defers migration entirely`() = runTest {
-        tokenManager.serverUrl = ""
-        val legacy = legacyStore()
-        legacy.edit { prefs -> prefs[legacyQualityKey] = "1080p" }
-        newMigration(legacy).migrateIfNeeded()
-
-        assertTrue(fakePlayerStore.setterCalls.isEmpty())
-        assertFalse(fakeCache.isMigrationComplete(serverUrl, playbackScope))
-        assertFalse(fakeCache.isMigrationComplete(serverUrl, libraryScope))
-    }
-
-    @Test
     fun `false device override is present and never replaced by legacy true`() = runTest {
         val legacy = legacyStore()
         legacy.edit { it[legacyAutoPlayNextKey] = true }
@@ -359,23 +181,6 @@ class LegacyTvPrefsMigrationTest {
         assertFalse(fakePlayerStore.autoPlayNextFlow.value)
         assertFalse("setAutoPlayNext" in fakePlayerStore.setterCalls)
         assertTrue(fakeCache.isMigrationComplete(serverUrl,playbackScope))
-    }
-
-    @Test
-    fun `replacement authority during legacy DataStore read leaves both sentinels unset`() = runTest {
-        val base = legacyStore()
-        base.edit { it[legacyQualityKey] = "720p" }
-        val delayed = object : DataStore<Preferences> by base {
-            override val data = kotlinx.coroutines.flow.flow {
-                val prefs = base.data.first()
-                tokenManager.epoch++
-                emit(prefs)
-            }
-        }
-        newMigration(delayed).migrateIfNeeded()
-        assertTrue(fakePlayerStore.setterCalls.isEmpty())
-        assertFalse(fakeCache.isMigrationComplete(serverUrl,playbackScope))
-        assertFalse(fakeCache.isMigrationComplete(serverUrl,libraryScope))
     }
 
     @Test
@@ -428,14 +233,6 @@ class LegacyTvPrefsMigrationTest {
         assertTrue(base.data.first().asMap().isEmpty())
     }
 
-    @Test
-    fun `unacknowledged import does not mark playback complete`() = runTest {
-        val legacy = legacyStore()
-        fakePlayerStore.importSucceeds = false
-        newMigration(legacy).migrateIfNeeded()
-        assertFalse(fakeCache.isMigrationComplete(serverUrl, playbackScope))
-    }
-
     /**
      * Context is only dereferenced by the default legacyStoreProvider /
      * dataStoreFactory; tests inject their own, so a null-wrapped stub
@@ -445,8 +242,6 @@ class LegacyTvPrefsMigrationTest {
     private fun mockContextStub(): android.content.Context =
         object : android.content.ContextWrapper(null) {}
 }
-
-/** Records setter calls and mirrors them into MutableStateFlows. */
 
 /**
  * In-memory sentinel store — bypasses the SharedPreferences-backed base

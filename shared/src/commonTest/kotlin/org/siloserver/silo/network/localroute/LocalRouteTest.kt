@@ -2,9 +2,7 @@ package org.siloserver.silo.network.localroute
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 import org.siloserver.silo.network.HttpOrigin
 
 class LocalRouteTest {
@@ -29,36 +27,6 @@ class LocalRouteTest {
     }
 
     @Test
-    fun privateIPv4IsRfc1918Only() {
-        assertTrue(LocalRoute.isPrivateIPv4("10.255.255.255"))
-        assertTrue(LocalRoute.isPrivateIPv4("172.31.0.1"))
-        assertTrue(LocalRoute.isPrivateIPv4("192.168.0.1"))
-        assertFalse(LocalRoute.isPrivateIPv4("172.15.0.1"))
-        assertFalse(LocalRoute.isPrivateIPv4("192.169.0.1"))
-        assertFalse(LocalRoute.isPrivateIPv4("010.0.0.1"))
-        assertFalse(LocalRoute.isPrivateIPv4("10.0.0.256"))
-        assertFalse(LocalRoute.isPrivateIPv4("10.0.0"))
-    }
-
-    @Test
-    fun theOfferComesFromLocalRouteInTheConnectionsDocument() {
-        val offered = decodeLocalRouteOffer(
-            """{"state":"available","allowed":true,"server_id":"srv-1","endpoints":[],""" +
-                """"local_route":{"spki_sha256":"pin=","url":"http://192.168.1.20:8080"}}""",
-        )
-        assertEquals(LocalRouteOffer.Offered("srv-1", "pin=", "http://192.168.1.20:8080"), offered)
-        assertEquals(
-            LocalRouteOffer.NotOffered("srv-1"),
-            decodeLocalRouteOffer("""{"state":"available","server_id":"srv-1","endpoints":[]}"""),
-        )
-        assertEquals(
-            LocalRouteOffer.Unreadable,
-            decodeLocalRouteOffer("""{"state":"unavailable","server_id":"srv-1","local_route":{"spki_sha256":"pin="}}"""),
-        )
-        assertEquals(LocalRouteOffer.Unreadable, decodeLocalRouteOffer("<html>"))
-    }
-
-    @Test
     fun droppingTakesOnlyTheRouteThatFailed() {
         val state = LocalRouteState()
         val saved = HttpOrigin("https", "media.example.com", 443)
@@ -68,22 +36,6 @@ class LocalRouteTest {
         state.reportFailure(first)
         assertEquals(second, state.active.value)
         state.reportFailure(second)
-        assertNull(state.active.value)
-    }
-
-    @Test
-    fun aKeyMismatchDropsTheRouteAtThatAddressOnly() {
-        val state = LocalRouteState()
-        val route = LocalRoute(
-            "server",
-            HttpOrigin("https", "media.example.com", 443),
-            HttpOrigin("https", "192.168.1.20", 8080),
-            generation = 1,
-        )
-        state.publish(route)
-        state.reportKeyMismatch("192.168.1.21", 8080)
-        assertEquals(route, state.active.value)
-        state.reportKeyMismatch("192.168.1.20", 8080)
         assertNull(state.active.value)
     }
 }

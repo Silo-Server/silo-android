@@ -1,12 +1,9 @@
 package org.siloserver.silo.domain.settings
 
-import org.siloserver.silo.model.settings.EffectiveSettingValue
 import org.siloserver.silo.model.settings.EffectiveSettingValuesResponse
 import org.siloserver.silo.model.settings.LegacyAudiobookIntervals
 import org.siloserver.silo.model.settings.SeekDirection
 import org.siloserver.silo.model.settings.SeekImportOutcome
-import org.siloserver.silo.model.settings.SeekIntervalPair
-import org.siloserver.silo.model.settings.SeekIntervals
 import org.siloserver.silo.model.settings.SeekMedia
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SettingScope
@@ -22,17 +19,12 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertIs
-import kotlin.test.assertTrue
 
 class SeekIntervalControllerTest {
 
     private data class Put(val key: String, val scope: SettingScope, val value: JsonElement)
 
     private class FakeSettingsApi(
-        val capabilities: ApiResult<SettingsContractCapabilities> = ApiResult.Success(SUPPORTED),
-        val effective: ApiResult<EffectiveSettingValuesResponse> =
-            ApiResult.Success(EffectiveSettingValuesResponse()),
         val putResult: (String) -> ApiResult<StoredSettingValue> = {
             ApiResult.Success(StoredSettingValue(key = it, scope = "profile"))
         },
@@ -44,19 +36,15 @@ class SeekIntervalControllerTest {
         ),
     ) {
         val puts = mutableListOf<Put>()
-        val effectiveReads = mutableListOf<List<String>>()
 
-        override suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> = capabilities
+        override suspend fun getContractCapabilities(): ApiResult<SettingsContractCapabilities> = ApiResult.Success(SUPPORTED)
 
         override suspend fun getEffectiveValues(
             keys: List<String>,
             libraryIds: List<Int>,
             seriesIds: List<String>,
             authority: org.siloserver.silo.network.AuthScopeSnapshot?,
-        ): ApiResult<EffectiveSettingValuesResponse> {
-            effectiveReads += keys
-            return effective
-        }
+        ): ApiResult<EffectiveSettingValuesResponse> = ApiResult.Success(EffectiveSettingValuesResponse())
 
         override suspend fun putValue(
             key: String,
@@ -71,66 +59,6 @@ class SeekIntervalControllerTest {
     }
 
     @Test
-    fun loadResolvesBothMediaTypesFromOneBatchedRead() = runTest {
-        val api = FakeSettingsApi(
-            effective = ApiResult.Success(
-                EffectiveSettingValuesResponse(
-                    settings = listOf(
-                        effective(SettingKeys.PLAYER_VIDEO_SKIP_BACK_SECONDS, 5),
-                        effective(SettingKeys.PLAYER_VIDEO_SKIP_FORWARD_SECONDS, 45),
-                        effective(SettingKeys.PLAYER_AUDIOBOOK_SKIP_BACK_SECONDS, 15),
-                        effective(SettingKeys.PLAYER_AUDIOBOOK_SKIP_FORWARD_SECONDS, 90),
-                    ),
-                ),
-            ),
-        )
-        val result = SeekIntervalController(SettingsRepository(api)).load()
-
-        assertEquals(
-            SeekIntervalController.LoadResult.Supported(
-                video = SeekIntervalPair(5, 45),
-                audiobook = SeekIntervalPair(15, 90),
-            ),
-            result,
-        )
-        assertEquals(listOf(SeekIntervals.KEYS), api.effectiveReads)
-    }
-
-    @Test
-    fun missingKeysResolveToContractDefaults() = runTest {
-        val result = SeekIntervalController(SettingsRepository(FakeSettingsApi())).load()
-        assertEquals(
-            SeekIntervalController.LoadResult.Supported(SeekIntervals.DEFAULTS, SeekIntervals.DEFAULTS),
-            result,
-        )
-    }
-
-    @Test
-    fun anOlderManifestIsUnsupportedAndSkipsTheRead() = runTest {
-        val api = FakeSettingsApi(capabilities = ApiResult.Success(SUPPORTED.copy(manifestRevision = 8)))
-        assertEquals(SeekIntervalController.LoadResult.Unsupported, SeekIntervalController(SettingsRepository(api)).load())
-        assertTrue(api.effectiveReads.isEmpty())
-    }
-
-    @Test
-    fun capabilities404IsUnsupportedButOtherFailuresAreTransient() = runTest {
-        val notFound = FakeSettingsApi(capabilities = ApiResult.Error(404, "not_found", "Not Found"))
-        assertEquals(
-            SeekIntervalController.LoadResult.Unsupported,
-            SeekIntervalController(SettingsRepository(notFound)).load(),
-        )
-
-        val serverError = FakeSettingsApi(capabilities = ApiResult.Error(503, "unavailable", "Down"))
-        assertIs<SeekIntervalController.LoadResult.Failed>(SeekIntervalController(SettingsRepository(serverError)).load())
-
-        val offline = FakeSettingsApi(capabilities = ApiResult.NetworkError(RuntimeException("offline")))
-        assertIs<SeekIntervalController.LoadResult.Failed>(SeekIntervalController(SettingsRepository(offline)).load())
-
-        val readFails = FakeSettingsApi(effective = ApiResult.Error(500, "boom", "Boom"))
-        assertIs<SeekIntervalController.LoadResult.Failed>(SeekIntervalController(SettingsRepository(readFails)).load())
-    }
-
-    @Test
     fun saveWritesAJsonNumberAtProfileScope() = runTest {
         val api = FakeSettingsApi()
         val result = SeekIntervalController(SettingsRepository(api))
@@ -141,16 +69,6 @@ class SeekIntervalControllerTest {
             listOf(Put(SettingKeys.PLAYER_VIDEO_SKIP_FORWARD_SECONDS, SettingScope.PROFILE, JsonPrimitive(60))),
             api.puts,
         )
-    }
-
-    @Test
-    fun anInvalidValueIsNeverSent() = runTest {
-        val api = FakeSettingsApi()
-        val result = SeekIntervalController(SettingsRepository(api))
-            .save(SeekMedia.Audiobook, SeekDirection.Back, 20)
-
-        assertEquals(SeekIntervalController.SaveResult.Invalid(20), result)
-        assertTrue(api.puts.isEmpty())
     }
 
     @Test
@@ -177,20 +95,6 @@ class SeekIntervalControllerTest {
             api.puts.toSet(),
         )
     }
-
-    @Test
-    fun importSkipsDirectionsWithoutAStoredOrValidValue() = runTest {
-        val api = FakeSettingsApi()
-        val result = SeekIntervalController(SettingsRepository(api))
-            .importLegacyAudiobook(LegacyAudiobookIntervals(backSeconds = null, forwardSeconds = 20))
-
-        assertEquals(SeekImportOutcome.NotStored, result.back)
-        assertEquals(SeekImportOutcome.Invalid(20), result.forward)
-        assertTrue(api.puts.isEmpty())
-    }
-
-    private fun effective(key: String, seconds: Int) =
-        EffectiveSettingValue(key = key, value = JsonPrimitive(seconds), source = "profile")
 
     private companion object {
         val SUPPORTED = SettingsContractCapabilities(

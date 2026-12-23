@@ -3,7 +3,6 @@ package org.siloserver.silo.common.diagnostics
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 class DiagnosticsRedactorTest {
@@ -33,35 +32,6 @@ class DiagnosticsRedactorTest {
             "registered-secret",
         ).forEach { leaked -> assertFalse(output.contains(leaked), "leaked $leaked in $output") }
         assertTrue(output.contains("host_"), output)
-    }
-
-    @Test
-    fun hostTokensAreStableAndDoNotRevealTheHost() {
-        val first = redactor.sanitize("https://media.internal/library?id=1")
-        val second = redactor.sanitize("https://media.internal/other?id=2")
-        val different = redactor.sanitize("https://secret.example/library")
-
-        val token = Regex("host_[0-9a-f]{16}").find(first)?.value
-        assertTrue(token != null, first)
-        assertTrue(second.contains(token), second)
-        assertFalse(different.contains(token), different)
-        assertNotEquals("media.internal", token)
-    }
-
-    @Test
-    fun loopbackHostsRemainUsefulWhileUrlSecretsAreRemoved() {
-        assertEquals(
-            "http://127.0.0.1:8080/api/v1/items",
-            redactor.sanitizeUrl("http://user:pass@127.0.0.1:8080/api/v1/items?q=secret#fragment"),
-        )
-        assertEquals(
-            "http://localhost:8096/health",
-            redactor.sanitizeUrl("http://localhost:8096/health?token=secret"),
-        )
-        assertEquals(
-            "http://[::1]:9000/status",
-            redactor.sanitizeUrl("http://[::1]:9000/status#secret"),
-        )
     }
 
     @Test

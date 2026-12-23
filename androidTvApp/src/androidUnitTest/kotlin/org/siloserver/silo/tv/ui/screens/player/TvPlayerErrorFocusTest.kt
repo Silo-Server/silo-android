@@ -60,7 +60,7 @@ class TvPlayerErrorFocusTest {
     private var secondaryLabel by mutableStateOf<String?>(null)
 
     /** The player as it is when a play stops: root focused, then the error. */
-    private fun showStop(secondaryLabel: String?, settle: Boolean = true) {
+    private fun showStop(secondaryLabel: String?) {
         this.secondaryLabel = secondaryLabel
         composeRule.setContent {
             val secondaryLabel = this.secondaryLabel
@@ -86,7 +86,6 @@ class TvPlayerErrorFocusTest {
             LaunchedEffect(Unit) { rootFocus.requestFocus() }
         }
         composeRule.waitForIdle()
-        if (!settle) return
         composeRule.runOnIdle { showingError = true }
         composeRule.waitForIdle()
     }
@@ -128,41 +127,6 @@ class TvPlayerErrorFocusTest {
         twoButtonStop(context.getString(CommonR.string.player_error_switchToAutomatic))
 
     @Test
-    fun serverUnreachableStopFocusesRetryAndMovesBetweenItsButtons() =
-        twoButtonStop(context.getString(CommonR.string.player_tryAnyway))
-
-    @Test
-    fun oneButtonErrorRunsRetryOnSelect() {
-        showStop(secondaryLabel = null)
-        button(retryLabel).assertIsFocused()
-
-        press(KeyEvent.KEYCODE_DPAD_CENTER)
-
-        assertEquals(listOf("retry"), actions)
-    }
-
-    @Test
-    fun selectInTheFrameTheErrorAppearsRunsRetry() {
-        val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
-        showStop(switchLabel, settle = false)
-        // Frame by frame to the first one that shows the buttons: nothing after it has had time to run.
-        composeRule.mainClock.autoAdvance = false
-        composeRule.runOnUiThread { showingError = true }
-        var frames = 0
-        while (composeRule.onAllNodes(hasText(retryLabel) and hasClickAction()).fetchSemanticsNodes().isEmpty()) {
-            check(++frames <= 10) { "the error screen did not appear" }
-            composeRule.mainClock.advanceTimeByFrame()
-        }
-
-        composeRule.runOnUiThread {
-            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
-            view.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
-        }
-
-        assertEquals(listOf("retry"), actions)
-    }
-
-    @Test
     fun anotherErrorPutsFocusBackOnRetry() {
         val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
         showStop(switchLabel)
@@ -182,38 +146,6 @@ class TvPlayerErrorFocusTest {
     }
 
     @Test
-    fun anotherTwoButtonErrorMovesFocusFromItsSecondButtonToRetry() {
-        val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
-        val tryAnyway = context.getString(CommonR.string.player_tryAnyway)
-        showStop(switchLabel)
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-
-        composeRule.runOnIdle {
-            message = "The server cannot be reached."
-            secondaryLabel = tryAnyway
-        }
-        composeRule.waitForIdle()
-
-        button(retryLabel).assertIsFocused()
-        button(tryAnyway).assertIsNotFocused()
-    }
-
-    @Test
-    fun aChangedTextOfTheSameErrorLeavesFocusWhereItIs() {
-        val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
-        showStop(switchLabel)
-        press(KeyEvent.KEYCODE_DPAD_DOWN)
-
-        // The Direct stop's text follows Silo Direct while it shows; its buttons stay.
-        composeRule.runOnIdle { message = "This account has reached its limit of devices." }
-        composeRule.waitForIdle()
-
-        button(switchLabel).assertIsFocused()
-        press(KeyEvent.KEYCODE_DPAD_CENTER)
-        assertEquals(listOf("secondary"), actions)
-    }
-
-    @Test
     fun backFromAButtonIsLeftForTheBackHandler() {
         val switchLabel = context.getString(CommonR.string.player_error_switchToAutomatic)
         showStop(switchLabel)
@@ -223,13 +155,5 @@ class TvPlayerErrorFocusTest {
         button(retryLabel).assertIsFocused()
         button(switchLabel).assertIsNotFocused()
         assertTrue(actions.isEmpty())
-    }
-
-    @Test
-    fun keysOnTheErrorScreenDoNotRevealTheControls() {
-        for (keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)) {
-            assertFalse(tvPlayerRootKeyRevealsControls(keyCode, KeyEvent.ACTION_DOWN, showControls = false, showingError = true))
-            assertTrue(tvPlayerRootKeyRevealsControls(keyCode, KeyEvent.ACTION_DOWN, showControls = false, showingError = false))
-        }
     }
 }

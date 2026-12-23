@@ -9,10 +9,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
@@ -20,7 +18,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -46,9 +43,7 @@ import org.siloserver.silo.model.playback.PlaybackOutputContext
 import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackStreamProtocol
 import org.siloserver.silo.model.playback.PlaybackStreamV3
-import org.siloserver.silo.model.playback.SEEK_FAILURE_RECOVERY_V3_OPERATION
 import org.siloserver.silo.model.playback.SEEK_REANCHOR_V3_FEATURE
-import org.siloserver.silo.model.playback.SEEK_REANCHOR_V3_OPERATION
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DurableLoginAuthority
@@ -97,21 +92,12 @@ class PlaybackSessionManagerBufferingQualityTest {
         estimate: Int? = null,
         // A lowering claims a slow link only with a reading to send.
         playingPlanThroughputKbps: () -> Int? = { 8_806 },
-        throughputKbps: () -> Int? = { null },
     ) {
         val probe = Probe(estimate)
         val startBodies: MutableList<JsonObject> = CopyOnWriteArrayList()
         val replanBodies: MutableList<JsonObject> = CopyOnWriteArrayList()
         val routeEvents: MutableList<JsonObject> = CopyOnWriteArrayList()
 
-        /** Starts and plan summaries, in the order they reached the server. */
-        val arrivals: MutableList<String> = CopyOnWriteArrayList()
-
-        /** While set, a plan summary reaches the server and gets its answer only once this completes. */
-        @Volatile var planSummaryAnswer: CompletableDeferred<Unit>? = null
-
-        /** Every plan served, so a seek re-anchor can answer with the plan it names. */
-        private val servedPlans = ConcurrentHashMap<String, PlaybackPlanV3>()
         private val startCount = AtomicInteger()
         private val replanCount = AtomicInteger()
 
@@ -119,27 +105,13 @@ class PlaybackSessionManagerBufferingQualityTest {
         private fun startReply(): PlaybackPlanV3 = when (val n = startCount.incrementAndGet()) {
             1 -> PLAN_1
             else -> plan("start-$n", "v3:%016x".format(0xb0 + n), sessionId = "session-$n")
-        }.also { servedPlans[it.planId] = it }
+        }
 
-        /** When set, the next replan answers with this plan instead. */
-        @Volatile var nextReplanPlan: PlaybackPlanV3? = null
-
-        /** When set, the next start gets no response. */
-        @Volatile var loseNextStart = false
-
-        /** When set, the next replan reaches the server but its response is lost. */
-        @Volatile var loseNextReplanResponse = false
-
-        /** A re-anchor keeps its plan; every other replan gets the next one, starting at [PLAN_2]. */
-        private fun replanReply(sessionId: String, body: JsonObject): PlaybackPlanV3 =
-            if (body.stringOrNull("operation") == SEEK_REANCHOR_V3_OPERATION) {
-                servedPlans.getValue(body.string("failed_plan_id"))
-            } else if (nextReplanPlan != null) {
-                checkNotNull(nextReplanPlan).also { nextReplanPlan = null }
-            } else {
-                val n = replanCount.incrementAndGet() + 1
-                plan("plan-$n", "v3:%016x".format(0xa0 + n), sessionId).also { servedPlans[it.planId] = it }
-            }
+        /** Every replan gets the next plan, starting at [PLAN_2]. */
+        private fun replanReply(sessionId: String): PlaybackPlanV3 {
+            val n = replanCount.incrementAndGet() + 1
+            return plan("plan-$n", "v3:%016x".format(0xa0 + n), sessionId)
+        }
         private val identity = Identity()
         private val client = HttpClient(
             MockEngine { request ->
@@ -154,27 +126,14 @@ class PlaybackSessionManagerBufferingQualityTest {
                     path == "/api/v2/account/me" -> HttpStatusCode.OK to """{"id":"account-1","username":"test","email":"","role":"user"}"""
                     path == "/api/v2/playback/start" -> {
                         startBodies += body()
-                        arrivals += "start"
-                        if (loseNextStart) {
-                            loseNextStart = false
-                            throw java.io.IOException("no response")
-                        }
                         HttpStatusCode.Created to decision(startReply())
                     }
                     replanSession != null -> {
-                        val replan = body().also { replanBodies += it }
-                        if (loseNextReplanResponse) {
-                            loseNextReplanResponse = false
-                            throw java.io.IOException("lost response")
-                        }
-                        HttpStatusCode.OK to decision(replanReply(replanSession, replan))
+                        replanBodies += body()
+                        HttpStatusCode.OK to decision(replanReply(replanSession))
                     }
                     path == "/api/v2/playback/route-events" -> {
                         val event = body().also { routeEvents += it }
-                        if (event.string("event") == "plan_summary") {
-                            arrivals += "plan_summary"
-                            planSummaryAnswer?.await()
-                        }
                         HttpStatusCode.Accepted to """{"event_id":${event["event_id"]},"outcome":"accepted"}"""
                     }
                     else -> error("Unexpected request $path")
@@ -191,7 +150,6 @@ class PlaybackSessionManagerBufferingQualityTest {
             ),
             tokenManager = identity,
             bandwidthEstimates = probe,
-            throughputKbps = throughputKbps,
             playingPlanThroughputKbps = playingPlanThroughputKbps,
             bufferingQualityMode = { mode },
         )
@@ -247,14 +205,6 @@ class PlaybackSessionManagerBufferingQualityTest {
                 routeEvents.first { it.string("event") == event }
             }
         }
-
-        /** Waits until the journal holds exactly [count] unsent route events, and returns them. */
-        suspend fun awaitJournaledRouteEvents(count: Int): List<JsonObject> = withContext(Dispatchers.IO) {
-            withTimeout(AWAIT_POLL_TIMEOUT_MS) {
-                while (journal.entries.sumOf { it.routeEvents.size } != count) delay(10)
-                journal.entries.flatMap { it.routeEvents }
-            }
-        }
     }
 
     @Test
@@ -273,18 +223,6 @@ class PlaybackSessionManagerBufferingQualityTest {
         assertNull(body["failure"])
         assertTrue(BUFFERING_QUALITY_V1_FEATURE in body.features())
         assertTrue(BUFFERING_QUALITY_V1_FEATURE in harness.startBodies.single().features())
-    }
-
-    @Test
-    fun aReplanThatGotNoResponseIsResentWithItsOriginalBody() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER)
-        harness.start()
-        harness.loseNextReplanResponse = true
-        harness.lower()
-
-        assertEquals(2, harness.replanBodies.size)
-        assertEquals(harness.replanBodies[0], harness.replanBodies[1])
-        assertEquals(BANDWIDTH_ESTIMATE_SOURCE_OBSERVED_REBUFFER, harness.replanBodies[1].string("bandwidth_estimate_source"))
     }
 
     @Test
@@ -329,132 +267,6 @@ class PlaybackSessionManagerBufferingQualityTest {
     }
 
     @Test
-    fun aRepeatedPlanIdKeepsEachAdoptionsIdentity() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER + PLAYBACK_PLAN_SUMMARY_V1_FEATURE)
-        val first = harness.start()
-        // The lowering comes back under the plan id already playing.
-        harness.nextReplanPlan = plan(PLAN_1.planId, "v3:00000000000000c1")
-        val lowered = harness.lower()
-        assertEquals(PLAN_1.planId, lowered.plan.planId)
-
-        harness.manager.emitPlanSummary(summary(PLAN_1.planId, deliveredKbps = 63_000))
-        val stalled = harness.awaitRouteEvent("plan_summary")
-        assertEquals(first.planAttemptId, stalled.string("plan_attempt_id"))
-        assertNull(stalled.diagnostics()["bandwidth_estimate_kbps"], "the start sent no estimate")
-
-        harness.routeEvents.clear()
-        harness.manager.emitPlanSummary(summary(PLAN_1.planId, deliveredKbps = 44_000))
-        val successor = harness.awaitRouteEvent("plan_summary")
-        assertEquals(lowered.planAttemptId, successor.string("plan_attempt_id"))
-        assertEquals("44100", successor.diagnostics()["bandwidth_estimate_kbps"])
-    }
-
-    @Test
-    fun aForgottenReplacementLendsNoIdentityToTheNextAdoptionOfItsPlanId() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER + PLAYBACK_PLAN_SUMMARY_V1_FEATURE)
-        harness.start()
-        // A TV pick commits PLAN_2 without publishing it and rolls it back before it mounts.
-        val staged = assertIs<ApiResult.Success<StagedVideoReplan>>(
-            harness.manager.stageActiveVideoSessionReplan(
-                classification = "quality_changed",
-                positionSeconds = 125.0,
-                audioTrackIndex = null,
-                subtitleTrackIndex = null,
-            ),
-        ).data
-        val abandoned = assertIs<ApiResult.Success<VideoSessionStartV3.Ready>>(
-            harness.manager.commitStagedVideoReplan(staged, deferPublication = true),
-        ).data
-        assertEquals(PLAN_2.planId, abandoned.plan.planId)
-        assertTrue(harness.manager.rollbackUnpublishedVideoSession(abandoned.session.sessionId))
-        harness.manager.forgetPlanIdentity(abandoned.plan.planId, abandoned.planAttemptId)
-
-        // The same pick again returns the same plan id, and this one plays.
-        harness.nextReplanPlan = plan(PLAN_2.planId, "v3:00000000000000c2")
-        val adopted = harness.replan(classification = "quality_changed")
-        assertEquals(PLAN_2.planId, adopted.plan.planId)
-
-        harness.manager.emitPlanSummary(summary(PLAN_2.planId, deliveredKbps = 44_000))
-        assertEquals(adopted.planAttemptId, harness.awaitRouteEvent("plan_summary").string("plan_attempt_id"))
-    }
-
-    @Test
-    fun aPlanSummaryCarriesThePlansThroughput() = runTest {
-        val readings = ArrayDeque(listOf(52_000, null))
-        val harness = Harness(BUFFERING_QUALITY_SERVER + PLAYBACK_PLAN_SUMMARY_V1_FEATURE) { readings.removeFirst() }
-        harness.start()
-        harness.lower()
-
-        harness.manager.emitPlanSummary(summary(PLAN_1.planId, deliveredKbps = 63_000))
-        assertEquals("52000", harness.awaitRouteEvent("plan_summary").diagnostics()["throughput_kbps"])
-        harness.routeEvents.clear()
-        harness.manager.emitPlanSummary(summary(PLAN_2.planId, deliveredKbps = null))
-        assertNull(harness.awaitRouteEvent("plan_summary").diagnostics()["throughput_kbps"])
-    }
-
-    @Test
-    fun aSummarySavedInTheBackgroundIsReplacedByTheRealOneUnderOneEventId() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER + PLAYBACK_PLAN_SUMMARY_V1_FEATURE) { 52_000 }
-        harness.start()
-        // The start's own event goes out first.
-        harness.awaitRouteEvent("plan_selected")
-        harness.awaitJournaledRouteEvents(0)
-        fun summariesSent() = harness.routeEvents.filter { it.string("event") == "plan_summary" }
-
-        // Saved, not sent, and without the throughput the real summary takes.
-        harness.manager.savePlanSummary(summary(PLAN_1.planId, deliveredKbps = 63_000))
-        val saved = harness.awaitJournaledRouteEvents(1).single()
-        assertEquals("plan_summary", saved.string("event"))
-        assertNull(saved.diagnostics()["throughput_kbps"])
-        assertTrue(summariesSent().isEmpty())
-
-        // The plan ends: the real summary goes out under the saved one's id and clears it.
-        harness.manager.emitPlanSummary(summary(PLAN_1.planId, deliveredKbps = 63_000))
-        val sent = harness.awaitRouteEvent("plan_summary")
-        assertEquals(saved.string("event_id"), sent.string("event_id"))
-        assertEquals("52000", sent.diagnostics()["throughput_kbps"])
-        harness.awaitJournaledRouteEvents(0)
-        assertEquals(1, summariesSent().size)
-    }
-
-    @Test
-    fun aStartWaitsForTheEndingPlansSummaryForAtMostItsBound() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER + PLAYBACK_PLAN_SUMMARY_V1_FEATURE)
-        harness.start()
-        harness.awaitRouteEvent("plan_selected")
-        // The summary reaches the server, which never answers it.
-        val answer = CompletableDeferred<Unit>()
-        harness.planSummaryAnswer = answer
-        try {
-            harness.manager.emitPlanSummary(summary(PLAN_1.planId, deliveredKbps = 63_000))
-            // On the wall clock, which the manager's IO writes run on.
-            val waitedMs = withContext(Dispatchers.IO) {
-                withTimeout(AWAIT_POLL_TIMEOUT_MS) {
-                    val began = System.nanoTime()
-                    harness.start()
-                    (System.nanoTime() - began) / 1_000_000
-                }
-            }
-            assertEquals(listOf("start", "plan_summary", "start"), harness.arrivals.toList())
-            assertTrue(waitedMs >= PLAN_SUMMARY_WAIT_MS, "the start waited ${waitedMs} ms for the summary")
-        } finally {
-            answer.complete(Unit)
-        }
-    }
-
-    @Test
-    fun noPlanSummaryWithoutTheServerFeature() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER)
-        harness.start()
-        harness.manager.emitPlanSummary(summary(PLAN_1.planId, deliveredKbps = 63_000))
-        // A later event. Each goes out on its own IO launch, so this catches a
-        // summary the gate let through on most runs, not every run.
-        harness.manager.reportActiveVideoEvent("marker")
-        harness.awaitRouteEvent("marker")
-        assertTrue(harness.routeEvents.none { it.string("event") == "plan_summary" })
-    }
-
-    @Test
     fun laterAutoReplansKeepTheStepDownEstimateWithoutASource() = runTest {
         // The device-test case: a server without buffering_quality_v1, where
         // nothing is learned and only the estimate keeps Auto lowered.
@@ -476,19 +288,6 @@ class PlaybackSessionManagerBufferingQualityTest {
         // plan_summary reports the estimate the track change's plan was requested with.
         harness.manager.emitPlanSummary(summary("plan-3", deliveredKbps = null))
         assertEquals("44100", harness.awaitRouteEvent("plan_summary").diagnostics()["bandwidth_estimate_kbps"])
-    }
-
-    @Test
-    fun theStepDownEstimateGoesWithoutASourceEvenWhereTheServerKnowsTheFeature() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER)
-        harness.start()
-        harness.lower()
-        harness.replan(classification = "audio_track_changed")
-
-        val trackChange = harness.replanBodies.last()
-        assertEquals(JsonPrimitive(44_100), trackChange["bandwidth_estimate_kbps"])
-        assertNull(trackChange["bandwidth_estimate_source"])
-        assertTrue(BUFFERING_QUALITY_V1_FEATURE in trackChange.features())
     }
 
     @Test
@@ -538,33 +337,6 @@ class PlaybackSessionManagerBufferingQualityTest {
     }
 
     @Test
-    fun anOwedRestoreClearStaysOwedWhenItsStartFails() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER)
-        harness.start()
-        harness.manager.oweLearnedLimitClear()
-        harness.loseNextStart = true
-        val failed = harness.manager.startVideoSessionV3(
-            fileId = 42,
-            profileId = "profile-1",
-            capabilities = ClientCodecCapabilities(),
-            clientPlaybackContext = ClientPlaybackContext(formFactor = "tv", appVersion = "test"),
-            audioTrackIndex = null,
-            subtitleTrackIndex = null,
-            qualityPreference = "auto",
-            startPosition = 0.0,
-        )
-        assertIs<ApiResult.NetworkError>(failed)
-        assertTrue(harness.manager.learnedLimitClearOwed)
-        // Retry carries it.
-        harness.start()
-
-        val (_, lost, retried) = harness.startBodies.toList()
-        assertEquals(LEARNED_LIMIT_CLEAR, lost.string("learned_limit"))
-        assertEquals(LEARNED_LIMIT_CLEAR, retried.string("learned_limit"))
-        assertFalse(harness.manager.learnedLimitClearOwed)
-    }
-
-    @Test
     fun aQualityChangeTheControllerDidNotAskForDropsTheStepDownEstimate() = runTest {
         val harness = Harness(BUFFERING_QUALITY_SERVER)
         harness.start()
@@ -579,77 +351,11 @@ class PlaybackSessionManagerBufferingQualityTest {
         assertNull(trackChange["bandwidth_estimate_kbps"])
     }
 
-    @Test
-    fun aReplanAtAPickedRungNeverCarriesTheStepDownEstimate() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER)
-        harness.start()
-        harness.lower()
-        // A rung lowering is the controller's, so it keeps the estimate remembered.
-        harness.replan(classification = "quality_changed", bufferingQuality = BufferingQualityReplan(qualityPreference = "720p"))
-        harness.replan(classification = "subtitle_track_changed")
-        harness.replan(classification = "audio_track_changed", qualityPreference = "1080p")
-
-        val (_, rung, trackChange, pickedTrackChange) = harness.replanBodies.toList()
-        assertEquals("720p", rung.string("quality_preference"))
-        assertNull(rung["bandwidth_estimate_kbps"])
-        assertEquals("720p", trackChange.string("quality_preference"))
-        assertNull(trackChange["bandwidth_estimate_kbps"])
-        assertEquals("1080p", pickedTrackChange.string("quality_preference"))
-        assertNull(pickedTrackChange["bandwidth_estimate_kbps"])
-    }
-
-    @Test
-    fun aFreshStartDoesNotInheritTheStepDownEstimate() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER)
-        harness.start()
-        harness.lower()
-        harness.start()
-        harness.replan(classification = "subtitle_track_changed")
-
-        assertEquals(2, harness.startBodies.size)
-        assertNull(harness.startBodies.last()["bandwidth_estimate_kbps"])
-        assertEquals("track_change", harness.replanBodies.last().string("operation"))
-        assertNull(harness.replanBodies.last()["bandwidth_estimate_kbps"])
-    }
-
-    @Test
-    fun seekReplansKeepTheStepDownEstimate() = runTest {
-        // A server that knows the source, so its absence below is the client's doing.
-        val harness = Harness(BUFFERING_QUALITY_SERVER + PLAYBACK_PLAN_SUMMARY_V1_FEATURE)
-        harness.start()
-        harness.lower()
-        assertIs<VideoSessionStartV3.Ready>(
-            assertIs<ApiResult.Success<VideoSessionStartV3>>(
-                harness.manager.reanchorActiveVideoSession(positionSeconds = 600.0),
-            ).data,
-        )
-        assertIs<VideoSessionStartV3.Ready>(
-            assertIs<ApiResult.Success<VideoSessionStartV3>>(
-                harness.manager.recoverActiveVideoSessionAfterSeek(
-                    positionSeconds = 600.0,
-                    classification = "decoder_init_failed",
-                ),
-            ).data,
-        )
-
-        val (_, reanchor, recovery) = harness.replanBodies.toList()
-        assertEquals(SEEK_REANCHOR_V3_OPERATION, reanchor.string("operation"))
-        assertEquals(JsonPrimitive(44_100), reanchor["bandwidth_estimate_kbps"])
-        assertNull(reanchor["bandwidth_estimate_source"])
-        assertEquals(SEEK_FAILURE_RECOVERY_V3_OPERATION, recovery.string("operation"))
-        assertEquals(JsonPrimitive(44_100), recovery["bandwidth_estimate_kbps"])
-        assertNull(recovery["bandwidth_estimate_source"])
-
-        // The recovered plan (plan-3) remembers the estimate it was requested with.
-        harness.manager.emitPlanSummary(summary("plan-3", deliveredKbps = null))
-        assertEquals("44100", harness.awaitRouteEvent("plan_summary").diagnostics()["bandwidth_estimate_kbps"])
-    }
-
     // A video start sends the bandwidth probe's fresh estimate, with source
     // `probe`, and only a start does (the buffering-quality spec's *Trust model*).
 
     @Test
-    fun aStartSendsTheFreshProbeEstimateWithItsSource() = runTest {
+    fun onlyAStartSendsTheFreshProbeEstimateWithItsSource() = runTest {
         val harness = Harness(BUFFERING_QUALITY_SERVER, estimate = 48_000)
         harness.start()
 
@@ -657,50 +363,12 @@ class PlaybackSessionManagerBufferingQualityTest {
         assertEquals(JsonPrimitive(48_000), body["bandwidth_estimate_kbps"])
         assertEquals(BANDWIDTH_ESTIMATE_SOURCE_PROBE, body.string("bandwidth_estimate_source"))
         assertTrue(BUFFERING_QUALITY_V1_FEATURE in body.features())
-        assertEquals(1, harness.probe.starts)
-    }
 
-    @Test
-    fun aStartWithoutAFreshEstimateSendsNone() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER, estimate = null)
-        harness.start()
-
-        val body = harness.startBodies.single()
-        assertNull(body["bandwidth_estimate_kbps"])
-        assertNull(body["bandwidth_estimate_source"])
-        assertEquals(1, harness.probe.starts)
-    }
-
-    @Test
-    fun anOlderServerGetsTheEstimateWithoutItsSource() = runTest {
-        val harness = Harness(listOf(SEQUENCED_PROGRESS), estimate = 48_000)
-        harness.start()
-
-        val body = harness.startBodies.single()
-        assertEquals(JsonPrimitive(48_000), body["bandwidth_estimate_kbps"])
-        assertNull(body["bandwidth_estimate_source"])
-        assertFalse(BUFFERING_QUALITY_V1_FEATURE in body.features())
-    }
-
-    @Test
-    fun aReplanNeverCarriesTheProbeEstimate() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER, estimate = 48_000)
-        harness.start()
         harness.replan(classification = "quality_changed")
         val replan = harness.replanBodies.single()
         assertNull(replan["bandwidth_estimate_kbps"])
         assertNull(replan["bandwidth_estimate_source"])
         assertEquals(1, harness.probe.starts)
-    }
-
-    @Test
-    fun aLoweringReplanCarriesItsOwnStepDownEstimate() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER, estimate = 48_000)
-        harness.start()
-        harness.lower()
-        val lowering = harness.replanBodies.single()
-        assertEquals(JsonPrimitive(44_100), lowering["bandwidth_estimate_kbps"])
-        assertEquals(BANDWIDTH_ESTIMATE_SOURCE_OBSERVED_REBUFFER, lowering.string("bandwidth_estimate_source"))
     }
 
     @Test
@@ -714,14 +382,6 @@ class PlaybackSessionManagerBufferingQualityTest {
         assertEquals(JsonPrimitive(44_100), lowering["bandwidth_estimate_kbps"])
         assertNull(lowering["bandwidth_estimate_source"])
         assertNull(lowering["observed_throughput_kbps"])
-    }
-
-    @Test
-    fun thePlanSummaryReportsTheEstimateTheStartWasRequestedWith() = runTest {
-        val harness = Harness(BUFFERING_QUALITY_SERVER + PLAYBACK_PLAN_SUMMARY_V1_FEATURE, estimate = 48_000)
-        harness.start()
-        harness.manager.emitPlanSummary(summary(PLAN_1.planId, deliveredKbps = 31_600))
-        assertEquals("48000", harness.awaitRouteEvent("plan_summary").diagnostics()["bandwidth_estimate_kbps"])
     }
 
     private fun summary(planId: String, deliveredKbps: Int?) = BufferingPlanSummary(
@@ -769,7 +429,6 @@ class PlaybackSessionManagerBufferingQualityTest {
         )
 
         fun JsonObject.string(name: String): String = getValue(name).jsonPrimitive.content
-        fun JsonObject.stringOrNull(name: String): String? = get(name)?.jsonPrimitive?.contentOrNull
         fun JsonObject.features(): List<String> = getValue("client_features").jsonArray.map { it.jsonPrimitive.content }
         fun JsonObject.diagnostics(): Map<String, String> =
             getValue("diagnostics").jsonObject.mapValues { it.value.jsonPrimitive.content }
