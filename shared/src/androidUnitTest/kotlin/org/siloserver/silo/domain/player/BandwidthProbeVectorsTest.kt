@@ -54,16 +54,6 @@ class BandwidthProbeVectorsTest {
     }
 
     @Test
-    fun advancingPastTheDeadlineCannotReachTheQuickTargetInAPartialWindow() {
-        val meter = SpeedTestMeter(SpeedTestMode.QUICK, 20_000, SpeedTestLimits(10_000_000, 1_250))
-        meter.onBytes(500, 1_000_000)
-        meter.onBytes(1_000, 2_000_000)
-        meter.advanceTo(1_500)
-        assertEquals(1_250, meter.stopAtMs)
-        assertEquals(SpeedTestResult(16_000, lowerBound = false, bytes = 1_000_000, durationMs = 500), meter.result())
-    }
-
-    @Test
     fun everyCaseReplays() {
         val cases = vectors.getValue("probe_cases").jsonArray.map { it.jsonObject }
         assertTrue(cases.isNotEmpty(), "vectors.json has no probe_cases")

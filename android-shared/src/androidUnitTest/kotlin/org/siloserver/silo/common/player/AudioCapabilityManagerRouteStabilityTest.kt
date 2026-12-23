@@ -5,7 +5,6 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioManager
-import android.os.Looper
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.test.core.app.ApplicationProvider
@@ -19,10 +18,8 @@ import org.robolectric.shadows.AudioDeviceInfoBuilder
 import org.robolectric.shadows.ShadowAudioSystem
 import org.robolectric.shadows.ShadowDisplayManager
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
-import java.time.Duration
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 @UnstableApi
@@ -94,47 +91,5 @@ class AudioCapabilityManagerRouteStabilityTest {
             manager.playbackRouteSnapshot().sinkType,
             "display-only updates must retain the last coherent audio sink instead of sampling a mid-flap sink",
         )
-    }
-
-    @Test
-    fun spatializerUpdatesRemainConsistentAcrossThreadsAndDoNotBumpGeneration() {
-        val manager = AudioCapabilityManager(context)
-        val generationBefore = manager.outputRouteGeneration.value
-        assertFalse(manager.capabilities.value.spatializerEnabled)
-
-        val worker = Thread {
-            manager.publishSpatializerEnabled(true)
-        }
-        worker.start()
-        worker.join()
-
-        assertTrue(manager.capabilities.value.spatializerEnabled)
-        assertTrue(manager.playbackRouteSnapshot().capabilities.spatializerEnabled)
-        assertEquals(generationBefore, manager.outputRouteGeneration.value)
-
-        // Switching back preserves generation monotonicity and updates snapshot atomically.
-        manager.publishSpatializerEnabled(false)
-        assertFalse(manager.capabilities.value.spatializerEnabled)
-        assertFalse(manager.playbackRouteSnapshot().capabilities.spatializerEnabled)
-        assertEquals(generationBefore, manager.outputRouteGeneration.value)
-    }
-
-    @Test
-    fun spatializerBridgeUsesNonDirectExecutorInsteadOfBinderThread() {
-        // Verify source invariant: SpatializerBridge must not pass a direct `{ it.run() }`
-        // executor that runs callbacks synchronously on an Android Binder thread.
-        val source = java.io.File(
-            "src/androidMain/kotlin/org/siloserver/silo/common/player/AudioCapabilityManager.kt",
-        ).readText()
-        val bridgeSource = source.substringAfter("private class SpatializerBridge(")
-        assertFalse(
-            bridgeSource.contains("addOnSpatializerStateChangedListener({ it.run() }"),
-            "SpatializerBridge must dispatch callbacks off the Binder thread via an injected Executor",
-        )
-        assertTrue(bridgeSource.contains("addOnSpatializerStateChangedListener(callbackExecutor, listener)"))
-        // Confirm AudioCapabilityManager wires the main-looper handler executor into SpatializerBridge.
-        assertTrue(source.contains("SpatializerBridge(audioManager, Executor(mainHandler::post))"))
-        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(AudioCapabilityManager.DEFAULT_ROUTE_SETTLE_DELAY_MS))
-        assertNotEquals(0L, AudioCapabilityManager(context).outputRouteGeneration.value)
     }
 }

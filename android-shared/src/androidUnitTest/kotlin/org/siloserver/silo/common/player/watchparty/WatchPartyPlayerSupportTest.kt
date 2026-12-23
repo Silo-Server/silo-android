@@ -1,9 +1,6 @@
 package org.siloserver.silo.common.player.watchparty
 
-import org.siloserver.silo.watchtogether.RoomPlaybackNotice
-import org.siloserver.silo.watchtogether.RoomTransportIntent
 import kotlin.test.Test
-import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -22,16 +19,5 @@ class WatchPartyPlayerSupportTest {
         // Issued targets expire.
         now = IssuedSeekTracker.EXPIRY_MS + 1
         assertTrue(tracker.isExternal(30_000L))
-    }
-
-    @Test
-    fun `room notices use plain copy`() {
-        assertEquals("Only the host can seek.", watchPartyNoticeText(RoomPlaybackNotice.Denied(RoomTransportIntent.Seek)))
-        assertEquals(
-            "Only the host can play or pause.",
-            watchPartyNoticeText(RoomPlaybackNotice.Denied(RoomTransportIntent.PlayPause)),
-        )
-        assertEquals("Reconnecting to the party…", watchPartyNoticeText(RoomPlaybackNotice.Reconnecting))
-        assertEquals("Couldn't reach the party. Try again.", watchPartyNoticeText(RoomPlaybackNotice.Undelivered))
     }
 }

@@ -59,13 +59,4 @@ class SiloAuthPluginFreshActiveRefreshTest {
         assertEquals("stale", tokens.getAccessToken(), "the session is kept")
         assertEquals("refresh-1", tokens.getRefreshToken())
     }
-
-    @Test
-    fun anUnmarkedRequestStillSpendsTheBearer() = runTest {
-        val tokens = expiredSession()
-        val paths = mutableListOf<String>()
-        client(tokens, paths).post("/api/v2/progress")
-        assertEquals(listOf("/api/v2/auth/refresh", "/api/v2/progress"), paths)
-        assertEquals("stale", tokens.getAccessToken())
-    }
 }

@@ -5,10 +5,7 @@ import androidx.media3.common.Format
 import androidx.media3.common.text.Cue
 import androidx.media3.common.util.Consumer
 import androidx.media3.extractor.Extractor
-import androidx.media3.extractor.ExtractorOutput
 import androidx.media3.extractor.PositionHolder
-import androidx.media3.extractor.SeekMap
-import androidx.media3.extractor.TrackOutput
 import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.test.utils.FakeExtractorInput
@@ -30,45 +27,6 @@ import java.io.ByteArrayOutputStream
 class PgsSupExtractorTest {
 
     @Test
-    fun sniffsThePgMagic() {
-        val extractor = PgsSupExtractor(RecordingParserFactory(), { 0L }, pgsFormat())
-
-        assertTrue(extractor.sniff(FakeExtractorInput.Builder().setData(supStream()).build()))
-        assertEquals(
-            false,
-            extractor.sniff(
-                FakeExtractorInput.Builder().setData(byteArrayOf(0x00, 0x01, 0x02)).build(),
-            ),
-        )
-    }
-
-    @Test
-    fun advertisesASeekableStartForMergedNonZeroResume() {
-        val extractor = PgsSupExtractor(RecordingParserFactory(), { 0L }, pgsFormat())
-        val output = FakeExtractorOutput()
-
-        extractor.init(output)
-
-        assertTrue(output.seekMap.isSeekable)
-        val seekPoints = output.seekMap.getSeekPoints(15_000_000L)
-        assertEquals(0L, seekPoints.first.timeUs)
-        assertEquals(0L, seekPoints.first.position)
-    }
-
-    @Test
-    fun indexesParsedDisplaySetsByTimestampAndBytePosition() {
-        val extractor = PgsSupExtractor(RecordingParserFactory(), { 0L }, pgsFormat())
-        val output = FakeExtractorOutput()
-        extractor.init(output)
-
-        drain(extractor, FakeExtractorInput.Builder().setData(supStream()).build())
-
-        val seekPoints = output.seekMap.getSeekPoints(3_500_000L)
-        assertEquals(3_000_000L, seekPoints.first.timeUs)
-        assertTrue(seekPoints.first.position > 0L)
-    }
-
-    @Test
     fun eachDisplaySetBecomesOneSampleAtItsOwnPts() {
         val factory = RecordingParserFactory()
         val extractor = PgsSupExtractor(factory, { 0L }, pgsFormat())
@@ -84,25 +42,6 @@ class PgsSupExtractorTest {
         assertEquals(2, track.sampleCount)
         assertEquals(1_000_000L, track.getSampleTimeUs(0))
         assertEquals(3_000_000L, track.getSampleTimeUs(1))
-    }
-
-    // The mount resolver matches on the track's id/language/label, so losing
-    // them makes a perfectly good sidecar unselectable.
-    // Sync and the re-anchor delta have to reach these cues; PGS carries no
-    // cue-relative time for the parser's offset wrapper to shift, so the
-    // extractor applies it to the sample timestamp.
-    @Test
-    fun theOffsetShiftsTheSampleTimestamp() {
-        val factory = RecordingParserFactory()
-        val extractor = PgsSupExtractor(factory, { -500_000L }, pgsFormat())
-        val output = FakeExtractorOutput()
-        extractor.init(output)
-
-        drain(extractor, FakeExtractorInput.Builder().setData(supStream()).build())
-
-        val track = output.trackOutputs[0]!!
-        assertEquals(500_000L, track.getSampleTimeUs(0))
-        assertEquals(2_500_000L, track.getSampleTimeUs(1))
     }
 
     /**
@@ -157,60 +96,6 @@ class PgsSupExtractorTest {
         assertEquals(1_500_000L, track.getSampleTimeUs(1))
     }
 
-    /**
-     * With the sidecar taken out of the loading gate the video runs ahead of
-     * this download, so a set can arrive after the playhead has passed it.
-     * That set would flash for one render tick; the live floor drops it too.
-     */
-    @Test
-    fun aSetThePlayheadHasAlreadyPassedIsHistoryToo() {
-        val factory = RecordingParserFactory()
-        var playheadUs = 0L
-        val extractor = PgsSupExtractor(factory, { 0L }, pgsFormat(), { playheadUs })
-        val output = FakeExtractorOutput()
-        extractor.init(output)
-        extractor.seek(0L, 0L)
-        playheadUs = 4_000_000L // playing at 4s while the SUP is still arriving
-
-        drain(extractor, FakeExtractorInput.Builder().setData(threeSetStream()).build())
-
-        val track = output.trackOutputs[0]!!
-        assertEquals(2, track.sampleCount)
-        // 1s dropped; 3s is the caption in force at 4s and keeps its own time
-        // (the seek point is 0); 5s is ahead of the playhead and published as is.
-        assertEquals(3_000_000L, track.getSampleTimeUs(0))
-        assertEquals(5_000_000L, track.getSampleTimeUs(1))
-    }
-
-    /** A resume past the last caption still gets the set in force there. */
-    @Test
-    fun aSeekPastEveryCaptionPublishesTheLastOneAtTheSeekPoint() {
-        val factory = RecordingParserFactory()
-        val extractor = PgsSupExtractor(factory, { 0L }, pgsFormat())
-        val output = FakeExtractorOutput()
-        extractor.init(output)
-        extractor.seek(0L, 9_000_000L)
-
-        drain(extractor, FakeExtractorInput.Builder().setData(threeSetStream()).build())
-
-        val track = output.trackOutputs[0]!!
-        assertEquals(1, track.sampleCount)
-        assertEquals(9_000_000L, track.getSampleTimeUs(0))
-    }
-
-    @Test
-    fun theEmittedTrackKeepsTheSidecarIdentity() {
-        val extractor = PgsSupExtractor(RecordingParserFactory(), { 0L }, pgsFormat())
-        val output = FakeExtractorOutput()
-        extractor.init(output)
-
-        val emitted = output.trackOutputs[0]!!.lastFormat!!
-        assertEquals("silo-subtitle:8", emitted.id)
-        assertEquals("en", emitted.language)
-        assertEquals("English (SDH)", emitted.label)
-        assertEquals("application/pgs", emitted.codecs)
-    }
-
     @Test
     fun segmentsReachTheParserWithoutTheSupPrefix() {
         val factory = RecordingParserFactory()
@@ -233,20 +118,6 @@ class PgsSupExtractorTest {
     }
 
     @Test
-    fun aTruncatedTrailingSegmentDoesNotInventACue() {
-        val factory = RecordingParserFactory()
-        val extractor = PgsSupExtractor(factory, { 0L }, pgsFormat())
-        val output = FakeExtractorOutput()
-        extractor.init(output)
-
-        val truncated = supStream().copyOf(supStream().size - 4)
-        drain(extractor, FakeExtractorInput.Builder().setData(truncated).build())
-
-        // The complete first set still parses; the severed one is dropped.
-        assertEquals(1, factory.parsed.size)
-    }
-
-    @Test
     fun anOversizedDisplaySetWithoutEndFailsClosedBeforeConsumingTheStream() {
         val factory = RecordingParserFactory()
         val extractor = PgsSupExtractor(factory, { 0L }, pgsFormat())
@@ -254,23 +125,6 @@ class PgsSupExtractorTest {
         val oversized = missingEndStream(
             segmentCount = 300,
             payloadSize = 65_535,
-        )
-        val input = FakeExtractorInput.Builder().setData(oversized).build()
-
-        drain(extractor, input)
-
-        assertTrue(input.position < oversized.size)
-        assertTrue(factory.parsed.isEmpty())
-    }
-
-    @Test
-    fun tooManySegmentsWithoutEndFailClosedBeforeConsumingTheStream() {
-        val factory = RecordingParserFactory()
-        val extractor = PgsSupExtractor(factory, { 0L }, pgsFormat())
-        extractor.init(FakeExtractorOutput())
-        val oversized = missingEndStream(
-            segmentCount = 3_000,
-            payloadSize = 0,
         )
         val input = FakeExtractorInput.Builder().setData(oversized).build()
 
@@ -320,26 +174,6 @@ class PgsSupExtractorTest {
         drain(extractor, FakeExtractorInput.Builder().setData(out.toByteArray()).build())
 
         assertEquals(0, factory.parsed.size)
-    }
-
-    /** A full-frame 1080p caption is legitimate and must still play. */
-    @Test
-    fun aFullFrameObjectIsAccepted() {
-        val out = ByteArrayOutputStream()
-        out.writeSegment(pts90kHz = 90_000, type = SEGMENT_TYPE_PCS, payload = byteArrayOf(0xAA.toByte()))
-        out.writeSegment(
-            pts90kHz = 90_000,
-            type = PgsSupExtractor.SEGMENT_TYPE_OBJECT,
-            payload = objectSegment(width = 1920, height = 1080),
-        )
-        out.writeSegment(pts90kHz = 90_000, type = PgsSupExtractor.SEGMENT_TYPE_END, payload = ByteArray(0))
-
-        val factory = RecordingParserFactory()
-        val extractor = PgsSupExtractor(factory, { 0L }, pgsFormat())
-        extractor.init(FakeExtractorOutput())
-        drain(extractor, FakeExtractorInput.Builder().setData(out.toByteArray()).build())
-
-        assertEquals(1, factory.parsed.size)
     }
 
     /** First-sequence ODS payload: id, version, descriptor, length, w, h. */

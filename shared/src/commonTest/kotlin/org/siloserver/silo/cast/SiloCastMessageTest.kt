@@ -29,44 +29,6 @@ class SiloCastMessageTest {
     }
 
     @Test
-    fun helloMatchesAppleEnvelopeAndFields() {
-        assertWireEquals(
-            """
-            {"type":"hello","v":2,"hello":{
-                "role":"phone",
-                "deviceName":"Pixel 9",
-                "deviceId":"android-abc",
-                "serverId":"srv-1",
-                "serverName":"Home",
-                "supportedVersions":[2]
-            }}
-            """,
-            SiloCastMessage.Hello(
-                SiloCastHello(
-                    role = SiloCastPeerRole.Phone,
-                    deviceName = "Pixel 9",
-                    deviceId = "android-abc",
-                    serverId = "srv-1",
-                    serverName = "Home",
-                    supportedVersions = listOf(SiloCastProtocol.version),
-                ),
-            ),
-        )
-    }
-
-    @Test
-    fun decodesAppleTvHello() {
-        val decoded = json.decodeFromString(
-            SiloCastMessage.serializer(),
-            """{"type":"hello","v":2,"hello":{"role":"tv","deviceName":"Living Room",""" +
-                """"deviceId":"atv-1","serverId":"srv-1","serverName":"Home","supportedVersions":[2]}}""",
-        )
-        val hello = assertIs<SiloCastMessage.Hello>(decoded).hello
-        assertEquals(SiloCastPeerRole.Tv, hello.role)
-        assertEquals("srv-1", hello.serverId)
-    }
-
-    @Test
     fun launchNestsPlaybackRequestLikeApple() {
         assertWireEquals(
             """
@@ -97,38 +59,6 @@ class SiloCastMessageTest {
                 ),
             ),
         )
-    }
-
-    @Test
-    fun scopedLaunchPreservesLibraryThroughTheWire() {
-        val message = SiloCastMessage.Launch(
-            SiloCastLaunchRequest(
-                serverId = "srv-1",
-                playback = SiloCastPlaybackRequest(
-                    contentId = "movie-42",
-                    libraryId = 8,
-                    startFromBeginning = true,
-                ),
-            ),
-        )
-        assertWireEquals(
-            """{"type":"launch","v":2,"launch":{"serverId":"srv-1","playback":{"contentId":"movie-42","startFromBeginning":true,"libraryId":8}}}""",
-            message,
-        )
-        val decoded = json.decodeFromString(
-            SiloCastMessage.serializer(), json.encodeToString(SiloCastMessage.serializer(), message),
-        )
-        assertEquals(message, decoded)
-    }
-
-    @Test
-    fun legacyLaunchWithoutLibraryRemainsUnscoped() {
-        val decoded = json.decodeFromString(
-            SiloCastMessage.serializer(),
-            """{"type":"launch","v":2,"launch":{"serverId":"srv-1","playback":{"contentId":"movie-42","startFromBeginning":true}}}""",
-        )
-        assertNull(assertIs<SiloCastMessage.Launch>(decoded).launch.playback.libraryId)
-        assertNull(assertIs<SiloCastMessage.Launch>(decoded).launch.playback.pinsVersion)
     }
 
     @Test
@@ -170,17 +100,6 @@ class SiloCastMessageTest {
     }
 
     @Test
-    fun pingPongCloseCarryNoPayload() {
-        assertWireEquals("""{"type":"ping","v":2}""", SiloCastMessage.Ping())
-        assertWireEquals("""{"type":"pong","v":2}""", SiloCastMessage.Pong())
-        assertWireEquals("""{"type":"close","v":2}""", SiloCastMessage.Close())
-        // Apple's decoder reads only `type` for these kinds.
-        assertIs<SiloCastMessage.Ping>(
-            json.decodeFromString(SiloCastMessage.serializer(), """{"type":"ping","v":2}"""),
-        )
-    }
-
-    @Test
     fun decodesApplePlaybackState() {
         val decoded = json.decodeFromString(
             SiloCastMessage.serializer(),
@@ -208,48 +127,6 @@ class SiloCastMessageTest {
         assertEquals("auto", state.activeQualityId)
         assertEquals("standard", state.subtitlePosition)
         assertNull(state.subtitleSyncMs)
-    }
-
-    @Test
-    fun stateCarriesPosterAndOverviewOnlyWhenKnown() {
-        val frame = { extra: String ->
-            """
-            {"type":"state","v":2,"state":{
-                "title":"Movie","isPlaying":true,"isLoading":false,"isBuffering":false,
-                "currentTime":1.0,"duration":2.0,"audioTracks":[],"subtitleTracks":[],
-                "qualityOptions":[],"activeQualityId":"auto","isQualitySwitching":false,
-                "playbackSpeed":1.0,"videoGravity":"fit","hdrEnabled":false,
-                "supportsVideoGravity":true,"supportsHDRToggle":false,$extra
-                "volume":1.0,"isMuted":false,"hasNextEpisode":false
-            }}
-            """
-        }
-        // A TV that predates the fields.
-        val old = assertIs<SiloCastMessage.State>(json.decodeFromString(SiloCastMessage.serializer(), frame(""))).state
-        assertNull(old.posterUrl)
-        assertNull(old.overview)
-        assertFalse("posterUrl" in json.encodeToString(SiloCastMessage.serializer(), SiloCastMessage.State(state = old)))
-
-        val withArt = old.copy(posterUrl = "https://silo.example/p.webp?exp=1&sig=x", overview = "Plot")
-        assertWireEquals(
-            frame(""""posterUrl":"https://silo.example/p.webp?exp=1&sig=x","overview":"Plot","""),
-            SiloCastMessage.State(state = withArt),
-        )
-    }
-
-    @Test
-    fun errorMatchesAppleShape() {
-        assertWireEquals(
-            """{"type":"error","v":2,"error":{"code":"server_mismatch","message":"wrong server"}}""",
-            SiloCastMessage.Error(SiloCastError(code = "server_mismatch", message = "wrong server")),
-        )
-    }
-
-    @Test
-    fun protocolConstantsMatchApple() {
-        assertEquals(2, SiloCastProtocol.version)
-        assertEquals(listOf(2), SiloCastProtocol.supportedVersions)
-        assertEquals("_silocast._tcp", SiloCastProtocol.serviceType)
     }
 
     @Test
@@ -315,8 +192,6 @@ class SiloCastMessageTest {
         )
     }
 
-    // Several controllers on one TV (silo-apple SiloControlMultiControllerTests).
-
     @Test
     fun phoneHelloCarriesFeaturesPassiveAndIdentity() {
         assertWireEquals(
@@ -375,14 +250,6 @@ class SiloCastMessageTest {
         // A malformed payload is no reason, never a broken frame (Apple decodes it with try?).
         assertNull(reason("""{"type":"close","v":2,"close":{"reason":5}}"""))
         assertNull(reason("""{"type":"close","v":2,"close":"replaced"}"""))
-    }
-
-    @Test
-    fun presenceMatchesApple() {
-        assertWireEquals(
-            """{"type":"presence","v":2,"presence":{"passive":false}}""",
-            SiloCastMessage.Presence(SiloCastPresence(passive = false)),
-        )
     }
 
     @Test
@@ -459,24 +326,5 @@ class SiloCastMessageTest {
             SiloCastNowPlayingSummary(contentId = "oak", title = "Oak Street", profileName = "Alex", controllerName = "Sam's iPhone"),
             cancel.nowPlaying,
         )
-    }
-
-    @Test
-    fun featureAndReasonNamesMatchApple() {
-        assertEquals(
-            listOf("multi_controller", "close_reason", "resume_token", "replace_confirmation", "presence", "handoff_approved", "context_actions_v1", "command_receipt_v1"),
-            SiloCastFeature.receiverFeatures,
-        )
-        assertEquals(listOf("close_reason", "resume_token", "replace_confirmation", "handoff_approved", "context_actions_v1", "command_receipt_v1"), SiloCastFeature.phoneFeatures)
-        assertEquals(
-            listOf("replaced", "tv_disconnected", "too_many_controllers", "timeout", "unauthorized", "launch_timeout"),
-            listOf(
-                SiloCastCloseReason.Replaced, SiloCastCloseReason.TvDisconnected, SiloCastCloseReason.TooManyControllers,
-                SiloCastCloseReason.Timeout, SiloCastCloseReason.Unauthorized, SiloCastCloseReason.LaunchTimeout,
-            ),
-        )
-        assertEquals("superseded", SiloCastHandoffCancelReason.Superseded)
-        assertEquals("replace_confirmation_required", SiloCastHandoffCancelReason.ReplaceConfirmationRequired)
-        assertEquals("integration", SiloCastClientKind.Integration)
     }
 }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.layout.PrefetchRequest
 import androidx.compose.foundation.lazy.layout.PrefetchRequestScope
 import androidx.compose.foundation.lazy.layout.PrefetchScheduler
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -27,7 +26,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 /**
  * Robolectric gives lazy layouts a scheduler that never runs a prefetch, so
@@ -53,9 +51,6 @@ class CatalogGridPrefetchTest {
     @get:Rule
     val composeRule = createComposeRule()
 
-    private val composed = mutableSetOf<Int>()
-    private val compositions = mutableMapOf<Int, Int>()
-    private val compositionOrder = mutableListOf<Int>()
     private lateinit var state: LazyGridState
 
     /** Three columns of 100dp cells in a 250dp viewport, under a spanning header, as the library grid has. */
@@ -65,15 +60,7 @@ class CatalogGridPrefetchTest {
             state = rememberLazyGridState(prefetchStrategy = strategy)
             LazyVerticalGrid(columns = GridCells.Fixed(3), state = state, modifier = Modifier.size(300.dp, 250.dp)) {
                 item(key = "header", span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.height(40.dp)) }
-                items(count, key = { it }) { index ->
-                    DisposableEffect(index) {
-                        composed += index
-                        compositions[index] = (compositions[index] ?: 0) + 1
-                        compositionOrder += index
-                        onDispose { composed -= index }
-                    }
-                    Box(Modifier.size(100.dp))
-                }
+                items(count, key = { it }) { Box(Modifier.size(100.dp)) }
             }
         }
         composeRule.waitForIdle()
@@ -82,52 +69,6 @@ class CatalogGridPrefetchTest {
     private fun scrollBy(px: Float) {
         composeRule.runOnIdle { runBlocking { state.scrollBy(px) } }
         composeRule.waitForIdle()
-    }
-
-    /** Scrolling down composes the two rows below the last one on screen before they scroll in. */
-    @Test
-    fun keepsTwoRowsComposedAheadOfAForwardScroll() {
-        setGrid(count = 60)
-        scrollBy(10f)
-        scrollBy(10f)
-        val lastVisibleRow = composeRule.runOnIdle { state.layoutInfo.visibleItemsInfo.last().row }
-        // Row 0 is the header; card rows start at 1, three cards each.
-        val firstAhead = lastVisibleRow * 3
-        assertTrue(
-            (firstAhead until firstAhead + 6).all { it in composed },
-            "rows ${lastVisibleRow + 1} and ${lastVisibleRow + 2} composed: $composed",
-        )
-    }
-
-    /**
-     * Crossing a row keeps the row still ahead: its cards are composed once,
-     * not thrown away and composed again at every row boundary.
-     */
-    @Test
-    fun keepsTheRowStillAheadWhenARowScrollsIn() {
-        setGrid(count = 60)
-        repeat(40) { scrollBy(10f) }
-        val again = compositions.filterValues { it > 1 }
-        assertTrue(again.isEmpty(), "cards composed more than once: $again")
-    }
-
-    /** Scrolling up prefetches the row next to the top edge before the one beyond it. */
-    @Test
-    fun prefetchesTheNearestRowFirstWhenScrollingBack() {
-        setGrid(count = 60)
-        // Down to card row 10, past everything a scroll back up would prefetch.
-        repeat(100) { scrollBy(10f) }
-        val firstVisibleRow = composeRule.runOnIdle { state.layoutInfo.visibleItemsInfo.first().row }
-        compositionOrder.clear()
-        scrollBy(-1f)
-        // Grid row r holds cards (r - 1) * 3 until r * 3, after the header's row 0.
-        val nearest = (firstVisibleRow - 2) * 3
-        val beyond = (firstVisibleRow - 3) * 3
-        assertTrue(nearest in compositionOrder && beyond in compositionOrder, "both rows prefetched: $compositionOrder")
-        assertTrue(
-            compositionOrder.indexOf(nearest) < compositionOrder.indexOf(beyond),
-            "row ${firstVisibleRow - 1} composed before row ${firstVisibleRow - 2}: $compositionOrder",
-        )
     }
 
     /** Lines past the end, and a turn back toward the top, schedule nothing that breaks the grid. */

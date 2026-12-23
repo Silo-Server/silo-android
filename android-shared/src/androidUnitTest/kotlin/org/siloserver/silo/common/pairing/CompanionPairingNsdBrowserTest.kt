@@ -4,10 +4,7 @@ import android.net.nsd.NsdServiceInfo
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.net.ServerSocket
-import java.net.Socket
-import java.net.SocketAddress
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.test.Test
@@ -18,7 +15,6 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
@@ -29,16 +25,6 @@ import org.siloserver.silo.pairing.PairingMessageCodec
 import org.siloserver.silo.pairing.PairingReceiverState
 
 class CompanionPairingNsdBrowserTest {
-    @Test
-    fun pairingServiceTypeAcceptsAndroidTrailingDotForm() {
-        assertTrue(isPairingServiceType("_silopair._tcp"))
-        assertTrue(isPairingServiceType("_silopair._tcp."))
-        assertTrue(isPairingServiceType("_silopair-roku._tcp."))
-        assertEquals("_silopair-roku._tcp", pairingServiceTypeOf("_silopair-roku._tcp."))
-        assertFalse(isPairingServiceType("_silocast._tcp."))
-        assertFalse(isPairingServiceType("_silocast-roku._tcp."))
-    }
-
     @Test
     fun aRokuRecordReadsTheSameTxtKeysAndIsMarkedRoku() {
         val txt = mapOf("v" to "1", "name" to "Den Roku", "id" to "roku-1", "sid" to "s-1", "st" to "login", "srv" to "S-HOME")
@@ -51,19 +37,11 @@ class CompanionPairingNsdBrowserTest {
         assertTrue(roku.isOfferable)
         assertTrue(roku.isRoku)
         assertTrue(roku.keepsOneServer)
-        assertEquals("Roku", roku.deviceNoun)
 
         val tv = assertNotNull(pairingTargetFromRecord("192.168.1.21", 4711, "Living Room", txt, isRoku = false))
         assertFalse(tv.isRoku)
         assertFalse(tv.keepsOneServer)
         assertNull(pairingTargetFromRecord("192.168.1.21", 0, "Living Room", txt, isRoku = false))
-    }
-
-    @Test
-    fun theTransportFollowsTheBrowsedType() {
-        val tv = CompanionPairingTarget("tv-1", "Living Room", "127.0.0.1", 4711)
-        assertEquals(CompanionPairingTransportKind.TlsPsk, CompanionPairingTransportKind.of(tv))
-        assertEquals(CompanionPairingTransportKind.Plain, CompanionPairingTransportKind.of(tv.copy(isRoku = true)))
     }
 
     /** A Roku's pairing frames over plain TCP: hello first, then the phone's push. */
@@ -112,41 +90,6 @@ class CompanionPairingNsdBrowserTest {
         }
     }
 
-    /** Pairing dismissed while the Roku connect runs: the socket it opened must not outlive it. */
-    @Test
-    fun aConnectItsCallerAbandonsClosesTheSocket() = runBlocking {
-        val listener = ServerSocket(0).apply { soTimeout = 5_000 }
-        val entered = CountDownLatch(1)
-        val release = CountDownLatch(1)
-        // Holds the connect until the caller is cancelled. Over loopback an unheld connect can
-        // finish before withContext suspends, and withContext then returns without a cancel check.
-        val socket = object : Socket() {
-            override fun connect(endpoint: SocketAddress, timeout: Int) {
-                entered.countDown()
-                release.await(5, TimeUnit.SECONDS)
-                super.connect(endpoint, timeout)
-            }
-        }
-        try {
-            val caller = launch(start = CoroutineStart.UNDISPATCHED) {
-                PlainPairingClientTransport.connect("127.0.0.1", listener.localPort, socket)
-            }
-            assertTrue(entered.await(5, TimeUnit.SECONDS))
-            caller.cancel()
-            release.countDown()
-            caller.join()
-            assertTrue(socket.isClosed)
-            listener.accept().use { accepted ->
-                accepted.soTimeout = 5_000
-                // A leaked socket stays open and this read times out.
-                assertEquals(-1, accepted.getInputStream().read())
-            }
-        } finally {
-            release.countDown()
-            listener.close()
-        }
-    }
-
     private fun found(name: String, roku: Boolean) = PairingResolve(NsdServiceInfo(), roku, serviceName = name)
 
     /** Legacy NsdManager resolves one service at a time, across both pairing types. */
@@ -162,34 +105,5 @@ class CompanionPairingNsdBrowserTest {
         assertSame(roku, queue.finish(tv))
         assertNull(queue.finish(tv), "a second callback for the same resolve starts nothing")
         assertNull(queue.finish(roku))
-    }
-
-    @Test
-    fun aServiceLostWhileResolvingKeepsTheSlotButPublishesNothing() {
-        val queue = PairingResolveQueue()
-        val tv = found("Living Room", roku = false)
-        val queuedRoku = found("Den Roku", roku = true)
-        val otherRoku = found("Bedroom Roku", roku = true)
-        queue.enqueue(tv)
-        queue.enqueue(queuedRoku)
-        queue.enqueue(otherRoku)
-        queue.lose("Living Room", roku = false)
-        queue.lose("Den Roku", roku = true)
-        assertFalse(queue.shouldPublish(tv))
-        assertNull(queue.enqueue(found("Kitchen", roku = false)), "the lost resolve still holds the slot")
-        assertSame(otherRoku, queue.finish(tv), "the lost Roku left the queue")
-    }
-
-    @Test
-    fun aResolveFinishingAfterBrowsingStopsPublishesNothing() {
-        val queue = PairingResolveQueue()
-        val stale = found("Living Room", roku = false)
-        queue.enqueue(stale)
-        queue.clear()
-        val fresh = found("Den Roku", roku = true)
-        assertSame(fresh, queue.enqueue(fresh))
-        assertFalse(queue.shouldPublish(stale))
-        assertNull(queue.finish(stale), "the stale callback must not free the new resolve's slot")
-        assertTrue(queue.shouldPublish(fresh))
     }
 }

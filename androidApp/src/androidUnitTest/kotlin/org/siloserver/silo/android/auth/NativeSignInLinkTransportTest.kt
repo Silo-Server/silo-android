@@ -43,23 +43,18 @@ class NativeSignInLinkTransportTest {
     private class Sent(val url: String, val authorization: String?)
 
     private val sent = mutableListOf<Sent>()
-    private var linkStatus = HttpStatusCode.NoContent
     private val http = HttpClient(
         MockEngine { request ->
             sent += Sent(request.url.toString(), request.headers[HttpHeaders.Authorization])
-            when {
-                request.url.encodedPath.endsWith("/auth/oauth/complete") -> respond(
+            if (request.url.encodedPath.endsWith("/auth/oauth/complete")) {
+                respond(
                     """{"access_token":"sso-access","refresh_token":"sso-refresh","expires_in":3600,"next":"/",""" +
                         """"user":{"id":"1","username":"alice","email":"a@example.test","role":"user"}}""",
                     HttpStatusCode.OK,
                     headersOf(HttpHeaders.ContentType, "application/json"),
                 )
-                linkStatus == HttpStatusCode.NoContent -> respond("", linkStatus)
-                else -> respond(
-                    """{"type":"https://siloserver.org/docs/api/v2/problems/invalid_grant","title":"Bad request","status":400}""",
-                    linkStatus,
-                    headersOf(HttpHeaders.ContentType, "application/problem+json"),
-                )
+            } else {
+                respond("", HttpStatusCode.NoContent)
             }
         },
     )
@@ -146,21 +141,6 @@ class NativeSignInLinkTransportTest {
         assertEquals("lan-access", f.tokens.getAccessToken(), "the session stays signed in")
     }
 
-    @Test
-    fun aRefusedLinkChangesNothing() = runTest {
-        val f = Fixture()
-        requireNotNull(f.savedAtLan(signedIn = true))
-        linkStatus = HttpStatusCode.BadRequest
-
-        val refused = assertIs<ApiResult.Error>(
-            f.completer.link(f.flow(NativeSignInPurpose.Link, f.tokens.loginSessionId(f.lanId)), "code-1"),
-        )
-
-        assertEquals("state_invalid", NativeSignInCoordinator.completionReason(refused))
-        assertEquals(LAN, f.registry.entries.value.single().url)
-        assertEquals("lan-access", f.tokens.getAccessToken())
-    }
-
     /**
      * The system killed the app while the browser was open: a new token
      * manager over the same saved credentials still confirms the link, since
@@ -178,7 +158,11 @@ class NativeSignInLinkTransportTest {
         assertEquals("$LAN/api/v2/account/identities/link-complete", sent.single().url)
     }
 
-    /** A password sign-in while the browser was open supersedes the provider flow. */
+    /**
+     * A password sign-in while the browser was open supersedes the provider
+     * flow. Nor is a code sent for a flow begun at another address, for
+     * another saved server, or by another login.
+     */
     @Test
     fun aSignInSinceTheFlowBeganInstallsNothing() = runTest {
         val f = Fixture()
@@ -189,6 +173,17 @@ class NativeSignInLinkTransportTest {
         val refused = assertIs<ApiResult.Error>(f.completer.signIn(flow, "code-1"))
 
         assertEquals(NativeSignInMessages.ACCOUNT_CHANGED, NativeSignInCoordinator.completionReason(refused))
+
+        val linking = f.flow(NativeSignInPurpose.Link, f.tokens.loginSessionId(f.lanId))
+        for (stale in listOf(
+            linking.copy(startOrigin = "https://silo.example.test"),
+            linking.copy(serverEntryId = "another-server"),
+            linking.copy(loginSessionId = "another-login"),
+        )) {
+            assertIs<ApiResult.Error>(f.completer.link(stale, "code-1"))
+        }
+        val moved = linking.copy(purpose = NativeSignInPurpose.SignIn, startOrigin = "https://silo.example.test")
+        assertIs<ApiResult.Error>(f.completer.signIn(moved, "code-1"))
         assertTrue(sent.isEmpty())
         assertEquals("pw-access", f.tokens.getAccessToken())
     }

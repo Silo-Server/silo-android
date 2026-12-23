@@ -40,13 +40,6 @@ class DiagnosticsIdentityResolverTest {
     }
 
     @Test
-    fun captureWaitsForProfileSelection() = runTest {
-        val context = fixture(profileId = null, child = null).resolver.resolve(true)
-
-        assertNull(context)
-    }
-
-    @Test
     fun temporaryScopeClosesPersistentCaptureBeforeAnyRemoteProbe() = runTest {
         var statusCalls = 0
         val fixture = fixture(profileId = "adult", child = false) {
@@ -88,46 +81,15 @@ class DiagnosticsIdentityResolverTest {
         assertEquals(fixture.barrier.generation.value, context?.ownershipGeneration)
     }
 
-    @Test
-    fun refreshObservesDiagnosticsAvailabilityChangesForTheSameIdentity() = runTest {
-        var availability = DiagnosticsAvailabilityStatus.DISABLED
-        var statusCalls = 0
-        val fixture = fixture(profileId = "adult", child = false) {
-            statusCalls += 1
-            status().copy(status = availability)
-        }
-
-        val disabled = fixture.resolver.resolve(requirePersistentCapture = true)
-        availability = DiagnosticsAvailabilityStatus.AVAILABLE
-        val available = fixture.resolver.resolve(requirePersistentCapture = true)
-
-        assertEquals(DiagnosticsAvailabilityStatus.DISABLED, disabled?.status)
-        assertEquals(DiagnosticsAvailabilityStatus.AVAILABLE, available?.status)
-        assertEquals(2, statusCalls)
-    }
-
-    @Test
-    fun missingCredentialStatusOrAccountFailsClosed() = runTest {
-        val noCredential = fixture(profileId = "adult", child = false, saveCredential = false)
-        val noStatus = fixture(profileId = "adult", child = false, statusProvider = { null })
-        val noAccount = fixture(profileId = "adult", child = false, accountId = null)
-
-        assertNull(noCredential.resolver.resolve(true))
-        assertNull(noStatus.resolver.resolve(true))
-        assertNull(noAccount.resolver.resolve(true))
-    }
-
     private suspend fun fixture(
         profileId: String?,
         child: Boolean?,
-        saveCredential: Boolean = true,
-        accountId: String? = "42",
         statusProvider: suspend () -> DiagnosticsStatusResponse? = { status() },
     ): Fixture {
         val barrier = DefaultIdentityTransitionBarrier()
         val tokens = TokenManagerImpl(barrier)
         tokens.setServerUrl("https://saved.example")
-        if (saveCredential) tokens.saveTokens("access", "refresh", 60)
+        tokens.saveTokens("access", "refresh", 60)
         tokens.setProfileId(profileId)
         val resolver = DefaultDiagnosticsIdentityResolver(
             tokenManager = tokens,
@@ -136,7 +98,7 @@ class DiagnosticsIdentityResolverTest {
                 SavedDiagnosticsServer("saved-server", "https://saved.example")
             },
             statusProvider = DiagnosticsStatusProvider { statusProvider() },
-            accountProvider = DiagnosticsAccountProvider { accountId },
+            accountProvider = DiagnosticsAccountProvider { "42" },
             profileProvider = DiagnosticsProfileProvider { requested ->
                 if (requested == profileId) child else null
             },

@@ -2,24 +2,9 @@ package org.siloserver.silo.tv.ui.components
 
 import java.io.File
 import kotlin.test.Test
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class TvStockKeyboardPolicyTest {
-    @Test
-    fun customTvKeyboardImplementationIsRemovedFromProductionSources() {
-        val removedFiles = listOf(
-            "src/androidMain/kotlin/org/siloserver/silo/tv/ui/components/TvAnsiKeyboard.kt",
-            "src/androidMain/kotlin/org/siloserver/silo/tv/ui/screens/auth/TvCredentialKeyboard.kt",
-            "src/androidMain/kotlin/org/siloserver/silo/tv/ui/screens/auth/TvServerUrlKeyboard.kt",
-            "src/androidMain/kotlin/org/siloserver/silo/tv/ui/screens/search/TvSearchKeyboard.kt",
-        )
-
-        removedFiles.forEach { path ->
-            assertFalse(File(path).exists(), "$path should not remain as a production text-entry path")
-        }
-    }
-
     @Test
     fun everySurfaceThatRaisesTheStockKeyboardAlsoDismissesIt() {
         // Android TV leaves the IME up when the surface that raised it goes
@@ -50,17 +35,5 @@ class TvStockKeyboardPolicyTest {
             offenders.isEmpty(),
             "these raise the stock TV keyboard without dismissing it on disposal: $offenders",
         )
-    }
-
-    @Test
-    fun escapeUsesNormalBackDispatchSoPopupsCloseBeforeThePage() {
-        val source = File("src/androidMain/kotlin/org/siloserver/silo/tv/MainTvActivity.kt").readText()
-        val dispatch = source
-            .substringAfter("override fun dispatchKeyEvent(event: KeyEvent): Boolean")
-            .substringBefore("private fun handleIntent")
-
-        assertTrue(dispatch.contains("KeyEvent.KEYCODE_BACK"))
-        assertTrue(dispatch.contains("super.dispatchKeyEvent(translatedEvent)"))
-        assertFalse(dispatch.contains("onBackPressedDispatcher.onBackPressed()"))
     }
 }

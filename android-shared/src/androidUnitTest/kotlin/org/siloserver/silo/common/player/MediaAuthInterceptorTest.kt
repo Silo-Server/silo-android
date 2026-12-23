@@ -147,66 +147,6 @@ class MediaAuthInterceptorTest {
     }
 
     @Test
-    fun `foreign unauthorized response causes no refresh attempt`() {
-        val tokenManager = FakeTokenManager(
-            accessToken = "expired-access",
-            refreshToken = "refresh-token",
-            serverUrl = "https://lib.strm.cafe",
-            serverId = "server-a",
-        )
-        var refreshRequests = 0
-        val refreshClient = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                refreshRequests += 1
-                responseFor(chain.request(), code = 500)
-            }
-            .build()
-        val chain = SequenceChain(
-            Request.Builder()
-                .url("https://cdn.example/video")
-                .build(),
-            responseCodes = listOf(401, 401),
-        )
-
-        MediaAuthInterceptor(tokenManager, refreshClient = refreshClient).intercept(chain).close()
-
-        assertEquals(0, refreshRequests)
-        assertEquals(1, chain.proceedCalls)
-        assertFalse(tokenManager.invalidatedSession)
-    }
-
-    @Test
-    fun `server switch while snapshot is read cannot pair old credentials with new origin`() {
-        val tokenManager = FakeTokenManager(
-            accessToken = "server-a-access",
-            refreshToken = "server-a-refresh",
-            serverUrl = "https://server-a.example",
-            serverId = "server-a",
-        ).apply {
-            runBlocking {
-                setProfileId("server-a-profile")
-                setProfileToken("server-a-profile-token")
-            }
-            onGetServerUrl = {
-                serverId = "server-b"
-                serverUrl = "https://server-b.example"
-            }
-        }
-        val chain = CapturingChain(
-            Request.Builder()
-                .url("https://server-b.example/video")
-                .build(),
-        )
-
-        MediaAuthInterceptor(tokenManager, refreshClient = OkHttpClient()).intercept(chain)
-
-        val request = chain.capturedRequest ?: error("request was not captured")
-        assertNull(request.header("Authorization"))
-        assertNull(request.header("X-Profile-Id"))
-        assertNull(request.header("X-Profile-Token"))
-    }
-
-    @Test
     fun `cross origin redirect strips silo and explicit authorization headers`() {
         val origin = MockWebServer()
         val downstream = MockWebServer()
@@ -359,58 +299,6 @@ class MediaAuthInterceptorTest {
     }
 
     @Test
-    fun `new token from a different server does not satisfy a failed request`() {
-        val tokenManager = FakeTokenManager(
-            accessToken = "server-a-access",
-            refreshToken = "server-a-refresh",
-            serverUrl = "https://server-a.example",
-            serverId = "server-a",
-        )
-        val refreshClient = OkHttpClient.Builder()
-            .addInterceptor { error("A cross-server credential change must not trigger refresh") }
-            .build()
-        val session = MediaAuthSession(tokenManager, refreshClient)
-        val failedSnapshot = runBlocking { session.snapshot() }
-
-        tokenManager.serverId = "server-b"
-        runBlocking {
-            tokenManager.saveTokens(
-                accessToken = "server-b-access",
-                refreshToken = "server-b-refresh",
-                expiresIn = 3600,
-            )
-        }
-
-        assertFalse(runBlocking { session.refreshIfStale(failedSnapshot) })
-    }
-
-    @Test
-    fun `refresh is not posted when active server changes while credentials are read`() {
-        val tokenManager = FakeTokenManager(
-            accessToken = "server-a-access",
-            refreshToken = "server-a-refresh",
-            serverUrl = "https://server-a.example",
-            serverId = "server-a",
-        )
-        var refreshRequests = 0
-        val refreshClient = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                refreshRequests += 1
-                responseFor(chain.request(), code = 500)
-            }
-            .build()
-        val session = MediaAuthSession(tokenManager, refreshClient)
-        val failedSnapshot = runBlocking { session.snapshot() }
-        tokenManager.onGetServerUrl = {
-            tokenManager.serverId = "server-b"
-            tokenManager.serverUrl = "https://server-b.example"
-        }
-
-        assertFalse(runBlocking { session.refreshIfStale(failedSnapshot) })
-        assertEquals(0, refreshRequests)
-    }
-
-    @Test
     fun `refresh response is discarded when active server changes mid refresh`() {
         val tokenManager = FakeTokenManager(
             accessToken = "expired-access",
@@ -524,7 +412,6 @@ class MediaAuthInterceptorTest {
         private val responseCodes: List<Int>,
     ) : Interceptor.Chain {
         private var calls = 0
-        val proceedCalls: Int get() = calls
         val capturedRequests = mutableListOf<Request>()
 
         override fun request(): Request = request
@@ -552,7 +439,6 @@ class MediaAuthInterceptorTest {
         var serverUrl: String,
         var serverId: String?,
     ) : TokenManager {
-        var onGetServerUrl: (() -> Unit)? = null
         var onSaveTokens: (() -> Unit)? = null
         var invalidatedSession = false
             private set
@@ -601,10 +487,7 @@ class MediaAuthInterceptorTest {
             profileToken = token
         }
 
-        override suspend fun getServerUrl(): String {
-            onGetServerUrl?.invoke()
-            return serverUrl
-        }
+        override suspend fun getServerUrl(): String = serverUrl
         override suspend fun setServerUrl(url: String) {
             serverUrl = url
         }

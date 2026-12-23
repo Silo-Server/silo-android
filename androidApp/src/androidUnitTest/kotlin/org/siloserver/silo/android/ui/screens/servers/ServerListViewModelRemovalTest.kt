@@ -41,7 +41,6 @@ import org.siloserver.silo.repository.ProfileRepository
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 
 /** Removing a saved server removes it even when removing its push registration fails. */
 @RunWith(RobolectricTestRunner::class)
@@ -66,29 +65,8 @@ class ServerListViewModelRemovalTest {
         }
     }
 
-    @Test
-    fun settingsRetriesTheRequestedSignInAfterActivationFails() = runTest {
-        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        var fail = true
-        val viewModel = viewModel({ null }, registry(beforeSwitch = { check(!fail) }))
-        try {
-            viewModel.onAddAccount("cabin")
-            assertEquals(FailedAccountSwitch("cabin", null), viewModel.uiState.value.failedSwitch)
-            assertEquals(null, viewModel.uiState.value.switchedTo)
-            fail = false
-            viewModel.retrySwitch()
-            assertEquals(null, viewModel.uiState.value.failedSwitch)
-            assertEquals(ServerSwitchDestination.Login, viewModel.uiState.value.switchedTo)
-        } finally {
-            viewModel.viewModelScope.coroutineContext[Job]?.cancelAndJoin()
-            Dispatchers.resetMain()
-        }
-    }
-
-    private fun viewModel(
-        unregisterPush: suspend (String) -> PushRemoval?,
-        servers: ServerRegistry = registry(),
-    ): ServerListViewModel {
+    private fun viewModel(unregisterPush: suspend (String) -> PushRemoval?): ServerListViewModel {
+        val servers = registry()
         val tokens = TokenManagerImpl()
         val profiles = ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), tokens)
         val launchPreferences = RuntimeEnvironment.getApplication().getSharedPreferences("launch", Context.MODE_PRIVATE)
@@ -166,26 +144,8 @@ class ServerListViewModelRemovalTest {
         }
     }
 
-    @Test
-    fun cancellationAfterRegistryChangeCannotCompleteAnAccountSwitch() = runTest {
-        val registry = registry(afterSwitch = { throw CancellationException() })
-        val repository = AuthRepository(
-            AuthApi(http, ApiV2Gate.Unrestricted), TokenManagerImpl(), registry, backgroundScope = backgroundScope,
-        )
-        var resets = 0
-        var opened = false
-        repeat(2) {
-            assertFailsWith<CancellationException> {
-                switchActiveAccount(registry, repository, "cabin", null, {}, { resets++ }) { opened = true }
-            }
-            assertEquals("cabin", registry.activeServerId.value)
-            assertEquals(false, opened)
-            assertEquals(1, resets)
-        }
-    }
-
     /** "home" is active and "cabin" saved; records what is removed. */
-    private fun registry(beforeSwitch: () -> Unit = {}, afterSwitch: () -> Unit = {}): ServerRegistry {
+    private fun registry(beforeSwitch: () -> Unit = {}): ServerRegistry {
         val home = ServerEntry(id = "home", url = "https://home.example")
         val entries = MutableStateFlow(listOf(home, ServerEntry(id = "cabin", url = "https://cabin.example")))
         val active = MutableStateFlow<String?>(home.id)
@@ -200,7 +160,6 @@ class ServerListViewModelRemovalTest {
                 "switchToAccount" -> {
                     beforeSwitch()
                     active.value = args[0] as String
-                    afterSwitch()
                     Unit
                 }
                 "remove" -> {

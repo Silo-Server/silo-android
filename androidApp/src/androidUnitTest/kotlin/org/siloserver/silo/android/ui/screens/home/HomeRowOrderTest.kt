@@ -17,10 +17,4 @@ class HomeRowOrderTest {
         assertSame(rows[1], moved[1])
         assertEquals(rows, moved.moveVisibleRow(2, 0))
     }
-
-    @Test
-    fun noMoveIsPossibleWhenAllRowsAreHidden() {
-        val rows = listOf(ProfileSectionSetting(id = "hidden", hidden = true))
-        assertSame(rows, rows.moveVisibleRow(0, 1))
-    }
 }

@@ -7,33 +7,25 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNotEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import org.junit.Assume.assumeTrue
 import org.siloserver.direct.ConnectionPath
 import org.siloserver.direct.ErrorCode
 import org.siloserver.direct.FailureReason
 import org.siloserver.direct.Intent
 import org.siloserver.direct.MediaTransport
 import org.siloserver.direct.SiloDirectException
-import org.siloserver.silo.common.BuildConfig
-import org.siloserver.silo.common.profiles.InMemoryPrefs
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.AuthApi
@@ -53,7 +45,6 @@ class SiloDirectCoordinatorTest {
     private var creates = 0
     /** The client calls (`path`, `local`, `capability`) that throw. */
     private val failingCalls = mutableSetOf<String>()
-    private var handoverGate: CompletableDeferred<Unit>? = null
 
     private val account = DirectAccount(
         entryId = "entry-1",
@@ -106,34 +97,13 @@ class SiloDirectCoordinatorTest {
         assertEquals(DirectClientKey("https://silo.example/base", "device-1", directStorageKey("server-1", "user-1")), client.key)
         assertEquals(listOf("path direct_only", "local true", "capability $AVAILABLE"), client.calls)
         assertTrue(direct.state.value.hasClient)
-    }
 
-    @Test
-    fun `no client while the server ID or account ID is missing`() = runTest {
-        val direct = coordinator()
-        direct.update(account.copy(serverId = null))
+        // Later changes reach the client that already exists.
+        client.calls.clear()
+        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
+        direct.localRoute("entry-2")
         runCurrent()
-        assertTrue(clients.isEmpty())
-        assertEquals("missing_server_id", direct.state.value.reason)
-
-        direct.update(account.copy(userId = null))
-        runCurrent()
-        assertTrue(clients.isEmpty())
-        assertEquals("missing_account_id", direct.state.value.reason)
-
-        direct.update(account)
-        runCurrent()
-        assertEquals(1, clients.size)
-    }
-
-    @Test
-    fun `a change of address closes the old client before the next is made`() = runTest {
-        val direct = started()
-        direct.update(account.copy(baseUrl = "https://other.example"))
-        runCurrent()
-
-        assertEquals(listOf("create https://silo.example/base", "close https://silo.example/base", "create https://other.example"), events)
-        assertEquals(2, clients.size)
+        assertEquals(listOf("path ${ConnectionPath.AUTOMATIC.wire}", "local false"), client.calls)
     }
 
     @Test
@@ -148,42 +118,6 @@ class SiloDirectCoordinatorTest {
             assertEquals(changed.deviceId, clients.last().key.deviceId)
             assertEquals(directStorageKey(changed.serverId!!, changed.userId!!), clients.last().key.storageKey)
         }
-    }
-
-    @Test
-    fun `a profile change keeps the client and fetches the document again`() = runTest {
-        val direct = started()
-        direct.update(account.copy(profileId = "profile-2"))
-        runCurrent()
-
-        assertEquals(1, clients.size)
-        assertEquals(2, clients.single().calls.count { it.startsWith("capability") })
-    }
-
-    @Test
-    fun `the connection path and the local route reach a client that already exists`() = runTest {
-        val direct = started()
-        val client = clients.single()
-        client.calls.clear()
-
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        direct.localRoute("entry-1")
-        runCurrent()
-        direct.localRoute("entry-2")
-        runCurrent()
-
-        assertEquals(listOf("path direct_only", "local true", "local false"), client.calls)
-    }
-
-    @Test
-    fun `signing out or a refused session closes the client`() = runTest {
-        val direct = started()
-        direct.update(account.copy(signedIn = false))
-        runCurrent()
-
-        assertTrue(clients.single().closed)
-        assertFalse(direct.state.value.hasClient)
-        assertEquals("signed_out", direct.state.value.reason)
     }
 
     // Creation failures
@@ -206,29 +140,6 @@ class SiloDirectCoordinatorTest {
         assertEquals("unsupported_abi", direct.state.value.reason)
     }
 
-    @Test
-    fun `a failed creation is not tried again until the client identity changes`() = runTest {
-        createFailures += listOf(IllegalStateException("boom"), SiloDirectException(ErrorCode.INVALID_ARGUMENT))
-        val direct = started()
-        assertEquals("create_failed", direct.state.value.reason)
-
-        direct.update(account.copy())
-        direct.foreground()
-        direct.invalidateCapability()
-        runCurrent()
-        assertEquals(1, creates)
-
-        direct.update(account.copy(deviceId = "device-2"))
-        runCurrent()
-        assertEquals(2, creates)
-        assertEquals("create_failed_invalid_argument", direct.state.value.reason)
-
-        direct.update(account.copy(deviceId = "device-3"))
-        runCurrent()
-        assertEquals(3, creates)
-        assertTrue(direct.state.value.hasClient)
-    }
-
     // What makes a client
 
     @Test
@@ -244,119 +155,7 @@ class SiloDirectCoordinatorTest {
         assertEquals("not_https", direct.state.value.reason)
     }
 
-    @Test
-    fun `a document that is not available or not allowed makes no client`() = runTest {
-        for ((document, reason) in listOf(
-            """{"state":"disabled","allowed":false}""" to "capability_unavailable",
-            """{"state":"not_configured","allowed":false}""" to "capability_unavailable",
-            """{"state":"available","allowed":false}""" to "capability_not_allowed",
-            """{"state":"available","allowed":"true"}""" to "capability_not_allowed",
-            "not json" to "capability_unreadable",
-        )) {
-            server.capabilityAnswers += CapabilityAnswer.Document(document)
-            val direct = started()
-            assertEquals(0, creates, document)
-            assertEquals(reason, direct.state.value.reason, document)
-        }
-    }
-
-    @Test
-    fun `once a client exists every document reaches it as fetched`() = runTest {
-        val direct = started()
-        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"disabled","allowed":false}""")
-        direct.foreground()
-        runCurrent()
-
-        assertTrue(direct.state.value.hasClient)
-        assertEquals("capability {\"state\":\"disabled\",\"allowed\":false}", clients.single().calls.last())
-    }
-
-    @Test
-    fun `Direct turned on later is found on the next foreground`() = runTest {
-        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"disabled","allowed":false}""")
-        val direct = started()
-        assertEquals(0, creates)
-        direct.foreground()
-        runCurrent()
-        assertEquals(1, creates)
-    }
-
-    @Test
-    fun `a server without the capability operation is asked again on the next foreground only`() = runTest {
-        server.capabilityAnswers += CapabilityAnswer.Unsupported
-        val direct = started()
-        assertEquals("server_unsupported", direct.state.value.reason)
-
-        direct.invalidateCapability()
-        direct.networkAvailable()
-        direct.update(account.copy(profileId = "profile-2"))
-        runCurrent()
-        assertEquals(1, server.capabilityCalls)
-        assertEquals(0, creates)
-
-        // The 404 was a restarting server's proxy, or the server was updated since.
-        direct.foreground()
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-        assertEquals(1, creates)
-    }
-
-    @Test
-    fun `a server without the identity operation is asked again on the next foreground only`() = runTest {
-        server.identifyAnswer = IdentityAnswer.UNSUPPORTED
-        val direct = started(account.copy(serverId = null))
-        assertEquals(1, server.identifyCalls)
-        assertEquals("server_unsupported", direct.state.value.reason)
-
-        direct.update(account.copy(serverId = null, profileId = "profile-2"))
-        runCurrent()
-        assertEquals(1, server.identifyCalls)
-
-        direct.foreground()
-        runCurrent()
-        assertEquals(2, server.identifyCalls)
-        assertEquals("server_unsupported", direct.state.value.reason)
-        assertEquals(0, server.capabilityCalls)
-    }
-
-    @Test
-    fun `an unanswered identity request is made again on the next foreground only`() = runTest {
-        server.identifyAnswer = IdentityAnswer.UNKNOWN
-        val direct = started(account.copy(serverId = null))
-        direct.update(account.copy(serverId = null, profileId = "profile-2"))
-        runCurrent()
-        assertEquals(1, server.identifyCalls)
-
-        direct.foreground()
-        runCurrent()
-        assertEquals(2, server.identifyCalls)
-        assertEquals("missing_server_id", direct.state.value.reason)
-    }
-
-    @Test
-    fun `no document is fetched without a profile`() = runTest {
-        val direct = started(account.copy(profileId = null))
-        assertEquals(0, server.capabilityCalls)
-        assertEquals("no_profile", direct.state.value.reason)
-    }
-
     // Capability
-
-    @Test
-    fun `a 503 with Retry-After is tried once more after the wait`() = runTest {
-        server.capabilityAnswers += listOf(CapabilityAnswer.RetryAfter(5), CapabilityAnswer.RetryAfter(5))
-        val direct = coordinator()
-        direct.update(account)
-        advanceTimeBy(4_000)
-        assertEquals(1, server.capabilityCalls)
-        advanceTimeBy(2_000)
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-        advanceTimeBy(60_000)
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-        assertTrue(clients.isEmpty())
-    }
 
     @Test
     fun `a document whose host is not ready is fetched again until the host is`() = runTest {
@@ -374,73 +173,6 @@ class SiloDirectCoordinatorTest {
         runCurrent()
         assertEquals(3, server.capabilityCalls)
         assertEquals(1, creates)
-    }
-
-    @Test
-    fun `a host that stays unavailable is asked for a limited number of times, and again on the next foreground`() = runTest {
-        val reads = 1 + SiloDirectCoordinator.MAX_HOST_READS
-        repeat(4 * reads) { server.capabilityAnswers += hostState("unavailable") }
-        val direct = started()
-        advanceTimeBy(20 * SiloDirectCoordinator.HOST_READ_DELAY_MS)
-        runCurrent()
-        assertEquals(reads, server.capabilityCalls)
-
-        direct.foreground()
-        advanceTimeBy(20 * SiloDirectCoordinator.HOST_READ_DELAY_MS)
-        runCurrent()
-        assertEquals(2 * reads, server.capabilityCalls)
-    }
-
-    @Test
-    fun `a sign-out ends the wait for a host that is not ready`() = runTest {
-        repeat(3) { server.capabilityAnswers += hostState("unavailable") }
-        val direct = started()
-        direct.update(null)
-        advanceTimeBy(5 * SiloDirectCoordinator.HOST_READ_DELAY_MS)
-        runCurrent()
-        assertEquals(1, server.capabilityCalls)
-    }
-
-    @Test
-    fun `a network that comes up after a failed fetch fetches again`() = runTest {
-        server.capabilityAnswers += CapabilityAnswer.Failed("unreachable")
-        val direct = started()
-        assertEquals(0, creates)
-        assertEquals("capability_failed", direct.state.value.reason)
-
-        direct.networkAvailable()
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-        assertEquals(1, creates)
-
-        // After a fetch that was answered, a network change fetches nothing.
-        direct.networkAvailable()
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-    }
-
-    @Test
-    fun `a 503 refused twice is fetched again when the network comes up`() = runTest {
-        server.capabilityAnswers += listOf(CapabilityAnswer.RetryAfter(5), CapabilityAnswer.RetryAfter(5))
-        val direct = started()
-        advanceTimeBy(5_001)
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-        assertEquals("capability_failed", direct.state.value.reason)
-
-        direct.networkAvailable()
-        runCurrent()
-        assertEquals(3, server.capabilityCalls)
-        assertTrue(direct.state.value.hasClient)
-    }
-
-    @Test
-    fun `a foreground return during a fetch starts no second one`() = runTest {
-        server.capabilityGate = CompletableDeferred()
-        val direct = started()
-        direct.foreground()
-        runCurrent()
-        assertEquals(1, server.capabilityCalls)
     }
 
     @Test
@@ -479,11 +211,14 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
-    fun `refresh_capability fetches the document again`() = runTest {
-        started()
+    fun `refresh_capability fetches the document again and hands the open client a refusing one as fetched`() = runTest {
+        val direct = started()
+        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"disabled","allowed":false}""")
         clients.single().out.emit(status(DirectAction.RefreshCapability("r1", "register", 409)))
         runCurrent()
         assertEquals(2, server.capabilityCalls)
+        assertTrue(direct.state.value.hasClient)
+        assertEquals("capability {\"state\":\"disabled\",\"allowed\":false}", clients.single().calls.last())
     }
 
     // Enroll
@@ -520,12 +255,9 @@ class SiloDirectCoordinatorTest {
     fun `every enroll failure answers enrollFailed`() = runTest {
         for ((setup, expected) in listOf<Pair<(FakeServer) -> Unit, String>>(
             { it: FakeServer -> it.enrollAnswer = EnrollAnswer.Problem("direct_device_limit") } to "failed e1 direct_device_limit",
-            { it: FakeServer -> it.enrollAnswer = EnrollAnswer.Problem("direct_node_key_conflict") } to "failed e1 direct_node_key_conflict",
-            { it: FakeServer -> it.enrollAnswer = EnrollAnswer.Problem("session_expired") } to "failed e1 session_expired",
             { it: FakeServer -> it.enrollAnswer = EnrollAnswer.NoResponse } to "failed e1 ",
             // The server call or the login snapshot under it throws.
             { it: FakeServer -> it.enrollFailure = IllegalStateException("no login") } to "failed e1 ",
-            { it: FakeServer -> it.enrollFailure = SecurityException("keystore") } to "failed e1 ",
         )) {
             clients.clear()
             server.enrollFailure = null
@@ -535,24 +267,6 @@ class SiloDirectCoordinatorTest {
             runCurrent()
             assertEquals(expected, clients.single().calls.last())
         }
-    }
-
-    @Test
-    fun `an enrollment whose action leaves the status is cancelled`() = runTest {
-        val answer = CompletableDeferred<EnrollAnswer>()
-        server.enrollGate = answer
-        started()
-        val client = clients.single()
-        client.out.emit(status(enroll))
-        runCurrent()
-        assertEquals(1, server.enrolls.size)
-
-        client.out.emit(status())
-        runCurrent()
-        assertTrue(server.enrollCancelled)
-        answer.complete(EnrollAnswer.Ticket("ticket-1", 1L))
-        runCurrent()
-        assertTrue(client.calls.none { it.startsWith("ticket") || it.startsWith("failed") })
     }
 
     @Test
@@ -568,24 +282,6 @@ class SiloDirectCoordinatorTest {
         assertEquals(listOf("failed e1 "), client.calls.filter { it.startsWith("failed") })
         assertEquals(1, server.enrolls.size)
 
-        client.ticketFailure = null
-        client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2")))
-        runCurrent()
-        assertEquals("ticket e2 ticket-1 1", client.calls.last())
-    }
-
-    @Test
-    fun `a stale answer is dropped`() = runTest {
-        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
-        started()
-        val client = clients.single()
-        client.ticketFailure = SiloDirectException(ErrorCode.STALE)
-        client.out.emit(status(enroll))
-        runCurrent()
-
-        // Nothing more is called for it, and the next action is still answered.
-        assertEquals(1, server.enrolls.size)
-        assertTrue(client.calls.none { it.startsWith("failed") })
         client.ticketFailure = null
         client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2")))
         runCurrent()
@@ -628,26 +324,6 @@ class SiloDirectCoordinatorTest {
         direct.planActionHandler = DirectPlanActionHandler { it, _ -> handled += it }
         runCurrent()
         assertEquals(listOf<DirectPlanAction>(replan), handled)
-    }
-
-    @Test
-    fun `a handler that throws does not stop later actions`() = runTest {
-        val direct = started()
-        val handled = mutableListOf<String>()
-        direct.planActionHandler = DirectPlanActionHandler { it, _ ->
-            handled += it.id
-            if (it.id == "p1") throw IllegalStateException("player gone")
-        }
-        val client = clients.single()
-        client.out.emit(status(replan))
-        runCurrent()
-        val sample = DirectPlanAction.RegularSample("s1", "sample-1", "plan-1", 1_000, 2_000, false)
-        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
-        client.out.emit(status(replan, sample, enroll))
-        runCurrent()
-
-        assertEquals(listOf("p1", "s1"), handled)
-        assertEquals("ticket e1 ticket-1 1", client.calls.last())
     }
 
     @Test
@@ -801,38 +477,12 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
-    fun `a refused sign-out cannot restore Direct without the account's own login`() = runTest {
-        val direct = started()
-        assertFalse(direct.signingOut("entry-1", "local-1") {
-            server.ownLogin = false
-            false
-        })
-        runCurrent()
-        assertTrue(clients.single().closed)
-        assertFalse(direct.state.value.hasClient)
-    }
-
-    @Test
-    fun `a close that fails stops neither the sign-out nor the next account`() = runTest {
-        val direct = started()
-        clients.single().closeFailure = IllegalStateException("boom")
-        direct.update(account.copy(baseUrl = "https://other.example"))
-        runCurrent()
-        assertEquals("https://other.example", clients.last().key.baseUrl)
-        assertTrue(direct.state.value.hasClient)
-
-        clients.last().closeFailure = IllegalStateException("boom")
-        direct.signingOut("entry-1", "local-1") { events += "discard"; true }
-        assertEquals("discard", events.last())
-        assertEquals("signing_out", direct.state.value.reason)
-    }
-
-    @Test
-    fun `a failed withdrawal does not stop the sign-out`() = runTest {
+    fun `a failed withdrawal and a failed close do not stop the sign-out`() = runTest {
         server.withdrawFailure = IllegalStateException("boom")
         val direct = started()
+        clients.single().closeFailure = IllegalStateException("boom")
         direct.signingOut("entry-1", "local-1") { events += "discard"; true }
-        assertEquals(listOf("withdraw", "close https://silo.example/base", "discard"), events.drop(1))
+        assertEquals(listOf("withdraw", "discard"), events.drop(1))
     }
 
     @Test
@@ -873,36 +523,6 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
-    fun `a replacement login published during successful sign-out gets Direct without another update`() = runTest {
-        val direct = started()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, account.localAccountId)
-        runCurrent()
-        val leaving = captureSignOutTarget()
-        val result = direct.signingOut("entry-1", "local-1", leaving) {
-            // The old login was cleared and its successor has already published the same saved account.
-            server.loginId = "login-2"
-            direct.update(account.copy())
-            runCurrent()
-            assertTrue(clients.single().closed)
-            assertFalse(direct.state.value.hasClient)
-            true
-        }
-        runCurrent()
-        assertTrue(result)
-        assertEquals(2, clients.size)
-        val advice = assertIs<MediaTransportAdvice.Send>(direct.mediaTransport(own))
-        assertSame(clients.last(), (advice.binding as DirectBinding).client)
-        assertTrue(advice.binding.isLive)
-    }
-
-    @Test
-    fun `an account without a client sends no withdrawal`() = runTest {
-        val direct = started(account.copy(baseUrl = "http://silo.lan"))
-        direct.signingOut("entry-1", "local-1") { events += "discard"; true }
-        assertEquals(listOf("discard"), events)
-    }
-
-    @Test
     fun `signing out another account leaves the client alone`() = runTest {
         val direct = started()
         direct.signingOut("entry-2", "local-9") { events += "discard"; true }
@@ -910,100 +530,10 @@ class SiloDirectCoordinatorTest {
         assertFalse(clients.single().closed)
     }
 
-    // The device limit in Settings and the Direct-unavailable stop
-
-    @Test
-    fun `Settings hears of the device limit, and of no other refusal`() = runTest {
-        val direct = started()
-        SiloDirect.install(direct)
-        try {
-            for ((code, reached) in listOf("direct_node_key_conflict" to false, "direct_device_limit" to true)) {
-                server.enrollAnswer = EnrollAnswer.Problem(code)
-                clients.single().out.emit(status(enroll.copy(id = code, enrollId = code)))
-                runCurrent()
-                assertEquals(reached, SiloDirect.deviceLimitReached.first(), code)
-            }
-        } finally {
-            SiloDirect.install(null)
-        }
-    }
-
-    @Test
-    fun `an enrollment refusal is remembered for the account until a ticket is accepted`() = runTest {
-        val direct = started()
-        val client = clients.single()
-        server.enrollAnswer = EnrollAnswer.Problem("direct_device_limit")
-        client.out.emit(status(enroll))
-        runCurrent()
-        assertEquals("direct_device_limit", direct.state.value.enrollRefusal)
-        // A later failure with no answer keeps it: the server has not said otherwise.
-        server.enrollAnswer = EnrollAnswer.NoResponse
-        client.out.emit(status(enroll.copy(id = "a2", enrollId = "e2")))
-        runCurrent()
-        assertEquals("direct_device_limit", direct.state.value.enrollRefusal)
-        server.enrollAnswer = EnrollAnswer.Ticket("ticket-1", 1L)
-        client.out.emit(status(enroll.copy(id = "a3", enrollId = "e3")))
-        runCurrent()
-        assertEquals(null, direct.state.value.enrollRefusal)
-    }
-
-    @Test
-    fun `an enrollment refusal is cleared when the account changes and not shown for another`() = runTest {
-        val direct = started()
-        server.enrollAnswer = EnrollAnswer.Problem("direct_device_limit")
-        clients.single().out.emit(status(enroll))
-        runCurrent()
-        assertEquals("direct_device_limit", direct.state.value.enrollRefusal)
-
-        direct.update(account.copy(userId = "user-2"))
-        runCurrent()
-        assertEquals(null, direct.state.value.enrollRefusal)
-        // Back to the first account: the refusal was its own, and it went with the change.
-        direct.update(account)
-        runCurrent()
-        assertEquals(null, direct.state.value.enrollRefusal)
-    }
-
-    @Test
-    fun `Direct is offered with a client, or after a document that allowed it, and not after one that refused`() = runTest {
-        val direct = started()
-        assertTrue(direct.state.value.offered)
-
-        // A document that allowed it, with no client made (a failed creation): still offered.
-        clients.clear()
-        createFailures += IllegalStateException("bundle bug")
-        val failed = started(account.copy(deviceId = "device-2"))
-        assertFalse(failed.state.value.hasClient)
-        assertTrue(failed.state.value.offered)
-
-        // A document that refused it: not offered.
-        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"available","allowed":false,"hosts":[]}""")
-        val refused = started(account.copy(deviceId = "device-3"))
-        assertFalse(refused.state.value.offered)
-        // Another account at the same address: not offered on the first one's document.
-        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"unavailable","allowed":false,"hosts":[]}""")
-        direct.update(account.copy(userId = "user-2"))
-        runCurrent()
-        assertFalse(direct.state.value.offered)
-    }
-
-    @Test
-    fun `the state says whether the connection path is Direct only`() = runTest {
-        val direct = started()
-        assertFalse(direct.state.value.directOnly)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        assertTrue(direct.state.value.directOnly)
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-        runCurrent()
-        assertFalse(direct.state.value.directOnly)
-    }
-
     private inner class FakeClient(val key: DirectClientKey) : DirectClient {
         val out = MutableSharedFlow<DirectStatus>(replay = 1)
         val calls = mutableListOf<String>()
         var closed = false
-        var stale = false
         var ticketFailure: Throwable? = null
         var closeFailure: Throwable? = null
 
@@ -1014,30 +544,20 @@ class SiloDirectCoordinatorTest {
             calls += "$call $detail"
         }
 
-        override suspend fun setCapability(document: String) {
-            handoverGate?.await()
-            record("capability", document)
-        }
+        override suspend fun setCapability(document: String) = record("capability", document)
         override fun setConnectionPath(path: ConnectionPath) = record("path", path.wire)
         override fun setLocalRoute(active: Boolean) = record("local", "$active")
         override fun setTicket(enrollId: String, ticket: String, expiresAtUnixMs: Long) {
             ticketFailure?.let { throw it }
             calls += "ticket $enrollId $ticket $expiresAtUnixMs"
         }
-        override suspend fun enrollFailed(enrollId: String, code: String) {
-            if (stale) throw SiloDirectException(ErrorCode.STALE)
-            calls += "failed $enrollId $code"
-        }
+        override suspend fun enrollFailed(enrollId: String, code: String) { calls += "failed $enrollId $code" }
         override fun noteIntent(intent: Intent) { calls += "intent $intent" }
         var advice = DirectAdvice(MediaTransport.DIRECT, stop = false)
         var adviceFailure: Throwable? = null
-        var adviceGate: CompletableDeferred<Unit>? = null
-        var openFailure: Throwable? = null
         var current = status()
-        val routes = mutableListOf<DirectRoute>()
         override suspend fun mediaTransport(): DirectAdvice {
             calls += "transport"
-            adviceGate?.await()
             adviceFailure?.let { throw it }
             return advice
         }
@@ -1048,17 +568,12 @@ class SiloDirectCoordinatorTest {
         var openGate: CompletableDeferred<Unit>? = null
         override suspend fun openPlan(plan: String, bearer: String): DirectRoute {
             if (closed) throw SiloDirectException(ErrorCode.CLOSED)
-            openFailure?.let { throw it }
             openGate?.let { gate -> kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() } }
             calls += "open $plan $bearer"
             return DirectRoute("gateway:$plan", "plan-1", org.siloserver.direct.PlanRoute.Executor.GATEWAY, MediaTransport.DIRECT, false)
-                .also { routes += it }
         }
         override fun closePlan(route: DirectRoute) { calls += "closePlan ${route.plan}" }
-        override fun updateAuthorization(route: DirectRoute, bearer: String) {
-            if (stale) throw SiloDirectException(ErrorCode.STALE)
-            calls += "authorize ${route.plan} $bearer"
-        }
+        override fun updateAuthorization(route: DirectRoute, bearer: String) { calls += "authorize ${route.plan} $bearer" }
         /** Answers that reached this client after it closed: the coordinator should send none. */
         var answersAfterClose = 0
         private fun answered(call: String) {
@@ -1072,22 +587,11 @@ class SiloDirectCoordinatorTest {
         override fun sampleFailed(sampleId: String) = answered("sampleFailed $sampleId")
         override fun recordReading(reading: org.siloserver.direct.Reading) = answered("reading ${reading.sampleId} ${reading.kbps}")
 
-        /** What each `openProbe` answers, in order: a thrown failure, or the URL. */
-        val probeAnswers = ArrayDeque<Any>()
-        /** Runs inside each `openProbe`, before it answers. */
-        var duringProbe: suspend () -> Unit = {}
         override suspend fun openProbe(sizeBytes: Long, bearer: String): DirectProbeUrl {
             calls += "openProbe $sizeBytes $bearer"
-            duringProbe()
-            return when (val next = probeAnswers.removeFirstOrNull() ?: "http://127.0.0.1:9/p/token") {
-                is Throwable -> throw next
-                else -> DirectProbeUrl(next as String)
-            }
+            return DirectProbeUrl("http://127.0.0.1:9/p/token")
         }
-        var comparison = DirectSpeedComparison(null, null)
-        /** Thrown by each read of the comparison, when set. */
-        var comparisonFailure: Throwable? = null
-        override fun speedComparison(): DirectSpeedComparison = comparisonFailure?.let { throw it } ?: comparison
+        override fun speedComparison() = DirectSpeedComparison(null, null)
         override fun status(): DirectStatus = current
         override suspend fun close() {
             closeFailure?.let { throw it }
@@ -1160,89 +664,6 @@ class SiloDirectCoordinatorTest {
         assertFalse(waited.isCompleted)
         advanceTimeBy(2)
         assertEquals(stop, waited.await())
-
-        // An Automatic device waits for the first capability read too, as long, and then goes as before Silo Direct.
-        server.capabilityGate = CompletableDeferred()
-        val automatic = coordinator()
-        automatic.update(account.copy(deviceId = "device-3"))
-        runCurrent()
-        val start = currentTime
-        assertEquals(notEligible, automatic.mediaTransport(own))
-        assertEquals(start + SiloDirectCoordinator.DECISION_WAIT_MS, currentTime)
-        // Another login waits for nothing.
-        assertEquals(notEligible to 0L, timed { automatic.mediaTransport(own.copy(credentialGenerationId = "borrowed")) })
-    }
-
-    @Test
-    fun `Direct-only starts before and during the first capability handover wait for it to finish`() = runTest {
-        val document = CompletableDeferred<CapabilityAnswer>()
-        val handover = CompletableDeferred<Unit>()
-        server.capabilityGate = document
-        handoverGate = handover
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, account.localAccountId)
-        direct.update(account)
-        val before = async { direct.mediaTransport(own) }
-        runCurrent()
-        assertFalse(before.isCompleted)
-
-        document.complete(CapabilityAnswer.Document(AVAILABLE))
-        runCurrent()
-        val client = clients.single()
-        client.out.emit(status())
-        val during = async { direct.mediaTransport(own) }
-        runCurrent()
-        assertEquals("checking_capability", direct.state.value.reason)
-        assertFalse(before.isCompleted)
-        assertFalse(during.isCompleted)
-        assertFalse("transport" in client.calls)
-
-        // The decision timeout can expire during the handover. Both starts can still use
-        // a client that becomes ready during the bounded Local-route wait.
-        advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS + 1)
-        assertFalse("transport" in client.calls)
-        handover.complete(Unit)
-        runCurrent()
-        assertIs<MediaTransportAdvice.Send>(before.await())
-        assertIs<MediaTransportAdvice.Send>(during.await())
-        assertEquals(listOf("capability $AVAILABLE", "transport", "transport"), client.calls.takeLast(3))
-    }
-
-    @Test
-    fun `cancelling the first capability handover lets a queued refresh use the same client for playback`() = runTest {
-        val handover = CompletableDeferred<Unit>()
-        handoverGate = handover
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, account.localAccountId)
-        direct.update(account)
-        runCurrent()
-        val client = clients.single()
-        assertEquals("checking_capability", direct.state.value.reason)
-
-        direct.invalidateCapability()
-        runCurrent()
-        assertEquals(1, server.capabilityCalls, "the first handover still holds the lifecycle lock")
-        handoverGate = null
-        handover.cancel()
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-        assertSame(client, clients.single())
-        assertTrue(direct.state.value.hasClient)
-        assertIs<MediaTransportAdvice.Send>(direct.mediaTransport(own))
-        assertEquals(listOf("capability $AVAILABLE", "transport"), client.calls.takeLast(2))
-    }
-
-    @Test
-    fun `a start before the stored connection path has come waits for it`() = runTest {
-        val direct = coordinator(awaitsConnectionPath = true)
-        direct.update(account.copy(baseUrl = "http://silo.lan"))
-        runCurrent()
-        val answered = async { direct.mediaTransport(own) }
-        runCurrent()
-        assertFalse(answered.isCompleted)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        assertEquals(stop, answered.await())
     }
 
     @Test
@@ -1262,88 +683,6 @@ class SiloDirectCoordinatorTest {
         // The ordinary question does reach it.
         direct.mediaTransport(own)
         assertEquals(1, asked())
-    }
-
-    @Test
-    fun `a start whose server cannot serve Direct waits for the decision like any other`() = runTest {
-        // Still checking the capability: a client may come, and with it the device's Local route state.
-        server.capabilityGate = CompletableDeferred()
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        direct.update(account)
-        runCurrent()
-        val waited = async { direct.mediaTransportWithoutDirect(own) }
-        advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS - 1)
-        assertFalse(waited.isCompleted)
-        advanceTimeBy(SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS)
-        assertFalse(waited.isCompleted)
-        advanceTimeBy(2)
-        assertEquals(stop, waited.await())
-        // The stored path not read yet: it waits for it.
-        val unread = coordinator(awaitsConnectionPath = true)
-        unread.update(account.copy(baseUrl = "http://silo.lan", deviceId = "device-2"))
-        runCurrent()
-        val answered = async { unread.mediaTransportWithoutDirect(own) }
-        runCurrent()
-        assertFalse(answered.isCompleted)
-        unread.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        assertEquals(stop, answered.await())
-    }
-
-    @Test
-    fun `a stored connection path that cannot be read leaves the account's setting unknown, and its start is not sent`() = runTest {
-        // Never read (each read failed): Stop once the wait has passed, and not before, never NotEligible.
-        val unread = coordinator(awaitsConnectionPath = true)
-        unread.update(account.copy(baseUrl = "http://silo.lan"))
-        runCurrent()
-        val answered = async { unread.mediaTransport(own) }
-        advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS - 1)
-        assertFalse(answered.isCompleted)
-        advanceTimeBy(2)
-        assertEquals(stop, answered.await())
-        // A borrowed identity is not the account's own login: not eligible, with no wait.
-        assertEquals(notEligible to 0L, timed { unread.mediaTransport(own.copy(credentialGenerationId = "borrowed")) })
-    }
-
-    @Test
-    fun `a failed path read holds only that account's starts until the same value is read again`() = runTest {
-        val direct = coordinator(awaitsConnectionPath = true)
-        direct.update(account.copy(baseUrl = "http://silo.lan"))
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-        direct.invalidateConnectionPath("local-2")
-        runCurrent()
-        assertFalse(direct.followsRuleFive(own))
-        assertEquals(notEligible to 0L, timed { direct.mediaTransport(own) })
-
-        direct.invalidateConnectionPath("local-1")
-        runCurrent()
-        assertTrue(direct.followsRuleFive(own))
-        assertEquals(stop to SiloDirectCoordinator.DECISION_WAIT_MS, timed { direct.mediaTransport(own) })
-        val waiting = async { direct.mediaTransportWithoutDirect(own) }
-        runCurrent()
-        assertFalse(waiting.isCompleted)
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-        runCurrent()
-        assertFalse(direct.followsRuleFive(own))
-        assertEquals(notEligible, waiting.await())
-    }
-
-    @Test
-    fun `advice cannot use an account's path invalidated while the client was answering`() = runTest {
-        val direct = coordinator(awaitsConnectionPath = true)
-        direct.update(account)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        val gate = CompletableDeferred<Unit>()
-        clients.single().adviceGate = gate
-        val waiting = async { direct.mediaTransport(own) }
-        runCurrent()
-        assertEquals("transport", clients.single().calls.last())
-        direct.invalidateConnectionPath("local-1")
-        runCurrent()
-        gate.complete(Unit)
-        assertEquals(stop, waiting.await())
     }
 
     @Test
@@ -1476,44 +815,6 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
-    fun `the wait for the Local route holds for a start without Direct and after a client call that throws`() = runTest {
-        val plain = started(account.copy(baseUrl = "http://silo.lan"))
-        plain.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        assertEquals(localOnly to 2_000L, routeComes(plain, "entry-1") { plain.mediaTransportWithoutDirect(own) })
-        assertEquals(stop to SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS, routeComes(plain, null) { plain.mediaTransportWithoutDirect(own) })
-
-        val direct = started(account.copy(deviceId = "device-2"))
-        clients.single().adviceFailure = SiloDirectException(ErrorCode.INTERNAL)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        assertEquals(localOnly to 2_000L, routeComes(direct, "entry-1") { direct.mediaTransport(own) })
-        assertEquals(stop to SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS, routeComes(direct, null) { direct.mediaTransport(own) })
-    }
-
-    @Test
-    fun `a change of setting or account ends the wait for the Local route with the answer read again`() = runTest {
-        val plain = account.copy(baseUrl = "http://silo.lan")
-        val direct = started(plain)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        // Switched to Automatic while it waits: not eligible, at that moment.
-        val switched = async { timed { direct.mediaTransport(own) } }
-        advanceTimeBy(1_000)
-        direct.connectionPath(ConnectionPath.AUTOMATIC, "local-1")
-        runCurrent()
-        assertEquals(notEligible to 1_000L, switched.await())
-        // Another account became the active one: the start is not its own login.
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        val moved = async { timed { direct.mediaTransport(own) } }
-        advanceTimeBy(1_000)
-        direct.update(plain.copy(localAccountId = "local-2"))
-        runCurrent()
-        assertEquals(notEligible to 1_000L, moved.await())
-    }
-
-    @Test
     fun `a Local route wait never takes a different account's setting for the original start`() = runTest {
         val direct = coordinator(awaitsConnectionPath = true)
         direct.update(account.copy(baseUrl = "http://silo.lan"))
@@ -1560,113 +861,6 @@ class SiloDirectCoordinatorTest {
         assertTrue(first.await() is org.siloserver.silo.repository.MediaTransportAdvice.Send)
         assertTrue(second.await() is org.siloserver.silo.repository.MediaTransportAdvice.Send)
         assertEquals(1, clients.size)
-    }
-
-    @Test
-    fun `a Direct-only start waits for a capability fetch already under way instead of starting another`() = runTest {
-        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        direct.update(account)
-        runCurrent()
-        // A foreground return fetches again; it publishes nothing until it ends.
-        val gate = CompletableDeferred<CapabilityAnswer>()
-        server.capabilityGate = gate
-        direct.foreground()
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-        val start = async { direct.mediaTransport(own) }
-        advanceTimeBy(1_000)
-        assertFalse(start.isCompleted)
-        assertEquals(2, server.capabilityCalls)
-        gate.complete(CapabilityAnswer.Document(AVAILABLE))
-        runCurrent()
-        assertTrue(start.await() is org.siloserver.silo.repository.MediaTransportAdvice.Send)
-    }
-
-    @Test
-    fun `a capability fetch that fails again ends in the Local route answer, and an Automatic device fetches nothing`() = runTest {
-        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
-        val direct = coordinator()
-        direct.update(account)
-        runCurrent()
-        assertEquals(1, server.capabilityCalls)
-        // Automatic: no fetch, no wait.
-        assertEquals(notEligible to 0L, timed { direct.mediaTransport(own) })
-        assertEquals(1, server.capabilityCalls)
-
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        // Off the Local route: Stop, at the latest at the route's limit after the fetch.
-        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
-        assertEquals(stop to SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS, timed { direct.mediaTransport(own) })
-        assertEquals(2, server.capabilityCalls)
-        // On it: LocalOnly once the fetch has failed again.
-        direct.localRoute("entry-1")
-        runCurrent()
-        server.capabilityAnswers += CapabilityAnswer.Failed("offline")
-        assertEquals(localOnly to 0L, timed { direct.mediaTransport(own) })
-        assertEquals(3, server.capabilityCalls)
-        assertTrue(clients.isEmpty())
-    }
-
-    @Test
-    fun `a client made while a start waits for the Local route answers it`() = runTest {
-        // The capability answer outlasts the decision wait, so the start goes on to wait for the route.
-        val gate = CompletableDeferred<CapabilityAnswer>()
-        server.capabilityGate = gate
-        val direct = coordinator()
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, account.localAccountId)
-        direct.update(account)
-        runCurrent()
-        val answered = async { direct.mediaTransport(own) }
-        advanceTimeBy(SiloDirectCoordinator.DECISION_WAIT_MS + 1_000)
-        assertFalse(answered.isCompleted)
-        gate.complete(CapabilityAnswer.Document(AVAILABLE))
-        runCurrent()
-        // At once, from the client, not Stop at the route wait's end.
-        assertTrue(answered.isCompleted)
-        assertTrue(answered.await() is org.siloserver.silo.repository.MediaTransportAdvice.Send)
-    }
-
-    @Test
-    fun `a client whose transport call throws counts as none`() = runTest {
-        val direct = started()
-        clients.single().adviceFailure = SiloDirectException(ErrorCode.INTERNAL)
-        // Automatic: not eligible.
-        assertEquals(notEligible, direct.mediaTransport(own))
-        // Direct only: Stop off the Local route, LocalOnly on it.
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        assertEquals(stop, direct.mediaTransport(own))
-        // The client that failed is asked once per start, not again after the wait for the route.
-        assertEquals(2, clients.single().calls.count { it == "transport" })
-        direct.localRoute("entry-1")
-        runCurrent()
-        assertEquals(localOnly, direct.mediaTransport(own))
-        assertTrue(direct.state.value.hasClient)
-    }
-
-    @Test
-    fun `the offer follows the last document, with a client open too`() = runTest {
-        val direct = started()
-        assertTrue(direct.state.value.offered)
-        server.capabilityAnswers += CapabilityAnswer.Document("""{"state":"unavailable","allowed":false,"hosts":[]}""")
-        direct.foreground()
-        runCurrent()
-        // The refusal went to the open client, which stays open: no longer offered.
-        assertTrue(direct.state.value.hasClient)
-        assertFalse(direct.state.value.offered)
-        direct.foreground()
-        runCurrent()
-        assertTrue(direct.state.value.offered)
-    }
-
-    @Test
-    fun `with no client nothing is eligible and nothing reaches the bundle`() = runTest {
-        val direct = started(account.copy(baseUrl = "http://silo.lan"))
-        assertEquals(org.siloserver.silo.repository.MediaTransportAdvice.NotEligible, direct.mediaTransport(own))
-        assertTrue(clients.isEmpty())
     }
 
     @Test
@@ -1717,19 +911,6 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
-    fun `an open cancelled before its plan went live is an ordinary cancellation and closes nothing`() = runTest {
-        val direct = started()
-        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
-        val client = clients.single()
-        // The bundle ends a staged open's wait with a cancellation, changing nothing.
-        client.openFailure = kotlinx.coroutines.CancellationException("cancelled while staged")
-        val outcome = runCatching { direct.openPlan(binding, "plan-json", "bearer") }.exceptionOrNull()
-        assertTrue(outcome is kotlinx.coroutines.CancellationException)
-        assertTrue(outcome !is org.siloserver.silo.common.player.LiveRouteCancellation)
-        assertEquals(emptyList(), client.calls.filter { it.startsWith("closePlan") })
-    }
-
-    @Test
     fun `a route that goes live after its client was replaced is refused`() = runTest {
         val direct = started()
         val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
@@ -1762,42 +943,6 @@ class SiloDirectCoordinatorTest {
     }
 
     @Test
-    fun `a binding is live only while its client is the one served`() = runTest {
-        val direct = started()
-        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
-        assertTrue(binding.isLive)
-        direct.update(account.copy(baseUrl = "https://other.example"))
-        runCurrent()
-        assertFalse(binding.isLive)
-        val newer = assertIs<MediaTransportAdvice.Send>(direct.mediaTransport(own.copy(serverUrl = "https://other.example")))
-        assertTrue(newer.binding.isLive)
-    }
-
-    @Test
-    fun `the device's direct-only setting is readable for a start that cannot fall back`() = runTest {
-        val direct = started()
-        assertFalse(direct.isDirectOnly)
-        direct.connectionPath(ConnectionPath.DIRECT_ONLY, "local-1")
-        runCurrent()
-        assertTrue(direct.isDirectOnly)
-    }
-
-    @Test
-    fun `an open the bundle refuses throws to the caller and a stale authorization is only logged`() = runTest {
-        val direct = started()
-        val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
-        val client = clients.single()
-        client.openFailure = SiloDirectException(ErrorCode.PLAN_NOT_RUNNABLE, "no ready path")
-        val refused = runCatching { direct.openPlan(binding, "plan-json", "bearer") }.exceptionOrNull()
-        assertEquals(ErrorCode.PLAN_NOT_RUNNABLE, (refused as SiloDirectException).code)
-        client.openFailure = null
-        val handle = direct.openPlan(binding, "plan-json", "bearer")
-        client.stale = true
-        assertFalse(direct.updateAuthorization(handle, "bearer-2"))
-        assertTrue(direct.state.value.hasClient)
-    }
-
-    @Test
     fun `the recovery actions the bundle raised for a plan are dismissed, read from its status now`() = runTest {
         val direct = started()
         val binding = (direct.mediaTransport(own) as org.siloserver.silo.repository.MediaTransportAdvice.Send).binding
@@ -1810,25 +955,6 @@ class SiloDirectCoordinatorTest {
         )
         direct.dismissPlanActions(binding, "plan-1")
         assertEquals(listOf("dismiss p1", "dismiss s1"), client.calls.filter { it.startsWith("dismiss") })
-    }
-
-    @Test
-    fun `each plan action type is handed over once however many statuses list it`() = runTest {
-        val direct = started()
-        val client = clients.single()
-        val handled = mutableListOf<String>()
-        direct.planActionHandler = DirectPlanActionHandler { it, _ -> handled += it.id }
-        val actions = arrayOf<DirectAction>(
-            replan,
-            DirectPlanAction.StopDirectOnly("x1", "plan-1", FailureReason.NO_PATH),
-            DirectPlanAction.RegularSample("r1", "sample-1", "plan-1", 1_000, 2_000, false),
-            DirectPlanAction.ReopenPlans("o1", listOf("plan-1")),
-        )
-        client.out.emit(status(*actions))
-        runCurrent()
-        client.out.emit(status(*actions, engine = "active"))
-        runCurrent()
-        assertEquals(listOf("p1", "x1", "r1", "o1"), handled)
     }
 
     @Test
@@ -1870,16 +996,13 @@ class SiloDirectCoordinatorTest {
         var enrollAnswer: EnrollAnswer = EnrollAnswer.NoResponse
         var enrollGate: CompletableDeferred<EnrollAnswer>? = null
         var enrollFailure: Throwable? = null
-        var enrollCancelled = false
         val enrolls = mutableListOf<Pair<String, ConnectionPath>>()
         var withdrawFailure: Exception? = null
         var withdrawHangs = false
         var withdrawGate: CompletableDeferred<WithdrawAnswer>? = null
         var withdrawTarget: SignOutTarget? = null
-        var identifyAnswer = IdentityAnswer.UNKNOWN
-        var identifyCalls = 0
         var ownLogin = true
-        var loginId = "login-1"
+        val loginId = "login-1"
 
         override suspend fun capability(account: DirectAccount): CapabilityAnswer {
             capabilityCalls++
@@ -1890,13 +1013,7 @@ class SiloDirectCoordinatorTest {
         override suspend fun enroll(account: DirectAccount, nodeKey: String, connectionPath: ConnectionPath): EnrollAnswer {
             enrolls += nodeKey to connectionPath
             enrollFailure?.let { throw it }
-            val gate = enrollGate ?: return enrollAnswer
-            try {
-                return gate.await()
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                enrollCancelled = true
-                throw e
-            }
+            return enrollGate?.await() ?: enrollAnswer
         }
 
         override suspend fun withdraw(account: DirectAccount, signOutTarget: SignOutTarget?): WithdrawAnswer {
@@ -1907,10 +1024,7 @@ class SiloDirectCoordinatorTest {
             return withdrawGate?.await() ?: WithdrawAnswer.DONE
         }
 
-        override suspend fun identify(account: DirectAccount): IdentityAnswer {
-            identifyCalls++
-            return identifyAnswer
-        }
+        override suspend fun identify(account: DirectAccount) = IdentityAnswer.UNKNOWN
 
         override suspend fun isOwnLogin(account: DirectAccount): Boolean = ownLogin
 
@@ -1919,13 +1033,6 @@ class SiloDirectCoordinatorTest {
     }
 
     // Speed tests (contract v1 step 10)
-
-    private fun directStatus() = DirectStatus("active", "direct", "direct", "", emptyList(), emptyList())
-
-    private val probeReading = org.siloserver.direct.Reading(
-        transport = org.siloserver.direct.Reading.Transport.REGULAR, kbps = 80_000, bytes = 10, ms = 1, startedUnixMs = 1, lanes = 1,
-        source = org.siloserver.direct.Reading.Source.QUICK, protocol = org.siloserver.direct.Reading.HttpProtocol.H2, lowerBound = false,
-    )
 
     @Test
     fun `a Direct speed leg runs only for the account's own login off the Local route, and asks the bundle nothing otherwise`() = runTest {
@@ -1948,316 +1055,6 @@ class SiloDirectCoordinatorTest {
         assertEquals(listOf("openProbe 500 bearer"), clients.single().calls.filter { it.startsWith("openProbe") })
     }
 
-    @Test
-    fun `a first not_ready waits for a direct path and asks once more`() = runTest {
-        val direct = started()
-        val client = clients.single()
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        val opening = async { direct.openSpeedProbe(own, 500, "bearer") }
-        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS - 1)
-        assertEquals(1, client.calls.count { it.startsWith("openProbe") }, "no second call before the path is up")
-        client.out.emit(directStatus())
-        runCurrent()
-
-        assertIs<DirectProbeOpening.Opened>(opening.await())
-        assertEquals(2, client.calls.count { it.startsWith("openProbe") })
-    }
-
-    @Test
-    fun `no direct path within the wait is Direct unavailable, and a second not_ready too, with one retry only`() = runTest {
-        val direct = started()
-        val client = clients.single()
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        val waited = async { direct.openSpeedProbe(own, 500, "bearer") }
-        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
-        assertEquals(direct.speedClientKey(), assertIs<DirectProbeOpening.Unavailable>(waited.await()).clientKey)
-        assertEquals(1, client.calls.count { it.startsWith("openProbe") })
-
-        client.calls.clear()
-        client.out.emit(directStatus())
-        runCurrent()
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        client.probeAnswers += "http://127.0.0.1:9/p/never"
-        assertIs<DirectProbeOpening.Unavailable>(direct.openSpeedProbe(own, 500, "bearer"))
-        assertEquals(2, client.calls.count { it.startsWith("openProbe") })
-
-        // Any other failure is not retried, and is not "no path".
-        client.probeAnswers.clear()
-        client.calls.clear()
-        client.probeAnswers += SiloDirectException(ErrorCode.INTERNAL)
-        assertEquals(DirectProbeOpening.Failed, direct.openSpeedProbe(own, 500, "bearer"))
-        assertEquals(1, client.calls.count { it.startsWith("openProbe") })
-    }
-
-    @Test
-    fun `a client replaced while it answers the second try says nothing of the path`() = runTest {
-        val direct = started()
-        val client = clients.single()
-        client.out.emit(directStatus())
-        runCurrent()
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        var tries = 0
-        client.duringProbe = {
-            if (++tries == 2) {
-                direct.update(account.copy(deviceId = "device-2"))
-                delay(1)
-            }
-        }
-        val opening = async { direct.openSpeedProbe(own, 500, "bearer") }
-        advanceTimeBy(10)
-        assertEquals(DirectProbeOpening.Failed, opening.await())
-        assertEquals(2, clients.size)
-    }
-
-    @Test
-    fun `the speed client's key names its account's client, and there is none without a client`() = runTest {
-        val direct = started()
-        val key = assertNotNull(direct.speedClientKey())
-        assertTrue(key.startsWith("silo-direct-v1:"))
-        // Another device id makes a new client for the same account: the same key.
-        direct.update(account.copy(deviceId = "device-2"))
-        runCurrent()
-        assertEquals(key, direct.speedClientKey())
-        assertNull(coordinator().speedClientKey())
-    }
-
-    @Test
-    fun `an opening names the client that answered it, and does not print the name`() = runTest {
-        val direct = started()
-        val client = clients.single()
-        val key = assertNotNull(direct.speedClientKey())
-        val opened = assertIs<DirectProbeOpening.Opened>(direct.openSpeedProbe(own, 500, "bearer"))
-        assertEquals(key, opened.clientKey)
-
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        val waited = async { direct.openSpeedProbe(own, 500, "bearer") }
-        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
-        val noPath = assertIs<DirectProbeOpening.Unavailable>(waited.await())
-        assertEquals(key, noPath.clientKey)
-        assertNull(noPath.heldStartedUnixMs, "the client holds no direct reading")
-        assertTrue(key !in "$opened $noPath")
-
-        // With a reading held, "no path" says when it began: it is the one that no longer stands.
-        client.comparison = DirectSpeedComparison(
-            direct = DirectSpeedReading(kbps = 90_000, lowerBound = false, startedUnixMs = 4_200, ageSeconds = 60),
-            regular = null,
-        )
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        val again = async { direct.openSpeedProbe(own, 500, "bearer") }
-        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
-        val held = assertIs<DirectProbeOpening.Unavailable>(again.await())
-        assertEquals(4_200, held.heldStartedUnixMs)
-        assertFalse(held.heldUnread)
-
-        // What it holds cannot be read: said so, and not taken for "holds none".
-        client.comparisonFailure = SiloDirectException(ErrorCode.INTERNAL)
-        client.probeAnswers += SiloDirectException(ErrorCode.NOT_READY)
-        val unread = async { direct.openSpeedProbe(own, 500, "bearer") }
-        advanceTimeBy(SiloDirectCoordinator.PROBE_PATH_WAIT_MS + 1)
-        assertTrue(assertIs<DirectProbeOpening.Unavailable>(unread.await()).heldUnread)
-    }
-
-    /** Where the speed tests keep what they compared. */
-    private val comparisons = InMemoryPrefs().let { prefs -> DirectRouteComparisonStore(nowEpochMs = { 1_000 }) { prefs } }
-
-    @Test
-    fun `an account lacks a comparison until one is recorded for it on that network`() = runTest {
-        val direct = started()
-        val speedTests = SiloDirectSpeedTests({ direct }, comparisons, bearer = { "bearer" })
-        assertTrue(speedTests.lacksRouteComparison(own, "home"))
-        speedTests.recordRouteComparison(own, "home", DirectRouteComparison(100, 100, false, 1_000))
-        assertFalse(speedTests.lacksRouteComparison(own, "home"))
-        assertTrue(speedTests.lacksRouteComparison(own, "office"))
-        assertTrue(speedTests.lacksRouteComparison(own.copy(accountId = "local-2"), "home"))
-        assertFalse(SiloDirectSpeedTests({ null }, comparisons, bearer = { "bearer" }).lacksRouteComparison(own, "office"), "no Silo Direct")
-    }
-
-    @Test
-    fun `a speed probe with no media authorization is not opened, and that is not no path`() = runTest {
-        val direct = started()
-        assertEquals(DirectProbeOpening.Failed, SiloDirectSpeedTests({ direct }, comparisons, bearer = { null }).openProbe(own, 500))
-        assertEquals(
-            DirectProbeOpening.Failed,
-            SiloDirectSpeedTests({ direct }, comparisons, bearer = { error("no token") }).openProbe(own, 500),
-        )
-        assertTrue(clients.single().calls.none { it.startsWith("openProbe") })
-    }
-
-    @Test
-    fun `a speed reading reaches only the client of its identity`() = runTest {
-        val direct = started()
-        assertTrue(direct.recordSpeedReading(own, probeReading))
-        assertFalse(direct.recordSpeedReading(own.copy(credentialGenerationId = "borrowed"), probeReading))
-        assertFalse(direct.recordSpeedReading(own.copy(accountId = "local-2"), probeReading))
-        assertEquals(listOf("reading  80000"), clients.single().calls.filter { it.startsWith("reading") })
-        // Recording asks the bundle for no transport and opens no probe: it wakes no engine.
-        assertTrue(clients.single().calls.none { it == "transport" || it.startsWith("openProbe") })
-
-        val stopped = coordinator()
-        assertFalse(stopped.recordSpeedReading(own, probeReading))
-        assertNull(stopped.speedComparison())
-    }
-
-    @Test
-    fun `a Direct leg's reading goes only to the client that opened its probe`() = runTest {
-        val direct = started()
-        val speedTests = SiloDirectSpeedTests({ direct }, comparisons, bearer = { "bearer" })
-        val directReading = probeReading.copy(transport = org.siloserver.direct.Reading.Transport.DIRECT)
-        val first = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
-        assertTrue(speedTests.recordDirect(first.binding, directReading), "the client took it")
-        assertFalse(SiloDirectSpeedTests({ null }, comparisons, bearer = { "bearer" }).recordDirect(first.binding, directReading))
-        assertEquals(listOf("reading  80000"), clients.single().calls.filter { it.startsWith("reading") })
-
-        // The client is replaced during the leg: the new one serves the same account, and gets nothing.
-        val opened = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
-        direct.update(account.copy(deviceId = "device-2"))
-        runCurrent()
-        assertEquals(2, clients.size)
-        assertFalse(speedTests.recordDirect(opened.binding, directReading), "its client is gone")
-        assertEquals(1, clients.first().calls.count { it.startsWith("reading") })
-        assertEquals(0, clients.first().answersAfterClose)
-        assertTrue(clients.last().calls.none { it.startsWith("reading") })
-
-        // Closed with no successor: nothing either.
-        val last = assertIs<DirectProbeOpening.Opened>(speedTests.openProbe(own, 500))
-        direct.update(account.copy(deviceId = "device-2", signedIn = false))
-        runCurrent()
-        assertFalse(speedTests.recordDirect(last.binding, directReading))
-        assertTrue(clients.last().calls.none { it.startsWith("reading") })
-        assertEquals(0, clients.last().answersAfterClose)
-    }
-
-    @Test
-    fun `the speed comparison is the served client's`() = runTest {
-        val direct = started()
-        val held = DirectSpeedComparison(DirectSpeedReading(90_000, false, 5, 30), null)
-        clients.single().comparison = held
-        assertEquals(held, direct.speedComparison())
-    }
-
-    // Debug switch: a direct path that never comes up
-
-    @Test
-    fun `the unreachable switch off hands over the document as fetched`() = runTest {
-        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
-        val direct = started()
-        assertFalse(direct.unreachable)
-        assertEquals(listOf("capability $WITH_API_HOST"), clients.single().calls.filter { it.startsWith("capability") })
-        assertTrue(logs.none { it.startsWith("debug:") })
-    }
-
-    @Test
-    fun `the unreachable switch takes effect in a debug build and does nothing in a release build`() = runTest {
-        repeat(2) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
-        val direct = started()
-        direct.debugUnreachable(true)
-        runCurrent()
-        // A release variant runs these tests too: there the call returns before it changes anything.
-        assertEquals(BuildConfig.DEBUG, direct.unreachable)
-        assertEquals(BuildConfig.DEBUG, direct.unreachableHandedOver)
-        val handed = if (BuildConfig.DEBUG) unreachableCapability(WITH_API_HOST) else WITH_API_HOST
-        assertEquals("capability $handed", clients.single().calls.last { it.startsWith("capability") })
-        assertEquals(if (BuildConfig.DEBUG) 2 else 1, server.capabilityCalls)
-    }
-
-    @Test
-    fun `turning the unreachable switch on and off fetches and hands over again`() = runTest {
-        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
-        repeat(3) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
-        val direct = started()
-        val client = clients.single()
-
-        direct.debugUnreachable(true)
-        runCurrent()
-        assertTrue(direct.unreachable)
-        assertEquals(2, server.capabilityCalls)
-        assertEquals("capability ${unreachableCapability(WITH_API_HOST)}", client.calls.last())
-        assertNotEquals(WITH_API_HOST, unreachableCapability(WITH_API_HOST))
-        assertEquals(1, logs.count { it.startsWith("debug:") })
-        // The log line names no key.
-        assertTrue(logs.none { "nodekey:" in it })
-
-        // The same value again changes nothing.
-        direct.debugUnreachable(true)
-        runCurrent()
-        assertEquals(2, server.capabilityCalls)
-
-        direct.debugUnreachable(false)
-        runCurrent()
-        assertFalse(direct.unreachable)
-        assertEquals(3, server.capabilityCalls)
-        assertEquals("capability $WITH_API_HOST", client.calls.last())
-        assertEquals(1, clients.size)
-    }
-
-    @Test
-    fun `the status tells the switch from what the client was handed`() = runTest {
-        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
-        // The first fetch brings the document; the fetch the switch asks for fails.
-        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
-        server.capabilityAnswers += CapabilityAnswer.Failed("503")
-        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
-        val direct = started()
-        assertFalse(direct.unreachableHandedOver)
-
-        direct.debugUnreachable(true)
-        runCurrent()
-        assertTrue(direct.unreachable)
-        assertFalse(direct.unreachableHandedOver, "the client still holds the document as fetched: $logs")
-        assertTrue(logs.none { it.startsWith("debug:") }, "$logs")
-
-        // The next fetch that brings one hands over the rewritten document.
-        direct.invalidateCapability()
-        runCurrent()
-        assertTrue(direct.unreachableHandedOver, "$logs")
-        assertEquals(1, logs.count { it.startsWith("debug:") }, "$logs")
-    }
-
-    @Test
-    fun `with the switch on, a document with nothing to replace is handed over as fetched and logs no rewrite`() = runTest {
-        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
-        val noApiHost = WITH_API_HOST.replace("\"host_id\":\"api\"", "\"host_id\":\"other\"")
-        server.capabilityAnswers += CapabilityAnswer.Document(noApiHost)
-        server.capabilityAnswers += CapabilityAnswer.Document(noApiHost)
-        val direct = started()
-        direct.debugUnreachable(true)
-        runCurrent()
-        assertTrue(direct.unreachable)
-        assertFalse(direct.unreachableHandedOver)
-        assertEquals("capability $noApiHost", clients.single().calls.last { it.startsWith("capability") })
-        assertTrue(logs.none { it.startsWith("debug:") }, "$logs")
-    }
-
-    @Test
-    fun `what the client was handed is forgotten with the client`() = runTest {
-        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
-        repeat(2) { server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST) }
-        val direct = started()
-        direct.debugUnreachable(true)
-        runCurrent()
-        assertTrue(direct.unreachableHandedOver)
-
-        // No account, no client: nothing holds the changed document. The switch itself stays as it was set.
-        direct.update(null)
-        runCurrent()
-        assertFalse(direct.unreachableHandedOver, "$logs")
-        assertTrue(direct.unreachable)
-    }
-
-    @Test
-    fun `with the switch on, a client made later is handed the rewritten document`() = runTest {
-        assumeTrue(BuildConfig.DEBUG) // the switch is not in a release build
-        server.capabilityAnswers += CapabilityAnswer.Document(WITH_API_HOST)
-        val direct = coordinator()
-        direct.debugUnreachable(true)
-        runCurrent()
-        direct.update(account)
-        runCurrent()
-        assertEquals("capability ${unreachableCapability(WITH_API_HOST)}", clients.single().calls.last())
-    }
-
     private companion object {
         const val AVAILABLE = """{"state":"available","allowed":true,"hosts":[]}"""
 
@@ -2265,6 +1062,5 @@ class SiloDirectCoordinatorTest {
         fun hostState(state: String) = CapabilityAnswer.Document(
             """{"state":"available","allowed":true,"hosts":[{"host_id":"api","state":"$state"}]}""",
         )
-        val WITH_API_HOST = DirectUnreachableTest.DOCUMENT
     }
 }

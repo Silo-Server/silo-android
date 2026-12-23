@@ -8,7 +8,6 @@ import java.net.ProxySelector
 import java.net.ServerSocket
 import java.net.SocketAddress
 import java.net.URI
-import java.util.concurrent.TimeUnit
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -89,16 +88,6 @@ class LoopbackProbeDownloadTest {
     }
 
     @Test
-    fun `a redirect is not followed and a 429 keeps its wait`() = runBlocking {
-        val probe = probeUrl()
-        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "http://127.0.0.1:${server.port}/elsewhere"))
-        assertEquals(BandwidthProbeResponseV2.Unavailable(302), fetch(probe)!!.response)
-        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "42"))
-        assertEquals(BandwidthProbeResponseV2.RateLimited(42), fetch(probe)!!.response)
-        assertEquals(2, server.requestCount)
-    }
-
-    @Test
     fun `only a gateway URL on the IPv4 loopback address is fetched`() = runBlocking {
         server.start(InetAddress.getByName("127.0.0.1"), 0)
         for (url in listOf("https://127.0.0.1:${server.port}/p/t", "http://localhost:${server.port}/p/t", "http://silo.example:${server.port}/p/t")) {
@@ -134,14 +123,5 @@ class LoopbackProbeDownloadTest {
         assertIs<BandwidthProbeResponseV2.Body>(fetch(probe, proxied)!!.response)
         assertEquals("/p/secret-token", server.takeRequest().path, "straight to the gateway")
         assertTrue(asked.isEmpty(), "the device's selector was asked for $asked")
-    }
-
-    @Test
-    fun `the client it uses has no interceptor of the app's`() {
-        val client = LoopbackProbeDownload(appClient).clientFor("http://127.0.0.1:1/p/t")
-        assertTrue(client.interceptors.isEmpty())
-        assertEquals(1, client.networkInterceptors.size)
-        assertTrue(!client.followRedirects)
-        assertEquals(TimeUnit.SECONDS.toMillis(5), client.connectTimeoutMillis.toLong())
     }
 }

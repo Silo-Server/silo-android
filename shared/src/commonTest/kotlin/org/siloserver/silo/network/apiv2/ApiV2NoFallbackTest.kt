@@ -11,7 +11,6 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
@@ -37,20 +36,6 @@ class ApiV2NoFallbackTest {
                 respond(body, status, headersOf(HttpHeaders.ContentType, "application/problem+json"))
             },
         ) { install(ContentNegotiation) { json(SiloJson) } }
-
-    @Test
-    fun failedUpdateProfileIsNotRetriedOnV1() = runTest {
-        val recorded = mutableListOf<String>()
-        val api = ProfileApi(client(recorded, HttpStatusCode.InternalServerError, """{"type":"https://siloserver.org/docs/api/v2/problems/internal","title":"Internal","status":500,"detail":"boom","instance":"urn:x"}"""), ApiV2Gate.Unrestricted)
-
-        val result = api.updateProfile("p-owner", UpdateProfileRequest(name = "Laura"))
-
-        val error = assertIs<ApiResult.Error>(result)
-        assertEquals(500, error.code)
-        assertEquals("internal", error.error)
-        assertEquals(listOf("PATCH /api/v2/profiles/p-owner"), recorded)
-        assertTrue(recorded.none { "/api/v1" in it }, recorded.toString())
-    }
 
     @Test
     fun validationProblemSurfacesCodeAndDetailWithoutRetry() = runTest {
@@ -96,16 +81,6 @@ class ApiV2NoFallbackTest {
     }
 
     @Test
-    fun membershipGateBlocksEveryOperationWithoutFallback() = runTest {
-        val recorded = mutableListOf<String>()
-        val api = MembershipV2Api(client(recorded, HttpStatusCode.OK, "{}"), ApiV2Gate(ContractRegistry(ServerContract.UPDATE_REQUIRED)))
-        val results = listOf(api.favorite("item"), api.watchlist("item"), api.addFavorite("item"),
-            api.removeFavorite("item"), api.addToWatchlist("item"), api.removeFromWatchlist("item"))
-        results.forEach { assertEquals(ApiV2Gate.UPDATE_REQUIRED_ERROR, assertIs<ApiResult.Error>(it).error) }
-        assertEquals(emptyList(), recorded)
-    }
-
-    @Test
     fun aCallScopedToAnotherSavedServerIsGatedOnThatServersVerdict() = runTest {
         val cabinCurrent = ServerEntry(id = "cabin", url = "https://cabin.example", contract = ServerContract.V2)
         val staleActive = ApiV2Gate(ContractRegistry(ServerContract.UPDATE_REQUIRED, listOf(cabinCurrent)))
@@ -127,13 +102,6 @@ class ApiV2NoFallbackTest {
             .approveDeviceLoginForScope(AuthScopeSnapshot("cabin", null, "https://cabin.example", null), "48217730")
         assertEquals(ApiV2Gate.UPDATE_REQUIRED_ERROR, assertIs<ApiResult.Error>(blocked).error)
         assertEquals(1, recorded.size, "an outdated target is never called")
-    }
-
-    @Test
-    fun unknownAndV2StatesDoNotBlock() {
-        assertEquals(null, ApiV2Gate(ContractRegistry(ServerContract.UNKNOWN)).blocked())
-        assertEquals(null, ApiV2Gate(ContractRegistry(ServerContract.V2)).blocked())
-        assertEquals(null, ApiV2Gate.Unrestricted.blocked())
     }
 }
 

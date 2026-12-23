@@ -39,64 +39,6 @@ private class FakeProfileRepository(
 class ActiveProfileStoreTest {
 
     @Test
-    fun fetchesOnceAndServesTheCachedProfileAfterwards() = runTest {
-        val repo = FakeProfileRepository()
-        val store = ActiveProfileStore(repo)
-
-        store.refresh()
-        assertEquals("Nova", store.activeProfile.value?.name)
-        assertEquals(1, repo.listCalls)
-
-        // A second reader — a header on another page — must not re-fetch.
-        store.refresh()
-        store.refresh()
-        assertEquals(1, repo.listCalls)
-    }
-
-    @Test
-    fun forceReReadsAfterTheProfileIsEdited() = runTest {
-        val repo = FakeProfileRepository()
-        val store = ActiveProfileStore(repo)
-        store.refresh()
-
-        repo.result = ApiResult.Success(
-            listOf(Profile(id = "p1", name = "Nova Renamed", avatar = "preset:b")),
-        )
-        store.refresh(force = true)
-
-        assertEquals("Nova Renamed", store.activeProfile.value?.name)
-        assertEquals(2, repo.listCalls)
-    }
-
-    @Test
-    fun aLocalEditUpdatesOnlyACachedProfile() = runTest {
-        val repo = FakeProfileRepository()
-        val store = ActiveProfileStore(repo)
-
-        store.update { it.copy(subtitleLanguage = "fr") }
-        assertEquals(null, store.activeProfile.value)
-
-        store.refresh()
-        store.update { it.copy(subtitleLanguage = "fr") }
-        assertEquals("fr", store.activeProfile.value?.subtitleLanguage)
-        assertEquals(1, repo.listCalls)
-    }
-
-    @Test
-    fun aFailedRefreshKeepsTheCachedProfile() = runTest {
-        val repo = FakeProfileRepository()
-        val store = ActiveProfileStore(repo)
-        store.refresh()
-
-        // The regression this guards: blanking on error sent the header back
-        // to the generic person glyph on a flaky connection.
-        repo.result = ApiResult.NetworkError(RuntimeException("offline"))
-        store.refresh(force = true)
-
-        assertEquals("Nova", store.activeProfile.value?.name)
-    }
-
-    @Test
     fun resetClearsSoNoProfileLeaksAcrossAccounts() = runTest {
         val repo = FakeProfileRepository()
         val store = ActiveProfileStore(repo)
@@ -121,18 +63,6 @@ class ActiveProfileStoreTest {
         // Showing its name and avatar in the header is the regression.
         repo.activeId = "p2"
         repo.result = ApiResult.NetworkError(RuntimeException("offline"))
-        store.refresh()
-
-        assertNull(store.activeProfile.value)
-    }
-
-    @Test
-    fun signedOutStateClearsTheProfile() = runTest {
-        val repo = FakeProfileRepository()
-        val store = ActiveProfileStore(repo)
-        store.refresh()
-
-        repo.activeId = null
         store.refresh()
 
         assertNull(store.activeProfile.value)

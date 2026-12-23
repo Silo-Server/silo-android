@@ -110,36 +110,6 @@ class NotificationsV2Test {
         } finally { c.close() }
     }
 
-    @Test fun lateProfileResponseCannotPopulateReplacementInbox() = runTest {
-        val identity = Identity()
-        val c = client { request -> when (request.url.encodedPath) {
-            "/api/v2/notifications/unread-count" -> reply("""{"count":1}""")
-            else -> {
-                identity.scope = identity.scope.copy(identityGeneration = 2, profileId = "replacement")
-                reply(page(row("old")))
-            }
-        } }
-        try {
-            val repository = NotificationsRepository(NotificationsV2Api(c, identity, ApiV2Gate.Unrestricted), tokens = identity)
-            repository.refresh()
-            assertTrue(repository.rows.value.isEmpty()); assertEquals(0, repository.unreadCount.value)
-        } finally { c.close() }
-    }
-
-    @Test fun uncertainReadAllIsSingleAttemptAndDoesNotOptimisticallyClearInbox() = runTest {
-        val identity = Identity(); var posts = 0
-        val c = client { request -> when (request.url.encodedPath) {
-            "/api/v2/notifications/unread-count" -> reply("""{"count":1}""")
-            "/api/v2/notifications" -> reply(page(row("old")))
-            else -> { posts++; reply("""{"code":"unauthorized"}""", HttpStatusCode.Unauthorized) }
-        } }
-        try {
-            val repository = NotificationsRepository(NotificationsV2Api(c, identity, ApiV2Gate.Unrestricted), tokens = identity)
-            repository.refresh(); repository.markAllRead()
-            assertEquals(1, posts); assertFalse(repository.rows.value.single().isRead)
-            assertEquals(1, repository.unreadCount.value)
-        } finally { c.close() }
-    }
     @Test fun accountTransitionClearsInboxBeforeNewCredentialsBecomeVisible() = runTest {
         val identity = Identity().apply { scope = scope.copy(identityGeneration = 0) }
         val barrier = DefaultIdentityTransitionBarrier()

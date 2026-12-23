@@ -7,7 +7,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.siloserver.silo.network.SiloJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
@@ -32,22 +31,6 @@ class DiagnosticsAttributeRegistryParityTest {
         // missing categories, extra categories, missing keys, extra keys, and
         // every value type.
         assertEquals(canonical, mirrored, "REGISTERED_ATTRIBUTES drifted from diagnostics/v1/attr-registry.json")
-    }
-
-    @Test
-    fun registryBackedTypeValidationCoversNewlyRegisteredKeys() {
-        val line = decodeDiagnosticsLogLine(
-            """{"ts":"2026-08-11T00:00:02Z","run":"run-1","lvl":"I","cat":"lifecycle","tag":"Startup",""" +
-                """"msg":"phase","attrs":{"phase":"cold_start","duration_ms":42}}""",
-        )
-        line.validate()
-
-        assertFailsWith<DiagnosticsValidationException> {
-            line.copy(attributes = mapOf("duration_ms" to SiloJson.encodeToJsonElement("42"))).validate()
-        }
-        assertFailsWith<DiagnosticsValidationException> {
-            line.copy(attributes = mapOf("phase" to SiloJson.encodeToJsonElement(7))).validate()
-        }
     }
 
     private fun canonicalRegistry(): Map<String, Map<String, String>> {

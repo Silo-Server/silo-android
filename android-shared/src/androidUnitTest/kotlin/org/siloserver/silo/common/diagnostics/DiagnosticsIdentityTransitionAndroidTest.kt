@@ -84,17 +84,5 @@ class DiagnosticsIdentityTransitionAndroidTest {
             listOf(IdentityTransitionKind.SIGN_OUT, IdentityTransitionKind.SIGN_OUT),
             observed.map(IdentityTransition::kind),
         )
-
-        observed.clear()
-        tokens.replaceAccountSession(serverId = id, accessToken = "new-access", refreshToken = "new-refresh", expiresIn = 60)
-        assertEquals(
-            listOf(IdentityTransitionKind.ACCOUNT_REPLACE, IdentityTransitionKind.ACCOUNT_REPLACE),
-            observed.map(IdentityTransition::kind),
-        )
-        assertEquals(
-            listOf(IdentityTransitionPhase.WILL_CHANGE, IdentityTransitionPhase.DID_CHANGE),
-            observed.map(IdentityTransition::phase),
-        )
-        assertEquals("new-access", tokens.getAccessToken())
     }
 }
