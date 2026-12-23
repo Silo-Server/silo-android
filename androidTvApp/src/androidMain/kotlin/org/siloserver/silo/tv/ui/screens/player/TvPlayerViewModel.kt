@@ -1567,6 +1567,13 @@ class TvPlayerViewModel(
         val episodeAirDate: String? = null,
         val nextEpisode: NextEpisodeState? = null,
         val nextUpLookup: TvNextUpLookup = TvNextUpLookup.NothingNext,
+        /**
+         * The series or movie Up Next may call finished: playback reached its
+         * end credits or its end. Null otherwise, as for a stream that stopped
+         * early or a title with another part still to come. Set only in the
+         * copy the screen reads, which has no position ([withoutPlaybackClock]).
+         */
+        val finishedTitle: String? = null,
         // Up Next's On Deck row: other items in progress (tvOS parity).
         val onDeckItems: List<TvOnDeckItem> = emptyList(),
         val stillWatchingPrompt: Boolean = false,
@@ -1611,21 +1618,16 @@ class TvPlayerViewModel(
             MarkerTimeline.resolve(markerSegments, intro = intro, credits = credits, recap = recap, preview = preview)
         }
 
-        /**
-         * The series or movie Up Next may call finished: playback reached its
-         * end credits or its end. Null otherwise, as for a stream that stopped
-         * early or a title with another part still to come.
-         */
-        val finishedTitle: String?
-            get() {
-                if (duration <= 0.0) return null
-                val isEpisode = contentType == "episode"
-                val end = markerTimeline.endCreditsStart(duration, isEpisode) ?: (duration - FINISHED_TOLERANCE_SECONDS)
-                if (position < end) return null
-                val fileId = selectedFileId ?: mediaFileId
-                if (org.siloserver.silo.playback.nextPlaybackPartFileId(fileVersions, fileId) != null) return null
-                return if (isEpisode) seriesTitle else title
-            }
+        /** [finishedTitle], worked out while this state still has its position. */
+        internal fun titleIfFinished(): String? {
+            if (!nextUpVideoEnded || duration <= 0.0) return null
+            val isEpisode = contentType == "episode"
+            val end = markerTimeline.endCreditsStart(duration, isEpisode) ?: (duration - FINISHED_TOLERANCE_SECONDS)
+            if (position < end) return null
+            val fileId = selectedFileId ?: mediaFileId
+            if (org.siloserver.silo.playback.nextPlaybackPartFileId(fileVersions, fileId) != null) return null
+            return if (isEpisode) seriesTitle else title
+        }
     }
 
     private val _uiState = MutableStateFlow(
@@ -9260,7 +9262,7 @@ data class PlaybackClock(
 )
 
 internal fun TvPlayerViewModel.UiState.withoutPlaybackClock(): TvPlayerViewModel.UiState =
-    copy(position = 0.0, duration = 0.0)
+    copy(position = 0.0, duration = 0.0, finishedTitle = titleIfFinished())
 
 internal fun TvPlayerViewModel.UiState.toPlaybackClock(): PlaybackClock =
     PlaybackClock(position = position, duration = duration)
