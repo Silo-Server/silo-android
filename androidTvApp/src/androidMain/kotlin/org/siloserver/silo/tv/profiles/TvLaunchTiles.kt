@@ -28,6 +28,12 @@ internal fun ServerRegistry.onlyOpenTile(): CachedProfile? {
 internal fun ServerRegistry.noAccountOpenButAnotherSignedIn(): Boolean {
     val active = activeAccount.value
     if (active != null && !active.needsSignIn) return false
+    return anotherAccountSignedIn()
+}
+
+/** Another saved account, on any server, has a session to open. */
+internal fun ServerRegistry.anotherAccountSignedIn(): Boolean {
+    val active = activeAccount.value
     return accounts.value.any { !it.needsSignIn && it.localAccountId != active?.localAccountId }
 }
 

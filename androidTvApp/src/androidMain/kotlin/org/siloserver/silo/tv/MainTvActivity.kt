@@ -35,6 +35,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.SavedServerValidator
 import org.siloserver.silo.common.diagnostics.DiagnosticsLifecycleLogger
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.AppLocales
@@ -117,6 +119,11 @@ class MainTvActivity : ComponentActivity() {
         @Volatile
         private var hasResolvedLaunchProfile = false
 
+        // Whether that launch asked who's watching. Until a profile is picked
+        // the question stands, also after the page for an unusable server.
+        @Volatile
+        private var launchAskedForProfile = false
+
         /** Shared with [TvAppNavigation]'s consumer so intake and consumption
          * of a deep link line up in one logcat filter. */
         const val DEEP_LINK_TAG = "SiloDeepLink"
@@ -184,11 +191,28 @@ class MainTvActivity : ComponentActivity() {
         setContent {
             var startRoute by remember { mutableStateOf<String?>(null) }
             var splashPlaybackComplete by remember { mutableStateOf(hasShownColdSplash) }
+            var serverCheck by remember { mutableStateOf<SavedServerCheck?>(null) }
 
             LaunchedEffect(Unit) {
+                // Also after Back closed Silo while its process stayed, which
+                // plays no splash. Not when Android recreates this screen.
+                val opened = !splashPlaybackComplete || savedInstanceState == null
                 val route = resolveStartDestination()
                 startRoute = route
                 launchAuthenticatedStartupWarmup(route)
+                // While the splash plays, ask whether the server can still be
+                // used (silo-apple `checkInitialState`). The launch never
+                // waits for this: an answer after the splash replaces the
+                // saved route only while its first screen still shows.
+                // Change Account needs no server.
+                if (opened) {
+                    val needsServer = route != TvRoute.ServerSetup.route && route != TvRoute.ChangeAccount().route
+                    serverCheck = if (needsServer) {
+                        get<SavedServerValidator>(SavedServerValidator::class.java).check()
+                    } else {
+                        SavedServerCheck.Undecided
+                    }
+                }
             }
 
             // Profile Selection: from the moment Silo returns and the setting
@@ -224,6 +248,9 @@ class MainTvActivity : ComponentActivity() {
                         // first frame after startup splash".
                         TvAppNavigation(
                             startDestination = resolvedRoute,
+                            serverCheck = serverCheck,
+                            coveredBySplash = { !splashPlaybackComplete },
+                            resolveLaunchRoute = ::resolveStartDestination,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
@@ -472,9 +499,14 @@ class MainTvActivity : ComponentActivity() {
 
         val launchPreferences = get<ProfileLaunchPreferences>(ProfileLaunchPreferences::class.java)
         val requiresSelection = if (processStart) {
-            launchPreferences.requiresSelectionAtLaunch()
+            launchPreferences.requiresSelectionAtLaunch().also { launchAskedForProfile = it }
         } else {
-            get<ProfileAwayTracker>(ProfileAwayTracker::class.java).selectionRequired.value
+            // Also an interval still recorded with no request up: one that
+            // ended while the page for an unusable server was showing.
+            val tracker = get<ProfileAwayTracker>(ProfileAwayTracker::class.java)
+            tracker.selectionRequired.value ||
+                (launchAskedForProfile && tokenManager.getProfileId().isNullOrBlank()) ||
+                (launchPreferences.requiresSelectionAfterBackground() && !tracker.keepsProfileActive())
         }
 
         // Automatic reopens the last tile, on whichever server and account

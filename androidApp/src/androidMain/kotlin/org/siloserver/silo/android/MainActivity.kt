@@ -86,6 +86,8 @@ import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.ProfileCommitResult
 import org.siloserver.silo.repository.ProfileRepository
+import org.siloserver.silo.repository.SavedServerCheck
+import org.siloserver.silo.repository.SavedServerValidator
 import org.siloserver.silo.repository.SectionRepository
 import org.siloserver.silo.repository.port.HomeCachePort
 import kotlinx.coroutines.CancellationException
@@ -112,6 +114,11 @@ class MainActivity : ComponentActivity() {
         // follows the return rule instead. Mirrors MainTvActivity.
         @Volatile
         private var hasResolvedLaunchProfile = false
+
+        // Whether that launch asked who's watching. Until a profile is picked
+        // the question stands, also after the page for an unusable server.
+        @Volatile
+        private var launchAskedForProfile = false
 
         // Saved accounts migrated from one-account-per-server lack their
         // server user id and username; fill them in once per process.
@@ -145,6 +152,10 @@ class MainActivity : ComponentActivity() {
          * playing meanwhile.
          */
         private const val LAUNCH_PROFILE_LIST_TIMEOUT_MS = 3_000L
+
+        /** Start routes that open the active server; Change Account and Downloads don't need it. */
+        private val serverStartRoutes =
+            setOf(Route.Home.route, Route.OnboardingTour.route, Route.ProfileSelection.route, Route.Login.route)
     }
 
     private val externalRouteRequestFactory = ExternalRouteRequestFactory()
@@ -191,6 +202,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             var startRoute by remember { mutableStateOf<String?>(null) }
+            var serverCheck by remember { mutableStateOf<SavedServerCheck?>(null) }
             val pendingExternalRoute by pendingExternalRouteRequests.collectAsState()
             var splashPlaybackComplete by remember { mutableStateOf(hasShownColdSplash) }
             // Profile Selection: from the moment Silo returns and the setting
@@ -200,6 +212,9 @@ class MainActivity : ComponentActivity() {
             val profileCoverVisible by profileAwayTracker.selectionRequired.collectAsState()
 
             LaunchedEffect(Unit) {
+                // Also after Back closed Silo while its process stayed, which
+                // plays no splash. Not when Android recreates this screen.
+                val opened = !splashPlaybackComplete || savedInstanceState == null
                 val route = resolveStartDestination()
                 startRoute = route
                 // Capture unconditionally: a notification tapped while the
@@ -214,6 +229,24 @@ class MainActivity : ComponentActivity() {
                 }
                 launchAuthenticatedStartupWarmup(route)
                 launchAccountBackfill()
+                // While the splash plays, ask whether the server can still be
+                // used (silo-apple `checkInitialState`). The launch never
+                // waits for this: an answer after the splash replaces the
+                // saved route only while its first screen still shows.
+                if (opened && route in serverStartRoutes) {
+                    val check = get<SavedServerValidator>(SavedServerValidator::class.java).check()
+                    val sessionEnded = get<TokenManager>(TokenManager::class.java).getAccessToken().isNullOrBlank()
+                    when {
+                        // AppNavigation shows a late problem, and hears by
+                        // itself of a session that ends from now on.
+                        splashPlaybackComplete -> Unit
+                        check is SavedServerCheck.Recovery -> startRoute = Route.ServerRecovery(check).route
+                        sessionEnded -> startRoute = routeWithoutSession()
+                    }
+                    serverCheck = check
+                } else if (opened) {
+                    serverCheck = SavedServerCheck.Undecided
+                }
             }
 
             SiloTheme {
@@ -248,6 +281,8 @@ class MainActivity : ComponentActivity() {
                         Box(modifier = Modifier.fillMaxSize()) {
                             AppNavigation(
                                 startDestination = resolvedRoute,
+                                serverCheck = serverCheck,
+                                resolveLaunchRoute = ::resolveStartDestination,
                                 pendingExternalRoute = pendingExternalRoute,
                                 onRequeueExternalRoute = { route ->
                                     // A fresh request: clear the consumed marker so
@@ -525,6 +560,10 @@ class MainActivity : ComponentActivity() {
     private fun String.isAuthenticatedStartRoute(): Boolean =
         this == Route.Home.route || this == Route.Downloads.route
 
+    /** The start route while the active account has no session. */
+    private fun routeWithoutSession(): String =
+        if (get<ServerRegistry>(ServerRegistry::class.java).hasOtherSession()) Route.ChangeAccount.ROUTE else Route.Login.route
+
     /**
      * Decides which auth-flow screen to land on.
      *
@@ -600,7 +639,7 @@ class MainActivity : ComponentActivity() {
         // account's username filled in).
         val accessToken = tokenManager.getAccessToken()
         if (accessToken.isNullOrBlank()) {
-            return if (registry.hasOtherSession()) Route.ChangeAccount.ROUTE else Route.Login.route
+            return routeWithoutSession()
         }
 
         // Profile Selection (silo-apple `ProfileLaunchState.resolution`). A
@@ -613,9 +652,14 @@ class MainActivity : ComponentActivity() {
             // A process the playback service started (Android's media
             // resumption) can already be playing this profile's audiobook;
             // that is use of the profile, as on a return.
-            launchPreferences.requiresSelectionAtLaunch() && !profileAwayTracker.keepsProfileActive()
+            (launchPreferences.requiresSelectionAtLaunch() && !profileAwayTracker.keepsProfileActive())
+                .also { launchAskedForProfile = it }
         } else {
-            profileAwayTracker.selectionRequired.value
+            // Also an interval still recorded with no request up: one that
+            // ended while the page for an unusable server was showing.
+            profileAwayTracker.selectionRequired.value ||
+                (launchAskedForProfile && tokenManager.getProfileId().isNullOrBlank()) ||
+                (launchPreferences.requiresSelectionAfterBackground() && !profileAwayTracker.keepsProfileActive())
         }
         val savedAccounts = registry.accounts.value.size
 

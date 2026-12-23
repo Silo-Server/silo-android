@@ -4,6 +4,8 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,8 +48,9 @@ data class ServerListUiState(
     /** Every saved account (Settings › Accounts, spec §4.5). */
     val accounts: List<AccountEntry> = emptyList(),
     val activeAccountId: String? = null,
-    /** Each account's downloads, by [AccountEntry.localAccountId]; missing until read. */
-    val downloads: Map<String, DownloadSummary> = emptyMap(),
+    /** Each account's downloads, by [AccountEntry.localAccountId]; missing until read, null when that failed. */
+    val downloads: Map<String, DownloadSummary?> = emptyMap(),
+    val downloadsRead: Boolean = false,
     /** A sign-out or removal is running. */
     val isWorking: Boolean = false,
     /** The server a removal stopped on because one of its accounts didn't sign out. */
@@ -57,6 +60,19 @@ data class ServerListUiState(
     /** [serverId]'s accounts in the order they were added. */
     fun accountsOn(serverId: String): List<AccountEntry> =
         accounts.filter { it.serverId == serverId }.sortedBy { it.addedAtEpochMs }
+
+    /** What removing [serverId] deletes from this device: the downloads of all its accounts, as far as they were read. */
+    fun downloadsOn(serverId: String): DownloadSummary =
+        accountsOn(serverId).mapNotNull { downloads[it.localAccountId] }
+            .fold(DownloadSummary(0, 0L)) { sum, next -> DownloadSummary(sum.count + next.count, sum.totalBytes + next.totalBytes) }
+
+    /** Whether [downloadsOn] is still being counted. */
+    fun isCountingDownloads(serverId: String): Boolean =
+        !downloadsRead || accountsOn(serverId).any { it.localAccountId !in downloads }
+
+    /** Whether [downloadsOn] may leave some out, because they couldn't be read. */
+    fun hasUnreadDownloads(serverId: String): Boolean =
+        accountsOn(serverId).any { downloads[it.localAccountId] == null }
 }
 
 /**
@@ -112,11 +128,13 @@ class ServerListViewModel(
         }
         viewModelScope.launch {
             serverRegistry.accounts.collectLatest { accounts ->
-                val summaries = accounts.mapNotNull { account ->
-                    runCatching { downloadSummary(account.serverId, account.localAccountId) }.getOrNull()
-                        ?.let { account.localAccountId to it }
-                }.toMap()
-                _uiState.update { it.copy(downloads = summaries) }
+                val summaries = accounts.associate { account ->
+                    account.localAccountId to
+                        runCatching { downloadSummary(account.serverId, account.localAccountId) }.getOrNull()
+                }
+                currentCoroutineContext().ensureActive()
+                // Together, so that a count never misses an account.
+                _uiState.update { it.copy(accounts = accounts, downloads = summaries, downloadsRead = true) }
             }
         }
     }

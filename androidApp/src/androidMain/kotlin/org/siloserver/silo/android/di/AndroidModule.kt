@@ -686,6 +686,14 @@ val androidModule = module {
         org.siloserver.silo.android.ui.screens.settings.SignInSettingsViewModel(get(), get(), get(), get(), get())
     }
     viewModel { SetupViewModel(get(), get()) }
+    single { org.siloserver.silo.repository.SavedServerValidator(get(), get(), get()) }
+    viewModel { params ->
+        val registry = get<org.siloserver.silo.network.ServerRegistry>()
+        org.siloserver.silo.common.recovery.ServerRecoveryViewModel(
+            params.get(), registry.entries, registry.activeServerId,
+            get<org.siloserver.silo.repository.SavedServerValidator>()::check,
+        )
+    }
     viewModel { SignupViewModel(get()) }
     viewModel { (login: String, serverId: String, serverUrl: String) ->
         ForgotPasswordViewModel(login, serverId, serverUrl, get(), get())
