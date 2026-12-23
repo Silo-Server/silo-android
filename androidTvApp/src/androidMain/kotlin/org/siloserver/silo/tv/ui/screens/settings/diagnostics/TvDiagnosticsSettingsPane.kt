@@ -37,6 +37,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.IntSize
@@ -552,6 +553,11 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 14.sp,
                                 lineHeight = 18.sp,
+                                // Full first and last lines, so the blocks read as one text.
+                                lineHeightStyle = LineHeightStyle(
+                                    LineHeightStyle.Alignment.Center,
+                                    LineHeightStyle.Trim.None,
+                                ),
                                 textDirection = TextDirection.Ltr,
                             ),
                             color = Color.White,
