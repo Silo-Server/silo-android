@@ -65,7 +65,7 @@ class OfflineSubtitleRefreshWorker(
             val downloadId = sidecar.record.id
             val fileId = sidecar.record.mediaFileId
             val staged = try {
-                fetcher.stageSubtitleRefresh(downloadId, tracks) { managedDownloadAuth(scope) }
+                fetcher.stageSubtitleRefresh(downloadId, fileId, tracks) { managedDownloadAuth(scope) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

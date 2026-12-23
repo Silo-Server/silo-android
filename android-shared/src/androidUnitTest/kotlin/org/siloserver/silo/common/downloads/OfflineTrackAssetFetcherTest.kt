@@ -85,12 +85,13 @@ class OfflineTrackAssetFetcherTest {
     private class RetimingServer {
         var revision = "r1"
         var cue = "00:00:42,148 --> 00:00:44,517"
+        var mediaFileId = 42
         val client = HttpClient(
             MockEngine { request ->
                 val path = request.url.encodedPath
                 when {
                     path.endsWith("/manifest") -> respond(
-                        """{"subtitles": [{"language": "en", "format": "srt",
+                        """{"media_file_id": "$mediaFileId", "subtitles": [{"language": "en", "format": "srt",
                            "fetch_url": "/api/v2/downloads/dl_1/subtitles/downloaded:7", "revision": "$revision"}]}""",
                         HttpStatusCode.OK,
                     )
@@ -111,11 +112,14 @@ class OfflineTrackAssetFetcherTest {
         val saved = assertNotNull(fetcher.fetch("dl_1", "srv", "acct", "prof", 42) {}).tracks
         val file = File(saved.subtitles.single().path)
         assertEquals("r1", saved.subtitles.single().revision)
-        assertNull(fetcher.stageSubtitleRefresh("dl_1", saved) {}, "nothing changed on the server")
+        assertNull(fetcher.stageSubtitleRefresh("dl_1", 42, saved) {}, "nothing changed on the server")
 
         server.revision = "r2"
         server.cue = "00:00:39,138 --> 00:00:41,507"
-        val staged = assertNotNull(fetcher.stageSubtitleRefresh("dl_1", saved) {})
+        server.mediaFileId = 43
+        assertNull(fetcher.stageSubtitleRefresh("dl_1", 42, saved) {}, "the download now names another file")
+        server.mediaFileId = 42
+        val staged = assertNotNull(fetcher.stageSubtitleRefresh("dl_1", 42, saved) {})
         // Staging leaves the saved copy alone.
         assertTrue(file.readText().contains("00:00:42,148"))
 

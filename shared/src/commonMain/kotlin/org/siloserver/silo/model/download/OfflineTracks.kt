@@ -20,6 +20,8 @@ import org.siloserver.silo.playback.orNullIfBlank
  */
 @Serializable
 data class OfflineManifestTracks(
+    /** The file this manifest describes. A string in the v2 API; a bare number decodes too. */
+    @SerialName("media_file_id") val mediaFileId: String? = null,
     @SerialName("delivery_format") val deliveryFormat: String? = null,
     @SerialName("selected_audio_track_index") val selectedAudioTrackIndex: Int? = null,
     @SerialName("audio_tracks") val audioTracks: List<AudioTrack> = emptyList(),
@@ -75,7 +77,7 @@ data class OfflineTrackInfo(
     val endCreditsStartSeconds: Double? = null,
     /**
      * The downloaded file's intro, recap, credits and preview, for the skip
-     * buttons with no network. Empty when the file has none, and null on
+     * buttons with no network. Empty when the server listed none, and null on
      * downloads captured before this existed.
      */
     val markers: List<MarkerSegment>? = null,

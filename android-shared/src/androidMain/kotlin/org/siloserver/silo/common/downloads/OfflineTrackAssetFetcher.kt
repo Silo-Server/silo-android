@@ -261,17 +261,26 @@ internal class OfflineTrackAssetFetcher(
      * manifest is unavailable. A sidecar that fails to fetch keeps its old file
      * and revision, so the next refresh tries it again.
      *
-     * The same manifest brings the skip markers up to date, so a download that
-     * was saved without them is asked for once even if it has no subtitles.
+     * The same manifest brings the skip markers up to date. A download saved
+     * without any is asked for even if it has no subtitles, because the server
+     * can find an episode's markers after the download finished.
+     *
+     * The server can point a download at another file and keep its ID. The
+     * device still holds [fileId] then, so nothing in that manifest applies.
      */
     suspend fun stageSubtitleRefresh(
         downloadId: String,
+        fileId: Int,
         tracks: OfflineTrackInfo,
         configure: HttpRequestBuilder.() -> Unit,
     ): StagedSubtitleRefresh? {
-        if (tracks.markers != null && tracks.subtitles.none { it.fetchUrl != null }) return null
+        if (!tracks.markers.isNullOrEmpty() && tracks.subtitles.none { it.fetchUrl != null }) return null
         val body = fetchManifestBody(downloadId, configure, attempts = 1) ?: return null
         val manifest = decodeOfflineManifestTracks(body) ?: return null
+        if (manifest.mediaFileId != null && manifest.mediaFileId != fileId.toString()) {
+            Log.i(TAG, "manifest describes another file id=$downloadId")
+            return null
+        }
         val markers = decodeOfflineManifestMarkers(body) ?: tracks.markers
         val staged = mutableListOf<StagedSubtitleRefresh.Sidecar>()
         try {
