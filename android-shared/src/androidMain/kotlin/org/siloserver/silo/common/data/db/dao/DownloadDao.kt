@@ -98,6 +98,13 @@ interface DownloadDao {
     @Query("SELECT recordId FROM downloads WHERE status = 'failed' ORDER BY recordId")
     fun observeFailedRecordIds(): Flow<List<String>>
 
+    /** What one profile has finished downloading, by the item it plays; re-queried on every downloads write. */
+    @Query(
+        "SELECT DISTINCT contentId FROM downloads " +
+            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND status = 'completed'",
+    )
+    fun observeCompletedContentIds(serverId: String, accountId: String, profileId: String): Flow<List<String>>
+
     /** First download (any scope) for a content id — offline player contentId→file lookup. */
     @Query("SELECT * FROM downloads WHERE contentId = :contentId LIMIT 1")
     suspend fun findByContentId(contentId: String): DownloadEntity?

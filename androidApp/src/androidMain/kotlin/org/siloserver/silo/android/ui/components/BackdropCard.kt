@@ -177,6 +177,7 @@ fun BackdropCard(
             }
 
             if (progress != null) WatchProgressBar(progress)
+            DownloadedMark(actions.metadata?.id, clearsProgressBar = progress != null && progress > 0f)
         }
 
         Spacer(modifier = Modifier.height(6.dp))
