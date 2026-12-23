@@ -530,7 +530,7 @@ class ProfileSelectionViewModel(
         viewModelScope.launch {
             val hasDownloads = account != null && otherDownloads?.hasAny(account.first, account.second, profile.id) == true
             _uiState.update {
-                if (it.canManageProfiles && openAccount() == account) {
+                if (it.isManageMode && openAccount() == account) {
                     it.copy(deleteDialogProfile = profile, deleteDialogHasDownloads = hasDownloads)
                 } else {
                     it

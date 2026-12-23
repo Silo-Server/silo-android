@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.downloads
 
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -31,19 +32,23 @@ class OtherDownloads(
 ) {
     /** One entry per saved server that has any, the open server first. */
     suspend fun list(): List<OtherDownloadData> = withContext(Dispatchers.IO) {
-        val bytes = rows().groupBy({ it.serverId }, { savedBytes(it) }).mapValues { it.value.sum() }
+        val viewer = openOwner() ?: return@withContext emptyList()
+        val bytes = metadataStore.listAllSidecarsWithScope().filterNot { viewer.owns(it) }
+            .groupBy({ it.serverId }, { savedBytes(it) }).mapValues { it.value.sum() }
         registry.entries.value
             .map { OtherDownloadData(it.id, it.displayName, it.id == registry.activeServerId.value, bytes[it.id] ?: 0) }
             .filter { it.bytes > 0 }
             .sortedByDescending { it.isOpenServer }
     }
 
-    /** Removes what [list] shows for [serverId]. A file that is playing stays. */
+    /** Removes what [list] shows for [serverId]. A file that is playing, or that can't be deleted now, stays. */
     suspend fun remove(serverId: String) = withContext(NonCancellable + Dispatchers.IO) {
-        // Chosen now, for the profile that is open now: after a switch, that one would count as another profile too.
-        for (row in rows().filter { it.serverId == serverId }) {
+        // Before anything else: after a switch, the profile that asked would count as another one too.
+        val asker = openOwner() ?: return@withContext
+        for (row in metadataStore.listAllSidecarsWithScope()) {
+            if (row.serverId != serverId || asker.owns(row)) continue
             // Nor may the profile switched to lose anything.
-            if (isOther(row)) removeRow(row)
+            if (openOwner()?.owns(row) == false) removeRow(row)
         }
     }
 
@@ -60,25 +65,40 @@ class OtherDownloads(
     private suspend fun removeRow(row: ScopedDownloadSidecar) {
         val record = row.sidecar.record
         if (record.mediaFileId == playingFileId()) return
-        cleanup.removeLocalCopy(row.serverId, row.accountId, row.profileId, record.id, record.mediaFileId)
+        try {
+            if (cleanup.removeLocalCopy(row.serverId, row.accountId, row.profileId, record.id, record.mediaFileId)) {
+                // The server keeps its entry, so its owner downloads this title again under the same id.
+                DownloadWorkerLifetime.forgetCancellation(record.id)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "could not remove download id=${record.id}", e)
+        }
     }
 
-    private suspend fun rows() = metadataStore.listAllSidecarsWithScope().filter { isOther(it) }
+    private class Owner(val serverId: String, val accountId: String, val profileId: String)
 
-    private suspend fun isOther(row: ScopedDownloadSidecar): Boolean {
-        // Without knowing what is open, nothing is known to be somebody else's.
-        val openServer = registry.activeServerId.value ?: return false
-        val openProfile = activeProfileId() ?: return false
-        if (row.serverId != openServer || row.profileId != openProfile) return true
-        val openAccount = registry.activeAccountId.value.orEmpty()
-        // Files saved before accounts existed are also the open profile's when its account took them over.
-        return row.accountId != openAccount &&
-            !(row.accountId.isEmpty() && storage.legacyFilesOwner(row.serverId) == openAccount)
+    /** Who has Silo open. While that isn't known, nothing is known to be somebody else's. */
+    private suspend fun openOwner(): Owner? {
+        val serverId = registry.activeServerId.value ?: return null
+        val accountId = registry.activeAccountId.value.orEmpty()
+        val profileId = activeProfileId() ?: return null
+        // A switch in between would pair one account with another one's profile.
+        return Owner(serverId, accountId, profileId)
+            .takeIf { registry.activeServerId.value == serverId && registry.activeAccountId.value.orEmpty() == accountId }
     }
+
+    private fun Owner.owns(row: ScopedDownloadSidecar): Boolean =
+        row.serverId == serverId && row.profileId == profileId &&
+            // Files saved before accounts existed also belong to the account that took them over.
+            (row.accountId == accountId || (row.accountId.isEmpty() && storage.legacyFilesOwner(serverId) == accountId))
 
     private fun savedBytes(row: ScopedDownloadSidecar): Long {
         val uri = row.sidecar.localUri
             ?: storage.locateLocalMedia(row.serverId, row.accountId, row.profileId, row.sidecar.record.mediaFileId)?.uriString
         return uri?.let(storage::partialSize) ?: 0
+    }
+
+    private companion object {
+        const val TAG = "OtherDownloads"
     }
 }

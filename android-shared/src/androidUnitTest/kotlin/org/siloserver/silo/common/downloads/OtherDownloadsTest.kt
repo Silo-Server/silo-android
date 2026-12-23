@@ -43,12 +43,12 @@ class OtherDownloadsTest {
                 serverId: String, accountId: String, profileId: String, recordId: String, mediaFileId: Int,
             ): Boolean {
                 removed += recordId
-                openProfile = "switched"
                 return true
             }
         }
 
-        OtherDownloads(store, storage, registry, cleanup, { openProfile }, { null }).remove(server)
+        // The switch comes right after the tap, before the downloads are read.
+        OtherDownloads(store, storage, registry, cleanup, { openProfile.also { openProfile = "switched" } }, { null }).remove(server)
 
         assertEquals(listOf("other"), removed)
     }

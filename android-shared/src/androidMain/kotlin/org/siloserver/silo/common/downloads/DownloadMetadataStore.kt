@@ -3,6 +3,7 @@ package org.siloserver.silo.common.downloads
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.data.db.dao.CompletedDownloadRow
 import org.siloserver.silo.common.data.db.dao.DownloadArtworkRow
@@ -118,6 +119,10 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
      */
     fun savedArtworkChanges(): Flow<List<DownloadArtworkRow>> =
         downloadDao.observeSavedArtwork().distinctUntilChanged()
+
+    /** The files one profile has finished downloading, emitting only when that set changes. */
+    fun completedFileIds(serverId: String, accountId: String, profileId: String): Flow<Set<Int>> =
+        downloadDao.observeCompletedFileIds(serverId, accountId, profileId).map { it.toSet() }.distinctUntilChanged()
 
     /**
      * The movies, episodes and books one profile has finished downloading,

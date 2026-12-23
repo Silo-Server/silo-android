@@ -36,6 +36,14 @@ internal object DownloadWorkerLifetime {
         trimCancelledTombstones()
     }
 
+    /**
+     * Lets [downloadId] run again after its local copy was removed while its
+     * server entry stayed. Does nothing while a worker still runs for it.
+     */
+    fun forgetCancellation(downloadId: String): Unit = synchronized(lock) {
+        if (states[downloadId]?.active == 0) states.remove(downloadId)
+    }
+
     suspend fun awaitIdle(downloadId: String) {
         val idle = synchronized(lock) {
             states[downloadId]?.idle ?: CompletableDeferred(Unit)
