@@ -337,7 +337,7 @@ fun TvCatalogGrid(
                         firstItemFocusRequester.takeIf { index == 0 }
                     },
                     cardModifier = (if (index == 0) firstItemCardModifier else Modifier)
-                        .tvCardPlayKey(item.contentId, item.type, positionSeconds, playLibraryId),
+                        .tvCardPlayKey(item.contentId, item.type, playLibraryId),
                     modifier = Modifier
                         .fillMaxWidth()
                         // hasFocus, not isFocused: this modifier lands on the

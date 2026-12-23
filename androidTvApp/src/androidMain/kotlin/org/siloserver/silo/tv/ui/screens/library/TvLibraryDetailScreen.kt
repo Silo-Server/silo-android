@@ -723,7 +723,7 @@ private fun LibraryGrid(
                     key = { _, item -> item.contentId },
                     contentType = { _, item -> item.type },
                 ) { index, item ->
-                    val (actions, userState, positionSeconds) = org.siloserver.silo.tv.ui.components.rememberTvBrowseItemCardActions(item)
+                    val (actions, userState) = org.siloserver.silo.tv.ui.components.rememberTvBrowseItemCardActions(item)
                     if (index == restoredItemIndex) {
                         // Report which identity the restore requester is
                         // actually bound to, once composition has applied.
@@ -762,7 +762,7 @@ private fun LibraryGrid(
                             onItemClick(item.contentId)
                         },
                         focusRequester = restoredItemFocusRequester.takeIf { index == restoredItemIndex },
-                        cardModifier = Modifier.tvCardPlayKey(item.contentId, item.type, positionSeconds, libraryId),
+                        cardModifier = Modifier.tvCardPlayKey(item.contentId, item.type, libraryId),
                         modifier = Modifier
                             .fillMaxWidth()
                             .onFocusChanged { onItemFocused(index, it.hasFocus) },

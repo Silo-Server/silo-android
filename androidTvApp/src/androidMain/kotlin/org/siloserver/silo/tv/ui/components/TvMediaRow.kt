@@ -412,7 +412,7 @@ fun TvMediaRow(
                     slotFocusModifier(index, isRestoreFocusTarget),
                 ).then(
                     if (playKeyStartsCards) {
-                        Modifier.tvCardPlayKey(item.contentId, item.type, item.positionSeconds, playLibraryId)
+                        Modifier.tvCardPlayKey(item.contentId, item.type, playLibraryId, item.positionSeconds)
                     } else {
                         Modifier
                     },
