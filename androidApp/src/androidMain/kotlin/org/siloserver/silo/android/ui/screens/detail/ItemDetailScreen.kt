@@ -1,5 +1,10 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.components.SiloMenuDivider
+import org.siloserver.silo.android.ui.components.TvRemoteIcon
+import org.siloserver.silo.android.ui.components.TopBarGlassButton
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.ui.detailResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
@@ -19,37 +24,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.CompositionLocalProvider
-import org.siloserver.silo.android.ui.theme.SiloPageBackground
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material3.Icon
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,20 +41,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
 import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
-import org.siloserver.silo.android.ui.theme.SiloOverlayPillSurface
-import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
-import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
 import org.siloserver.silo.android.ui.screens.downloads.openDownloadTargetInExternalApp
@@ -478,11 +452,14 @@ fun ItemDetailScreen(
     val resources = localizedResources()
     val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
+    val chromeGlass = rememberHazeState()
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(chromeGlass)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
         CompositionLocalProvider(
             LocalDetailScrollState provides detailScroll,
             LocalDetailActionsReady provides !state.isProvisional,
@@ -1328,8 +1305,10 @@ fun ItemDetailScreen(
 
         }
         }
+        }
 
         DetailTopChrome(
+            glass = chromeGlass,
             // An audiobook's title without the series locator, as its hero shows it.
             title = displayDetail
                 ?.let { if (isAudiobookItemType(it.type)) AudiobookText.title(it) else it.title }
@@ -1337,7 +1316,8 @@ fun ItemDetailScreen(
             scroll = detailScroll,
             onBackClick = onBackClick,
             trailing = {
-                IconButton(
+                TopBarGlassButton(
+                    glass = chromeGlass,
                     onClick = {
                         val detail = state.detail
                         when {
@@ -1350,24 +1330,13 @@ fun ItemDetailScreen(
                     },
                     // Remote playback needs the fetched detail, not the card.
                     enabled = !state.isProvisional && tvAction !is DetailTvAction.Play,
-                    // Solid pill while a cast session is live, translucent at
-                    // rest, so the fill still reports state.
+                    isActive = siloCastState.hasActiveSession,
                     modifier = Modifier
                         .alpha(if (state.isProvisional) DetailActionDisabledAlpha else 1f)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (siloCastState.hasActiveSession) {
-                                SiloNavPillSurface
-                            } else {
-                                SiloOverlayPillSurface
-                            },
-                        )
-                        .border(1.dp, SiloNavPillBorder, CircleShape)
                         .semantics { remoteStatus?.let { stateDescription = it } },
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.SettingsRemote,
+                        imageVector = TvRemoteIcon,
                         contentDescription = stringResource(
                             if (!siloCastState.hasActiveSession && state.detail?.canPlayDirectlyOnTv == true) {
                                 CommonR.string.cast_picker_playOnSiloTv
@@ -1397,7 +1366,7 @@ fun ItemDetailScreen(
                             tvAction = DetailTvAction.Pick()
                         },
                     )
-                    HorizontalDivider()
+                    SiloMenuDivider()
                     SiloDropdownMenuItem(
                         text = {
                             Text(stringResource(CommonR.string.detail_turnOffControlMode), color = MaterialTheme.colorScheme.error)

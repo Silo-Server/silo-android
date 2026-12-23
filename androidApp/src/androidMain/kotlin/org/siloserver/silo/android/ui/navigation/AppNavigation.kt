@@ -2,6 +2,10 @@ package org.siloserver.silo.android.ui.navigation
 
 import androidx.compose.animation.AnimatedContentTransitionScope
 import android.widget.Toast
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+import org.siloserver.silo.android.ui.components.GlassBackdrop
+import org.siloserver.silo.android.ui.components.LocalGlassBackdrop
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
@@ -49,6 +53,7 @@ import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -840,6 +845,9 @@ fun AppNavigation(
     // deck used by the horizontally paged detail sheet.
     val heroSourceHandoff = remember { HeroSourceHandoff() }
     val tabBarMotion = rememberTabBarMotion()
+    val glassContent = rememberHazeState()
+    val window = LocalView.current.rootView
+    val glassBackdrop = remember(glassContent, window) { GlassBackdrop(glassContent, window) }
     CompositionLocalProvider(
         LocalManagement provides metadata.management,
         LocalSharedTransitionScope provides this,
@@ -849,8 +857,11 @@ fun AppNavigation(
         LocalAddProfile provides addProfile,
         LocalAudiobookSession provides audiobookSession,
         LocalTabBarMotion provides tabBarMotion,
+        LocalGlassBackdrop provides glassBackdrop,
     ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    // Menus open in their own window over this one, and their glass samples it.
+    // It is only captured while a menu is open.
+    Box(modifier = Modifier.fillMaxSize().hazeSource(glassContent)) {
     // The first-run screens draw over one shared brand-light backdrop that
     // lives outside the destinations, so it keeps moving while they fade.
     AnimatedVisibility(
@@ -2398,6 +2409,8 @@ fun AppNavigation(
                     }
                 }
             }
+            // Nothing can sample the video, so menus over it stay opaque.
+            CompositionLocalProvider(LocalGlassBackdrop provides null) {
             PlayerScreen(
                 libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull(),
                 contentId = backStackEntry.arguments?.getString("contentId") ?: "",
@@ -2416,6 +2429,7 @@ fun AppNavigation(
                 navController = navController,
                 viewModel = playerViewModel,
             )
+            }
         }
 
         // ---- Personal data ----

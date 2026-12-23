@@ -46,10 +46,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Velocity
 import androidx.navigation.NavHostController
 import org.siloserver.silo.android.ui.components.MainAppTopBar
 import org.siloserver.silo.android.ui.components.TabContentTop
+import org.siloserver.silo.android.ui.components.LocalTabHeaderCollapse
 import org.siloserver.silo.android.ui.components.LocalTabHeaderScrim
+import org.siloserver.silo.android.ui.components.rememberTabHeaderCollapse
 import org.siloserver.silo.android.ui.components.TopBarRemoteControl
 import org.siloserver.silo.android.ui.components.TabTopBarActions
 import org.siloserver.silo.android.ui.navigation.BottomNavMinimizeTracker
@@ -212,11 +215,14 @@ fun MainScreen(
     }
     val navTracker = rememberSaveable(saver = BottomNavMinimizeTracker.saver(createNavTracker)) { createNavTracker() }
     var bottomNavMinimizedState by remember { mutableStateOf(false) }
+    // The page headers follow the same scrolls by their own rule. iPad keeps the
+    // Libraries header in place, so tablets do too.
+    val tabHeader = rememberTabHeaderCollapse(pinned = currentTab == Tab.Libraries && !bottomNavCanMinimize)
     // Where minimizing is not allowed the tracker still follows the page (so
     // its position stays true across a fold or unfold); only what the bar
     // shows is gated.
     val bottomNavMinimized = bottomNavCanMinimize && bottomNavMinimizedState
-    val navScrollConnection = remember(navTracker) {
+    val navScrollConnection = remember(navTracker, tabHeader) {
         object : NestedScrollConnection {
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 // Compose scroll deltas are positive toward the top.
@@ -226,7 +232,13 @@ fun MainScreen(
                     available.y < -EdgeEpsilonPx -> navTracker.onReachedEnd()
                 }
                 bottomNavMinimizedState = navTracker.minimized
+                tabHeader.onContentScrolled(-consumed.y)
                 return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                tabHeader.settle()
+                return Velocity.Zero
             }
         }
     }
@@ -234,10 +246,11 @@ fun MainScreen(
         navTracker.expand()
         bottomNavMinimizedState = false
     }
-    val bottomNavScrolledToTop: () -> Unit = remember(navTracker) {
+    val bottomNavScrolledToTop: () -> Unit = remember(navTracker, tabHeader) {
         {
             navTracker.onScrolledToTop()
             bottomNavMinimizedState = false
+            tabHeader.expand()
         }
     }
 
@@ -249,6 +262,7 @@ fun MainScreen(
     LaunchedEffect(currentTab, bottomNavCanMinimize) {
         navTracker.expand()
         bottomNavMinimizedState = false
+        tabHeader.expand()
     }
     // A different library, Movies/Series side, or filter starts the pages at
     // their tops; another page keeps its own position. Either is new content:
@@ -268,6 +282,7 @@ fun MainScreen(
         if (contentChanged || pageChanged) {
             navTracker.onPageChanged(startsAtTop = contentChanged)
             bottomNavMinimizedState = false
+            tabHeader.expand()
         }
     }
 
@@ -473,6 +488,7 @@ fun MainScreen(
         rememberForYouMenuState(recommendationsViewModel) { startsAtTop ->
             navTracker.onPageChanged(startsAtTop)
             bottomNavMinimizedState = false
+            tabHeader.expand()
         }
     } else null
     // Every tab header shows the remote-control button beside search.
@@ -586,6 +602,7 @@ fun MainScreen(
                 LocalBottomChromeInset provides contentChromeInset,
                 LocalBottomNavScrolledToTop provides bottomNavScrolledToTop,
                 LocalBottomNavPageMovedItself provides navTracker::onPageMovedItself,
+                LocalTabHeaderCollapse provides tabHeader,
             ) {
             // The tab content is the blur source for both the floating pill and
             // the shared top bar. Both effects sit outside this Box (bottomBar,
@@ -682,14 +699,15 @@ fun MainScreen(
                         )
                     }
                     Tab.Calendar -> {
-                        // Calendar's floating week card is its own header (iOS):
-                        // the shared actions ride inside the card, no title row.
+                        // Calendar draws its own header, whose title scrolls with the page.
                         CalendarScreen(
                             onItemClick = { contentId ->
                                 navController.navigate(Route.ItemDetail(contentId).route)
                             },
-                            headerActions = {
+                            headerActions = { glass, pageAction ->
                                 TabTopBarActions(
+                                    glass = glass,
+                                    pageAction = pageAction,
                                     activeProfile = headerState.activeProfile,
                                     remoteControl = remoteControl,
                                     onSearchClick = { navController.navigate(Route.Search().route) },
@@ -738,13 +756,12 @@ fun MainScreen(
                 }
             }
 
-            // Home, Libraries and Calendar paint their own floating chrome.
+            // Home, Libraries and Calendar place their own headers.
             // Downloads and For You use the shared iOS-style top chrome.
             if (currentTab == Tab.Downloads || currentTab == Tab.ForYou) {
                 MainAppTopBar(
                     activeProfile = headerState.activeProfile,
                     remoteControl = remoteControl,
-                    isProfileLoading = headerState.isLoading,
                     hazeState = hazeState,
                     scrimProgress = headerScrim.floatValue,
                     onSearchClick = { navController.navigate(Route.Search().route) },
