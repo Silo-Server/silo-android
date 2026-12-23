@@ -1,6 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -11,10 +13,12 @@ import androidx.compose.ui.unit.sp
 import org.siloserver.silo.tv.ui.theme.InterFamily
 
 /**
- * The TV player's visual language, shared with the phone player: smoked
- * panels over the picture, Paper for whatever has focus, Inter with tabular
- * figures for anything that counts time. Focus is an inversion to Paper with
- * Ink content, never a scale, as on tvOS.
+ * The TV player's visual language: tvOS's glass over the picture, Paper for
+ * whatever has focus, Inter with tabular figures for anything that counts time.
+ * Focus is an inversion to Paper with Ink content, never a scale, as on tvOS.
+ *
+ * The video is on a surface of its own that nothing in the app can sample, so
+ * the glass here is a flat wash without the blur.
  */
 internal object TvPlayerChrome {
     val Paper = Color(0xFFEDEDED)
@@ -23,16 +27,23 @@ internal object TvPlayerChrome {
     val Faint = Paper.copy(alpha = 0.38f)
     val InkMuted = Ink.copy(alpha = 0.58f)
 
-    /** Panels and menus over the picture. Opaque enough that nothing reads through. */
-    val Smoke = Color(0xFF131417).copy(alpha = 0.955f)
+    /** Panels and menus over the picture: the fill tvOS uses on an Apple TV that can't blur video. */
+    val PanelGlass = Color(0xFF1A1A1A).copy(alpha = 0.88f)
+    val GlassStroke = Color.White.copy(alpha = 0.14f)
 
-    /** Dialog and anchored-menu cards: fully opaque. */
+    /** Pills with a few large words, as light as tvOS's glass over the same picture. */
+    val PillGlass = Color(0xFF2C2C2C).copy(alpha = 0.62f)
+
+    /** [PillGlass] under the 35% black tvOS tints its seek indicators with. */
+    val SeekGlass = Color(0xFF181818).copy(alpha = 0.75f)
+
+    /** Dialog and anchored-menu cards outside the player: fully opaque. */
     val Card = Color(0xFF17181B)
     val PanelStroke = Color.White.copy(alpha = 0.10f)
 
     /** Transport buttons at rest: a dark disc and a ring, so they read on letterbox bars. */
-    val ButtonRest = Color.Black.copy(alpha = 0.38f)
-    val ButtonRing = Color.White.copy(alpha = 0.24f)
+    val ButtonRest = Color.Black.copy(alpha = 0.35f)
+    val ButtonRing = Color.White.copy(alpha = 0.22f)
 
     /** A selected row that does not have focus. */
     val Selected = Color.White.copy(alpha = 0.075f)
@@ -42,6 +53,9 @@ internal object TvPlayerChrome {
     val Stop = Color(0xFFFF453A)
     val StopText = Color(0xFFFF6961)
     val StopRest = Stop.copy(alpha = 0.12f)
+
+    /** Lifts text off a bright picture where the shade behind it is light. */
+    val TextShadow = Shadow(color = Color.Black.copy(alpha = 0.55f), offset = Offset(0f, 1f), blurRadius = 4f)
 
     val SideInset = 48.dp
     val BottomInset = 26.dp

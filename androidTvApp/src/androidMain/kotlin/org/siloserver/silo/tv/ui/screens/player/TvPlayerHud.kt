@@ -140,7 +140,6 @@ import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.playback.SubtitleTimingActions
-import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
@@ -164,12 +163,12 @@ private val HudPickerWidth = 360.dp
 private val HudStatsWidth = 520.dp
 private val HudInfoWidth = 560.dp
 private val HudInfoTop = 30.dp
-private val HudPanelCorner = 22.dp
+private val HudPanelCorner = 16.dp
 private val HudPanelPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 18.dp)
 private val HudChapterCardWidth = 128.dp
 private val HudChapterCardHeight = 72.dp
 private val HudRowHeight = 34.dp
-private val HudRowCorner = 10.dp
+private val HudRowCorner = 6.dp
 private val HudRowPadding = 10.dp
 private val HudCheckColumn = 20.dp
 private val HudPaneColumnGap = 26.dp
@@ -634,9 +633,8 @@ private class HudPanelWindow {
 private val LocalHudPanelWindow = staticCompositionLocalOf<HudPanelWindow?> { null }
 
 /**
- * The smoked ground every HUD panel shares: a 22dp radius, a hairline, a
- * shadow outside the clip. Smoked at 95.5%, so the picture shows around a
- * panel rather than through it; the subtitle sample alone cuts a window.
+ * The glass every HUD panel shares, with a hairline and a shadow outside the
+ * clip. The subtitle sample cuts a window in it.
  */
 private fun Modifier.hudPanel(window: HudPanelWindow? = null): Modifier {
     val shape = RoundedCornerShape(HudPanelCorner)
@@ -653,13 +651,13 @@ private fun Modifier.hudPanel(window: HudPanelWindow? = null): Modifier {
             val outline = Path().apply { addRoundRect(RoundRect(size.toRect(), corner)) }
             val hole = window?.bounds
             if (hole == null) {
-                drawPath(outline, TvPlayerChrome.Smoke)
+                drawPath(outline, TvPlayerChrome.PanelGlass)
             } else {
                 val cut = Path().apply { addRoundRect(RoundRect(hole, CornerRadius(HudPreviewCorner.toPx()))) }
-                drawPath(Path.combine(PathOperation.Difference, outline, cut), TvPlayerChrome.Smoke)
+                drawPath(Path.combine(PathOperation.Difference, outline, cut), TvPlayerChrome.PanelGlass)
             }
         }
-        .border(width = 1.dp, color = TvPlayerChrome.PanelStroke, shape = shape)
+        .border(width = 1.dp, color = TvPlayerChrome.GlassStroke, shape = shape)
 }
 
 /**
@@ -2690,7 +2688,7 @@ private fun hudRowColors(focused: Boolean, current: Boolean = false): HudRowColo
     )
 }
 
-/** The shared row ground: 34dp tall, a 10dp radius, filled by state. */
+/** The shared row ground, filled by state. */
 private fun Modifier.hudRow(background: Color): Modifier =
     heightIn(min = HudRowHeight)
         .clip(RoundedCornerShape(HudRowCorner))
@@ -3071,7 +3069,7 @@ internal fun HudPickerDialog(
             .then(optionFocusModifier)
             .width(HudPickerWidth)
             .heightIn(max = 470.dp)
-            .tvDialogSurface(RoundedCornerShape(HudPanelCorner))
+            .hudPanel()
             .focusGroup()
             .focusProperties { exit = { FocusRequester.Cancel } }
             .padding(start = 14.dp, end = 14.dp, top = 20.dp, bottom = 14.dp),

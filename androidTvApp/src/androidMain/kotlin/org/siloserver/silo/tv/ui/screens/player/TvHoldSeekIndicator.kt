@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.background
@@ -97,14 +98,15 @@ fun TvHoldSeekIndicator(
                         modifier = frame,
                     )
                 } else {
-                    Box(frame.background(Color.Black.copy(alpha = 0.42f)))
+                    Box(frame.background(TvPlayerChrome.SeekGlass))
                 }
             }
 
             // Chip: direction-signed rate (large) + preview time.
             Surface(
-                color = Color.Black.copy(alpha = 0.42f),
+                color = TvPlayerChrome.SeekGlass,
                 shape = RoundedCornerShape(percent = 50),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
