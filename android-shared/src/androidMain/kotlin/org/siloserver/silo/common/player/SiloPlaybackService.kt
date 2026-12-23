@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.core.content.IntentCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.siloserver.silo.common.BuildConfig
+import org.siloserver.silo.common.i18n.AppLocales
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.common.player.subtitle.SubtitleSyncReprepareCoordinator
@@ -206,6 +208,8 @@ class SiloPlaybackService : MediaSessionService() {
             .setCallback(ModeSwitchMediaButtonCallback)
             .build()
 
+        scope.launch { seekIntervalStore.state.collect { updateMediaButtons() } }
+
         positionJob = scope.launch {
             while (isActive) {
                 _positionMs.value = activePlayer?.currentPosition ?: 0L
@@ -276,6 +280,7 @@ class SiloPlaybackService : MediaSessionService() {
         val syncListener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 syncCoordinator.onMediaItemTransition()
+                updateMediaButtons()
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -297,6 +302,20 @@ class SiloPlaybackService : MediaSessionService() {
                     syncCoordinator.onOffsetChanged(offsetMs)
                 }
         }
+    }
+
+    /** Skip buttons for a book, labeled with what they do; Media3's own buttons for video. */
+    private fun updateMediaButtons() {
+        val session = mediaSession ?: return
+        val player = session.player
+        val isBook = player.currentMediaItem?.mediaMetadata?.mediaType == MediaMetadata.MEDIA_TYPE_AUDIO_BOOK
+        session.setMediaButtonPreferences(
+            if (isBook) {
+                audiobookMediaButtons(AppLocales.wrap(this), player.seekBackIncrement, player.seekForwardIncrement)
+            } else {
+                emptyList()
+            },
+        )
     }
 
     private fun reparseCurrentMediaItemAtCurrentPosition(player: Player, offsetMs: Int) {
