@@ -144,10 +144,15 @@ fun TvRecommendationsScreen(
         }
     }
 
+    // No rows yet, as opposed to a server answer without rows. The view model
+    // drops its rows when the identity changes, as when a phone's cast ends.
+    val awaitingRows = state.sections.isEmpty() && state.error == null &&
+        (state.isLoading || state.isRefreshing || state.rowsOutdated)
+
     // Match tvOS: recommendations remain the landing content when available;
     // an empty successful response defaults to the inline Watchlist fallback.
-    LaunchedEffect(state.isLoading, state.error, visibleSections) {
-        if (!state.isLoading && state.error == null && visibleSections.isEmpty() && savedListSelection == null) {
+    LaunchedEffect(awaitingRows, state.error, visibleSections) {
+        if (!awaitingRows && state.error == null && visibleSections.isEmpty() && savedListSelection == null) {
             savedListSelection = SavedListSelection.Watchlist
             savedListIsFallback = true
         } else if (visibleSections.isNotEmpty()) {
@@ -202,6 +207,13 @@ fun TvRecommendationsScreen(
             viewModel.refresh()
         }
     }
+    // A cast ends its borrowed identity a moment after this tab is back on
+    // screen, too late for the refresh on resume.
+    LaunchedEffect(state.rowsOutdated) {
+        if (!state.rowsOutdated) return@LaunchedEffect
+        lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        viewModel.refresh()
+    }
 
     val showFallbackCaption = savedListSelection != null && savedListIsFallback
     val savedListTopInset = TvTopMenuLayout.contentTopInset +
@@ -223,7 +235,7 @@ fun TvRecommendationsScreen(
                 firstItemFocusRequester = savedListFocusRequester,
                 modifier = Modifier.padding(top = savedListTopInset),
             )
-            state.isLoading && state.sections.isEmpty() -> TvLoadingScreen(
+            awaitingRows -> TvLoadingScreen(
                 modifier = Modifier.background(MaterialTheme.colorScheme.background),
             )
             state.error != null && state.sections.isEmpty() -> TvErrorScreen(

@@ -120,6 +120,7 @@ class RecommendationsCardActionsTest {
         writeAnswer.complete(HttpStatusCode.NoContent)
         runCurrent()
         assertTrue(vm.uiState.value.sections.isEmpty())
+        assertTrue(vm.uiState.value.rowsOutdated)
         assertEquals(1, discoverReads)
     }
 

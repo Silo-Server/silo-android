@@ -39,6 +39,8 @@ data class RecommendationsUiState(
     val tasteProfile: TasteProfile? = null,
     val error: UiText? = null,
     val membershipRead: RecommendationMembershipRead? = null,
+    /** The rows were dropped because they belong to an earlier sign-in, profile or server; only a new read brings rows back. */
+    val rowsOutdated: Boolean = false,
 )
 
 /** Only confirmations newer than the rows override the profile's server response. */
@@ -97,7 +99,7 @@ class RecommendationsViewModel(
         val membership = coordinator.memberships
         combine(_uiState, pendingWatched, membership.actions, membership.generation) { state, watched, actions, generation ->
             val read = state.membershipRead ?: return@combine state
-            if (read.generation != generation) return@combine state.copy(sections = emptyList(), tasteProfile = null)
+            if (read.generation != generation) return@combine state.copy(sections = emptyList(), tasteProfile = null, rowsOutdated = true)
             val pending = watched.filterValues { coordinator.isCurrent(it.intent) }
             state.copy(
                 sections = read.project(state.sections, actions, generation, discover = true)
