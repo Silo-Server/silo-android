@@ -162,6 +162,47 @@ class NotInterestedListViewModelTest {
         }
     }
 
+    /** Back from a title page: a new or repeated mark reads the list again, and reading a mark doesn't. */
+    @Test fun returningReadsAgainOnlyAfterANewMark() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val owner = AuthScopeSnapshot("server", "profile", "https://silo.test", null, identityGeneration = 1)
+        val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
+        var order = listOf("movie:a", "movie:b")
+        var reads = 0
+        val client = HttpClient(MockEngine(MockEngineConfig().apply {
+            this.dispatcher = dispatcher
+            addHandler {
+                reads++
+                val cards = order.joinToString(",") { """{"content_id":"$it","type":"movie","title":"$it"}""" }
+                respond("""{"items":[$cards],"page":{"has_more":false}}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            }
+        }))
+        val identity = DefaultIdentityTransitionBarrier()
+        val memberships = MembershipActions(FakePort(), identity)
+        suspend fun write(marked: Boolean) =
+            memberships.perform(memberships.begin("movie:b", MembershipPort.Kind.NOT_INTERESTED, marked))
+        val store = ViewModelStore()
+        try {
+            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), memberships, identity)
+            store.put("list", vm)
+            runCurrent()
+
+            write(marked = false)
+            write(marked = true)
+            order = order.reversed()
+            vm.reloadIfMarked(); runCurrent()
+            assertEquals(listOf("movie:b", "movie:a"), vm.uiState.value.items.map { it.contentId })
+            assertEquals(2, reads)
+
+            memberships.read("movie:b", MembershipPort.Kind.NOT_INTERESTED)
+            vm.reloadIfMarked(); runCurrent()
+            assertEquals(2, reads)
+        } finally {
+            store.clear(); client.close(); Dispatchers.resetMain()
+        }
+    }
+
     /**
      * A row from the profile before a switch can still be tapped once the
      * switch begins. Its Show in Recommendations must not clear the same

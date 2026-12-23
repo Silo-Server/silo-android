@@ -89,6 +89,10 @@ internal fun TvNotInterestedList(
     fun forgetRestoredRow() {
         if (state.items.any { it.contentId == restoredId }) restoredId = null
     }
+    fun leaveRows() {
+        forgetRestoredRow()
+        focusedId = null
+    }
 
     BackHandler(onBack = onDismiss)
 
@@ -167,10 +171,7 @@ internal fun TvNotInterestedList(
                         focusRequester = doneFocusRequester,
                         onFocusChanged = { focused ->
                             doneHasFocus = focused
-                            if (focused) {
-                                forgetRestoredRow()
-                                focusedId = null
-                            }
+                            if (focused) leaveRows()
                         },
                     )
                 }
@@ -229,6 +230,7 @@ internal fun TvNotInterestedList(
                                     HomeSectionsControlButton(
                                         label = stringResource(CommonR.string.common_retry),
                                         onClick = viewModel::loadMore,
+                                        onFocusChanged = { if (it) leaveRows() },
                                     )
                                 }
                             }

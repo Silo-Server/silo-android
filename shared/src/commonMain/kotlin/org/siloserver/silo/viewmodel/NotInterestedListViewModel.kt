@@ -76,8 +76,8 @@ class NotInterestedListViewModel(
     /** The identity generation the listed rows were read under. */
     private var rowsIdentity: Long? = null
     private var cursor: String? = null
-    /** Changes already confirmed when the first page was read. */
-    private var listWitnesses: Set<MembershipActions.Intent> = emptySet()
+    /** The viewer's marks already confirmed when the first page was read. */
+    private var listedMarks: Set<MembershipActions.Intent> = emptySet()
     private var generation = 0
 
     init {
@@ -116,14 +116,14 @@ class NotInterestedListViewModel(
 
     /** Reads the list again if a title was marked since, as from a title page opened here. */
     fun reloadIfMarked() {
-        val listed = state.value.items.map { it.contentId }.toSet()
-        val marked = memberships.actions.value.values.any { action ->
-            val baseline = action.baseline
-            action.intent.key.kind == MembershipPort.Kind.NOT_INTERESTED && memberships.current(action.intent) &&
-                baseline?.present == true && baseline !in listWitnesses && action.intent.key.itemId !in listed
-        }
-        if (marked) reloadIfSettled()
+        if (!listedMarks.containsAll(confirmedMarks())) reloadIfSettled()
     }
+
+    // The writes themselves, not their baselines: a title page renews a
+    // baseline each time it reads the mark, which changes nothing here.
+    private fun confirmedMarks(): Set<MembershipActions.Intent> = memberships.actions.value.values
+        .filter { it.confirmed && it.intent.present && it.intent.key.kind == MembershipPort.Kind.NOT_INTERESTED }
+        .map { it.intent }.toSet()
 
     fun loadMore() {
         val current = state.value
@@ -154,13 +154,14 @@ class NotInterestedListViewModel(
             val pageIdentity = identity.generation.value
             val pageOwner = if (reset) api.capture() else owner
             val witnesses = memberships.readWitnesses()
+            val marks = confirmedMarks()
             val result = if (pageOwner == null) null else api.list(pageOwner, after, pageSize)
             if (requestGeneration != generation) return@launch
             if (result is ApiResult.Success) {
                 owner = pageOwner
                 if (reset) {
                     rowsIdentity = pageIdentity
-                    listWitnesses = witnesses
+                    listedMarks = marks
                 }
                 cursor = result.data.nextCursor
                 state.update { current ->
