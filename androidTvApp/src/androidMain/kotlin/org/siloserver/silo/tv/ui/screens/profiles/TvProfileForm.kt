@@ -321,8 +321,10 @@ fun TvProfileForm(
                                         picture = avatars.picture(preset),
                                         isSelected = preset.ref == state.selectedAvatar,
                                         onSelect = {
-                                            avatars.browse(category)
-                                            callbacks.onAvatarSelected(preset.takeUnless { state.selectedAvatar == preset.ref })
+                                            if (avatars.loaded) {
+                                                avatars.browse(category)
+                                                callbacks.onAvatarSelected(preset.takeUnless { state.selectedAvatar == preset.ref })
+                                            }
                                         },
                                         modifier = if (isBottomRow) {
                                             cell

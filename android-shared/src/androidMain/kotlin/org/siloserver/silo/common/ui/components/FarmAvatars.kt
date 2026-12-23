@@ -40,8 +40,12 @@ class FarmAvatars internal constructor(private val initialRef: String?) {
             ?: categories.firstOrNull { group -> group.presets.any { it.ref == initialRef } }
             ?: categories.first()
 
-    /** False until the server answers, so an updated server is never asked for its public pictures. */
-    internal var loaded by mutableStateOf(false)
+    /**
+     * False until the server answers. Pickers show their choices without pictures and
+     * ignore presses until then, so an updated server is never asked for its public ones.
+     */
+    var loaded by mutableStateOf(false)
+        internal set
 
     fun picture(preset: FarmAvatar): ProfileAvatarRef =
         if (loaded) ProfileAvatarRef(preset.ref, preset.url) else ProfileAvatarRef.None

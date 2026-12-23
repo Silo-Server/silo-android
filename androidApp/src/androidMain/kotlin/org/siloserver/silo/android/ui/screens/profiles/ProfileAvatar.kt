@@ -133,8 +133,10 @@ fun FarmAvatarPicker(selectedAvatar: String?, onSelect: (FarmAvatar?) -> Unit) {
                 size = 48.dp,
                 selected = selectedAvatar == preset.ref,
                 onClick = {
-                    avatars.browse(category)
-                    onSelect(preset.takeUnless { selectedAvatar == preset.ref })
+                    if (avatars.loaded) {
+                        avatars.browse(category)
+                        onSelect(preset.takeUnless { selectedAvatar == preset.ref })
+                    }
                 },
             )
         }
