@@ -21,11 +21,11 @@ class MetadataDraftTest {
         draft.setLock(2, false)
         assertEquals(
             Json.parseToJsonElement("""{"title":"B","year":0,"release_date":null,"locked_fields":[0,13,14,17,100]}"""),
-            draft.patch(item("2,14,17,100"), lockChanges = false),
+            draft.patch(item("2,14,17,100")),
         )
         assertEquals(
             Json.parseToJsonElement("""{"title":"B","year":0,"release_date":null,"lock_fields":[0,13],"unlock_fields":[2]}"""),
-            draft.patch(item("2,14,17,100"), lockChanges = true),
+            draft.patch(null),
         )
     }
 }

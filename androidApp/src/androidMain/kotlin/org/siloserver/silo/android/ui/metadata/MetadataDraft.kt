@@ -121,6 +121,8 @@ internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolea
     }
     val invalid get() = edits.keys.firstOrNull { it.parse(text(it)) == null }
     private val automatic get() = changed.keys.mapNotNull { it.lock }.toSet()
+    private val removed get() = overrides.filterValues { !it }.keys
+    private val added get() = automatic + overrides.filterValues { it }.keys - removed
     val locks: Set<Int> get() = mergeLocks(initialLocks)
     val pending = mutableStateMapOf<Field, String>()
     val dirty get() = pending.values.any { it.isNotBlank() } || invalid != null || changed.isNotEmpty() || locks != initialLocks
@@ -133,20 +135,24 @@ internal class MetadataDraft(private val original: JsonObject, slotLocks: Boolea
     // Rebase only this draft's intent. Other clients can add locks, including
     // newer ids this build has no control for, while the editor is open.
     private fun mergeLocks(latest: Set<Int>): Set<Int> = latest + added - removed
-    private val removed get() = overrides.filterValues { !it }.keys.toSet()
-    private val added get() = automatic + overrides.filterValues { it }.keys - removed
 
-    /** [lockChanges]: the server takes single lock changes, so no other lock can be overwritten. */
-    fun patch(latest: JsonObject, lockChanges: Boolean): JsonObject {
-        require(invalid == null && latest.string("content_id") == original.string("content_id") && latest.string("type") == type)
-        val current = latest.locks()
-        val merged = mergeLocks(current)
+    /**
+     * With no [latest], sends single lock changes, for servers that take them.
+     * Otherwise replaces the lock list, merged with the one in [latest].
+     */
+    fun patch(latest: JsonObject?): JsonObject {
+        require(invalid == null)
         return buildJsonObject {
             changed.forEach { (field, value) -> put(field.key, value) }
-            if (lockChanges) {
+            if (latest == null) {
                 if (added.isNotEmpty()) putLocks("lock_fields", added)
                 if (removed.isNotEmpty()) putLocks("unlock_fields", removed)
-            } else if (merged != current) putLocks("locked_fields", merged)
+            } else {
+                require(latest.string("content_id") == original.string("content_id") && latest.string("type") == type)
+                val current = latest.locks()
+                val merged = mergeLocks(current)
+                if (merged != current) putLocks("locked_fields", merged)
+            }
         }
     }
 }
