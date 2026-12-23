@@ -196,7 +196,9 @@ internal fun TvNotInterestedList(
                                 item = item,
                                 restoring = item.contentId in state.restoring,
                                 restoreFailed = item.contentId in state.restoreFailed,
-                                focusRequester = rowFocusRequesters.getOrPut(item.contentId) { FocusRequester() },
+                                focusRequester = remember(item.contentId) {
+                                    rowFocusRequesters.getOrPut(item.contentId) { FocusRequester() }
+                                },
                                 onFocused = {
                                     if (item.contentId != restoredId) forgetRestoredRow()
                                     focusedId = item.contentId
