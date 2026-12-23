@@ -10,7 +10,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -443,9 +442,7 @@ private fun VolumeHud(level: Float) {
     val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
-            .clip(shape)
-            .background(PlayerChrome.Disc)
-            .border(1.dp, PlayerChrome.DiscStroke, shape)
+            .playerGlass(shape)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -488,9 +485,7 @@ private fun DismissHint(armed: Boolean, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = modifier
-            .clip(shape)
-            .background(if (armed) PlayerChrome.Paper else PlayerChrome.Disc)
-            .border(1.dp, PlayerChrome.DiscStroke, shape)
+            .then(if (armed) Modifier.clip(shape).background(PlayerChrome.Paper) else Modifier.playerGlass(shape))
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
