@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
-import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,6 +55,7 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.remote.names
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 
 private enum class MiniBarPlacement(val posterWidth: Dp, val verticalPadding: Dp) {
@@ -199,7 +199,7 @@ private fun CastBarRow(
 
         if (rooms != null) {
             IconButton(onClick = { devices.openPicker(playback?.sessionId) }) {
-                Icon(Icons.Outlined.Devices, contentDescription = stringResource(CommonR.string.remote_devices_title))
+                Icon(RoomsIcon, contentDescription = stringResource(CommonR.string.remote_devices_title))
             }
         }
         if (state.isReconnecting) {

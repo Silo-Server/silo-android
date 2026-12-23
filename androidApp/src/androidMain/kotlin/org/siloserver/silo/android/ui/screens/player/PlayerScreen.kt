@@ -6,7 +6,7 @@ import org.siloserver.silo.common.remote.Bind
 import org.siloserver.silo.common.remote.RemoteEngine
 import org.siloserver.silo.common.remote.RemotePlayerBinding
 import org.siloserver.silo.common.remote.RemoteOutput
-import org.siloserver.silo.common.remote.RemoteControls
+import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.isCueing
 
@@ -2338,12 +2338,13 @@ fun PlayerScreen(
                             }
                         },
                         spinnerVisible = spinnerVisible && activeTabletopPaneLayout == null,
+                        // One Cast session at a time, so the rooms wait until it ends.
+                        onOpenRooms = uiState.sessionId?.takeIf {
+                            !inRoom && !castState.isConnected && devices.activeRooms(it).isNotEmpty()
+                        }?.let { session -> { devices.openPicker(session) } },
                         castSlot = { discModifier ->
                             // No Cast in a party (D7).
                             if (!inRoom) {
-                                if (uiState.sessionId != null && !castState.isConnected) {
-                                    RemoteControls(devices, uiState.sessionId)
-                                }
                                 SiloCastButton(
                                     modifier = discModifier,
                                     castManager = castManager,

@@ -1,38 +1,30 @@
 package org.siloserver.silo.android.ui.screens.cast
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -45,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -60,8 +53,8 @@ import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.cast.resolve
+import org.siloserver.silo.android.ui.components.SiloGlassSheet
 import org.siloserver.silo.android.ui.theme.SiloAccent
-import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
 import org.siloserver.silo.cast.SiloCastLaunchRequest
 import org.siloserver.silo.cast.SiloCastProtocol
 import org.siloserver.silo.common.R as CommonR
@@ -73,6 +66,7 @@ import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.remote.launchTargets
 import org.siloserver.silo.common.remote.names
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ServerRegistry
@@ -92,7 +86,6 @@ import org.siloserver.silo.network.ServerRegistry
  * doesn't find gets "Open Silo on your Roku". Scanning a Roku's pairing code
  * with the camera adds one on networks that block multicast.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SiloCastTargetPickerSheet(
     launchRequest: SiloCastLaunchRequest? = null,
@@ -159,107 +152,74 @@ fun SiloCastTargetPickerSheet(
     }
     val rokuHint = missingRoku?.let { stringResourceWithNames(CommonR.string.cast_picker_rokuMissing, it.name) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    SiloGlassSheet(
+        title = stringResource(
+            if (launchRequest == null) CommonR.string.cast_picker_remoteControl else CommonR.string.remote_devices_title,
+        ),
+        onDismiss = onDismiss,
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    stringResource(
-                        if (launchRequest == null) CommonR.string.cast_picker_remoteControl else CommonR.string.remote_devices_title,
-                    ),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape),
-                ) {
-                    Icon(Icons.Outlined.Close, contentDescription = stringResource(CommonR.string.cast_picker_close))
+        if (playing.isNotEmpty()) {
+            SectionTitle(stringResource(CommonR.string.cast_picker_playingNow))
+            SheetGroup(playing, { it.session }) { rooms ->
+                PlayingRow(rooms) {
+                    devices.openPicker(rooms.session)
+                    onDismiss()
                 }
             }
-
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (playing.isNotEmpty()) {
-                    SectionTitle(stringResource(CommonR.string.cast_picker_playingNow))
-                    playing.forEach { rooms ->
-                        key(rooms.session) {
-                            PlayingRow(rooms) {
-                                devices.openPicker(rooms.session)
-                                onDismiss()
-                            }
-                        }
-                    }
-                    SectionTitle(stringResource(CommonR.string.cast_remote_chooseTv), Modifier.padding(top = 12.dp))
+            SectionTitle(stringResource(CommonR.string.cast_remote_chooseTv), Modifier.padding(top = 24.dp))
+        }
+        state.error?.let { error ->
+            Text(
+                error.resolve(),
+                color = SiloAccent.Red,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 8.dp),
+            )
+        }
+        if (displayedTargets.isEmpty() && phones.isNotEmpty()) {
+            // There is something to pick, so the search takes a line instead of the sheet.
+            Text(
+                rokuHint ?: stringResource(if (searchTimedOut) CommonR.string.cast_picker_noneFound else CommonR.string.cast_picker_searching),
+                style = MaterialTheme.typography.bodyMedium,
+                color = SheetSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        } else if (displayedTargets.isEmpty()) {
+            PickerStatus(searchTimedOut, rokuHint)
+        } else {
+            SheetGroup(displayedTargets, { it.deviceId }) { target ->
+                TargetRow(
+                    target = target,
+                    pickerName = names.getValue(target.deviceId),
+                    activeServerId = activeServerId,
+                    activeServerIdentity = activeServerIdentity,
+                    isConnected = state.isConnected && state.connectedTarget?.deviceId == target.deviceId,
+                    isConnectingToThis = state.connectingDeviceId == target.deviceId,
+                    needsPairing = controller.needsPairing(target),
+                    onSelect = { select(target) },
+                    onForget = if (controller.isRememberedRoku(target.deviceId)) {
+                        { controller.forgetRoku(target.deviceId) }
+                    } else {
+                        null
+                    },
+                )
+            }
+            if (rokuHint != null) {
+                Text(
+                    rokuHint,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SheetSecondary,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
+        }
+        if (phones.isNotEmpty() && launchRequest != null) {
+            SectionTitle(stringResource(CommonR.string.remote_devices_phones), Modifier.padding(top = 24.dp))
+            SheetGroup(phones, { it.id }) { phone ->
+                PhoneRow(phone.name) {
+                    controller.launchOnPhone(devices, phone, launchRequest.playback)
+                    onDismiss()
                 }
-                state.error?.let { error ->
-                    Text(
-                        error.resolve(),
-                        color = SiloAccent.Red,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 8.dp),
-                    )
-                }
-                if (displayedTargets.isEmpty() && phones.isNotEmpty()) {
-                    // There is something to pick, so the search takes a line instead of the sheet.
-                    Text(
-                        rokuHint ?: stringResource(if (searchTimedOut) CommonR.string.cast_picker_noneFound else CommonR.string.cast_picker_searching),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                    )
-                } else if (displayedTargets.isEmpty()) {
-                    PickerStatus(searchTimedOut, rokuHint)
-                } else {
-                    displayedTargets.forEach { target ->
-                        key(target.deviceId) {
-                            TargetRow(
-                                target = target,
-                                pickerName = names.getValue(target.deviceId),
-                                activeServerId = activeServerId,
-                                activeServerIdentity = activeServerIdentity,
-                                isConnected = state.isConnected && state.connectedTarget?.deviceId == target.deviceId,
-                                isConnectingToThis = state.connectingDeviceId == target.deviceId,
-                                needsPairing = controller.needsPairing(target),
-                                onSelect = { select(target) },
-                                onForget = if (controller.isRememberedRoku(target.deviceId)) {
-                                    { controller.forgetRoku(target.deviceId) }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    }
-                    if (rokuHint != null) {
-                        Text(
-                            rokuHint,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    }
-                }
-                if (phones.isNotEmpty() && launchRequest != null) {
-                    SectionTitle(stringResource(CommonR.string.remote_devices_phones), Modifier.padding(top = 12.dp))
-                    phones.forEach { phone ->
-                        key(phone.id) {
-                            PhoneRow(phone.name) {
-                                controller.launchOnPhone(devices, phone, launchRequest.playback)
-                                onDismiss()
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(20.dp))
             }
         }
     }
@@ -269,36 +229,54 @@ fun SiloCastTargetPickerSheet(
 private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text,
-        style = MaterialTheme.typography.titleSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(horizontal = 4.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = SheetSecondary,
+        modifier = modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp).semantics { heading() },
     )
 }
+
+/** Rows of one lighter card on the glass, as an inset list on iOS. */
+@Composable
+private fun <T> SheetGroup(items: List<T>, id: (T) -> Any?, row: @Composable (T) -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = 0.07f))) {
+        items.forEachIndexed { index, item ->
+            key(id(item)) {
+                if (index > 0) {
+                    HorizontalDivider(Modifier.padding(start = RowTextInset, end = RowPadding), color = Color.White.copy(alpha = 0.14f))
+                }
+                row(item)
+            }
+        }
+    }
+}
+
+private val RowPadding = 16.dp
+private val RowGlyph = 44.dp
+private val RowSpacing = 14.dp
+private val RowTextInset = RowPadding + RowGlyph + RowSpacing
+private val SheetSecondary = Color.White.copy(alpha = 0.62f)
 
 /** A title that plays, with its rooms. Opens the rooms picker. */
 @Composable
 private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
     val artwork = rememberSiloCastArtwork(rooms.contentId)
     val where = stringResourceWithNames(CommonR.string.cast_playingOn, rooms.names())
-    val shape = RoundedCornerShape(20.dp)
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(RowSpacing),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, SiloNavPillBorder, shape)
             .clickable(role = Role.Button, onClickLabel = stringResource(CommonR.string.remote_devices_title), onClick = onOpen)
-            .padding(14.dp),
+            .padding(horizontal = RowPadding, vertical = 14.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
-            modifier = Modifier.width(44.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            modifier = Modifier.width(RowGlyph).aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp))
+                .background(Color.White.copy(alpha = 0.1f)),
         ) {
             if (artwork.posterUrl.isNullOrBlank()) {
-                Icon(Icons.Outlined.Devices, contentDescription = null, tint = SiloAccent.Mint, modifier = Modifier.size(20.dp))
+                Icon(RoomsIcon, contentDescription = null, modifier = Modifier.size(20.dp))
             } else {
                 ThumbhashImage(
                     url = artwork.posterUrl,
@@ -320,7 +298,7 @@ private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
             Text(
                 if (artwork.title != null) where else stringResource(CommonR.string.remote_devices_title),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = SheetSecondary,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -328,28 +306,23 @@ private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
         Icon(
             Icons.AutoMirrored.Filled.KeyboardArrowRight,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = SheetSecondary,
         )
     }
 }
 
 @Composable
 private fun PhoneRow(name: String, onSelect: () -> Unit) {
-    val shape = RoundedCornerShape(20.dp)
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(RowSpacing),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, SiloNavPillBorder, shape)
             .clickable(role = Role.Button, onClick = onSelect)
-            .padding(14.dp),
+            .padding(horizontal = RowPadding, vertical = 14.dp),
     ) {
-        Box(Modifier.size(44.dp).background(tint.copy(alpha = 0.1f), CircleShape), contentAlignment = Alignment.Center) {
-            Icon(Icons.Outlined.Smartphone, contentDescription = null, tint = tint, modifier = Modifier.size(23.dp))
+        Box(Modifier.size(RowGlyph).background(Color.White.copy(alpha = 0.1f), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Smartphone, contentDescription = null, modifier = Modifier.size(23.dp))
         }
         Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
@@ -373,7 +346,7 @@ private fun PickerStatus(searchTimedOut: Boolean, rokuHint: String?) {
             Text(
                 rokuHint ?: stringResource(CommonR.string.cast_picker_noneFoundHint),
                 style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = SheetSecondary,
                 textAlign = TextAlign.Center,
             )
         } else {
@@ -381,7 +354,7 @@ private fun PickerStatus(searchTimedOut: Boolean, rokuHint: String?) {
             Text(
                 stringResource(CommonR.string.cast_picker_searching),
                 style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = SheetSecondary,
                 textAlign = TextAlign.Center,
             )
         }
@@ -408,35 +381,31 @@ private fun TargetRow(
     // `docs/silocontrol.md` section 8.4); it would refuse the handoff.
     val rokuOnOtherServer = target.isRoku && target.serverId != null && !targetsActiveServer
     val enabled = !needsUpdate && !rokuOnOtherServer && !isConnectingToThis
-    val shape = RoundedCornerShape(20.dp)
     val accent = when {
         isConnectingToThis || isConnected -> SiloAccent.Blue
         needsUpdate || rokuOnOtherServer || needsPairing -> SiloAccent.Amber
-        target.isPlaying -> SiloAccent.Mint
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+        target.isPlaying -> MaterialTheme.colorScheme.onSurface
+        else -> SheetSecondary
     }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(RowSpacing),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(if (isConnected) SiloAccent.Blue.copy(alpha = 0.11f) else MaterialTheme.colorScheme.surfaceContainer)
-            .border(1.dp, if (isConnected) SiloAccent.Blue.copy(alpha = 0.36f) else SiloNavPillBorder, shape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onSelect)
-            .padding(14.dp),
+            .padding(horizontal = RowPadding, vertical = 14.dp),
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(44.dp)
-                .background(accent.copy(alpha = 0.1f), CircleShape),
+                .size(RowGlyph)
+                .background(Color.White.copy(alpha = 0.1f), CircleShape),
         ) {
             Icon(
                 Icons.Outlined.Tv,
                 contentDescription = null,
-                tint = accent,
+                tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(23.dp),
             )
         }
@@ -446,7 +415,7 @@ private fun TargetRow(
                 pickerName,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = if (enabled || isConnectingToThis) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (enabled || isConnectingToThis) MaterialTheme.colorScheme.onSurface else SheetSecondary,
             )
             val status = when {
                 isConnectingToThis -> stringResource(CommonR.string.cast_picker_connecting)
@@ -479,7 +448,7 @@ private fun TargetRow(
                 Icon(
                     Icons.Outlined.Close,
                     contentDescription = stringResourceWithNames(CommonR.string.cast_picker_forget, pickerName),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = SheetSecondary,
                     modifier = Modifier.size(18.dp),
                 )
             }

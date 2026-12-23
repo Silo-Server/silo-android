@@ -26,7 +26,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
@@ -80,6 +79,7 @@ import org.siloserver.silo.common.remote.statusText
 import org.siloserver.silo.common.remote.stopText
 import org.siloserver.silo.common.remote.text
 import org.siloserver.silo.common.settings.SeekIntervalStore
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 import org.siloserver.silo.model.catalog.EpisodeLabel
@@ -151,7 +151,7 @@ internal fun TvRoomsPicker(picker: RoomsPicker, title: TvRoomsTitle, devices: Re
         Header(picker, title, devices, seek, Modifier.width(290.dp).align(Alignment.CenterVertically))
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(4.dp)) {
             picker.everywhere?.let { on ->
-                RoomRow(Icons.Outlined.Devices, stringResource(CommonR.string.remote_devices_all), null, on = on) { devices.playEverywhere(!on) }
+                RoomRow(RoomsIcon, stringResource(CommonR.string.remote_devices_all), null, on = on) { devices.playEverywhere(!on) }
             }
             if (picker.saved.isNotEmpty()) {
                 FlowRow(Modifier.padding(vertical = 4.dp), Arrangement.spacedBy(8.dp), Arrangement.spacedBy(4.dp)) {
