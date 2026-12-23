@@ -106,10 +106,11 @@ coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version
 # SVG sign-in provider icons (the first-party OIDC plugin ships one).
 coil-svg = { module = "io.coil-kt.coil3:coil-svg", version.ref = "coil" }
 
-# Haze — backdrop blur for the phone app's top bars and Calendar header (real blur on
-# API 31+, tinted scrim fallback below).
+# Haze — backdrop blur for the phone app's top bars and Calendar header (real
+# blur on API 31+, tinted scrim below) and the tab bar's glass (API 33+).
 haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
 haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
+haze-glass = { module = "dev.chrisbanes.haze:haze-glass", version.ref = "haze" }
 
 # Compose for TV — tv-foundation was merged into tv-material in 1.0.0 stable.
 tv-material = { module = "androidx.tv:tv-material", version.ref = "tv-compose" }
