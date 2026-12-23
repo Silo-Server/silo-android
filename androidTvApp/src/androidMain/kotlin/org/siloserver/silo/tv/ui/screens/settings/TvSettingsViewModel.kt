@@ -1017,12 +1017,14 @@ class TvSettingsViewModel(
     private fun observeUnsavedSettings() {
         viewModelScope.launch {
             playerSettingsStore.unsavedSettingsFlow.collect { unsaved ->
-                val saved = _uiState.value.unsaved.held - unsaved.held
+                val before = _uiState.value.unsaved
+                // No longer held, or refused by a retry: the server's value counts again.
+                val settled = (before.held - unsaved.held) + (unsaved.refused - before.refused)
                 _uiState.update {
                     it.copy(unsaved = unsaved, discardNeedsServer = it.discardNeedsServer && unsaved.held.isNotEmpty())
                 }
                 // The profile's own settings live here, not in the player settings store.
-                if (saved.any { SettingsPage.General.shows(it) || SettingsPage.Subtitles.shows(it) }) loadProfileSettings()
+                if (settled.any { SettingsPage.General.shows(it) || SettingsPage.Subtitles.shows(it) }) loadProfileSettings()
             }
         }
     }

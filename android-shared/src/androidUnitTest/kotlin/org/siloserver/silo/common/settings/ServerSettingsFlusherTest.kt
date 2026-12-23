@@ -12,8 +12,10 @@ import org.siloserver.silo.network.api.SettingsApi
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -588,6 +590,20 @@ class ServerSettingsFlusherTest {
             assertEquals(JsonPrimitive("720p"), api.calls.last().value)
             assertTrue(journal.lists.isEmpty())
         }
+    }
+
+    @Test
+    fun `a change is still sent when its screen closes during the send`() = runTest {
+        val api = RecordingSettingsApi().apply { failNextPuts(1, offline) }
+        val owner = signedIn()
+        val mode = SettingKeys.PLAYBACK_SUBTITLE_MODE
+        val flusher = DefaultServerSettingsFlusher(api, this, getServerUrl = { serverUrl },
+            getAuthScope = { yield(); owner }, journal = MemoryJournal())
+        val screen = launch { flusher.save(mode, "always", clearDevice = false, owner) }
+        api.onPut = { screen.cancel() }
+        advanceUntilIdle()
+        assertEquals(2, api.calls.size)
+        assertTrue(flusher.pendingFor("p1", owner).isEmpty())
     }
 
     @Test

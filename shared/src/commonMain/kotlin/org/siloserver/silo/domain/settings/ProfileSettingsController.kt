@@ -132,13 +132,18 @@ class ProfileSettingsController(
      */
     suspend fun load(): LoadResult {
         val before = changes.value
+        val unsavedBefore = unsavedValues()
         val availability = when (repository.contractCapabilities()) {
             is ApiResult.Success -> Availability.AVAILABLE
             is ApiResult.Error, is ApiResult.NetworkError -> Availability.UNAVAILABLE
         }
-        val result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(PROFILE_KEYS) else null
+        var result = if (availability == Availability.AVAILABLE) repository.getEffectiveValues(PROFILE_KEYS) else null
         // Read after the server's answer, so a change that lands meanwhile is in one or the other.
         val unsaved = unsavedValues()
+        // The answer can be older than a change that left the queue meanwhile.
+        if (result is ApiResult.Success && !unsaved.keys.containsAll(unsavedBefore.keys)) {
+            result = repository.getEffectiveValues(PROFILE_KEYS)
+        }
         return if (result is ApiResult.Success) {
             val snapshot = snapshotOf(result.data).with(unsaved)
             LoadResult(availability, snapshot, snapshot.values().unchangedSince(before))

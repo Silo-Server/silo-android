@@ -264,6 +264,8 @@ class AppLanguageStore(
             val userChanged = ledger != null && !ledger.applying && current != ledger.observed
             // Without the profile's value only a user change can be acted on.
             if (known == null && pending == null && !userChanged) return
+            // A choice made in the system settings replaces the refused one.
+            if (userChanged) refusedFor = null
             val stored = if (pending != null) pending.tag.ifEmpty { null } else known?.value
             val decision = AppLocaleReconciler.reconcile(
                 current = current,

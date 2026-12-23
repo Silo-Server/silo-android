@@ -15,6 +15,7 @@ import org.siloserver.silo.network.api.SettingsApi
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -589,7 +590,9 @@ class DefaultServerSettingsFlusher(
             retryJob = null
             retryAttempts = 0
         }
-        drainAndFlush()
+        // A caller that stops waiting (a closed screen, a timeout) must not
+        // cancel the drain halfway: a write it had taken would never be sent.
+        scope.async { drainAndFlush() }.await()
     }
 
     private suspend fun drainAndFlush() {

@@ -13,6 +13,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -23,8 +24,8 @@ import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 
 /**
  * "Not Saved", above [page]'s list while the server doesn't have a change made
- * there. When the rows go while one of them has focus, focus moves to the
- * page's first setting ([firstSetting]).
+ * there. When the focused row goes, focus moves to the rows that are left, or
+ * to the page's first setting ([firstSetting]).
  */
 @Composable
 internal fun TvUnsavedSettingsRows(
@@ -37,11 +38,19 @@ internal fun TvUnsavedSettingsRows(
     onDismissRefused: (SettingsPage) -> Unit,
 ) {
     val shown = unsaved.on(page)
-    val visible by rememberUpdatedState(shown != UnsavedSettings())
+    // Which rows show: held, refused.
+    val rows by rememberUpdatedState(shown.held.isNotEmpty() to shown.refused.isNotEmpty())
+    val visible = rows.first || rows.second
+    var settledRows by remember { mutableStateOf(rows) }
     var hadFocus by remember { mutableStateOf(false) }
-    LaunchedEffect(visible) {
-        if (!visible && hadFocus) firstSetting.claimFocusOrReport(target = "unsaved_settings", action = "gone")
-        if (!visible) hadFocus = false
+    var hasFocus by remember { mutableStateOf(false) }
+    val remaining = remember { FocusRequester() }
+    LaunchedEffect(rows) {
+        if (hadFocus && !(visible && hasFocus)) {
+            (if (visible) remaining else firstSetting).claimFocusOrReport(target = "unsaved_settings", action = "gone")
+        }
+        settledRows = rows
+        hadFocus = visible && hasFocus
     }
     if (!visible) return
 
@@ -51,8 +60,12 @@ internal fun TvUnsavedSettingsRows(
     Column(
         modifier = Modifier
             .padding(bottom = 10.dp)
-            // Losing focus because the rows went is not the viewer leaving them.
-            .onFocusChanged { if (visible) hadFocus = it.hasFocus }
+            .onFocusChanged {
+                hasFocus = it.hasFocus
+                // Losing focus because a row went is not the viewer leaving the rows.
+                if (rows == settledRows) hadFocus = it.hasFocus
+            }
+            .focusRequester(remaining)
             .focusGroup(),
     ) {
         SettingsGroup(title = stringResource(CommonR.string.settings_heldChange_header)) {
