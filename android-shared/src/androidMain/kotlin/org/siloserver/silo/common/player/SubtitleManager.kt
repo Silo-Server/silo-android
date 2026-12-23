@@ -280,9 +280,8 @@ class SubtitleManager(
      * Applies the user's [SubtitleAppearance] to the [PlayerView]'s subtitle layer.
      *
      * Maps onto Media3 via [CaptionStyleCompat] (colors + edge style + typeface),
-     * [androidx.media3.ui.SubtitleView.setFractionalTextSize] for phone
-     * relative-to-view-height sizing, [androidx.media3.ui.SubtitleView.setFixedTextSize]
-     * for television SP sizing, and
+     * [androidx.media3.ui.SubtitleView.setFixedTextSize] (the size from
+     * [androidSubtitleTextSize]) and
      * [androidx.media3.ui.SubtitleView.setBottomPaddingFraction] (vertical position
      * within the surface).
      *
@@ -336,10 +335,7 @@ class SubtitleManager(
             arabic = ArabicSubtitleTypeface.forFamily(subtitleView.context, safe.fontFamily)
                 ?.let { captionStyle.withTypeface(it) },
         )
-        applyAndroidSubtitleTextSize(
-            subtitleView,
-            androidSubtitleTextSize(presentation, safe.fontSize),
-        )
+        applySubtitleTextSize(playerView, presentation, safe.fontSize)
         // The picture-relative fraction, which is the answer whenever the canvas
         // is the picture and the starting point before there is any geometry to
         // measure. The sync overwrites it from the placed canvas — the
@@ -357,13 +353,8 @@ class SubtitleManager(
      * clipped away while the controls show.
      */
     fun liftTextCues(subtitleView: SubtitleView, liftPx: Int) {
-        val changed = subtitleView.paddingBottom != liftPx
-        if (changed) {
+        if (subtitleView.paddingBottom != liftPx) {
             subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, subtitleView.paddingRight, liftPx)
-        }
-        // The canvas can resize while the controls stay open.
-        if (presentation == AndroidSubtitlePresentation.Phone && (changed || liftPx > 0)) {
-            applyAndroidSubtitleTextSize(subtitleView, androidSubtitleTextSize(presentation, appearance.fontSize))
         }
         libassBridge?.fitOverlayAboveHostPadding(subtitleView)
     }
@@ -1495,6 +1486,22 @@ private class SubtitleVideoRectSync(
             currentPlayer?.let { forwardNeutralizedCues(playerView, it.currentCues) }
         }
         applyRect(playerView)
+        hideCuesUntilVideoIsSized(playerView)
+    }
+
+    /**
+     * Hides every kind of cue while a selected video has no size yet. Until it
+     * has one the canvas fills the player, so a cue would sit alone on the
+     * loading screen and move once the picture appears. Alpha, because the TV
+     * player owns the canvas's visibility. Audio has no picture to wait for.
+     */
+    private fun hideCuesUntilVideoIsSized(playerView: PlayerView) {
+        val subtitleView = playerView.subtitleView ?: return
+        val player = playerView.player
+        val awaitingSize = player != null &&
+            player.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO) &&
+            (player.videoSize.width <= 0 || player.videoSize.height <= 0)
+        subtitleView.alpha = if (awaitingSize) 0f else 1f
     }
 
     fun updateAndReconcileAfterLayout() {
@@ -1564,6 +1571,10 @@ private class SubtitleVideoRectSync(
 
     override fun onVideoSizeChanged(videoSize: VideoSize) {
         update()
+    }
+
+    override fun onTracksChanged(tracks: Tracks) {
+        playerViewRef.get()?.let(::hideCuesUntilVideoIsSized)
     }
 
     /**
@@ -1639,6 +1650,11 @@ private class SubtitleVideoRectSync(
         val resizeMode = playerView.resizeMode
         val gravity = Gravity.TOP or Gravity.START
         val position = appearance.position
+        // Phone text follows the player's width and the window, which change on
+        // rotation, folding and picture in picture.
+        if (presentation == AndroidSubtitlePresentation.Phone) {
+            applySubtitleTextSize(playerView, presentation, appearance.fontSize)
+        }
         // The SubtitleView's parent is the content frame, so the player view's
         // bottom edge — the anchor the Bottom preset needs — is that many
         // pixels down in the space every rect here is written in.
@@ -2060,6 +2076,7 @@ private class SubtitleVideoRectSync(
         if (isDisposed) return
         val playerView = (view as? PlayerView) ?: playerViewRef.get()
         setContentFrameClipping(clipped = true)
+        playerView?.subtitleView?.alpha = 1f
         isDisposed = true
         reconciliationGeneration++
         clearPendingPostLayoutUpdate()
