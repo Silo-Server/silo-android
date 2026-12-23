@@ -226,7 +226,6 @@ fun ItemDetailScreen(
     var tvAction by remember(state.detail?.contentId, generation, accessRevision) {
         mutableStateOf<DetailTvAction?>(null)
     }
-    var remoteMenuExpanded by remember { mutableStateOf(false) }
     val remoteStatus = siloCastState.engagedStatus()
 
     @Composable
@@ -1300,6 +1299,7 @@ fun ItemDetailScreen(
                 launchRequest = picker.request,
                 onDismiss = { tvAction = null },
                 onLaunched = onOpenCastRemote,
+                onOpenRemote = onOpenCastRemote,
                 controller = siloCastController,
             )
         }
@@ -1336,7 +1336,7 @@ fun ItemDetailScreen(
                     onClick = {
                         val detail = state.detail
                         when {
-                            siloCastController.state.value.hasActiveSession -> remoteMenuExpanded = true
+                            siloCastController.state.value.hasActiveSession -> tvAction = DetailTvAction.Pick()
                             detail != null && detail.canPlayDirectlyOnTv -> soloGuard.run {
                                 tvAction = DetailTvAction.Play(detail.contentId)
                             }
@@ -1360,36 +1360,6 @@ fun ItemDetailScreen(
                             },
                         ),
                         tint = Color.White,
-                    )
-                }
-                SiloDropdownMenu(
-                    expanded = remoteMenuExpanded,
-                    onDismissRequest = { remoteMenuExpanded = false },
-                ) {
-                    remoteStatus?.let { SiloMenuHeader(title = it) }
-                    SiloDropdownMenuItem(
-                        text = { Text(stringResource(CommonR.string.detail_remoteControl)) },
-                        onClick = {
-                            remoteMenuExpanded = false
-                            onOpenCastRemote()
-                        },
-                    )
-                    SiloDropdownMenuItem(
-                        text = { Text(stringResource(CommonR.string.detail_chooseTv)) },
-                        onClick = {
-                            remoteMenuExpanded = false
-                            tvAction = DetailTvAction.Pick()
-                        },
-                    )
-                    SiloMenuDivider()
-                    SiloDropdownMenuItem(
-                        text = {
-                            Text(stringResource(CommonR.string.detail_turnOffControlMode), color = MaterialTheme.colorScheme.error)
-                        },
-                        onClick = {
-                            remoteMenuExpanded = false
-                            siloCastController.disconnect()
-                        },
                     )
                 }
             },

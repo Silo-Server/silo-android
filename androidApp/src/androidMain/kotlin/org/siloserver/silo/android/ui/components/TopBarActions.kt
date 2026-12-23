@@ -293,79 +293,24 @@ private fun TopBarProfileMenu(
 class TopBarRemoteControl(
     /** True while this phone is controlling a TV. */
     val isActive: Boolean,
-    /** "Connected to Living Room" while it is; heads the menu so it says which TV Play goes to. */
+    /** "Connected to Living Room" while it is, for screen readers. */
     val status: String?,
-    /** Opens the remote, or the TV picker when nothing is connected. */
+    /** Opens the sheet with what plays and the TVs. */
     val onOpen: () -> Unit,
-    val onChooseTv: () -> Unit,
-    val onDisconnect: () -> Unit,
-    /** Opens the rooms picker. Null while nothing plays. */
-    val onRooms: (() -> Unit)? = null,
 )
 
-/**
- * Mirrors Apple's SiloControlModeButton: chrome-free at rest, a filled disc
- * while controlling a TV. In that state it opens a menu instead of jumping
- * straight to the remote.
- */
+/** Mirrors Apple's SiloControlModeButton: chrome-free at rest, a filled disc while controlling a TV. */
 @Composable
 private fun TopBarRemoteControlButton(remoteControl: TopBarRemoteControl) {
-    Box {
-        var menuExpanded by remember { mutableStateOf(false) }
-        TopBarIconButton(
-            onClick = {
-                if (remoteControl.isActive) menuExpanded = true else remoteControl.onOpen()
-            },
-            isActive = remoteControl.isActive,
-            modifier = Modifier.semantics { remoteControl.status?.let { stateDescription = it } },
-        ) {
-            Icon(
-                imageVector = TvRemoteIcon,
-                contentDescription = stringResource(CommonR.string.topBar_remote_title),
-            )
-        }
-        SiloDropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false },
-        ) {
-            remoteControl.status?.let { SiloMenuHeader(title = it) }
-            SiloDropdownMenuItem(
-                text = { Text(stringResource(CommonR.string.topBar_remote_title)) },
-                onClick = {
-                    menuExpanded = false
-                    remoteControl.onOpen()
-                },
-            )
-            remoteControl.onRooms?.let { openRooms ->
-                SiloDropdownMenuItem(
-                    text = { Text(stringResource(CommonR.string.remote_devices_title)) },
-                    onClick = {
-                        menuExpanded = false
-                        openRooms()
-                    },
-                )
-            }
-            SiloDropdownMenuItem(
-                text = { Text(stringResource(CommonR.string.topBar_remote_chooseTv)) },
-                onClick = {
-                    menuExpanded = false
-                    remoteControl.onChooseTv()
-                },
-            )
-            SiloMenuDivider()
-            SiloDropdownMenuItem(
-                text = {
-                    Text(
-                        stringResource(CommonR.string.topBar_remote_turnOff),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                },
-                onClick = {
-                    menuExpanded = false
-                    remoteControl.onDisconnect()
-                },
-            )
-        }
+    TopBarIconButton(
+        onClick = remoteControl.onOpen,
+        isActive = remoteControl.isActive,
+        modifier = Modifier.semantics { remoteControl.status?.let { stateDescription = it } },
+    ) {
+        Icon(
+            imageVector = TvRemoteIcon,
+            contentDescription = stringResource(CommonR.string.topBar_remote_title),
+        )
     }
 }
 

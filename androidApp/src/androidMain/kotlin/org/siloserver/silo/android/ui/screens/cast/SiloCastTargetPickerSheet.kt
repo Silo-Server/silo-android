@@ -60,6 +60,7 @@ import org.siloserver.silo.cast.SiloCastProtocol
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.common.cast.pickerNames
+import org.siloserver.silo.common.cast.singleNamed
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.remote.ActiveRooms
 import org.siloserver.silo.common.remote.RemoteDevices
@@ -91,6 +92,8 @@ fun SiloCastTargetPickerSheet(
     launchRequest: SiloCastLaunchRequest? = null,
     onDismiss: () -> Unit,
     onLaunched: () -> Unit = {},
+    /** Shows the full remote for the TV that is connected or connecting. */
+    onOpenRemote: () -> Unit = {},
     controller: SiloCastController = koinInject(),
     serverRegistry: ServerRegistry = koinInject(),
     devices: RemoteDevices = koinInject(),
@@ -106,8 +109,15 @@ fun SiloCastTargetPickerSheet(
 
     fun select(target: SiloCastTarget) {
         if (launchRequest == null) {
-            pendingConnectDeviceId = target.deviceId
-            controller.connect(target)
+            val here = state.connectedTarget?.deviceId == target.deviceId
+            if (here || target.isPlaying && !controller.needsPairing(target)) {
+                if (!here) controller.connect(target)
+                onDismiss()
+                onOpenRemote()
+            } else {
+                pendingConnectDeviceId = target.deviceId
+                controller.connect(target)
+            }
         } else {
             // Launch mode dismisses straight into the remote — the
             // connect/handoff handshake renders there (Apple's auto-present).
@@ -154,7 +164,7 @@ fun SiloCastTargetPickerSheet(
 
     SiloGlassSheet(
         title = stringResource(
-            if (launchRequest == null) CommonR.string.cast_picker_remoteControl else CommonR.string.remote_devices_title,
+            if (launchRequest == null) CommonR.string.cast_picker_remoteControl else CommonR.string.cast_picker_playOnSiloTv,
         ),
         onDismiss = onDismiss,
     ) {
@@ -162,8 +172,14 @@ fun SiloCastTargetPickerSheet(
             SectionTitle(stringResource(CommonR.string.cast_picker_playingNow))
             SheetGroup(playing, { it.session }) { rooms ->
                 PlayingRow(rooms) {
-                    devices.openPicker(rooms.session)
-                    onDismiss()
+                    // A TV this phone cannot reach itself is still controlled through the server.
+                    val tv = rooms.tvs.firstNotNullOfOrNull { displayedTargets.singleNamed(it.name, it.isRoku) }
+                    if (tv != null && !controller.needsPairing(tv)) {
+                        select(tv)
+                    } else {
+                        devices.openPicker(rooms.session)
+                        onDismiss()
+                    }
                 }
             }
             SectionTitle(stringResource(CommonR.string.cast_remote_chooseTv), Modifier.padding(top = 24.dp))
@@ -222,6 +238,22 @@ fun SiloCastTargetPickerSheet(
                 }
             }
         }
+        // Play goes to a TV until the viewer lets go of it.
+        if (launchRequest == null && state.hasActiveSession) {
+            Text(
+                stringResource(CommonR.string.topBar_remote_turnOff),
+                style = MaterialTheme.typography.titleMedium,
+                color = SiloAccent.Red,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .padding(top = 20.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.White.copy(alpha = 0.07f))
+                    .clickable(role = Role.Button) { controller.disconnect() }
+                    .padding(16.dp),
+            )
+        }
     }
 }
 
@@ -267,7 +299,7 @@ private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(RowSpacing),
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(role = Role.Button, onClickLabel = stringResource(CommonR.string.remote_devices_title), onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
             .padding(horizontal = RowPadding, vertical = 14.dp),
     ) {
         Box(

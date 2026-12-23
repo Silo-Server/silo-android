@@ -494,22 +494,10 @@ fun MainScreen(
         }
     } else null
     // Every tab header shows the remote-control button beside search.
-    val remoteDevices: RemoteDevices = koinInject()
-    val castSession = siloCastState.playbackState?.sessionId
-    val hasRooms = remoteDevices.activeRooms(castSession).isNotEmpty()
     val remoteControl = TopBarRemoteControl(
         isActive = siloCastState.hasActiveSession,
         status = siloCastState.engagedStatus(),
-        onOpen = {
-            if (siloCastState.hasActiveSession) {
-                navController.navigate(Route.SiloCastRemote.route)
-            } else {
-                showSiloCastTargetPicker = true
-            }
-        },
-        onChooseTv = { showSiloCastTargetPicker = true },
-        onDisconnect = { siloCastController.disconnect() },
-        onRooms = if (hasRooms) ({ remoteDevices.openPicker(castSession) }) else null,
+        onOpen = { showSiloCastTargetPicker = true },
     )
     // Resolved here, above both cast-bar placements, so the bar keeps its
     // title and poster while it moves between them.
@@ -796,6 +784,7 @@ fun MainScreen(
             if (showSiloCastTargetPicker) {
                 SiloCastTargetPickerSheet(
                     onDismiss = { showSiloCastTargetPicker = false },
+                    onOpenRemote = { navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true } },
                     controller = siloCastController,
                 )
             }
