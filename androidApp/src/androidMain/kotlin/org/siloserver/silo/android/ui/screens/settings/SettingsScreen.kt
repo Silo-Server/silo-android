@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -542,16 +543,19 @@ private fun TabletTwoPaneSettings(
                 TabletDetailSubpage.ExternalSignIn -> stringResource(CommonR.string.settings_signIn_title)
                 TabletDetailSubpage.Acknowledgements -> stringResource(CommonR.string.settings_about_acknowledgements)
             }
-            SiloTopBar(
-                title = detailTitle,
-                onBackClick = if (detailSubpage != TabletDetailSubpage.Root) {
-                    { detailSubpage = TabletDetailSubpage.Root }
-                } else {
-                    null
-                },
-                containerColor = Color.Transparent,
-                centerTitle = false,
-            )
+            // As wide as the page's column, so the title lines up with the rows.
+            Box(Modifier.align(Alignment.CenterHorizontally).widthIn(max = SettingsDimens.pageMaxWidth)) {
+                SiloTopBar(
+                    title = detailTitle,
+                    onBackClick = if (detailSubpage != TabletDetailSubpage.Root) {
+                        { detailSubpage = TabletDetailSubpage.Root }
+                    } else {
+                        null
+                    },
+                    containerColor = Color.Transparent,
+                    centerTitle = false,
+                )
+            }
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (detailSubpage) {
