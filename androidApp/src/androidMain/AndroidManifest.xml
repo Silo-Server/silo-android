@@ -20,6 +20,8 @@
         <intent>
             <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
         </intent>
+        <!-- Android Auto's answer to whether a car is connected (CarConnection.kt). -->
+        <provider android:authorities="androidx.car.app.connection" />
     </queries>
 
     <uses-permission android:name="android.permission.INTERNET" />
@@ -124,15 +126,31 @@
             </intent-filter>
         </receiver>
 
+        <!-- Android Auto finds Silo through this, then browses the service below. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+
+        <!-- Covers for Android Auto, which loads only content:// pictures. It
+             serves only covers Silo itself listed (CarArtworkProvider). -->
+        <provider
+            android:name=".auto.CarArtworkProvider"
+            android:authorities="org.siloserver.silo.car-artwork"
+            android:exported="true"
+            tools:ignore="ExportedContentProvider" />
+
         <!-- Media3 documents this as an exported service so system media
-             controllers can discover and bind to the app session. -->
+             controllers can discover and bind to the app session. Android Auto
+             and Assistant use the browser action; CarCallers decides who may browse. -->
         <service
             android:name="org.siloserver.silo.common.player.SiloPlaybackService"
             android:exported="true"
             android:foregroundServiceType="mediaPlayback"
             tools:ignore="ExportedService">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
 

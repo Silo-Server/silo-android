@@ -105,15 +105,15 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navDeepLink
 import androidx.navigation.navArgument
 import kotlinx.coroutines.flow.map
+import org.siloserver.silo.android.auto.CarAccess
 import org.siloserver.silo.android.cast.GoogleCastMiniBar
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.cast.SiloCastSessionManager
 import org.siloserver.silo.android.ui.screens.cast.SiloCastLaunchHaptics
 import org.siloserver.silo.android.ui.screens.cast.SiloCastMiniBar
 import org.siloserver.silo.android.ui.screens.MainScreen
-import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPlaybackBridge
 import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPlaybackRequest
-import org.siloserver.silo.android.ui.screens.audiobook.AudiobookSessionViewModel
+import org.siloserver.silo.android.ui.screens.audiobook.AudiobookSessions
 import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.android.ui.screens.auth.LoginScreen
 import org.siloserver.silo.android.ui.screens.auth.PasswordChangeScreen
@@ -254,7 +254,7 @@ private val ProfilePromptDeferredRoutes: Set<String> = setOf(
  * player takes over the one playback engine; the sign-in chain and Who's
  * Watching leave the signed-in profile the book was playing for. Server,
  * account and profile switches that skip these screens end the session
- * through [AudiobookSessionViewModel]'s identity check instead.
+ * through [AudiobookSessions]' identity check instead.
  */
 private val AudiobookSessionEndingRoutes: Set<String> = setOf(
     Route.Player.ROUTE,
@@ -362,9 +362,9 @@ fun AppNavigation(
             }
         }
     }
-    // Activity-scoped: the audiobook session outlives its player route, so a
-    // minimized book keeps playing under the mini player.
-    val audiobookSession: AudiobookSessionViewModel = koinViewModel()
+    // The app's one audiobook session outlives its player route, so a minimized
+    // book keeps playing under the mini player.
+    val audiobookSession: AudiobookSessions = koinInject()
     // Lives as long as the nav host, so work started from a destination that is
     // popped in the same gesture (re-hydrating after a profile switch) is not
     // cancelled with that destination's own scope.
@@ -553,17 +553,20 @@ fun AppNavigation(
     // start route MainActivity chose. Look beneath the top too: Manage
     // Servers over Home would otherwise let Back reach Home with no profile
     // chosen, and every stack of profile screens has a tab at its root.
+    // The same when the sign-in ended with no screens alive, as it can while
+    // only a car uses Silo; a sign-in on top of the stack is left to finish.
     LaunchedEffect(navController) {
         val restoredRoute = navController.currentBackStackEntryFlow.first().destination.route
         val restoresProfileScreens = (restoredRoute != null && restoredRoute !in ProfileFreeRoutes) ||
             Tab.entries.any { tab -> runCatching { navController.getBackStackEntry(tab.route) }.isSuccess }
         val startsOnChangeAccount = startDestination == Route.ChangeAccount.ROUTE
-        if ((startDestination == Route.ProfileSelection.route || startsOnChangeAccount) &&
-            restoresProfileScreens &&
-            !tokenManager.getAccessToken().isNullOrBlank() &&
-            tokenManager.getProfileId().isNullOrBlank()
-        ) {
-            val target = if (startsOnChangeAccount) Route.ChangeAccount().route else Route.ProfileSelection.route
+        val signedOut = tokenManager.getAccessToken().isNullOrBlank()
+        val asksForProfile = (startDestination == Route.ProfileSelection.route || startsOnChangeAccount) &&
+            restoresProfileScreens && !signedOut && tokenManager.getProfileId().isNullOrBlank()
+        val asksForSignIn = (startDestination == Route.Login.route || startsOnChangeAccount) &&
+            signedOut && restoredRoute != null && restoredRoute !in MarqueeRoutes
+        if (asksForProfile || asksForSignIn) {
+            val target = if (startsOnChangeAccount) Route.ChangeAccount().route else startDestination
             navController.navigate(target) {
                 popUpTo(0) { inclusive = true }
                 launchSingleTop = true
@@ -579,6 +582,7 @@ fun AppNavigation(
     val profileAwayTracker: ProfileAwayTracker = koinInject()
     val profileLaunchPreferences: ProfileLaunchPreferences = koinInject()
     val activeProfileReset: ActiveProfileReset = koinInject()
+    val carAccess: CarAccess = koinInject()
     val downloadStorage: DownloadStorage = koinInject()
     val reachabilityMonitor: ServerReachabilityMonitor = koinInject()
     LaunchedEffect(profileAwayTracker) {
@@ -1622,8 +1626,10 @@ fun AppNavigation(
             }
             ProfileSelectionScreen(
                 onNavigateToHome = { profile ->
-                    // A chosen profile ends any away interval (silo-apple `remember`).
+                    // A chosen profile ends any away interval (silo-apple `remember`),
+                    // and answers the launch rule for a car too when Silo opened on sign-in.
                     profileLaunchPreferences.clearBackgroundedAt()
+                    carAccess.phoneOpened = true
                     navScope.launch { openHome(profile) }
                 },
                 startsManaging = entry.savedStateHandle.get<Boolean>(StartsManagingKey) == true,
@@ -2776,20 +2782,19 @@ fun AppNavigation(
 
         WatchPartySoloGuardDialog(externalSoloGuard)
 
-        // Runs the audiobook session's engine wiring while one is active,
-        // whichever screen shows it (the full player, the mini player, or
-        // none). Keyed so each session gets its own controller.
-        val activeAudiobook by audiobookSession.active.collectAsState()
-        activeAudiobook?.let { session ->
-            key(session) {
-                AudiobookPlaybackBridge(session)
-            }
-        }
         // The video player shares the one playback engine, and the sign-in
         // chain and profile picker leave the signed-in session: each ends the
         // audiobook first (iOS closes its players at the same boundaries).
         LaunchedEffect(currentRoute) {
             if (currentRoute in AudiobookSessionEndingRoutes) audiobookSession.stop()
+        }
+        // Who's Watching and Change Account keep the last profile signed in, and an account opens with
+        // the profile it remembers; a car must show neither until one is chosen. The switcher keeps the
+        // open profile while it is only open, and counts from a choice until its outcome is settled.
+        val choosingProfile = currentRoute in ProfileFreeRoutes || switcherBusy || profileCover.profile != null
+        DisposableEffect(choosingProfile) {
+            carAccess.phoneIsChoosing.value = choosingProfile
+            onDispose { carAccess.phoneIsChoosing.value = false }
         }
 
         // Nearby-TV offer, app-wide once signed in (iOS parity). Not over the

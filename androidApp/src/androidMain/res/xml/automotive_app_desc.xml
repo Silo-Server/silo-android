@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Tells Android Auto that Silo has a media library to show (CarLibrary). -->
+<automotiveApp>
+    <uses name="media" />
+</automotiveApp>

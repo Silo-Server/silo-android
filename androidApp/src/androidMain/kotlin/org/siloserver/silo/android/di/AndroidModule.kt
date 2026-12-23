@@ -2,13 +2,32 @@
 
 package org.siloserver.silo.android.di
 
+import org.siloserver.silo.android.auto.CarAccess
+import org.siloserver.silo.android.auto.CarArtwork
+import org.siloserver.silo.android.auto.CarBrowseTree
+import org.siloserver.silo.android.auto.CarCallers
+import org.siloserver.silo.android.auto.CarLibrary
+import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPlaybackBridge
+import org.siloserver.silo.android.ui.screens.audiobook.AudiobookSessions
+import org.siloserver.silo.android.ui.screens.audiobook.record
+import org.siloserver.silo.common.audiobook.LastPlayedAudiobookStore
 import org.siloserver.silo.android.ui.metadata.ManagementViewModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import org.siloserver.silo.model.profile.ActiveProfileStore
+import org.siloserver.silo.model.server.AccountEntry
+import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadSubscriptionEvaluatorFactory
 import org.siloserver.silo.common.downloads.DownloadSubscriptionWorker
@@ -106,6 +125,13 @@ import org.koin.androidx.workmanager.dsl.worker
 import org.koin.core.module.dsl.viewModel
 import org.koin.core.qualifier.named
 import org.koin.dsl.module
+
+/**
+ * Names the signed-in server, account and profile; an audiobook session belongs
+ * to one. An account whose sign-in expired counts as another, until it signs in
+ * again. Above [androidModule], which reads it while this file initializes.
+ */
+private val AUDIOBOOK_IDENTITY_QUALIFIER = named("audiobook-identity")
 
 /**
  * Android-specific Koin module.
@@ -740,23 +766,70 @@ val androidModule = module {
         org.siloserver.silo.common.ebook.EbookLocalStateStore(androidContext().filesDir)
     }
 
-    // The phone's audiobook session, scoped to the activity. It creates the
-    // player view model itself, passing the route's arguments as the
-    // SavedStateHandle, so the book outlives its player route. The session
-    // ends when the signed-in server, account or profile changes.
-    viewModel {
-        org.siloserver.silo.android.ui.screens.audiobook.AudiobookSessionViewModel(
-            identity = get<ServerRegistry>().activeEntry
-                .map { Triple(it?.url, it?.accountId, it?.profileId) }
-                .distinctUntilChanged(),
+    // The phone's one audiobook session, for the whole app: screens and Android
+    // Auto share it. It creates the player view model itself, passing the
+    // route's arguments as the SavedStateHandle, so the book outlives its
+    // player route. The session ends when the signed-in server, account or
+    // profile changes.
+    single(AUDIOBOOK_IDENTITY_QUALIFIER) {
+        val servers = get<ServerRegistry>()
+        fun identity(entry: ServerEntry?, account: AccountEntry?) =
+            listOf(entry?.url, entry?.accountId, entry?.profileId, account?.needsSignIn)
+        combine(servers.activeEntry, servers.activeAccount) { entry, account -> identity(entry, account) }.stateIn(
+            CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            SharingStarted.Eagerly,
+            identity(servers.activeEntry.value, servers.activeAccount.value),
+        )
+    }
+    single {
+        val context = androidContext()
+        val tokens = get<TokenManager>()
+        val lastPlayed = get<LastPlayedAudiobookStore>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        AudiobookSessions(
+            identity = get(AUDIOBOOK_IDENTITY_QUALIFIER),
             createPlayer = { savedStateHandle ->
                 get<org.siloserver.silo.common.player.AudiobookPlayerViewModel> {
                     org.koin.core.parameter.parametersOf(savedStateHandle)
                 }
             },
+            connectEngine = { AudiobookPlaybackBridge(context, it) },
+            scope = scope,
+        ).also { sessions ->
+            scope.launch { sessions.active.collectLatest { book -> book?.let { lastPlayed.record(it, tokens) } } }
+        }
+    }
+    single { LastPlayedAudiobookStore(androidContext()) }
+
+    // Android Auto. SiloPlaybackService picks this up; TV binds no library.
+    single { CarAccess(get(), get(), get()) }
+    single { CarCallers(androidContext()) }
+    // At startup, not on first use: it removes covers another profile left behind.
+    single(createdAtStart = true) {
+        CarArtwork(
+            context = androidContext(),
+            identity = get(AUDIOBOOK_IDENTITY_QUALIFIER),
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
         )
     }
-    // Audiobook + book readers. Only AudiobookSessionViewModel creates the
+    single {
+        CarBrowseTree(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get())
+    }
+    single<org.siloserver.silo.common.player.PlaybackLibrary> {
+        CarLibrary(
+            context = androidContext(),
+            tree = get(),
+            sessions = get(),
+            access = get(),
+            callers = get(),
+            lastPlayed = get(),
+            personal = get(),
+            auth = get(),
+            playback = get(AUDIOBOOK_PLAYBACK_SESSION_LIFECYCLE_QUALIFIER),
+            identity = get(AUDIOBOOK_IDENTITY_QUALIFIER),
+        )
+    }
+    // Audiobook + book readers. Only AudiobookSessions creates the
     // audiobook player, passing its SavedStateHandle as a parameter.
     viewModel { params ->
         org.siloserver.silo.common.player.AudiobookPlayerViewModel(

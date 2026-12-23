@@ -156,6 +156,7 @@ import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.common.player.watchparty.IssuedSeekTracker
 import org.siloserver.silo.common.player.watchparty.WatchPartyPlayback
 import org.siloserver.silo.common.player.watchparty.localizedWatchPartyNotice
+import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyPanelSheet
 import org.siloserver.silo.android.ui.screens.watchparty.formatWatchPartyNames
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartyReconnectNotice
@@ -932,6 +933,26 @@ fun PlayerScreen(
             // Picture in picture would go on showing the page behind the player.
             if (pictureInPictureCoordinator.isInPictureInPictureMode.value) activity?.moveTaskToBack(true)
         }
+    }
+
+    // A car can start a book while this screen is open, and the book then takes
+    // the shared player. Left open, the screen would take the book's position
+    // and end for the video's. The controller goes at once because nothing here
+    // is disposed until the phone shows Silo again.
+    val audiobooks = LocalAudiobookSession.current
+    LaunchedEffect(audiobooks) {
+        val active = audiobooks?.active ?: return@LaunchedEffect
+        // Opening a video ends the book before it, which may still be there at first.
+        val before = active.value
+        active.first { it != null && it !== before }
+        exitPlayer()
+        // The small window would show the page behind the video.
+        if (latestIsInPictureInPictureMode) activity?.moveTaskToBack(false)
+        stopSessionPlayerOnScreenExit(
+            player = activePlayerHolder.player.value,
+            ownMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+        )
+        mediaController?.release()
     }
 
     // While a cast session is live, opening ANY item routes it to the receiver:
