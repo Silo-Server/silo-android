@@ -97,6 +97,8 @@ sealed interface VideoPlaybackStartResult {
         @StringRes val messageRes: Int? = null,
         /** The session manager answered `direct_unavailable`: the screen shows the Direct-unavailable stop. */
         val directUnavailable: Boolean = false,
+        /** False when the server said that trying again cannot help. */
+        val retryable: Boolean = true,
     ) : VideoPlaybackStartResult
 
     /**

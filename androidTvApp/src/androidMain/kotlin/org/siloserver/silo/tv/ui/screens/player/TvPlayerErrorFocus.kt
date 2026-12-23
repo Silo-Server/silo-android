@@ -10,6 +10,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.media3.common.Player
+import org.siloserver.silo.common.player.clearFailedSessionStream
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
@@ -66,15 +68,23 @@ internal fun tvPlayerRootKeyRevealsControls(
  */
 @Composable
 internal fun TvPlayerErrorScreen(
+    /** The shared session player and the stream this screen last put on it. */
+    player: Player?,
+    ownMountInstanceId: Long?,
     message: String,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     secondaryActionLabel: String?,
     onSecondaryAction: (() -> Unit)?,
+    onGoBack: () -> Unit,
+    /** Set in a Watch Party, where Go Back opens the party panel, as Back does. */
+    onOpenPartyPanel: (() -> Unit)?,
     focusRequester: FocusRequester,
     hasFocus: () -> Boolean,
     onHasFocusChange: (Boolean) -> Unit,
 ) {
-    LaunchedEffect(focusRequester, secondaryActionLabel) {
+    // A failed skip or reload leaves the last stream on the player, sound and all.
+    LaunchedEffect(player) { clearFailedSessionStream(player, ownMountInstanceId) }
+    LaunchedEffect(focusRequester, secondaryActionLabel, onRetry == null) {
         var asked = false
         requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
@@ -96,6 +106,7 @@ internal fun TvPlayerErrorScreen(
         onRetry = onRetry,
         secondaryActionLabel = secondaryActionLabel,
         onSecondaryAction = onSecondaryAction,
+        onGoBack = onOpenPartyPanel ?: onGoBack,
         // A requester on the screen's own (non-focusable) box focuses its
         // first focusable child, in composition order: the first button.
         modifier = Modifier
