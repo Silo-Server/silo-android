@@ -3073,7 +3073,7 @@ fun TvPlayerScreen(
             showNextUp = state.showNextUp,
             nextEpisode = state.nextEpisode,
             nextUpLookup = state.nextUpLookup,
-            finishedTitle = if (state.contentType == "episode") state.seriesTitle else state.title,
+            finishedTitle = state.finishedTitle,
             finishedIsEpisode = state.contentType == "episode",
             shuffle = state.shuffle,
             nextUpVideoEnded = state.nextUpVideoEnded,
@@ -3798,7 +3798,7 @@ private fun TvPlayerNextUpOverlay(
     nextEpisode: NextEpisodeState?,
     /** What [nextEpisode]'s absence means. */
     lookup: TvNextUpLookup,
-    /** The series, or the movie, that has just played. */
+    /** The series or movie the viewer finished; null when that isn't certain. */
     finishedTitle: String?,
     finishedIsEpisode: Boolean,
     videoEnded: Boolean,

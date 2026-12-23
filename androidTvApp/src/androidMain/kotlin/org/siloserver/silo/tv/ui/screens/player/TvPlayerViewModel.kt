@@ -1092,6 +1092,8 @@ class TvPlayerViewModel(
         const val NEXT_UP_COUNTDOWN_SECONDS = 10
         // A room player sample older than this cannot vouch for buffered media.
         private const val ROOM_SAMPLE_MAX_AGE_MS = 1_000L
+        // How close to the end counts as the end when a file has no credits marker.
+        private const val FINISHED_TOLERANCE_SECONDS = 10.0
         // How long a coordinated source fallback may take before the original
         // refusal is shown after all.
         private const val ROOM_FALLBACK_WAIT_MS = 15_000L
@@ -1608,6 +1610,22 @@ class TvPlayerViewModel(
         val markerTimeline: MarkerTimeline by lazy {
             MarkerTimeline.resolve(markerSegments, intro = intro, credits = credits, recap = recap, preview = preview)
         }
+
+        /**
+         * The series or movie Up Next may call finished: playback reached its
+         * end credits or its end. Null otherwise, as for a stream that stopped
+         * early or a title with another part still to come.
+         */
+        val finishedTitle: String?
+            get() {
+                if (duration <= 0.0) return null
+                val isEpisode = contentType == "episode"
+                val end = markerTimeline.endCreditsStart(duration, isEpisode) ?: (duration - FINISHED_TOLERANCE_SECONDS)
+                if (position < end) return null
+                val fileId = selectedFileId ?: mediaFileId
+                if (org.siloserver.silo.playback.nextPlaybackPartFileId(fileVersions, fileId) != null) return null
+                return if (isEpisode) seriesTitle else title
+            }
     }
 
     private val _uiState = MutableStateFlow(
