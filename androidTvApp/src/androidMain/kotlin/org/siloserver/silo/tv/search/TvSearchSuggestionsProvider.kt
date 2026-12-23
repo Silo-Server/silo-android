@@ -12,8 +12,11 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.koin.core.Koin
 import org.koin.core.context.GlobalContext
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
+import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.settings.EpisodeSpoilerPrefs
+import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
@@ -47,8 +50,10 @@ class TvSearchSuggestionsProvider : ContentProvider() {
         val koin = GlobalContext.getOrNull()
         if (term.isEmpty() || koin == null) return cursor
         // Called on a binder thread; the search app waits for this answer.
-        runBlocking { koin.search(term) }
-            .forEachIndexed { index, item -> cursor.addRow(item.toRow(index)) }
+        val titles = runBlocking { koin.search(term) }
+        // Until the profile's choice is known, an unwatched episode's still stays hidden.
+        val spoilerPrefs = koin.get<EpisodeSpoilerStore>().state.value.gapPrefs
+        titles.forEachIndexed { index, item -> cursor.addRow(item.toRow(index, spoilerPrefs)) }
         return cursor
     }
 
@@ -77,10 +82,10 @@ class TvSearchSuggestionsProvider : ContentProvider() {
         return if (viewer() == asked) titles.take(MAX_RESULTS) else emptyList()
     }
 
-    private fun BrowseItem.toRow(index: Int): Array<Any?> = arrayOf(
+    private fun BrowseItem.toRow(index: Int, spoilerPrefs: EpisodeSpoilerPrefs): Array<Any?> = arrayOf(
         index,
         title,
-        posterUrl,
+        if (EpisodeSpoilers.hidesBrowseArtwork(this, spoilerPrefs)) seriesPosterUrl else posterUrl,
         year.takeIf { it > 0 },
         runtime?.let { it * 60_000L },
         "silo://item/${Uri.encode(contentId)}",
