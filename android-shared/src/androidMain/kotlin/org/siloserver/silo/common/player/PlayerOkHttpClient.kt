@@ -263,8 +263,11 @@ private const val PREWARM_REPEAT_WINDOW_NANOS = 30_000_000_000L
 /** Bounds each probe end to end, so a dead origin never holds a thread for the full read timeout. */
 private const val PREWARM_CALL_TIMEOUT_SECONDS = 10L
 
-/** Resuming a Matroska file drops the connections that read its start and its first cluster, then reads from a third. */
+/** One reads the start of a film, another goes on where it is resumed, and a third is ready to read ahead or for a skip. */
 private const val PREWARM_RANGE_CONNECTIONS = 3
+
+/** A short answer that any server gives without a sign-in. */
+internal const val MEDIA_PROBE_PATH = "/api/v2/system/info"
 
 /** When each origin (`scheme://host:port`) was last warmed, by [System.nanoTime]. */
 private val prewarmedOrigins = ConcurrentHashMap<String, Long>()
@@ -285,7 +288,7 @@ suspend fun prewarmMediaConnections(
     client: OkHttpClient,
     originUrl: String,
     count: Int = 2,
-    path: String = "/api/v2/system/info",
+    path: String = MEDIA_PROBE_PATH,
     useHead: Boolean = false,
 ) {
     // A live Silo Direct gateway's origin is this device's own loopback:
@@ -345,7 +348,7 @@ suspend fun launchMediaPrewarm(
     client: OkHttpClient,
     originUrl: String,
     count: Int = 2,
-    path: String = "/api/v2/system/info",
+    path: String = MEDIA_PROBE_PATH,
     useHead: Boolean = false,
 ) {
     val caller = currentCoroutineContext().job

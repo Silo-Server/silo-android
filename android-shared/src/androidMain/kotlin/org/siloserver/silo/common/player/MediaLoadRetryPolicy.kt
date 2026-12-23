@@ -599,7 +599,7 @@ private fun List<Throwable>.isHttpReadFailure(): Boolean = any {
         it.type == HttpDataSource.HttpDataSourceException.TYPE_READ
 }
 
-private fun Uri.isLocalMediaUri(): Boolean =
+internal fun Uri.isLocalMediaUri(): Boolean =
     scheme.equals("file", ignoreCase = true) || scheme.equals("content", ignoreCase = true)
 
 private fun ProtocolException.isUnexpectedEndOfStream(): Boolean =
