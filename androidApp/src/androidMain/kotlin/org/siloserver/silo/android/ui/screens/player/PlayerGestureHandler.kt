@@ -113,7 +113,7 @@ fun PlayerGestureHandler(
     // Resolved video intervals, shown in the double-tap flash badge.
     skipBackSeconds: Int = PlayerViewModel.LEGACY_VIDEO_SEEK_INTERVALS.backSeconds,
     skipForwardSeconds: Int = PlayerViewModel.LEGACY_VIDEO_SEEK_INTERVALS.forwardSeconds,
-    // Null where speed can't change (a Watch Party or a Remote group): a hold then leaves the touch free.
+    // Null while 2x can't play (a Watch Party, a Remote group, or paused): a hold then leaves the touch free.
     onFastForwardHold: ((Boolean) -> Unit)? = null,
     // Called once per completed pinch: true = pinch-out (step toward
     // fill/stretch), false = pinch-in (step back toward fit).

@@ -400,7 +400,8 @@ fun PlayerOverlay(
                 seekEnabled = seekEnabled,
                 skipBackSeconds = seekIntervals.backSeconds,
                 skipForwardSeconds = seekIntervals.forwardSeconds,
-                onFastForwardHold = onFastForwardHold.takeIf { speedEnabled },
+                // Paused, 2x has nothing to speed up: a hold leaves the touch free for a drag, as on iOS.
+                onFastForwardHold = onFastForwardHold.takeIf { speedEnabled && !state.isPaused },
                 onPinchVideoGravity = stepVideoGravity,
                 onDismiss = handleBack,
                 // Only allow swipe-down-to-dismiss once playback is established —
