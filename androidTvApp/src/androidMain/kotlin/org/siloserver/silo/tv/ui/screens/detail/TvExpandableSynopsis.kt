@@ -95,8 +95,10 @@ internal fun TvExpandableSynopsis(
 ) {
     require(collapsedMaxLines > 0) { "collapsedMaxLines must be positive" }
 
-    var truncated by remember(previewText, collapsedMaxLines) { mutableStateOf(false) }
-    var showFullSynopsis by remember(overview, dialogTitle, truncated) { mutableStateOf(false) }
+    // Neither is keyed to the text: a translation that lands must not take the
+    // focus or close the dialog. Each new text is measured again below.
+    var truncated by remember { mutableStateOf(false) }
+    var showFullSynopsis by remember(dialogTitle) { mutableStateOf(false) }
     val synopsisFocus = remember { FocusRequester() }
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()

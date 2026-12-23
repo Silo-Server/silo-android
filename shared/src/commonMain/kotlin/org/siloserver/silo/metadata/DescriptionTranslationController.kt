@@ -1,9 +1,14 @@
 package org.siloserver.silo.metadata
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.job
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.MetadataAiRepository
 
 enum class DescriptionTranslationPhase {
@@ -44,82 +49,149 @@ class DescriptionTranslationController(
 
     private val autoFired = mutableSetOf<String>()
 
+    private class Run(val contentId: String, val targetLanguage: String, val asked: Boolean, val job: Job) {
+        var owner: AuthScopeSnapshot? = null
+    }
+
+    /** The newest [translate] call until it ends. The next one cancels it. */
+    private var current: Run? = null
+
+    /** What [stop] ended although the viewer had asked for it. */
+    private var interrupted: Run? = null
+
     /**
+     * Asks for the translation and reads until it lands. A job that outlasts
+     * the 45 seconds of status counts as failed, but this keeps reading
+     * quietly for five more minutes, as the web and Apple clients do: a season
+     * job also translates its episodes and often takes longer. Another call
+     * replaces that quiet part, or a translation of the same item into a
+     * language the profile no longer uses. [stop], or cancelling the caller,
+     * ends every read.
+     *
      * @param refetchPendingLanguage re-fetches item detail and returns the
      *   current `pending_translation_language`; null means the translation
-     *   landed (the refetch has already delivered the new overview).
+     *   landed (the refetch has already delivered the new overview), and
+     *   another language that this one is no longer wanted.
      * @param onTranslated invoked once the pending language clears.
      * @param onPoll invoked on every poll tick before the refetch, for data
      *   the job also changes but the detail does not carry (a season job
      *   translates its episodes, so the episode list refreshes here).
+     * @param onQuiet invoked when the status ends and the quiet reads begin,
+     *   for work that waits for this translation.
+     * @param asked the viewer pressed Translate, so [takeInterrupted] reports
+     *   it after a [stop].
      */
     suspend fun translate(
         contentId: String,
         targetLanguage: String,
-        refetchPendingLanguage: suspend (org.siloserver.silo.network.AuthScopeSnapshot?) -> String?,
+        refetchPendingLanguage: suspend (AuthScopeSnapshot?) -> String?,
         onTranslated: suspend () -> Unit,
-        onPoll: suspend (org.siloserver.silo.network.AuthScopeSnapshot?) -> Unit = {},
+        onPoll: suspend (AuthScopeSnapshot?) -> Unit = {},
+        onQuiet: suspend () -> Unit = {},
+        asked: Boolean = false,
     ) {
-        if (_phase.value == DescriptionTranslationPhase.Translating) return
+        if (isBusyFor(contentId, targetLanguage)) return
+        // Also ends a quiet read in flight, whose older answer could land after this one's.
+        stop()
+        val run = Run(contentId, targetLanguage, asked, currentCoroutineContext().job)
+        current = run
+        interrupted = null
         _runningContentId.value = contentId
         _translatingContentId.value = contentId
         _phase.value = DescriptionTranslationPhase.Translating
 
+        fun end(phase: DescriptionTranslationPhase) {
+            if (run !== current) return
+            _phase.value = phase
+            _translatingContentId.value = null
+        }
+
         try {
             val owner = repository.captureAuthority()
-            if (!repository.isCurrent(owner)) {
-                _phase.value = DescriptionTranslationPhase.Failed
-                return
+            run.owner = owner
+
+            /** Whether reading is over: nothing is left to wait for, the account or profile changed, or a newer call took over. */
+            suspend fun read(): Boolean {
+                if (run !== current) return true
+                if (repository.isCurrent(owner)) {
+                    onPoll(owner)
+                    val pending = if (repository.isCurrent(owner)) refetchPendingLanguage(owner) else null
+                    if (run !== current) return true
+                    if (repository.isCurrent(owner)) {
+                        if (pending == targetLanguage) return false
+                        end(DescriptionTranslationPhase.Idle)
+                        if (pending == null) onTranslated() else releaseAutoFire(run)
+                        return true
+                    }
+                }
+                end(DescriptionTranslationPhase.Failed)
+                return true
             }
+
+            if (!repository.isCurrent(owner)) return end(DescriptionTranslationPhase.Failed)
             when (val result = repository.translateDescription(contentId, targetLanguage, owner)) {
                 is ApiResult.Success -> {
                     // 202 can reuse a failed job for fifteen minutes. It does
                     // not prove another execution started or text is ready.
-                    if (result.data.status in setOf("failed", "canceled")) {
-                        _phase.value = DescriptionTranslationPhase.Failed
-                        return
-                    }
+                    if (result.data.status in setOf("failed", "canceled")) return end(DescriptionTranslationPhase.Failed)
                 }
                 is ApiResult.Error, is ApiResult.NetworkError -> {
-                    _phase.value = DescriptionTranslationPhase.Failed
+                    // Also the answer when nothing is missing any more, because
+                    // another page's job finished: one read shows whether it did.
+                    if (!read()) end(DescriptionTranslationPhase.Failed)
                     return
                 }
             }
             for (backoffSeconds in POLL_BACKOFF_SECONDS) {
                 delayMs(backoffSeconds * 1_000L)
-                if (!repository.isCurrent(owner)) {
-                    _phase.value = DescriptionTranslationPhase.Failed
-                    return
-                }
-                onPoll(owner)
-                if (!repository.isCurrent(owner)) {
-                    _phase.value = DescriptionTranslationPhase.Failed
-                    return
-                }
-                val pending = refetchPendingLanguage(owner)
-                if (!repository.isCurrent(owner)) {
-                    _phase.value = DescriptionTranslationPhase.Failed
-                    return
-                }
-                if (pending == null) {
-                    _phase.value = DescriptionTranslationPhase.Idle
-                    onTranslated()
-                    return
-                }
+                if (read()) return
             }
-            _phase.value = DescriptionTranslationPhase.Failed
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            // Screen left mid-poll: release the single-flight latch so a
-            // fresh controller use can translate again, then propagate.
-            _phase.value = DescriptionTranslationPhase.Idle
+            end(DescriptionTranslationPhase.Failed)
+            onQuiet()
+            repeat(QUIET_READS) {
+                delayMs(QUIET_INTERVAL_SECONDS * 1_000L)
+                if (read()) return
+            }
+        } catch (e: CancellationException) {
+            if (run === current) stop()
             throw e
         } catch (_: Exception) {
             // A throwing refetch/onTranslated must not strand the phase at
             // Translating forever (resetFailure only clears Failed).
-            _phase.value = DescriptionTranslationPhase.Failed
+            end(DescriptionTranslationPhase.Failed)
         } finally {
-            _translatingContentId.value = null
+            if (run === current) current = null
         }
+    }
+
+    /**
+     * The page was left: every read ends at once, and an automatic translation
+     * may start again. One the viewer asked for is kept for [takeInterrupted].
+     */
+    fun stop() {
+        val run = current ?: return
+        current = null
+        releaseAutoFire(run)
+        if (run.asked) interrupted = run
+        _phase.value = DescriptionTranslationPhase.Idle
+        _translatingContentId.value = null
+        run.job.cancel()
+    }
+
+    /**
+     * Whether the viewer asked for this translation, as the same profile, and
+     * left the page before it ended. True once, for the return to ask again.
+     */
+    suspend fun takeInterrupted(contentId: String, targetLanguage: String?): Boolean {
+        val run = interrupted ?: return false
+        interrupted = null
+        return run.contentId == contentId && run.targetLanguage == targetLanguage && repository.isCurrent(run.owner)
+    }
+
+    /** Whether a running translation keeps this one from starting: any but the same item's into another language. */
+    private fun isBusyFor(contentId: String, targetLanguage: String): Boolean {
+        if (_phase.value != DescriptionTranslationPhase.Translating) return false
+        return current?.let { it.contentId == contentId && it.targetLanguage != targetLanguage } != true
     }
 
     private var deferredAuto = false
@@ -133,7 +205,7 @@ class DescriptionTranslationController(
      * running translation ends.
      */
     fun claimAutoFire(contentId: String, targetLanguage: String): Boolean {
-        if (_phase.value == DescriptionTranslationPhase.Translating) {
+        if (isBusyFor(contentId, targetLanguage)) {
             deferredAuto = true
             return false
         }
@@ -147,11 +219,17 @@ class DescriptionTranslationController(
 
     /** `auto` on-view mode: fire at most once per (content, language) per session. */
     fun shouldAutoFire(contentId: String, targetLanguage: String): Boolean =
-        "$contentId|$targetLanguage" !in autoFired
+        autoKey(contentId, targetLanguage) !in autoFired
 
     fun markAutoFired(contentId: String, targetLanguage: String) {
-        autoFired += "$contentId|$targetLanguage"
+        autoFired += autoKey(contentId, targetLanguage)
     }
+
+    private fun releaseAutoFire(run: Run) {
+        autoFired -= autoKey(run.contentId, run.targetLanguage)
+    }
+
+    private fun autoKey(contentId: String, targetLanguage: String) = "$contentId|$targetLanguage"
 
     fun resetFailure() {
         if (_phase.value == DescriptionTranslationPhase.Failed) {
@@ -164,5 +242,9 @@ class DescriptionTranslationController(
         // 5s to the web client's 45s budget: a season job also translates its
         // episodes before the season's pending language clears.
         val POLL_BACKOFF_SECONDS = listOf(1L, 2L, 3L, 4L, 5L, 5L, 5L, 5L, 5L, 5L, 5L)
+
+        // Then every 10 seconds for five minutes, as web and Apple.
+        const val QUIET_READS = 30
+        const val QUIET_INTERVAL_SECONDS = 10L
     }
 }
