@@ -3934,11 +3934,16 @@ class PlayerViewModel(
         val mappedBufferedSec = (timeline?.sourcePositionForPlayer(rawBufferedSec) ?: rawBufferedSec)
             .let { position -> serverDuration?.let { position.coerceAtMost(it) } ?: position }
         val nowMs = SystemClock.elapsedRealtime()
-        val positionDecision = seekPresentationGuard.onPositionReport(
-            positionMs = (mappedPositionSec * 1_000.0).toLong().coerceAtLeast(0L),
-            nowElapsedRealtimeMs = nowMs,
-        )
-        if (positionDecision is SeekPositionDecision.Suppress) {
+        // Until a burst of skips is over, a report can be from before its first tap or from between two.
+        val positionDecision = if (quickSkipAccumulator.pending != null) {
+            null
+        } else {
+            seekPresentationGuard.onPositionReport(
+                positionMs = (mappedPositionSec * 1_000.0).toLong().coerceAtLeast(0L),
+                nowElapsedRealtimeMs = nowMs,
+            )
+        }
+        if (positionDecision == null || positionDecision is SeekPositionDecision.Suppress) {
             _uiState.update { state ->
                 state.copy(
                     duration = maxOf(state.duration, mappedDurationSec),

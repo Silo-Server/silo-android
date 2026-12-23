@@ -4493,6 +4493,8 @@ class TvPlayerViewModel(
         } else {
             0.0
         }
+        // Until a burst of skips is over, a report can be from before its first press or from between two.
+        if (quickSkipAccumulator.pending != null) return
         val nowMs = SystemClock.elapsedRealtime()
         val positionDecision = seekPresentationGuard.onPositionReport(
             positionMs = (mappedPositionSec * 1_000.0).toLong().coerceAtLeast(0L),
