@@ -120,7 +120,6 @@ fun DownloadsScreen(
     var pendingDelete by remember { mutableStateOf<PendingDelete?>(null) }
     val topLevelEntries = state.sections.flatMap { it.entries }
     val selectedEntries = topLevelEntries.filter { it.id in selectedEntryIds }
-    val selectedRecordIds = selectedEntries.flatMap { it.recordIds }
     val selectedBytes = selectedEntries.sumOf { it.totalBytesUsed }
     // Prune selections whose entries were deleted or refreshed away.
     LaunchedEffect(state.sections) {
@@ -269,10 +268,10 @@ fun DownloadsScreen(
                             onDeleteSingle = { item ->
                                 // A failed download has no saved file to lose, so it goes at once, as on iOS.
                                 if (item.isFailed) viewModel.removeDownload(item.id)
-                                else pendingDelete = PendingDelete(listOf(item.id), unfinished = item.takeIf { !it.isComplete })
+                                else pendingDelete = PendingDelete(listOf(item))
                             },
-                            onDeleteEntry = { entry -> pendingDelete = PendingDelete(entry.recordIds) },
-                            onDeleteSection = { sec -> pendingDelete = PendingDelete(sec.recordIds) },
+                            onDeleteEntry = { entry -> pendingDelete = PendingDelete(entry.items()) },
+                            onDeleteSection = { sec -> pendingDelete = PendingDelete(sec.entries.flatMap { it.items() }) },
                             selecting = isSelecting,
                             selectedIds = selectedEntryIds,
                             onToggleSelect = { entry ->
@@ -296,7 +295,7 @@ fun DownloadsScreen(
 
                 if (isSelecting && selectedEntryIds.isNotEmpty()) {
                     Button(
-                        onClick = { pendingDelete = PendingDelete(selectedRecordIds, endsSelection = true) },
+                        onClick = { pendingDelete = PendingDelete(selectedEntries.flatMap { it.items() }, endsSelection = true) },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(
@@ -318,11 +317,13 @@ fun DownloadsScreen(
             pending = pending,
             onConfirm = {
                 // The list can change while the question is up: skip what has left it,
-                // and keep a running download that has finished since.
-                val deletable = state.sections.flatMap { it.entries }.flatMap { it.items() }
-                    .filter { pending.unfinished == null || !it.isComplete }
-                    .mapTo(mutableSetOf()) { it.id }
-                viewModel.removeDownloadIds(pending.ids.filter { it in deletable })
+                // and keep a download that was still running then and has finished since.
+                val current = state.sections.flatMap { it.entries }.flatMap { it.items() }.associateBy { it.id }
+                val deletable = pending.items.filter { asked ->
+                    val now = current[asked.id]
+                    now != null && (asked.isComplete || !now.isComplete)
+                }
+                viewModel.removeDownloadIds(deletable.map { it.id })
                 pendingDelete = null
                 if (pending.endsSelection) exitSelectMode()
             },
@@ -363,9 +364,8 @@ fun DownloadsScreen(
 
 /** A delete the user has asked for and not yet confirmed. */
 private data class PendingDelete(
-    val ids: List<String>,
-    /** Set when this stops one download that is still running. */
-    val unfinished: DownloadItem? = null,
+    /** The downloads as they were when the question opened. */
+    val items: List<DownloadItem>,
     val endsSelection: Boolean = false,
 )
 
@@ -379,8 +379,10 @@ private fun DeleteDownloadsDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    if (pending.unfinished != null) {
-        val bytes = pending.unfinished.fileSizeBytes
+    // Stopping one running download loses what it has fetched, not a saved file.
+    val running = pending.items.singleOrNull()?.takeIf { !it.isComplete && !it.isFailed }
+    if (running != null) {
+        val bytes = running.fileSizeBytes
         SiloConfirmDialog(
             title = if (bytes > 0) {
                 stringResource(CommonR.string.downloads_cancelPrompt_discard, formatBytes(bytes, currentFormatLocale()))
@@ -394,7 +396,7 @@ private fun DeleteDownloadsDialog(
             onDismiss = onDismiss,
         )
     } else {
-        val count = pending.ids.size
+        val count = pending.items.size
         SiloConfirmDialog(
             title = stringResource(CommonR.string.downloads_bulk_title),
             // English never prints the count, but Croatian and Ukrainian do: their
