@@ -326,6 +326,10 @@ val androidModule = module {
             deviceIdProvider = { PairingDeviceId.stable(androidContext()) },
             authorities = get(),
             store = org.siloserver.silo.android.push.FilePushInstallationStore(androidContext()),
+            deploymentIdentityOf = { serverId ->
+                get<org.siloserver.silo.network.ServerRegistry>().entries.value.firstOrNull { it.id == serverId }
+                    ?.let { get<org.siloserver.silo.repository.ServerIdentityRepository>().identityOf(it) }
+            },
         )
     }
     single {
@@ -506,9 +510,11 @@ val androidModule = module {
             networkEvidenceProvider = get(),
             throughputMeter = get(),
             seriesTrackChoiceWriter = get(),
+            seriesPlaybackReturns = get(),
             trickplayManifests = get(),
         )
     }
+    single { org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns(get()) }
     viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get()) }
     viewModel { MainHeaderViewModel(get()) }
     viewModel { ManagementViewModel(get(), get(), get(), get(), get(), get()) }
@@ -551,6 +557,7 @@ val androidModule = module {
             get(), get(), get(), get(), get(), get(), get(), params.get(),
             getOrNull<org.siloserver.silo.repository.port.UserItemStatePort>() ?: org.siloserver.silo.repository.port.NoOpUserItemStatePort,
             seriesTrackChoiceWriter = get(),
+            seriesPlaybackReturns = get(),
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
@@ -840,7 +847,7 @@ val androidModule = module {
  * The account signed in on [scope]'s server, read with that server's own
  * credentials (renewing its access token first when it is expiring). Null
  * when it can't be read; throws when the provider couldn't re-check the
- * session, so a card that can say so does.
+ * session or the server refused it, so a card that can say so does.
  */
 private suspend fun accountNameOn(
     authRepository: org.siloserver.silo.repository.AuthRepository,
@@ -848,12 +855,15 @@ private suspend fun accountNameOn(
 ): String? = when (val me = authRepository.getCurrentUser(scope)) {
     is org.siloserver.silo.network.ApiResult.Success -> me.data.username
     is org.siloserver.silo.network.ApiResult.NetworkError ->
-        if (org.siloserver.silo.network.SiloAuthUnavailableException.isProviderUnavailable(me.exception)) {
-            throw me.exception
+        if (me.exception is org.siloserver.silo.network.SiloAuthUnavailableException) throw me.exception else null
+    is org.siloserver.silo.network.ApiResult.Error ->
+        if (me.code == 401) {
+            throw org.siloserver.silo.network.SiloAuthUnavailableException(
+                org.siloserver.silo.network.SiloAuthUnavailableException.CREDENTIALS_REPUDIATED,
+            )
         } else {
             null
         }
-    is org.siloserver.silo.network.ApiResult.Error -> null
 }
 
 /**

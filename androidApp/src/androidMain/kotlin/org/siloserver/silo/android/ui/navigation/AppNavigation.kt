@@ -39,6 +39,7 @@ import org.siloserver.silo.android.profiles.profileLaunchAction
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.network.ServerReachabilityStatus
+import org.siloserver.silo.common.ui.marquee.SignInHandoff
 import org.siloserver.silo.common.profiles.ProfileAwayTracker
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.common.profiles.profileSelectionPrompt
@@ -342,6 +343,9 @@ fun AppNavigation(
             }
         }
     }
+    val switchTab = rememberTabSwitch(navController) {
+        serverRegistry.activeEntry.value?.let { Triple(it.id, it.accountId, it.profileId) }
+    }
     val diagnosticsViewModel = koinViewModel<DiagnosticsViewModel>()
     val diagnosticsState by diagnosticsViewModel.state.collectAsState()
     var activePlayerTargetProvider by remember {
@@ -620,7 +624,7 @@ fun AppNavigation(
         // could loop through a hidden tab.
         if (tabForRoute(route) != null) {
             // Tear the player down BEFORE the tab switch, and without
-            // saving it. tabSwitchNavOptions saves state so a tab keeps
+            // saving it. switchTab saves state so a tab keeps
             // its stack, which is right for a tab — but a saved player
             // entry keeps its ViewModelStore alive, so onCleared never
             // runs and the playback session it owns is never stopped.
@@ -645,9 +649,7 @@ fun AppNavigation(
                     saveState = false,
                 )
             }
-            navController.navigate(route) {
-                tabSwitchNavOptions(navController.bottomMostTabRoute())
-            }
+            switchTab(route)
         } else {
             val replaceCurrentPlayer = shouldReplaceCurrentPlayer(
                 currentDestinationRoute = navController.currentBackStackEntry
@@ -877,6 +879,7 @@ fun AppNavigation(
         LocalSharedTransitionScope provides this,
         LocalHeroSourceHandoff provides heroSourceHandoff,
         LocalProfileSwitch provides switchProfile,
+        LocalTabSwitch provides switchTab,
         LocalAddProfile provides addProfile,
         LocalAudiobookSession provides audiobookSession,
     ) {
@@ -1146,9 +1149,11 @@ fun AppNavigation(
             }
 
             /**
-             * "Not you? Switch account" (multi-account spec §4.6): approve
-             * with another saved account on [serverId]'s server instead of
-             * signing out of this one. [accountId] null is "Add an account":
+             * "Not you? Switch account" (multi-account spec §4.6) when the
+             * account can't approve where it is: open another saved account
+             * on [serverId]'s server instead of signing out of this one. Its
+             * remembered profile is closed, as Change Account does, so a
+             * protected one asks for its PIN. [accountId] null is "Add an account":
              * the server becomes active with no account and sign-in follows,
              * its provider asked to offer another account; [startSignIn] (a
              * provider that takes it) has the login screen start that
@@ -1168,16 +1173,16 @@ fun AppNavigation(
                     clearSwitchedIdentityCaches()
                     if (accountId == null) nativeSignInCoordinator.requestAccountChoice(target, autoStart = startSignIn)
                     onRequeueExternalRoute(pairDeviceRoute(pendingCode ?: code))
-                    val destination = when {
-                        tokenManager.getAccessToken().isNullOrBlank() -> Route.Login.route
-                        serverRegistry.activeEntry.value?.profileId.isNullOrBlank() -> Route.ProfileSelection.route
-                        activeProfileReset.clearIfSelectionRequired() -> Route.ProfileSelection.route
-                        else -> Route.OnboardingTour.route
+                    val destination = if (tokenManager.getAccessToken().isNullOrBlank()) {
+                        Route.Login.route
+                    } else {
+                        activeProfileReset.clearActiveProfile()
+                        SignInHandoff.skipsSingleProfilePicker = true
+                        Route.ProfileSelection.route
                     }
                     navController.navigate(destination) {
                         popUpTo(0) { inclusive = true }
                     }
-                    if (destination == Route.OnboardingTour.route) hydrateProfileStores()
                 }
             }
             when (val resolved = match) {
@@ -1212,12 +1217,11 @@ fun AppNavigation(
                             onSwitch = {
                                 pairingScope.launch {
                                     authRepository.switchToServer(resolved.entry.id)
-                                    // Profile Selection covers this switch as
-                                    // it does the server list's: a saved
-                                    // profile there needs choosing (and its
-                                    // PIN) again, which routes through the
-                                    // picker below.
-                                    activeProfileReset.clearIfSelectionRequired()
+                                    // Following a link is not choosing the
+                                    // profile last open there: it needs
+                                    // choosing (and its PIN) again, which
+                                    // routes through the picker below.
+                                    activeProfileReset.clearActiveProfile()
                                     // Re-queue ONLY if the target server will send
                                     // the user through auth: that flow ends at
                                     // profile selection, whose popUpTo(0) wipes this
@@ -1290,9 +1294,8 @@ fun AppNavigation(
                         signInThenReturn(selectedServerId, typedCode)
                     },
                     onSwitchAccount = { selectedServerId, typedCode, accountId, startSignIn ->
-                        // "Not you? Switch account": another saved account on
-                        // the server the card names, or a new one; then back
-                        // to this code.
+                        // "Not you? Switch account": an account to sign in to
+                        // on the server the card names; then back to this code.
                         switchAccountThenReturn(selectedServerId, typedCode, accountId, startSignIn)
                     },
                 )

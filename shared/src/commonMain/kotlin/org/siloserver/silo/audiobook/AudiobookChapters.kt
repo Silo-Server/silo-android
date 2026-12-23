@@ -31,6 +31,9 @@ object AudiobookChapters {
     /** Threshold (seconds) for the "restart current chapter" prev rule. */
     const val PREV_RESTART_THRESHOLD_SECONDS = 3.0
 
+    /** A chapter this close ahead (seconds) counts as reached for "next chapter". */
+    private const val NEXT_CHAPTER_MARGIN_SECONDS = 1.0
+
     /**
      * Index of the chapter containing [positionSeconds]. Clamps below the
      * first chapter to 0 and at/after the last chapter end to the last index.
@@ -76,16 +79,12 @@ object AudiobookChapters {
     }
 
     /**
-     * Seek target (seconds) for "next chapter": the start of the chapter
-     * after the current one, or — when already on the last chapter — the
-     * current chapter's start (no-op-ish clamp). Empty list -> 0.
+     * Seek target (seconds) for "next chapter": the first chapter that starts
+     * after the playhead, or null in the last one. A chapter about to start
+     * doesn't count, so a press just short of a boundary still moves on.
      */
-    fun nextChapterTarget(chapters: List<AudiobookChapter>, positionSeconds: Double): Double {
-        if (chapters.isEmpty()) return 0.0
-        val current = currentIndex(chapters, positionSeconds)
-        val target = (current + 1).coerceAtMost(chapters.lastIndex)
-        return chapters[target].startSeconds
-    }
+    fun nextChapterTarget(chapters: List<AudiobookChapter>, positionSeconds: Double): Double? =
+        chapters.firstOrNull { it.startSeconds > positionSeconds + NEXT_CHAPTER_MARGIN_SECONDS }?.startSeconds
 
     /**
      * Seek target (seconds) for "previous chapter", standard audiobook

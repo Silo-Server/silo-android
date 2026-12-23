@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.watchnext
 
+import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -188,5 +191,61 @@ class WatchNextProgramMapperTest {
             sectionType = "continue_watching",
         )
         assertEquals("silo://play/bk1?type=audiobook", fields?.intentUri)
+    }
+
+    private fun episodeItem() = sectionItem(title = "Pilot", type = "episode")
+        .copy(seriesTitle = "Example Series", seasonNumber = 2, episodeNumber = 7)
+
+    private fun joined(first: UiText, second: UiText) =
+        UiText.Key(SharedString.EpisodeCardTitle, listOf(first, second))
+
+    @Test
+    fun `episode names its series and carries its own title and numbers`() {
+        val next = WatchNextProgramMapper.map(episodeItem(), "next_up")
+        assertEquals(UiText.Raw("Example Series"), next?.title)
+        assertEquals(UiText.Raw("Pilot"), next?.episodeTitle)
+        assertEquals(2, next?.seasonNumber)
+        assertEquals(7, next?.episodeNumber)
+        // Some launchers put no numbers under a started episode and others add
+        // the columns to the title, so the title states them and the columns don't.
+        val started = WatchNextProgramMapper.map(episodeItem(), "continue_watching")
+        assertEquals(joined(UiText.Raw("Example Series"), EpisodeLabel.code(2, 7)), started?.title)
+        assertNull(started?.seasonNumber)
+        assertNull(started?.episodeNumber)
+    }
+
+    @Test
+    fun `date-labeled episode shows its air date instead of its made-up numbers`() {
+        val game = episodeItem().copy(episodeLabels = "air_date", airDate = "2026-11-20")
+        val date = UiText.CalendarDate(2026, 11, 20)
+        val fields = WatchNextProgramMapper.map(game, "continue_watching")
+        assertEquals(joined(date, UiText.Raw("Pilot")), fields?.title)
+        assertNull(fields?.seasonNumber)
+        assertNull(fields?.episodeNumber)
+        assertEquals(
+            joined(date, UiText.Raw("Example Series")),
+            WatchNextProgramMapper.map(game.copy(title = ""), "next_up")?.title,
+        )
+        // An undated one keeps its numbers, as everywhere else.
+        assertEquals(7, WatchNextProgramMapper.map(game.copy(airDate = null), "next_up")?.episodeNumber)
+    }
+
+    @Test
+    fun `episode without a series title keeps its own title`() {
+        val fields = WatchNextProgramMapper.map(episodeItem().copy(seriesTitle = null), "continue_watching")
+        assertEquals(UiText.Raw("Pilot"), fields?.title)
+        assertNull(fields?.episodeTitle)
+    }
+
+    @Test
+    fun `only continue watching carries progress, kept within the length`() {
+        val item = sectionItem().copy(positionSeconds = 90.5, durationSeconds = 3600.0)
+        val fields = WatchNextProgramMapper.map(item, "continue_watching")
+        assertEquals(3_600_000, fields?.durationMs)
+        assertEquals(90_500, fields?.lastPlaybackPositionMs)
+        val past = WatchNextProgramMapper.map(item.copy(positionSeconds = 4000.0), "continue_watching")
+        assertEquals(3_600_000, past?.lastPlaybackPositionMs)
+        assertNull(WatchNextProgramMapper.map(item, "next_up")?.durationMs)
+        assertNull(WatchNextProgramMapper.map(item.copy(durationSeconds = 0.0), "continue_watching")?.lastPlaybackPositionMs)
     }
 }

@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.max
 import kotlin.math.floor
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
+import org.siloserver.silo.android.ui.components.PosterRowCardWidth
 import org.siloserver.silo.android.ui.screens.detail.ExpandedDetailBreakpoint
 import org.siloserver.silo.android.ui.screens.detail.expandedDetailHorizontalPadding
 import org.siloserver.silo.android.ui.screens.detail.expandedDetailPosterWidth
@@ -58,8 +59,8 @@ class PhoneArtworkLayout(
     private fun slots(surface: ArtworkSurface, window: Dp, cardScale: Float): Slots = when (surface) {
         // MediaCard posters, and BackdropCard for Continue Watching and Next Up.
         ArtworkSurface.HOME, ArtworkSurface.DISCOVER ->
-            Slots(poster = RailPosterWidth * cardScale, backdrop = RailBackdropWidth * cardScale)
-        ArtworkSurface.SIMILAR -> Slots(poster = RailPosterWidth * cardScale)
+            Slots(poster = PosterRowCardWidth * cardScale, backdrop = RailBackdropWidth * cardScale)
+        ArtworkSurface.SIMILAR -> Slots(poster = PosterRowCardWidth * cardScale)
         ArtworkSurface.DETAIL -> detail(window)
         // EpisodeList cards.
         ArtworkSurface.EPISODES, ArtworkSurface.SEASON_EPISODES -> Slots(still = 240.dp)
@@ -104,8 +105,7 @@ class PhoneArtworkLayout(
         /** CastCrewSection's headshot circle. */
         val CastPhotoSize = 76.dp
 
-        /** MediaCard and BackdropCard at the standard card size. */
-        val RailPosterWidth = 120.dp
+        /** BackdropCard at the standard card size. */
         val RailBackdropWidth = 280.dp
     }
 }

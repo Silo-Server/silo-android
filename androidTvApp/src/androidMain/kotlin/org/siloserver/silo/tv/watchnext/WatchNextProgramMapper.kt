@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.watchnext
 
+import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.model.section.SectionItem
@@ -12,7 +15,13 @@ import java.time.format.DateTimeParseException
 
 data class WatchNextProgramFields(
     val externalId: String,
-    val title: String,
+    /** Resolved in the app language, as [episodeTitle] is, when the row is written. */
+    val title: UiText,
+    val episodeTitle: UiText? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val durationMs: Int? = null,
+    val lastPlaybackPositionMs: Int? = null,
     val watchNextType: Int,
     val programType: Int,
     val posterArtUri: String,
@@ -31,8 +40,8 @@ object WatchNextProgramMapper {
         spoilerPrefs: EpisodeSpoilerPrefs = EpisodeSpoilerPrefs.NONE,
         seriesArtwork: ItemDetail? = null,
     ): WatchNextProgramFields? {
-        val protect = item.type.equals("episode", ignoreCase = true) &&
-            spoilerPrefs.hidesImage(EpisodeSpoilers.isUnwatched(item))
+        val isEpisode = item.type.equals("episode", ignoreCase = true)
+        val protect = isEpisode && spoilerPrefs.hidesImage(EpisodeSpoilers.isUnwatched(item))
         val backdrop = item.backdropUrl?.takeIf { it.isNotBlank() && (!protect || item.backdropIsEpisodeStill == false) }
         val portrait = item.posterUrl?.takeIf { it.isNotBlank() && (!protect || item.posterIsEpisodeStill == false) }
         // Safe series art: the card's own when the server sends it, else the
@@ -40,7 +49,7 @@ object WatchNextProgramMapper {
         val fetchedSeries = seriesArtwork?.takeIf { it.type == "series" }
         val seriesBackdrop = item.seriesHeroBackdrop()?.url
             ?: fetchedSeries?.backdropUrl?.takeIf { it.isNotBlank() }
-        val seriesPoster = item.seriesPosterUrl?.takeIf { item.type.equals("episode", ignoreCase = true) && it.isNotBlank() }
+        val seriesPoster = item.seriesPosterUrl?.takeIf { isEpisode && it.isNotBlank() }
             ?: fetchedSeries?.posterUrl?.takeIf { it.isNotBlank() }
         val poster = backdrop ?: seriesBackdrop ?: portrait ?: seriesPoster ?: return null
         val watchNextType = when (sectionType) {
@@ -70,9 +79,34 @@ object WatchNextProgramMapper {
                 "silo://play/${item.contentId}?type=" + URLEncoder.encode(item.type, Charsets.UTF_8.name())
             else -> "silo://item/${item.contentId}"
         }
+        val seriesTitle = item.seriesTitle?.takeIf { isEpisode && it.isNotBlank() }
+        // A date-labeled series (sports) has made-up numbers, so its date stands in for them.
+        val airDate = EpisodeLabel.airDate(item.episodeLabels, item.airDate).takeIf { isEpisode }
+        val season = item.seasonNumber.takeIf { isEpisode && airDate == null }
+        val episode = item.episodeNumber.takeIf { isEpisode && airDate == null }
+        // The Android TV launcher says only "Resume watching" under a started
+        // episode, so its title carries the number. Google TV adds the number
+        // columns to the title itself, so such a card leaves them empty.
+        val numberInTitle = watchNextType == WATCH_NEXT_TYPE_CONTINUE &&
+            seriesTitle != null && season != null && episode != null
+        val title = when {
+            seriesTitle == null -> UiText.Raw(item.title)
+            airDate != null -> joined(airDate, UiText.Raw(item.title.trim().ifEmpty { seriesTitle }))
+            numberInTitle -> joined(UiText.Raw(seriesTitle), EpisodeLabel.code(season, episode))
+            else -> UiText.Raw(seriesTitle)
+        }
+        val durationSeconds = item.durationSeconds
+            ?.takeIf { watchNextType == WATCH_NEXT_TYPE_CONTINUE && it > 0 }
         return WatchNextProgramFields(
             externalId = "$sectionType:${item.contentId}",
-            title = item.title,
+            title = title,
+            episodeTitle = seriesTitle?.let { if (airDate != null) title else UiText.Raw(item.title) },
+            seasonNumber = season.takeUnless { numberInTitle },
+            episodeNumber = episode.takeUnless { numberInTitle },
+            durationMs = durationSeconds?.toMillis(),
+            lastPlaybackPositionMs = durationSeconds?.let { duration ->
+                item.positionSeconds?.coerceIn(0.0, duration)?.toMillis()
+            },
             watchNextType = watchNextType,
             programType = programType,
             posterArtUri = poster,
@@ -84,6 +118,15 @@ object WatchNextProgramMapper {
             intentUri = intentUri,
         )
     }
+
+    /**
+     * "Series · S01E02", or for a date-labeled series "Nov 20, 2026 · Lakers vs Kings"
+     * (silo-apple's Top Shelf labels). Each part is isolated in a right-to-left language.
+     */
+    private fun joined(first: UiText, second: UiText): UiText =
+        UiText.Key(SharedString.EpisodeCardTitle, listOf(first, second))
+
+    private fun Double.toMillis(): Int = (this * 1000).toInt()
 
     private fun parseProgressTimestamp(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null

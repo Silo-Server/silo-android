@@ -37,6 +37,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -58,6 +59,7 @@ import androidx.compose.ui.res.pluralStringResource
 fun TvAudiobookTransportRow(
     isPlaying: Boolean,
     chaptersEnabled: Boolean,
+    hasNextChapter: Boolean,
     skipBackSeconds: Int,
     skipForwardSeconds: Int,
     onPrevChapter: () -> Unit,
@@ -120,7 +122,7 @@ fun TvAudiobookTransportRow(
         TransportIconButton(
             icon = Icons.Filled.SkipNext,
             description = stringResource(CommonR.string.audiobook_transport_nextChapterTv),
-            enabled = chaptersEnabled,
+            enabled = chaptersEnabled && hasNextChapter,
             focusSuppressed = focusSuppressed,
             buttonSize = buttonSize,
             onClick = onNextChapter,
@@ -133,6 +135,8 @@ private fun TransportIconButton(
     icon: ImageVector?,
     description: String,
     onClick: () -> Unit,
+    /** False dims the button and ignores Select. It keeps its focus, which would
+     *  otherwise be lost when the last chapter starts under the remote. */
     enabled: Boolean = true,
     isPrimary: Boolean = false,
     focusRequester: FocusRequester? = null,
@@ -152,10 +156,9 @@ private fun TransportIconButton(
     val symbolSize = if (isPrimary) (buttonHeight * 0.44f) else (buttonSize * 0.40f)
     val focusBg = if (isFocused) TvAudiobookControlFocusedFill else TvAudiobookControlFill
     val iconTint = when {
-        !enabled -> Color.White.copy(alpha = 0.30f)
         isFocused -> Color.Black
         else -> Color.White
-    }
+    }.copy(alpha = if (enabled) 1f else 0.30f)
     val scale by animateFloatAsState(
         targetValue = if (isFocused) 1.025f else 1f,
         animationSpec = tween(120),
@@ -191,6 +194,7 @@ private fun TransportIconButton(
             .semantics {
                 contentDescription = description
                 role = Role.Button
+                if (!enabled) disabled()
             },
         contentAlignment = Alignment.Center,
     ) {

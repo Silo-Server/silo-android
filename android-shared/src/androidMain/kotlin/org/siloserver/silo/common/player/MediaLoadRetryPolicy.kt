@@ -71,7 +71,8 @@ internal class SiloMediaLoadErrorHandlingPolicy(
 
     fun trackDirectPlayReads(factory: DataSource.Factory) = DataSource.Factory {
         val upstream = factory.createDataSource()
-        object : DataSource by upstream {
+        // Outermost, so a small read costs neither this count nor anything below it.
+        SmallReadDataSource(object : DataSource by upstream {
             private var request: DataSpec? = null
             private var bytes = 0L
             private var firstReadMs = C.TIME_UNSET
@@ -106,7 +107,7 @@ internal class SiloMediaLoadErrorHandlingPolicy(
                 request = null
                 upstream.close()
             }
-        }
+        })
     }
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {

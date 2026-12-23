@@ -1927,31 +1927,24 @@ fun TvPlayerScreen(
         onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
     }
 
-    // Lifecycle pausing — send pause to the service when we're backgrounded.
+    // Lifecycle pausing — send pause to the service when we're backgrounded,
+    // and play on when a short trip ends without ON_STOP.
     // In a Watch Party leaving the foreground is a local hold instead: the
     // player pauses, nothing is reported or asked of the room, and the
     // membership survives. Coming back resyncs through the room binding.
+    val awayPause = remember(playWhenReadyReconciliationGate) { TvAwayPause(playWhenReadyReconciliationGate) }
     DisposableEffect(
         lifecycleOwner,
         mediaController,
         isInPictureInPictureMode,
-        playWhenReadyReconciliationGate,
+        awayPause,
     ) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> if (!isInPictureInPictureMode) {
                     if (watchParty != null) viewModel.holdRoomPlayback(TvRoomHold.Background)
-                    mediaController?.let { controller ->
-                        if (controller.playWhenReady) {
-                            if (
-                                playWhenReadyReconciliationGate
-                                    .requestProgrammaticChange(false)
-                            ) {
-                                controller.pause()
-                            }
-                        }
-                    }
+                    mediaController?.let(awayPause::leave)
                     // A TV/Fire TV can stop delivering lifecycle callbacks to
                     // the player while the process remains alive. Pausing
                     // alone leaves the 10s progress reporter heartbeating a
@@ -1968,6 +1961,8 @@ fun TvPlayerScreen(
                 }
                 Lifecycle.Event.ON_RESUME -> if (watchParty != null) {
                     viewModel.releaseRoomPlayback(TvRoomHold.Background)
+                } else if (!exitRequested) {
+                    mediaController?.let { awayPause.comeBack(it, viewModel.uiState.value.isPaused) }
                 }
                 else -> Unit
             }

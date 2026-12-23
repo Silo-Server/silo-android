@@ -14,6 +14,7 @@ import org.siloserver.silo.common.episodegaps.seasonRunText
 import org.siloserver.silo.model.catalog.SeasonPickerEntry
 import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
@@ -138,6 +139,8 @@ import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.ui.RatingEntry
 import org.siloserver.silo.common.ui.WholeTokenRow
+import org.siloserver.silo.common.ui.detailCreditFacts
+import org.siloserver.silo.common.ui.detailDateFacts
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.DetailTitleLogo
 import org.siloserver.silo.common.ui.components.ThumbhashImage
@@ -228,8 +231,6 @@ fun AdaptiveDetailHero(
     coverAspectRatio: Float? = null,
     /** A line under the title, such as a folded episode's "Part of …" link. */
     belowTitle: (@Composable () -> Unit)? = null,
-    /** Compact phones only: drawn just above the overview, such as episode tabs. */
-    aboveOverview: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
@@ -279,7 +280,6 @@ fun AdaptiveDetailHero(
                 displayTitle = displayTitle,
                 coverAspectRatio = coverAspectRatio,
                 belowTitle = belowTitle,
-                aboveOverview = aboveOverview,
                 actions = actions,
             )
         }
@@ -708,8 +708,6 @@ fun DetailHero(
     coverAspectRatio: Float? = null,
     /** See [AdaptiveDetailHero]. */
     belowTitle: (@Composable () -> Unit)? = null,
-    /** See [AdaptiveDetailHero]. */
-    aboveOverview: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
@@ -768,7 +766,6 @@ fun DetailHero(
                 }
             }
             actions()
-            aboveOverview?.invoke()
             if (reserveOverviewSpace || !overviewText.isNullOrBlank()) {
                 OverviewBlock(
                     text = overviewText.orEmpty(),
@@ -1476,8 +1473,9 @@ fun CircleActionButton(
     activeTint: Color = Color.White,
     label: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
-    val ready = LocalDetailActionsReady.current
+    val ready = LocalDetailActionsReady.current && enabled
     Column(
         modifier = modifier
             .alpha(if (ready) 1f else DetailActionDisabledAlpha)
@@ -1687,6 +1685,8 @@ fun HeroActionStack(
     watchlistLabels: HeroToggleLabels? = null,
     /** Replaces the Watched toggle's wording; null keeps it. */
     watchedLabels: HeroToggleLabels? = null,
+    /** False while there is nothing for the Watched toggle to mark. */
+    watchedEnabled: Boolean = true,
     /** Resume progress drawn along the Play pill, 0..1. */
     primaryProgress: Float? = null,
     /** See [PrimaryPillButton]'s `playsOnConnectedTv`. */
@@ -1745,6 +1745,7 @@ fun HeroActionStack(
                 onClick = onToggleWatched,
                 label = watchedLabels?.caption ?: stringResource(CommonR.string.detail_watched),
                 modifier = Modifier.weight(1f),
+                enabled = watchedEnabled,
             )
             if (downloadSlot != null) {
                 Column(
@@ -2222,14 +2223,12 @@ private fun buildDetailFacts(
     detail: ItemDetail,
     runtimeMinutes: Int,
 ): List<Pair<String, String>> = buildList {
-    detail.releaseDate?.takeIf { it.isNotBlank() }?.let { add(stringResource(CommonR.string.detail_facts_releaseDate) to it) }
-    detail.firstAirDate?.takeIf { it.isNotBlank() }?.let { add(stringResource(CommonR.string.detail_facts_firstAired) to it) }
-    detail.lastAirDate?.takeIf { it.isNotBlank() }?.let { add(stringResource(CommonR.string.detail_facts_lastAired) to it) }
+    val formatLocale = currentFormatLocale()
+    (detailCreditFacts(detail) + detailDateFacts(detail, formatLocale)).forEach { fact ->
+        add(stringResource(fact.label) to fact.value)
+    }
     if (runtimeMinutes > 0) add(stringResource(CommonR.string.detail_facts_runtime) to runtimeText(localizedResources(), runtimeMinutes))
     detail.contentRating?.takeIf { it.isNotBlank() }?.let { add(stringResource(CommonR.string.detail_facts_rated) to it) }
-    if (detail.studios.isNotEmpty()) add(stringResource(CommonR.string.detail_studio) to detail.studios.joinToString(", "))
-    if (detail.networks.isNotEmpty()) add(stringResource(CommonR.string.detail_network) to detail.networks.joinToString(", "))
-    if (detail.countries.isNotEmpty()) add(stringResource(CommonR.string.detail_country) to detail.countries.joinToString(", "))
     // Genres are already carried by the hero facts line (HeroMetadata); iOS's
     // detail facts list omits them, so listing them here duplicated them.
 }

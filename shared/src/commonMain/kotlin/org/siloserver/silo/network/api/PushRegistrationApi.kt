@@ -19,6 +19,13 @@ interface PushRegistrationApi {
      * 200 naming [generation], whether or not the server held a registration.
      */
     suspend fun retire(serverUrl: String, deviceId: String, key: String, generation: Long): ApiResult<Unit>
+    /**
+     * `resetPushDeviceInstallation`: clears the installation [owner]'s account
+     * holds for this device under a lost key, so that [key] can register it
+     * again. True when it cleared something; false when there was nothing to
+     * clear or the installation already has [key]. Either way [key] can register.
+     */
+    suspend fun reset(deviceId: String, key: String, owner: AuthScopeSnapshot): ApiResult<Boolean>
 }
 
 class DefaultPushRegistrationApi(
@@ -47,6 +54,7 @@ class DefaultPushRegistrationApi(
                     body["registration_available"] == JsonPrimitive(true) &&
                     (body["platforms"] as? JsonArray)?.contains(JsonPrimitive("android")) == true,
                 bindsLoginSession = body["binds_login_session"] == JsonPrimitive(true),
+                installationResetAvailable = body["installation_reset_available"] == JsonPrimitive(true),
             )
         }
     }
@@ -89,5 +97,24 @@ class DefaultPushRegistrationApi(
                 "Push retirement acknowledgment is invalid."
             }
         }
-    companion object { const val DEVICES_PATH = "/api/v2/notifications/push/devices" }
+    override suspend fun reset(deviceId: String, key: String, owner: AuthScopeSnapshot): ApiResult<Boolean> {
+        if (!durable(owner)) return identityChanged()
+        return ownedV2Call<JsonObject, Boolean>(gateFor(owner), tokens, guardOf(owner), OwnerPolicy.FULL, HttpStatusCode.OK, {
+            client.post("$DEVICES_PATH/${deviceId.encodeURLPathPart()}/reset") {
+                authScope(owner); requireSiloAuth(); singleAttempt()
+                header("X-Push-Installation-Key", key)
+            }
+        }) { body ->
+            when (body["reset"]) {
+                JsonPrimitive(true) -> true
+                JsonPrimitive(false) -> false
+                else -> throw IllegalArgumentException("Push installation reset acknowledgment is invalid.")
+            }
+        }
+    }
+    companion object {
+        const val DEVICES_PATH = "/api/v2/notifications/push/devices"
+        /** The 403 problem for an installation the caller's own account holds under another key. */
+        const val INSTALLATION_KEY_MISMATCH = "push_installation_key_mismatch"
+    }
 }

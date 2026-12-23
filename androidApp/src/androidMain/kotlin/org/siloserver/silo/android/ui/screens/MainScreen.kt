@@ -66,7 +66,6 @@ import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.routeAfterSignOut
 import org.siloserver.silo.android.ui.navigation.Tab
 import org.siloserver.silo.android.ui.navigation.tabForRoute
-import org.siloserver.silo.android.ui.navigation.tabSwitchNavOptions
 import org.siloserver.silo.android.ui.navigation.bottomMostTabRoute
 import org.siloserver.silo.android.ui.navigation.fallbackMobileTab
 import org.siloserver.silo.android.ui.navigation.libraryCollectionDetailRoute
@@ -288,6 +287,7 @@ fun MainScreen(
     val ratingSourcesStore: org.siloserver.silo.model.feature.RatingSourcesStore = koinInject()
     val signOutTeardown: org.siloserver.silo.android.auth.SignOutTeardown = koinInject()
     val switchProfile = org.siloserver.silo.android.ui.navigation.LocalProfileSwitch.current
+    val switchTab = org.siloserver.silo.android.ui.navigation.LocalTabSwitch.current
     val reachabilityState by reachabilityMonitor.state.collectAsState()
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
     val reachabilityScope = rememberCoroutineScope()
@@ -548,16 +548,7 @@ fun MainScreen(
                             // navigating or moving the page's scroll position.
                             expandBottomNav()
                         } else {
-                            navController.navigate(tab.route) {
-                                // Pop to the tab stack's live anchor, not a
-                                // hard-coded Home and not the graph's declared
-                                // start (which can name a tab that has since
-                                // been removed). Popping to a route that is not
-                                // on the stack pops nothing — every tab then
-                                // stacked, so Back walked back through
-                                // previously visited tabs instead of leaving.
-                                tabSwitchNavOptions(navController.bottomMostTabRoute())
-                            }
+                            switchTab(tab.route)
                         }
                     },
                     tabs = visibleTabs,

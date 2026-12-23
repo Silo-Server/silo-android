@@ -1551,12 +1551,12 @@ class RemoteDevicesTest {
             assertNull(devices.state.value.stopping)
         }
         // The move came to nothing, and the server started the source again.
-        remote {
+        for (reason in listOf("restored", "version_unsupported")) remote {
             stopWhileItMoves(source)
             server.refusesStops = false
             server.operations.removeAll { it.action == "stop_all" }
             server.publish(devices = listOf(self.idleCopy(), source.copy(sessionId = "restored"), idle))
-            server.finish("move", "failed", "restored")
+            server.finish("move", "failed", reason)
             advanceTimeBy(2_000)
             assertEquals(listOf<String?>("restored"), stops())
         }

@@ -26,6 +26,7 @@ import org.siloserver.silo.android.ui.screens.auth.AuthColors
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.ui.components.FarmAvatar
 import org.siloserver.silo.common.ui.components.ProfileAvatarRef
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.components.isEmojiAvatar
@@ -107,7 +108,7 @@ fun ProfileAvatar(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FarmAvatarPicker(selectedAvatar: String?, onSelect: (String) -> Unit) {
+fun FarmAvatarPicker(selectedAvatar: String?, onSelect: (FarmAvatar?) -> Unit) {
     val avatars = rememberFarmAvatars(selectedAvatar)
     val category = avatars.category
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -126,14 +127,16 @@ fun FarmAvatarPicker(selectedAvatar: String?, onSelect: (String) -> Unit) {
         category.presets.forEach { preset ->
             val label = preset.label.text()
             ProfileAvatar(
-                avatar = ProfileAvatarRef(preset.ref),
+                avatar = avatars.picture(preset),
                 name = label,
                 contentDescription = label,
                 size = 48.dp,
                 selected = selectedAvatar == preset.ref,
                 onClick = {
-                    avatars.browse(category)
-                    onSelect(if (selectedAvatar == preset.ref) "" else preset.ref)
+                    if (avatars.loaded) {
+                        avatars.browse(category)
+                        onSelect(preset.takeUnless { selectedAvatar == preset.ref })
+                    }
                 },
             )
         }

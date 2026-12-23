@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,14 +47,12 @@ import org.siloserver.silo.common.i18n.displayLowercaseFirst
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRange
-import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.SeasonPicker
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.settings.EpisodeSpoilers
-import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapRail
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -112,7 +111,8 @@ fun SeriesDetailContent(
     onShuffleSeason: ((Season) -> Unit)? = null,
     onFavoriteClick: () -> Unit,
     onWatchlistClick: () -> Unit,
-    onToggleWatched: () -> Unit,
+    /** Marks every episode of the series; the hero's Watched button marks the shown episode. */
+    onToggleSeriesWatched: () -> Unit,
     onPersonClick: (String) -> Unit,
     onSimilarItemClick: (String) -> Unit,
     onPlayExtra: (ItemExtra) -> Unit = {},
@@ -185,85 +185,22 @@ fun SeriesDetailContent(
     val selectedEpisode = EpisodeRange.rowFor(episodes, selectedEpisodeContentId)
     val loadedSelectedEpisodeDetail = selectedEpisodeDetail
         ?.takeIf { it.contentId == selectedEpisodeContentId }
-    val usesEpisodeEditorial = selectedEpisode != null || selectedEpisodeContentId != null
-    // Spoiler protection: the rail row's watch state is the one the long-press
-    // "Mark as Watched" updates, so it wins over the loaded episode detail.
-    val selectedEpisodeUnwatched = EpisodeSpoilers.isUnwatched(
-        selectedEpisode?.userData ?: loadedSelectedEpisodeDetail?.userData,
-    )
-    val hidesSelectedEpisodeOverview =
-        LocalEpisodeSpoilerPrefs.current.hidesOverview(selectedEpisodeUnwatched)
-    val selectedEpisodeOverview = if (hidesSelectedEpisodeOverview) {
-        null
-    } else {
-        loadedSelectedEpisodeDetail?.overview
-            ?.takeIf { it.isNotBlank() }
-            ?: selectedEpisode?.overview?.takeIf { it.isNotBlank() }
-    }
-    // A video holding several episodes is listed as its first one (the
-    // anchor). Its page offers a tab per episode when their descriptions
-    // differ; spoiler protection hides the description, so the tabs too.
-    val rangeAnchorId = selectedEpisode?.takeIf(EpisodeRange::isMultiEpisode)?.contentId
-    var selectedPartIndex by remember(rangeAnchorId) { mutableStateOf(0) }
-    val partTabs = EpisodeRange.partTabs(selectedEpisode, hidesSelectedEpisodeOverview, selectedPartIndex)
-    val shownPartIndex = partTabs?.selectedIndex ?: 0
-    val shownEpisodeOverview = if (partTabs != null) partTabs.overview(selectedEpisodeOverview) else selectedEpisodeOverview
-    // On a phone the hero sits above the episode carousel, so while a season
-    // has a tabbed row every shown description keeps the tabs' space, as the
-    // overview keeps its three lines.
-    val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
-    val reservesPartTabsSpace = partTabs == null && !hidesSelectedEpisodeOverview && usesEpisodeEditorial &&
-        episodes.any { row ->
-            EpisodeRange.partTabs(row, spoilerPrefs.hidesOverview(EpisodeSpoilers.isUnwatched(row.userData)), 0) != null
+    // A video holding several episodes is listed as its first one. Its card
+    // offers a tab per episode, and More manages the one whose tab is chosen.
+    val partSelection = remember(detail.contentId) { EpisodePartSelection() }
+    // Opened for a later episode of such a video, the card starts on its tab.
+    LaunchedEffect(partSelection, foldedAnchor?.contentId, selectedEpisodeContentId) {
+        if (foldedAnchor != null) {
+            val part = EpisodeRange.parts(foldedAnchor).indexOfFirst { it.contentId == selectedEpisodeContentId }
+            partSelection.select(foldedAnchor.contentId, part)
         }
-    val partTabsSlot: (@Composable () -> Unit)? = when {
-        partTabs != null -> {
-            {
-                EpisodePartTabs(
-                    parts = partTabs.parts,
-                    selectedIndex = partTabs.selectedIndex,
-                    onSelect = { selectedPartIndex = it },
-                )
-            }
-        }
-        reservesPartTabsSpace -> {
-            { EpisodePartTabsSpace() }
-        }
-        else -> null
     }
-    // Mark the episode overview by the same source the text above came from.
-    val selectedEpisodeOverviewMachineTranslated = when {
-        !loadedSelectedEpisodeDetail?.overview.isNullOrBlank() ->
-            hasMachineTranslatedOverview(loadedSelectedEpisodeDetail?.machineTranslatedFields)
-        selectedEpisodeOverview != null -> hasMachineTranslatedOverview(selectedEpisode?.machineTranslatedFields)
-        else -> false
-    }
-    // The loaded detail tracks the rail's pending language, and wins once loaded.
-    val selectedEpisodePendingLanguage = if (loadedSelectedEpisodeDetail != null) {
-        loadedSelectedEpisodeDetail.pendingTranslationLanguage
-    } else {
-        selectedEpisode?.pendingTranslationLanguage
-    }
-    val selectedEpisodeTranslating = isEpisodeDescriptionTranslating(
-        pendingLanguage = selectedEpisodePendingLanguage,
-        shownSeasonContentId = selectedSeason?.contentId,
-        translatingContentId = translatingSeasonContentId,
-    )
-    val shownEpisodeMachineTranslated =
-        partTabs?.isMachineTranslated(selectedEpisodeOverviewMachineTranslated)
-            ?: selectedEpisodeOverviewMachineTranslated
-    val episodeTranslationLabel: (@Composable () -> Unit)? = when {
-        hidesSelectedEpisodeOverview -> null
-        shownPartIndex == 0 && selectedEpisodeTranslating -> {
-            { TranslatingDescriptionLabel() }
-        }
-        shownEpisodeMachineTranslated -> {
-            { DetailMachineTranslatedLabel() }
-        }
-        else -> null
-    }
+    val selectedRow = foldedAnchor ?: selectedEpisode
+    val hidesSelectedRowOverview = LocalEpisodeSpoilerPrefs.current
+        .hidesOverview(EpisodeSpoilers.isUnwatched(selectedRow?.userData))
+    val selectedPart = partSelection.tabs(selectedRow, hidesSelectedRowOverview)?.selected
     // iOS keeps the series cast credit stable while the selected episode's
-    // overview and playback options change. Reusing the series credit avoids
+    // playback options change. Reusing the series credit avoids
     // replacing it with a skeleton (and repainting different names) on every
     // horizontal episode selection.
     val resources = localizedResources()
@@ -377,7 +314,10 @@ fun SeriesDetailContent(
                     trailingText = episodeCountSubtitle,
                 )
             }
-            androidx.compose.runtime.CompositionLocalProvider(LocalPart provides partTabs?.selected) {
+            CompositionLocalProvider(
+                LocalEpisodePartSelection provides partSelection,
+                LocalSeasonTranslating provides (selectedSeason != null && translatingSeasonContentId == selectedSeason.contentId),
+            ) {
                 SeasonEpisodePager(
                     seasons = seasons,
                     selectedSeasonNumber = selectedSeasonNumber,
@@ -440,31 +380,22 @@ fun SeriesDetailContent(
                 sourceTokens = sourceTokens,
                 factsLine = factsLine,
                 dominantColor = dominantColor,
-                overviewText = if (isExpandedDetailLayout) {
-                    detail.overview
-                } else if (usesEpisodeEditorial) {
-                    shownEpisodeOverview
-                } else {
-                    detail.overview
-                },
-                // A hidden (spoiler) overview collapses instead of leaving
-                // the reserved block empty between the actions and the credit.
-                reserveOverviewSpace = !isExpandedDetailLayout && usesEpisodeEditorial &&
-                    !hidesSelectedEpisodeOverview,
+                overviewText = detail.overview,
                 directorText = fixedSeriesCredit,
                 isCreditLoading = false,
-                reserveCreditSpace = !isExpandedDetailLayout && usesEpisodeEditorial,
-                translation = if (isExpandedDetailLayout || !usesEpisodeEditorial) translation else episodeTranslationLabel,
+                translation = translation,
                 belowOverview = if (isExpandedDetailLayout) null else playbackSelector,
                 belowTitle = foldedAnchor?.let { anchor ->
                     { EpisodePartOfLink(anchor = anchor, onClick = { onEpisodeDetailClick(anchor.contentId) }) }
                 },
-                aboveOverview = partTabsSlot,
                 expandedBelowOverview = {
                     episodeSection(true)
                     playbackSelector()
                 },
             ) {
+                // A folded episode has no watch state of its own: its video's row is marked, as in the rail.
+                val markedRow = foldedAnchor ?: selectedEpisode
+                val episodeWatched = markedRow?.userData?.played == true
                 HeroActionStack(
                     primaryLabel = computePlayLabel(
                         resources,
@@ -482,12 +413,20 @@ fun SeriesDetailContent(
                     primaryProgress = primaryProgress,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,
-                    isWatched = detail.userData?.played == true,
+                    isWatched = episodeWatched,
                     onToggleFavorite = onFavoriteClick,
                     onToggleWatchlist = onWatchlistClick,
-                    onToggleWatched = onToggleWatched,
+                    onToggleWatched = {
+                        markedRow?.let { onEpisodeWatchedChange(it.contentId, !episodeWatched) }
+                    },
+                    watchedLabels = HeroToggleLabels(
+                        caption = stringResource(CommonR.string.detail_watched),
+                        turnOn = stringResource(CommonR.string.detail_more_markEpisodeWatched),
+                        turnOff = stringResource(CommonR.string.detail_more_markEpisodeUnwatched),
+                    ),
+                    watchedEnabled = markedRow != null,
                     overflow = { dismiss ->
-                        val part = partTabs?.selected
+                        val part = selectedPart
                         val episodeId = part?.contentId ?: selectedEpisodeContentId
                         val children = listOfNotNull(
                             // Only a library season has metadata to manage.
@@ -543,6 +482,21 @@ fun SeriesDetailContent(
                                 },
                             )
                         }
+                        val seriesWatched = detail.userData?.played == true
+                        WatchedActionRow(
+                            text = stringResource(
+                                if (seriesWatched) {
+                                    CommonR.string.detail_more_markSeriesUnwatched
+                                } else {
+                                    CommonR.string.detail_more_markSeriesWatched
+                                },
+                            ),
+                            isWatched = seriesWatched,
+                            onClick = {
+                                dismiss()
+                                onToggleSeriesWatched()
+                            },
+                        )
                         if (seasonPartyAction != null) DetailPartyActionRow(seasonPartyAction, dismiss)
                         TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss)
                         ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)

@@ -2510,6 +2510,13 @@ class TvPlayerViewModel(
                 .distinctUntilChanged()
                 .collect { (mediaFileId, syncKeys) -> subtitleSync.bind(mediaFileId, syncKeys) }
         }
+        // Up Next follows Auto-play while it shows, whether the viewer changes
+        // it there, in the player's settings or on another device.
+        viewModelScope.launch {
+            autoPlayNextEnabled.drop(1).collect { enabled ->
+                if (enabled) startNextUpCountdownOnCard() else cancelNextUpCountdown()
+            }
+        }
         // Provider search results belong to one file. Clear them when the
         // player moves to another (next episode, file-changing replan), even
         // with the dialog open.
@@ -5053,12 +5060,8 @@ class TvPlayerViewModel(
 
     internal val autoAdvances: Int get() = autoAdvanceCount
 
-    private val passOutGated: Boolean
-        // Threshold 0 (or less) = off: never gate, always allow auto-countdown.
-        get() = passOutThreshold.value.let { it > 0 && autoAdvanceCount >= it }
-
     /** Next Up waits for a viewer, because nobody has touched this player for a while. */
-    internal val asksIfWatching: Boolean get() = _uiState.value.showNextUp && passOutGated
+    internal val asksIfWatching: Boolean get() = _uiState.value.showNextUp && passOutGated()
 
     /**
      * Position the in-flight quick-skip burst started from, or null when no
@@ -6317,30 +6320,54 @@ class TvPlayerViewModel(
         if (skipAutomaticNextUp(videoEnded)) return
         autoAdvanceHandled = true
         pendingApproachingEndVideoEnded = null
-        val autoCountdown = autoPlayNextEnabled.value && !passOutGated
-        val current = _uiState.value
-        // Pre-end commits anchor the countdown to the remaining playback time
-        // (see startNextUpCountdown); only an at-end commit uses the wall clock.
-        val initialCountdown = when {
-            !autoCountdown -> null
-            videoEnded -> NEXT_UP_COUNTDOWN_SECONDS
-            else -> ceil((current.duration - current.position).coerceAtLeast(0.0)).toInt()
-        }
-
+        val autoCountdown = autoPlayNextEnabled.value && !passOutGated()
         _uiState.update {
-            it.copy(
-                showNextUp = true,
-                hudOpen = false,
-                nextUpVideoEnded = videoEnded,
-                nextUpCountdownSeconds = initialCountdown,
-                // The ring draws remaining/total, so a pre-end countdown longer
-                // than the wall-clock default has to carry its own total or the
-                // ring renders past full.
-                nextUpCountdownTotalSeconds = initialCountdown?.coerceAtLeast(1)
-                    ?: NEXT_UP_COUNTDOWN_SECONDS,
-            )
+            it.copy(showNextUp = true, hudOpen = false, nextUpVideoEnded = videoEnded)
+                .withNextUpCountdown(running = autoCountdown)
         }
         if (autoCountdown) startNextUpCountdown()
+    }
+
+    /** Threshold 0 (or less) = off: never gate, always allow auto-countdown. */
+    private fun passOutGated(): Boolean = passOutThreshold.value.let { it > 0 && autoAdvanceCount >= it }
+
+    /**
+     * The state a countdown starts from. Before the end it counts the remaining
+     * playback time (see [startNextUpCountdown]); only at the end is it a fixed wait.
+     */
+    private fun UiState.withNextUpCountdown(running: Boolean): UiState {
+        val seconds = when {
+            !running -> null
+            nextUpVideoEnded -> NEXT_UP_COUNTDOWN_SECONDS
+            else -> ceil((duration - position).coerceAtLeast(0.0)).toInt()
+        }
+        return copy(
+            nextUpCountdownSeconds = seconds,
+            // The ring draws remaining/total, so a pre-end countdown longer
+            // than the wall-clock default has to carry its own total or the
+            // ring renders past full.
+            nextUpCountdownTotalSeconds = seconds?.coerceAtLeast(1) ?: NEXT_UP_COUNTDOWN_SECONDS,
+        )
+    }
+
+    /** Auto-play was turned on: start the countdown if Up Next is showing something to play. */
+    private fun startNextUpCountdownOnCard() {
+        val state = _uiState.value
+        if (!state.showNextUp || state.nextEpisode == null || nextUpCountdownJob?.isActive == true) return
+        if (roomId != null || nextUpTransitionGate.isActive || shuffleAdvanceJob?.isActive == true) return
+        if (passOutGated()) return
+        // An overlay the viewer opened by hand counts down from here on, so the
+        // end advances it instead of starting a second countdown.
+        autoAdvanceHandled = true
+        _uiState.update { it.withNextUpCountdown(running = true) }
+        startNextUpCountdown()
+    }
+
+    /** Stops the countdown and leaves Up Next open. */
+    private fun cancelNextUpCountdown() {
+        nextUpCountdownJob?.cancel()
+        nextUpCountdownJob = null
+        _uiState.update { it.copy(nextUpCountdownSeconds = null) }
     }
 
     private fun startNextUpCountdown() {
@@ -8349,6 +8376,9 @@ class TvPlayerViewModel(
     }
 
     fun onSetAutoPlayNext(value: Boolean) {
+        resetPassOutStreak()
+        // Stop at once: the countdown must not run out while the setting saves.
+        if (!value) cancelNextUpCountdown()
         viewModelScope.launch {
             playerSettingsStore.setNextEpisodeMode(if (value) NextEpisodeMode.AutoPlay else NextEpisodeMode.Ask)
         }

@@ -45,6 +45,10 @@ class DevicePairingServerChoiceTest {
     private class ScopedApi(private val codesOn: Map<String, String>) : DeviceLoginApi {
         val lookedUpOn = mutableListOf<String>()
         val approvedOn = mutableListOf<Pair<String, String>>()
+
+        /** The account each scoped call named; null is the server's current one. */
+        val lookedUpAs = mutableListOf<String?>()
+        val approvedAs = mutableListOf<String?>()
         var unscopedLookups = 0
 
         /** What a lookup answers after this phone approved; "pending" until then. */
@@ -61,6 +65,7 @@ class DevicePairingServerChoiceTest {
 
         override suspend fun lookupDeviceLoginForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginLookupResponse> {
             lookedUpOn += scope.serverId
+            lookedUpAs += scope.accountId
             onLookup(scope.serverId)
             return if (codesOn[code] == scope.serverId) {
                 ApiResult.Success(
@@ -87,6 +92,7 @@ class DevicePairingServerChoiceTest {
                 )
             }
             approvedOn += scope.serverId to code
+            approvedAs += scope.accountId
             approved = true
             return ApiResult.Success(DeviceLoginDecisionResponse("approved"))
         }
@@ -110,10 +116,20 @@ class DevicePairingServerChoiceTest {
     /** Servers whose provider can't re-check the session the account read renews. */
     private val providerDownFor = mutableSetOf<String>()
 
+    /** Accounts whose saved session the server refuses. */
+    private val refusedAccounts = mutableSetOf<String>()
+
     private fun servers(vararg list: DeviceApprovalServer) = object : DeviceApprovalServers {
         override suspend fun list() = list.toList()
-        override fun scope(server: DeviceApprovalServer) = AuthScopeSnapshot(server.id, null, server.url, null)
-        override suspend fun accountName(server: DeviceApprovalServer): String? {
+        override fun scope(server: DeviceApprovalServer, accountId: String?) =
+            AuthScopeSnapshot(server.id, null, server.url, null, accountId = accountId)
+        override suspend fun accountName(server: DeviceApprovalServer, accountId: String?): String? {
+            if (accountId in refusedAccounts) {
+                throw org.siloserver.silo.network.SiloAuthUnavailableException(
+                    org.siloserver.silo.network.SiloAuthUnavailableException.CREDENTIALS_REPUDIATED,
+                )
+            }
+            if (accountId != null) return accounts[accountId]
             events += "account:${server.id}"
             if (server.id in providerDownFor) {
                 throw org.siloserver.silo.network.SiloAuthUnavailableException(
@@ -294,6 +310,68 @@ class DevicePairingServerChoiceTest {
         val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home, cabin))
         assertEquals(false, vm.uiState.value.accountUnconfirmed)
         assertEquals(true, vm.uiState.value.canApprove)
+    }
+
+    /** "Not you?": the TV signs in as the chosen account, and only once the server has named it. */
+    @Test
+    fun anotherAccountApprovesWithItsOwnCredentialsOnceNamed() = runTest {
+        val api = ScopedApi(mapOf("48217730" to "a"))
+        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home, cabin))
+
+        vm.useAccount("sam-local")
+        assertEquals("Living Room TV", vm.uiState.value.lookup?.deviceName, "the request stays on the card")
+        assertNull(vm.uiState.value.accountName, "never the previous account's name")
+        assertTrue(vm.uiState.value.accountUnconfirmed)
+        vm.approve()
+        assertEquals(emptyList(), api.approvedOn, "never approved for an account nobody saw")
+
+        accounts["sam-local"] = "sam"
+        vm.retryAccount()
+        assertEquals("sam", vm.uiState.value.accountName)
+        vm.approve()
+        assertEquals(listOf<String?>("sam-local"), api.approvedAs)
+        assertEquals(listOf(null, "sam-local"), api.lookedUpAs.take(2))
+    }
+
+    /** The code itself needs no account, so only reading the name shows the refusal. */
+    @Test
+    fun aRefusedAccountAsksToSignInAndNeverApproves() = runTest {
+        refusedAccounts += "sam-local"
+        val api = ScopedApi(mapOf("48217730" to "a"))
+        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home, cabin))
+
+        vm.useAccount("sam-local")
+        assertEquals(DevicePairingError.SignInFirst, vm.uiState.value.accountError)
+        assertTrue(vm.uiState.value.accountUnconfirmed)
+        vm.approve()
+        assertEquals(emptyList(), api.approvedOn)
+    }
+
+    @Test
+    fun anotherServerOrCodeGoesBackToTheAccountInUse() = runTest {
+        accounts["sam-local"] = "sam"
+        val api = ScopedApi(mapOf("48217730" to "a"))
+        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home, cabin))
+
+        vm.useAccount("sam-local")
+        vm.onCodeChanged("48217730")
+        vm.lookup()
+        assertNull(vm.uiState.value.approvingAccountId)
+        assertEquals("laura", vm.uiState.value.accountName)
+
+        vm.useAccount("sam-local")
+        vm.selectServer("b")
+        assertNull(vm.uiState.value.approvingAccountId)
+        assertNull(api.lookedUpAs.last())
+    }
+
+    /** A token names no account scope, so the account in use has to change instead. */
+    @Test
+    fun aTokenLinkCannotUseAnotherAccountInPlace() = runTest {
+        val vm = DevicePairingViewModel(DeviceLoginRepository(ScopedApi(emptyMap())), "tok", null, servers(home))
+        assertEquals(false, vm.uiState.value.canUseOtherAccount)
+        vm.useAccount("sam-local")
+        assertNull(vm.uiState.value.approvingAccountId)
     }
 
     @Test

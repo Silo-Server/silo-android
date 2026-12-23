@@ -152,6 +152,9 @@ fun IncomingRemotePlayback(devices: RemoteDevices) {
 fun RemoteFailure.text(): String = when {
     // The limit says what to do about it.
     "limit" in reason -> stringResource(R.string.remote_devices_limit)
+    // All screens play the same version, so another one has to be picked.
+    reason == VERSION_UNSUPPORTED && skipped.isNotEmpty() ->
+        stringResourceWithNames(R.string.remote_devices_unsupported, nameList(skipped))
     skipped.isNotEmpty() -> stringResourceWithNames(R.string.remote_devices_skipped, nameList(skipped))
     else -> stringResource(R.string.remote_devices_failed)
 }

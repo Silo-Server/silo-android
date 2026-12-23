@@ -151,6 +151,9 @@ class RemotePlayer(
         get() = speeds != null && audio()?.let { it.path == AudioOutputPath.Pcm && !it.tunneled } != false
 }
 
+/** The server says a screen cannot play the version the others play. */
+internal const val VERSION_UNSUPPORTED = "version_unsupported"
+
 /** What a viewer asked for and did not get. */
 data class RemoteFailure(
     val reason: String,
@@ -349,7 +352,7 @@ private class Ending(
 
     /** The screens that lead what was to be stopped, wherever that went. */
     fun playing(roster: RemoteSnapshot): RemoteDevice? {
-        val restored = roster.operations.any { it.id in changes && it.reason == "restored" }
+        val restored = roster.operations.any { it.id in changes && (it.reason == "restored" || it.reason == VERSION_UNSUPPORTED) }
         return roster.devices.filter {
             it.id in rooms && it.sessionId != null && it.contentId == content &&
                 (it.id !in sessions || it.sessionId == sessions[it.id] || restored)

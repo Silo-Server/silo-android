@@ -13,4 +13,5 @@ class PushRegistrationRepository(private val api: PushRegistrationApi) {
         api.delete(deviceId, key, generation, owner)
     suspend fun retireDevice(serverUrl: String, deviceId: String, key: String, generation: Long) =
         api.retire(serverUrl, deviceId, key, generation)
+    suspend fun resetInstallation(deviceId: String, key: String, owner: AuthScopeSnapshot) = api.reset(deviceId, key, owner)
 }

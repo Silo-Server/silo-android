@@ -57,6 +57,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns
 import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemoteState
@@ -750,6 +751,53 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun anEpisodeIsFinishedByPlayingIntoItsCreditsNotBySkippingThere() = runTest(dispatcher) {
+        suspend fun finishedAfter(act: suspend (PlayerViewModel, DeferredNonCooperativeStarter) -> Unit): Boolean? {
+            val starter = DeferredNonCooperativeStarter()
+            val returns = SeriesPlaybackReturns(DefaultIdentityTransitionBarrier())
+            val fixture = playerViewModel(starter, backgroundScope, seriesPlaybackReturns = returns)
+            val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+            try {
+                val viewModel = fixture.viewModel
+                viewModel.loadContent("episode-a", preferredFileId = 1)
+                starter.awaitRequestCount(1)
+                starter.complete(0, ready(starter.request(0), "session-a"))
+                viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+                viewModel.onMediaMountApplied(viewModel.uiState.value.mediaMountGeneration)
+                viewModel.mutableUiState().update {
+                    it.copy(seriesId = "series", credits = org.siloserver.silo.model.catalog.TimeRange(1000.0, 1200.0))
+                }
+                viewModel.onPositionChanged(999_000L, 1_200_000L)
+                act(viewModel, starter)
+                viewModel.mutableUiState().update { it.copy(contentId = "episode-a", seriesId = "series") }
+                viewModel.onExit()
+                return returns.take("series")?.finished
+            } finally {
+                store.clear()
+            }
+        }
+
+        assertEquals(true, finishedAfter { viewModel, _ -> viewModel.onPositionChanged(1_001_000L, 1_200_000L) })
+        // A skip from Picture in Picture or a notification reaches the page only as the new position.
+        assertEquals(
+            false,
+            finishedAfter { viewModel, _ ->
+                viewModel.onPositionChanged(1_100_000L, 1_200_000L, fromSeek = true)
+                viewModel.onPositionChanged(1_101_000L, 1_200_000L)
+            },
+        )
+        // Another version of the same episode loads during its credits.
+        assertEquals(
+            true,
+            finishedAfter { viewModel, starter ->
+                viewModel.onPositionChanged(1_001_000L, 1_200_000L)
+                viewModel.loadContent("episode-a", preferredFileId = 2, force = true)
+                starter.awaitRequestCount(2)
+            },
+        )
+    }
+
+    @Test
     fun nextUpOpensAtThePromptSecondsBeforeTheFileEndNotAtTheCreditsMarker() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)
@@ -1337,6 +1385,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         remoteDevices: RemoteDevices? = null,
         /** Content that is on this device in full. */
         downloaded: String? = null,
+        seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     ): PlayerFixture {
         val tokenManager = FakeTokenManager()
         val profileRepository = FakeProfileRepository(client, tokenManager)
@@ -1393,6 +1442,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 shuffleFeatureStore = shuffleStore,
                 networkEvidenceProvider = network,
                 remoteDevices = remoteDevices,
+                seriesPlaybackReturns = seriesPlaybackReturns,
             ),
             manager = manager,
             lifecycle = lifecycle,
@@ -1688,6 +1738,41 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             runCurrent()
             // Stopping cancels the countdown: nothing else starts.
             assertEquals(1, starter.startedRequestCount)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun turningAutoPlayOffStopsTheUpNextCountdownAndTurningItOnStartsItAgain() = runTest(dispatcher) {
+        val server = FakeShuffleServer(dispatcher)
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope, server.api)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            startShuffledEpisode(starter, viewModel)
+            viewModel.awaitState { it.nextEpisode != null }
+            viewModel.onApproachingEnd(videoEnded = true)
+            testScheduler.advanceTimeBy(3_500)
+            runCurrent()
+            assertEquals(PlayerViewModel.UP_NEXT_COUNTDOWN_SECONDS - 3, viewModel.uiState.value.upNextCountdownSeconds)
+
+            viewModel.onSetAutoPlayNext(false)
+            runCurrent()
+            assertNull(viewModel.uiState.value.upNextCountdownSeconds)
+            testScheduler.advanceTimeBy(30_000)
+            runCurrent()
+            // The card stays for the viewer to choose, and nothing plays.
+            assertTrue(viewModel.uiState.value.showUpNext)
+            assertEquals(1, starter.startedRequestCount)
+
+            viewModel.onSetAutoPlayNext(true)
+            runCurrent()
+            assertEquals(PlayerViewModel.UP_NEXT_COUNTDOWN_SECONDS, viewModel.uiState.value.upNextCountdownSeconds)
+            testScheduler.advanceTimeBy(PlayerViewModel.UP_NEXT_COUNTDOWN_SECONDS * 1_000L + 500)
+            starter.awaitRequestCount(2)
+            assertEquals("movie-b", starter.request(1).contentId)
         } finally {
             store.clear()
         }
@@ -2551,7 +2636,7 @@ private class FakePlayerSettingsStore(
     override val introSkipModeFlow: Flow<IntroSkipMode> = flowOf(introMode)
     override val bufferingQualityModeFlow: Flow<BufferingQualityMode> = flowOf(BufferingQualityMode.Default)
     override val autoSkipCreditsFlow: Flow<Boolean> = flowOf(false)
-    override val autoPlayNextFlow: Flow<Boolean> = flowOf(true)
+    override val autoPlayNextFlow = MutableStateFlow(true)
     override val themeMusicEnabledFlow: Flow<Boolean> = flowOf(false)
     override val themeMusicLoopFlow: Flow<Boolean> = flowOf(false)
     override val hdrEnabledFlow: Flow<Boolean> = flowOf(true)
@@ -2587,7 +2672,9 @@ private class FakePlayerSettingsStore(
     override suspend fun setIntroSkipMode(value: IntroSkipMode) = Unit
     override suspend fun setBufferingQualityMode(value: BufferingQualityMode) = Unit
     override suspend fun setAutoSkipCredits(value: Boolean) = Unit
-    override suspend fun setAutoPlayNext(value: Boolean) = Unit
+    override suspend fun setAutoPlayNext(value: Boolean) {
+        autoPlayNextFlow.value = value
+    }
     override suspend fun setThemeMusicEnabled(value: Boolean) = Unit
     override suspend fun setThemeMusicLoop(value: Boolean) = Unit
     override suspend fun setHdrEnabled(value: Boolean) = Unit

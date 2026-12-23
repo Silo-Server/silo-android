@@ -11,6 +11,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
@@ -40,9 +42,21 @@ fun DescriptionTranslationSection(
     }
 }
 
-/** "Translating description…" progress under an overview. */
+/**
+ * "Translating description…" progress under an overview. [compact] is the
+ * icon-only form for dense rows such as episode cards.
+ */
 @Composable
-fun TranslatingDescriptionLabel(modifier: Modifier = Modifier) {
+fun TranslatingDescriptionLabel(modifier: Modifier = Modifier, compact: Boolean = false) {
+    val label = stringResource(CommonR.string.detail_translation_translatingDescription)
+    if (compact) {
+        CircularProgressIndicator(
+            modifier = modifier.size(11.dp).semantics { contentDescription = label },
+            strokeWidth = 1.5.dp,
+            color = DetailTertiaryText,
+        )
+        return
+    }
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -53,7 +67,7 @@ fun TranslatingDescriptionLabel(modifier: Modifier = Modifier) {
             strokeWidth = 2.dp,
         )
         Text(
-            text = stringResource(CommonR.string.detail_translation_translatingDescription),
+            text = label,
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
