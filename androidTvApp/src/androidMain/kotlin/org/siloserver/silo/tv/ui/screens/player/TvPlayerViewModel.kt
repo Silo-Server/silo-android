@@ -6715,6 +6715,9 @@ class TvPlayerViewModel(
     fun dismissNextUp() {
         if (nextUpTransitionGate.isActive) return
         autoAdvanceHandled = true
+        // Staying wins over a shuffle advance still waiting for the server:
+        // its late answer must not switch playback.
+        shuffleAdvanceJob?.cancel()
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
         _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }

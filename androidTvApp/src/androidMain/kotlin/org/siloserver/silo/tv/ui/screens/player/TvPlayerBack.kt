@@ -79,8 +79,8 @@ internal fun tvPlayerBackStep(
             TvPlayerBackStep.Answered
         state.qualityOffered && !state.showControls -> TvPlayerBackStep.DismissQualityOffer
         // Back on Up Next is Keep Watching, as Menu is on Apple TV. With
-        // nothing left to return to it leaves, like Exit Playback.
-        state.showNextUp && state.nextUpKeepsWatching -> TvPlayerBackStep.KeepWatching
+        // nothing left to return to, or an error, it leaves, like Exit Playback.
+        playerShown && state.showNextUp && state.nextUpKeepsWatching -> TvPlayerBackStep.KeepWatching
         state.showNextUp -> TvPlayerBackStep.Leave
         playerShown && state.hudOpen -> TvPlayerBackStep.CloseHud
         state.partyPanelOpen -> TvPlayerBackStep.ClosePartyPanel
