@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import org.siloserver.silo.common.R as CommonR
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -351,6 +352,7 @@ internal fun TvWatchPartyEffects(
     repository: WatchTogetherRepository = koinInject(),
 ) {
     val context = LocalContext.current
+    val strings = LocalResources.current
     val latestReturnToLobby by rememberUpdatedState(onReturnToLobby)
     val latestPartyEnded by rememberUpdatedState(onPartyEnded)
 
@@ -385,7 +387,7 @@ internal fun TvWatchPartyEffects(
             if (room != null) return@collectLatest
             delay(ROOM_MISSING_EXIT_MS)
             if (watchParty.playback.ended.value == null) {
-                Toast.makeText(context, context.getString(CommonR.string.player_watchParty_unavailable), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, strings.getString(CommonR.string.player_watchParty_unavailable), Toast.LENGTH_SHORT).show()
                 latestPartyEnded()
             }
         }

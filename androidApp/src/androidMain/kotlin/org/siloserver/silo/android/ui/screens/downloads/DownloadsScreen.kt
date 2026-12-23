@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -132,6 +133,7 @@ fun DownloadsScreen(
         selectedEntryIds = emptySet()
     }
     val context = LocalContext.current
+    val strings = LocalResources.current
     val coroutineScope = rememberCoroutineScope()
 
     // Surface delete/refresh failures — without this the error in uiState
@@ -247,7 +249,7 @@ fun DownloadsScreen(
                             onOpenExternalDownload = { item ->
                                 if (!openDownloadInExternalApp(context, item)) {
                                     coroutineScope.launch {
-                                        snackbarHostState.showSnackbar(context.getString(CommonR.string.reader_external_noApp))
+                                        snackbarHostState.showSnackbar(strings.getString(CommonR.string.reader_external_noApp))
                                     }
                                 }
                             },

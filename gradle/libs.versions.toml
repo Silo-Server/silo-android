@@ -1,10 +1,10 @@
 [versions]
-kotlin = "2.4.21"
-agp = "8.13.2"
-compose-multiplatform = "1.7.3"
+kotlin = "2.5.0"
+agp = "9.5.3"
+compose-bom = "2026.12.00"
 ktor = "3.1.2"
 kotlinx-serialization = "1.8.1"
-kotlinx-coroutines = "1.10.2"
+kotlinx-coroutines = "1.11.0"
 koin = "4.1.0"
 coil = "3.1.0"
 media3 = "1.11.0"
@@ -16,18 +16,13 @@ tvprovider = "1.0.0"
 work = "2.11.2"
 koin-workmanager = "4.1.0"
 zxing-core = "3.5.4"
-lifecycle = "2.10.0"
-lifecycle-kmp = "2.9.6"
-navigation = "2.9.8"
-activity-compose = "1.12.4"
-tv-compose = "1.0.1"
-haze = "1.6.10"
+lifecycle = "2.11.1"
+navigation = "2.10.2"
+activity-compose = "1.13.1"
+tv-compose = "1.1.0"
+haze = "2.3.0"
 desugar-jdk-libs = "2.1.5"
 robolectric = "4.18.1"
-# Compose UI test artifacts: pin to the androidx.compose.ui the app already
-# resolves at runtime, so the Robolectric harness exercises the same runtime
-# the app ships rather than dragging in a newer one.
-compose-ui-test = "1.9.2"
 ksp = "2.3.15"
 room = "2.8.5"
 androidx-test-core = "1.7.0"
@@ -46,7 +41,7 @@ jsoup = "1.24.1"
 # Google Cast (Chromecast, phone app only) + its MediaRouter dependency.
 play-services-cast-framework = "21.5.0"
 androidx-mediarouter = "1.7.0"
-androidx-window = "1.4.0"
+androidx-window = "1.5.1"
 # Silo Direct bundle, from its GitHub release (settings.gradle.kts).
 silo-direct = "0.1.1"
 
@@ -56,8 +51,16 @@ silo-direct = "0.1.1"
 bouncycastle-prov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bouncycastle" }
 bouncycastle-tls = { module = "org.bouncycastle:bctls-jdk18on", version.ref = "bouncycastle" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
-compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4", version.ref = "compose-ui-test" }
-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest", version.ref = "compose-ui-test" }
+# The BOM sets every Compose version, including the UI test artifacts, so the
+# Robolectric harness runs the same Compose the apps ship.
+compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
+compose-ui = { module = "androidx.compose.ui:ui" }
+compose-runtime = { module = "androidx.compose.runtime:runtime" }
+compose-foundation = { module = "androidx.compose.foundation:foundation" }
+compose-material3 = { module = "androidx.compose.material3:material3" }
+compose-material-icons-extended = { module = "androidx.compose.material:material-icons-extended" }
+compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
+compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
 androidx-room-runtime = { module = "androidx.room:room-runtime", version.ref = "room" }
 androidx-room-ktx = { module = "androidx.room:room-ktx", version.ref = "room" }
 androidx-room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
@@ -87,8 +90,8 @@ koin-android = { module = "io.insert-koin:koin-android", version.ref = "koin" }
 koin-compose = { module = "io.insert-koin:koin-compose", version.ref = "koin" }
 koin-compose-viewmodel = { module = "io.insert-koin:koin-compose-viewmodel", version.ref = "koin" }
 
-# KMP Lifecycle (ViewModel for shared module)
-lifecycle-viewmodel-kmp = { module = "org.jetbrains.androidx.lifecycle:lifecycle-viewmodel", version.ref = "lifecycle-kmp" }
+# ViewModel for the shared modules
+lifecycle-viewmodel = { module = "androidx.lifecycle:lifecycle-viewmodel", version.ref = "lifecycle" }
 
 # Compose / Android
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity-compose" }
@@ -103,9 +106,10 @@ coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version
 # SVG sign-in provider icons (the first-party OIDC plugin ships one).
 coil-svg = { module = "io.coil-kt.coil3:coil-svg", version.ref = "coil" }
 
-# Haze — backdrop blur for the phone app's floating tab bar (real blur on
+# Haze — backdrop blur for the phone app's top bars and Calendar header (real blur on
 # API 31+, tinted scrim fallback below).
 haze = { module = "dev.chrisbanes.haze:haze", version.ref = "haze" }
+haze-blur = { module = "dev.chrisbanes.haze:haze-blur", version.ref = "haze" }
 
 # Compose for TV — tv-foundation was merged into tv-material in 1.0.0 stable.
 tv-material = { module = "androidx.tv:tv-material", version.ref = "tv-compose" }
@@ -159,15 +163,12 @@ androidx-window = { module = "androidx.window:window", version.ref = "androidx-w
 silo-direct = { module = "org.siloserver:direct-android", version.ref = "silo-direct" }
 
 [plugins]
-kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 android-library = { id = "com.android.library", version.ref = "agp" }
-compose-multiplatform = { id = "org.jetbrains.compose", version.ref = "compose-multiplatform" }
 compose-compiler = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 androidx-room = { id = "androidx.room", version.ref = "room" }
 android-test = { id = "com.android.test", version.ref = "agp" }
-kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 androidx-baselineprofile = { id = "androidx.baselineprofile", version.ref = "benchmark" }
 google-services = { id = "com.google.gms.google-services", version.ref = "google-services" }

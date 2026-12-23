@@ -1,27 +1,16 @@
-// Kotlin 2.4 requires R8 9.1.29 or later. AGP 8.13 still bundles R8 8.x.
-buildscript {
-    repositories {
-        google()
-        mavenCentral()
-    }
-    dependencies {
-        classpath("com.android.tools:r8:9.1.57")
-    }
-}
+import com.android.build.api.variant.HasHostTestsBuilder
+import com.android.build.api.variant.HostTestBuilder
+import com.android.build.api.variant.LibraryAndroidComponentsExtension
 
 plugins {
-    alias(libs.plugins.kotlin.multiplatform) apply false
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
-    alias(libs.plugins.compose.multiplatform) apply false
     alias(libs.plugins.compose.compiler) apply false
     // Pinned once here so the :baselineprofile macrobenchmark module can apply
-    // com.android.test (shares the AGP artifact with com.android.application) and
-    // kotlin-android (shares the Kotlin artifact with kotlin-multiplatform)
+    // com.android.test (shares the AGP artifact with com.android.application)
     // without Gradle failing to reconcile their versions across modules.
     alias(libs.plugins.android.test) apply false
-    alias(libs.plugins.kotlin.android) apply false
     alias(libs.plugins.androidx.baselineprofile) apply false
 }
 
@@ -56,17 +45,31 @@ allprojects {
         }
     }
 
+    // Plugin 9 creates only debug unit tests unless asked. CI also runs the
+    // libraries' tests against release, where BuildConfig values differ. The
+    // apps turn their release unit tests off themselves.
+    plugins.withId("com.android.library") {
+        extensions.configure<LibraryAndroidComponentsExtension> {
+            beforeVariants(selector().withBuildType("release")) { variant ->
+                (variant as HasHostTestsBuilder)
+                    .hostTests[HostTestBuilder.UNIT_TEST_TYPE]
+                    ?.enable = true
+            }
+        }
+    }
+
     dependencyLocking {
         lockAllConfigurations()
     }
-}
 
-tasks.register("resolveAndLockAll") {
-    description = "Resolves every resolvable configuration so dependency locks can be written."
-    group = "build setup"
+    // One task per project, so `./gradlew resolveAndLockAll --write-locks`
+    // resolves the modules in parallel, each under its own project lock.
+    tasks.register("resolveAndLockAll") {
+        description = "Resolves this project's configurations so dependency locks can be written."
+        group = "build setup"
+        notCompatibleWithConfigurationCache("Resolves every configuration of the project")
 
-    doLast {
-        rootProject.allprojects.forEach { project ->
+        doLast {
             project.configurations
                 .filter { it.isCanBeResolved }
                 .forEach { it.incoming.resolutionResult.allComponents }

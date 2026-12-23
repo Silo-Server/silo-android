@@ -471,6 +471,7 @@ fun TvPlayerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val latestOnExit by rememberUpdatedState(onExit)
     val context = LocalContext.current
+    val strings = LocalResources.current
     val hdrDisplayController = remember { HdrDisplayController() }
     // Bind the playback display before anything plans: the ViewModel's
     // initializer starts loading as soon as it exists, so the binding has to
@@ -1815,7 +1816,7 @@ fun TvPlayerScreen(
     LaunchedEffect(state.subtitleFailureId) {
         val message = state.subtitleFailureMessage ?: return@LaunchedEffect
         // A catalog string a shared producer named, only while it still belongs to this message.
-        val text = state.subtitleFailureRes?.takeIf { it.message == message }?.let { context.getString(it.res) }
+        val text = state.subtitleFailureRes?.takeIf { it.message == message }?.let { strings.getString(it.res) }
             ?: context.resources.tvPlayerMessage(message)
         Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
         viewModel.onSubtitleFailureShown(state.subtitleFailureId)

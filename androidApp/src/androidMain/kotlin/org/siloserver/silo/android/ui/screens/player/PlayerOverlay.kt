@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -217,6 +218,7 @@ fun PlayerOverlay(
     val speedEnabled = !inRoom && !inGroup
 
     val context = LocalContext.current
+    val strings = LocalResources.current
 
     val introSkipState by viewModel.introSkipState.collectAsState()
     val trickplayThumbnail by viewModel.trickplayThumbnail.collectAsState()
@@ -304,7 +306,7 @@ fun PlayerOverlay(
         }
         if (nextGravity != videoGravity) {
             viewModel.onSetVideoGravity(nextGravity)
-            Toast.makeText(context, context.getString(mobileVideoGravityLabel(nextGravity)), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, strings.getString(mobileVideoGravityLabel(nextGravity)), Toast.LENGTH_SHORT).show()
         }
     }
     // Remote "display_message" from the control socket — show transiently.
@@ -325,7 +327,7 @@ fun PlayerOverlay(
             // An open sheet shows the reason itself.
             if (!aiTranslateVisible) {
                 aiFailureNotice = PlayerNotice(
-                    context.getString(CommonR.string.player_notice_aiSubtitlesFailed, failure.message.text(context)),
+                    strings.getString(CommonR.string.player_notice_aiSubtitlesFailed, failure.message.text(context)),
                     NoticeTone.Warning,
                 )
             }
