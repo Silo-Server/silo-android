@@ -568,6 +568,8 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
                     label = stringResource(CommonR.string.common_done),
                     onClick = onDismiss,
                     focusRequester = closeFocus,
+                    // The row stops at 560 dp by itself, short of this dialog.
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
