@@ -319,9 +319,18 @@ fun TvItemDetailScreen(
     // D5: while this TV is in a Watch Party, Play (and extras) first asks to
     // leave the party; leaving is never hidden behind a solo start.
     val watchPartyPlayGuard = rememberTvWatchPartyPlayGuard()
+    // Each start says where it came from, and only once it runs: the party can cancel it.
+    val guardedOnPlayEpisodeCard: (String, Int?, Boolean, Int?, Boolean, TvSubtitleLaunchSelection?, String?, Double?) -> Unit =
+        { playContentId, fileId, versionChosen, audioTrackIndex, audioPicked, subtitleSelection, itemType, resume ->
+            watchPartyPlayGuard.requestPlay {
+                viewModel.onPlaybackStarted(fromEpisodeCard = true)
+                onPlay(playContentId, fileId, versionChosen, audioTrackIndex, audioPicked, subtitleSelection, itemType, resume)
+            }
+        }
     val guardedOnPlay: (String, Int?, Boolean, Int?, Boolean, TvSubtitleLaunchSelection?, String?, Double?) -> Unit =
         { playContentId, fileId, versionChosen, audioTrackIndex, audioPicked, subtitleSelection, itemType, resume ->
             watchPartyPlayGuard.requestPlay {
+                viewModel.onPlaybackStarted(fromEpisodeCard = false)
                 onPlay(playContentId, fileId, versionChosen, audioTrackIndex, audioPicked, subtitleSelection, itemType, resume)
             }
         }
@@ -357,9 +366,14 @@ fun TvItemDetailScreen(
     OnViewerAccessChanged(koinInject<AccessChangeSignals>(), viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        // A return to an episode card runs as the page appears, not once its
+        // fade ends, so focus goes straight to the right card. The resume that
+        // follows has nothing left to do.
+        var returned = viewModel.returnsToEpisodeCard
+        if (returned) viewModel.refreshOnReturn()
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> viewModel.refreshOnReturn()
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> if (returned) returned = false else viewModel.refreshOnReturn()
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> viewModel.onRoutePaused()
                 else -> Unit
             }
@@ -426,6 +440,7 @@ fun TvItemDetailScreen(
             viewModel = viewModel,
             libraryId = libraryId,
             onPlay = guardedOnPlay,
+            onPlayEpisodeCard = guardedOnPlayEpisodeCard,
             onItemDetail = onItemDetail,
             onSimilarItemDetail = onSimilarItemDetail,
             onItemDetailReplace = onItemDetailReplace,
@@ -452,6 +467,8 @@ private fun TvDetailContent(
     viewModel: TvItemDetailViewModel,
     libraryId: Int?,
     onPlay: (contentId: String, fileId: Int?, versionChosen: Boolean, audioTrackIndex: Int?, audioPickedThisSession: Boolean, subtitleSelection: TvSubtitleLaunchSelection?, itemType: String?, resumePositionSeconds: Double?) -> Unit,
+    /** [onPlay] from an episode card of the Series rail, where focus returns to afterwards. */
+    onPlayEpisodeCard: (contentId: String, fileId: Int?, versionChosen: Boolean, audioTrackIndex: Int?, audioPickedThisSession: Boolean, subtitleSelection: TvSubtitleLaunchSelection?, itemType: String?, resumePositionSeconds: Double?) -> Unit,
     onItemDetail: (contentId: String) -> Unit,
     onSimilarItemDetail: (contentId: String) -> Unit,
     onItemDetailReplace: (contentId: String) -> Unit,
@@ -513,10 +530,14 @@ private fun TvDetailContent(
     // that card: a card outside the composed window leaves the requester
     // unattached and every retry doomed.
     var similarRestoreRequest by remember { mutableStateOf(0) }
+    val trailerEntries = remember(detail.videos, detail.extras) {
+        trailerRailEntries(detail)
+    }
     // Resolved against the CURRENT list, so it simply stays -1 until the rail
     // has loaded and becomes correct if the order changed.
     val pendingSimilarIndex = pendingSimilarContentId?.let { pendingId ->
         when (pendingReturnRail) {
+            TvDetailReturnRail.Trailers -> trailerEntries.indexOfFirst { it.key == pendingId }
             TvDetailReturnRail.Collections ->
                 state.collectionsRow?.returnIndex(state.collectionPreviewItems, pendingId) ?: -1
             // Explore all follows the box set's movies.
@@ -532,6 +553,7 @@ private fun TvDetailContent(
     val similarRestoreIndex = restoreIndexFor(TvDetailReturnRail.Similar)
     val boxSetRestoreIndex = restoreIndexFor(TvDetailReturnRail.BoxSet)
     val collectionsRestoreIndex = restoreIndexFor(TvDetailReturnRail.Collections)
+    val trailersRestoreIndex = restoreIndexFor(TvDetailReturnRail.Trailers)
     // Records the card a rail opened a page from, so Back lands on it again.
     fun recordReturn(rail: TvDetailReturnRail, returnKey: String) {
         pendingCastFocusIndex = -1
@@ -608,10 +630,12 @@ private fun TvDetailContent(
     val seriesPrimaryViewportActive = remember(detail.contentId) { mutableStateOf(false) }
     var seriesPrimaryFocusGeneration by remember(detail.contentId) { mutableStateOf(0) }
     var seriesHeroHeightPx by remember(detail.contentId) { mutableStateOf(0) }
-    val trailerEntries = remember(detail.videos, detail.extras) {
-        trailerRailEntries(detail)
-    }
     val detailContext = LocalContext.current
+
+    val episodeRailFocus = remember { FocusRequester() }
+    val railEpisodeId = rememberUpdatedState(state.nextUpEpisode?.contentId)
+    // Flipped by the rail when one of its cards genuinely gains focus.
+    val episodeCardFocused = remember { mutableStateOf(false) }
 
     // Default focus → Play (user-initiated), mirroring Apple's
     // `defaultFocus($playFocused, true, priority: .userInitiated)`. This
@@ -662,6 +686,24 @@ private fun TvDetailContent(
         // can outlive this one while it waits for the rail to load. It performs
         // the hero fallback itself if the target never turns up.
         if (pendingSimilarContentId != null) return@LaunchedEffect
+        // Back from an episode started on its card: focus goes to that card, or
+        // to the next one after a finished episode. Until the rail shows the
+        // selected episode its entry card is another one, and focusing that
+        // would select it. Play takes focus only if this fails.
+        if (viewModel.returnsToEpisodeCard) {
+            requestReturnFocus(
+                isPending = { viewModel.returnsToEpisodeCard && !episodeCardFocused.value },
+                isLoading = { viewModel.uiState.value.episodesLoading },
+                requestFocus = {
+                    if (railEpisodeId.value != null && railEpisodeId.value == viewModel.returnEpisodeId) {
+                        runCatching(episodeRailFocus::requestFocus)
+                    }
+                },
+            )
+            val viewerMovedOn = !viewModel.returnsToEpisodeCard
+            viewModel.onEpisodeCardReturnEnded()
+            if (viewerMovedOn || episodeCardFocused.value) return@LaunchedEffect
+        }
         listState.scrollToItem(0)
         heroActionFocus.claimPrimary(action = "entry_fallback")
         // Play's initial focus claim can enqueue its own bring-into-view before
@@ -1128,12 +1170,9 @@ private fun TvDetailContent(
             // is not, because the rail's own enter redirect produces one.
             // Returns false throughout: this observes, it never consumes.
             .onPreviewKeyEvent { event ->
-                if (
-                    pendingSimilarContentId != null &&
-                    event.type == KeyEventType.KeyDown &&
-                    event.key in tvDirectionalKeys
-                ) {
-                    pendingSimilarContentId = null
+                if (event.type == KeyEventType.KeyDown && event.key in tvDirectionalKeys) {
+                    if (pendingSimilarContentId != null) pendingSimilarContentId = null
+                    if (viewModel.returnsToEpisodeCard) viewModel.onEpisodeCardReturnEnded()
                 }
                 false
             }
@@ -1488,7 +1527,7 @@ private fun TvDetailContent(
                                         isShowingSeriesOverview = false
                                         viewModel.onSeriesEpisodeActivated(episode.contentId)
                                         val launch = seriesEpisodePlaybackLaunch(state, episode)
-                                        onPlay(
+                                        onPlayEpisodeCard(
                                             episode.contentId,
                                             launch.fileId,
                                             launch.versionChosen,
@@ -1516,6 +1555,7 @@ private fun TvDetailContent(
                                     }
                                 },
                                 gapRail = gapRail,
+                                railEntryFocus = episodeRailFocus,
                                 onGapFocused = { entry ->
                                     isShowingSeriesOverview = false
                                     focusedGapKey = entry.key
@@ -1526,6 +1566,7 @@ private fun TvDetailContent(
                                 // the selected season and the hero stay as they were.
                                 onSeasonGapFocused = { state.selectedSeason?.let(viewModel::onSeriesGapFocused) },
                                 onEpisodeFocused = { episode ->
+                                    episodeCardFocused.value = true
                                     focusedGapKey = null
                                     if (isSeriesDetail) {
                                         // Entering the rail swaps the hero's
@@ -1595,7 +1636,9 @@ private fun TvDetailContent(
                                 onSelectRemote = { video ->
                                     openYoutubeTrailer(detailContext, video)
                                 },
-                                onSelectLocal = { extra ->
+                                onSelectLocal = { entry ->
+                                    val extra = entry.extra
+                                    recordReturn(TvDetailReturnRail.Trailers, entry.key)
                                     onPlay(
                                         extra.contentId,
                                         extra.fileId,
@@ -1611,6 +1654,12 @@ private fun TvDetailContent(
                                     returnToHero
                                 } else {
                                     null
+                                },
+                                restoreFocusIndex = trailersRestoreIndex,
+                                restoreFocusRequester = similarReturnFocus.takeIf { trailersRestoreIndex >= 0 },
+                                restoreFocusRequest = similarRestoreRequest.takeIf { trailersRestoreIndex >= 0 } ?: 0,
+                                onEntryFocused = { key ->
+                                    if (key == pendingSimilarContentId) similarRestoreFocused.value = true
                                 },
                                 modifier = Modifier
                                     .onFocusChanged { focusState ->
@@ -2726,6 +2775,8 @@ private fun EpisodesSection(
     onEpisodeSelected: (EpisodeListItem) -> Unit,
     onEpisodeFocused: (EpisodeListItem) -> Unit = {},
     gapRail: EpisodeGapRail? = null,
+    /** Sits on the rail's entry card. */
+    railEntryFocus: FocusRequester? = null,
     onGapFocused: (EpisodeRailEntry) -> Unit = {},
     onSeasonGapFocused: () -> Unit = {},
     onCarouselEdgeRequested: (String, Int) -> Unit,
@@ -2870,6 +2921,7 @@ private fun EpisodesSection(
                             onDirectionUp = if (showsSeasonChips) null else onReturnToHero,
                             usesSeriesGeometry = isSeries,
                             carouselJump = state.carouselJump.takeIf { isSeries },
+                            entryFocusRequester = railEntryFocus,
                             hasPreviousEpisodes = isSeries && state.carouselPreviousSeason != null,
                             hasNextEpisodes = isSeries && state.carouselNextSeason != null,
                             carouselLoadError = state.carouselLoadError,
@@ -3421,7 +3473,7 @@ internal val TvDetailHorizontalInset = 50.dp
 private const val BoxSetExploreAllReturnId = "\u0000box-set-explore-all"
 
 /** The rail a pending focus return belongs to. */
-private enum class TvDetailReturnRail { Similar, BoxSet, Collections }
+private enum class TvDetailReturnRail { Similar, BoxSet, Collections, Trailers }
 
 private val TvDetailDefaultTint = Color(red = 0.04f, green = 0.12f, blue = 0.14f)
 private const val TvDetailTintOpacity = 0.42f
@@ -3624,6 +3676,35 @@ private const val RESTORE_DATA_TIMEOUT_MS = 1_500L
  * how long the viewer can be fighting a restore for.
  */
 private const val RESTORE_ATTACH_TIMEOUT_MS = 2_000L
+
+/** Enough frames for the episode rail to appear and scroll to its entry card. */
+private const val RETURN_FOCUS_MIN_FRAMES = 30
+
+/**
+ * Asks for focus each frame while [isPending]. A player screen can refuse to
+ * give focus up until it has faded out, so one request, or a few, can all be
+ * refused. When that screen goes, Android focuses the page's first control,
+ * Play, so [isPending] has to watch the card and not just any focus.
+ *
+ * Stops only after both [RESTORE_ATTACH_TIMEOUT_MS] and
+ * [RETURN_FOCUS_MIN_FRAMES]: a slow device can spend longer than the timeout
+ * drawing the page's first frames. Neither counts while [isLoading]: the next
+ * episode can be in a season that is still being read.
+ */
+private suspend fun requestReturnFocus(isPending: () -> Boolean, isLoading: () -> Boolean, requestFocus: () -> Unit) {
+    var startedAt = withFrameNanos { it }
+    var frames = 0
+    while (isPending()) {
+        requestFocus()
+        val now = withFrameNanos { it }
+        if (isLoading()) {
+            startedAt = now
+            frames = 0
+        } else if (++frames >= RETURN_FOCUS_MIN_FRAMES && now - startedAt >= RESTORE_ATTACH_TIMEOUT_MS * 1_000_000) {
+            return
+        }
+    }
+}
 
 /** Direction keys that count as the viewer steering for themselves. */
 private val tvDirectionalKeys = setOf(

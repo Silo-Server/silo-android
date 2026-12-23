@@ -1098,6 +1098,28 @@ class TvItemDetailViewModel(
         return true
     }
 
+    /**
+     * The playback over this page was started from an episode's card, so
+     * closing it puts focus back on the episode rail instead of Play, as on
+     * tvOS. Lives here, not in saved state: after process death the page
+     * opens on Play.
+     */
+    var returnsToEpisodeCard = false
+        private set
+
+    fun onPlaybackStarted(fromEpisodeCard: Boolean) {
+        returnsToEpisodeCard = fromEpisodeCard
+    }
+
+    /** Focus is back on the rail, went to Play instead, or the viewer moved on. */
+    fun onEpisodeCardReturnEnded() {
+        returnsToEpisodeCard = false
+    }
+
+    /** The episode a return selected, or null while its season is still loading. */
+    val returnEpisodeId: String?
+        get() = activeSeriesEpisodeContentId.takeIf { pendingReturnEpisodeId == null }
+
     /** Selects [pendingReturnEpisodeId] once its season is on the page. */
     private fun selectPendingReturnEpisode() {
         val id = pendingReturnEpisodeId ?: return
