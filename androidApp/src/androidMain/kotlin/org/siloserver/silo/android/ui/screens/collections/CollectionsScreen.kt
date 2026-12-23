@@ -16,15 +16,18 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.CollectionsBookmark
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -53,15 +56,29 @@ fun CollectionsScreen(
     onBackClick: () -> Unit,
     onCollectionClick: (String) -> Unit,
     viewModel: CollectionsViewModel = koinViewModel(),
+    newCollection: NewCollectionViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     OnViewerAccessChanged(koinInject<AccessChangeSignals>(), viewModel.accessChanges) { viewModel.refresh() }
+
+    // Coming back from a collection renamed or deleted on its page, or after making one.
+    // The first load is still running when the page opens.
+    val creating by newCollection.uiState.collectAsState()
+    LaunchedEffect(creating.created) {
+        if (!viewModel.uiState.value.isLoading) viewModel.refresh()
+    }
+    NewCollectionDialog(creating, newCollection)
 
     Scaffold(
         topBar = {
             SiloTopBar(
                 title = stringResource(CommonR.string.collections_title),
                 onBackClick = onBackClick,
+                actions = {
+                    IconButton(onClick = newCollection::open) {
+                        Icon(Icons.Filled.Add, contentDescription = stringResource(CommonR.string.collections_create_title))
+                    }
+                },
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -80,7 +97,7 @@ fun CollectionsScreen(
             state.collections.isEmpty() && state.groups.isEmpty() -> {
                 EmptyStateView(
                     title = stringResource(CommonR.string.collections_none),
-                    subtitle = stringResource(CommonR.string.collections_emptyLibraryBody),
+                    subtitle = stringResource(CommonR.string.collections_addTo_emptyBody),
                     icon = Icons.Outlined.CollectionsBookmark,
                     modifier = Modifier.padding(padding),
                 )

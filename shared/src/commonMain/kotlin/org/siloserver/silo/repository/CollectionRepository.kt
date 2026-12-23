@@ -43,7 +43,10 @@ class CollectionRepository(
         return collectionApi.captureProfile()?.let { Picker(it, contentId) }
     }
 
-    inner class Picker internal constructor(private val owner: AuthScopeSnapshot, private val contentId: String) {
+    /** A [Picker] without a title, for making an empty collection for the profile active now. */
+    suspend fun newCollection(): Picker? = collectionApi.captureProfile()?.let { Picker(it, contentId = null) }
+
+    inner class Picker internal constructor(private val owner: AuthScopeSnapshot, private val contentId: String?) {
         private fun editable(row: Collection): Boolean {
             return row.id.isNotBlank() && row.collectionType == "manual" && row.isOwnedBy(owner.profileId)
         }
@@ -66,6 +69,7 @@ class CollectionRepository(
         }
 
         private suspend fun loadRows(containsItem: Boolean): ApiResult<List<Collection>> {
+            if (contentId == null) return collectionApi.listCollections(owner).map { it.collections.filter(::editable) }
             if (containsItem) {
                 val marked = collectionApi.listCollections(owner, containsItem = contentId)
                 when (marked) {
@@ -89,7 +93,7 @@ class CollectionRepository(
 
         suspend fun setMembership(row: Collection, add: Boolean): ApiResult<Unit> {
             if (!writable) return unavailable()
-            if (!editable(row)) return invalidResponse()
+            if (contentId == null || !editable(row)) return invalidResponse()
             return if (add) collectionApi.addItem(row.id, contentId, owner)
             else collectionApi.removeItem(row.id, contentId, owner)
         }

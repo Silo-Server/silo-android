@@ -62,6 +62,7 @@ import org.siloserver.silo.android.push.PushNotificationPresenter
 import org.siloserver.silo.android.ui.screens.browse.BrowseViewModel
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailViewModel
 import org.siloserver.silo.android.ui.screens.collections.LibraryCollectionsViewModel
+import org.siloserver.silo.android.ui.screens.collections.NewCollectionViewModel
 import org.siloserver.silo.viewmodel.CalendarViewModel
 import org.siloserver.silo.viewmodel.CollectionsViewModel
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailViewModel
@@ -575,6 +576,7 @@ val androidModule = module {
     }
     viewModel { HistoryViewModel(get(), get()) }
     viewModel { CollectionsViewModel(get()) }
+    viewModel { NewCollectionViewModel(get()) }
     viewModel { params -> CollectionDetailViewModel(get(), get(), params.get()) }
     viewModel { params -> org.siloserver.silo.viewmodel.SectionBrowseViewModel(get(), params.get()) }
     viewModel { RequestsViewModel(get()) }

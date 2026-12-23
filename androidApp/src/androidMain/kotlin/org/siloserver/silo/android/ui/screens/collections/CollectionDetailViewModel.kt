@@ -423,7 +423,7 @@ class CollectionDetailViewModel(
 }
 
 /** After a conflict or a lost response, the collection must be read again before another write. */
-private fun ApiResult<*>.needsFreshRead() = this is ApiResult.NetworkError ||
+internal fun ApiResult<*>.needsFreshRead() = this is ApiResult.NetworkError ||
     (this is ApiResult.Error && (code == 412 || code == 408 || code >= 500 || error == "invalid_response"))
 
 private fun ApiResult<*>.isGone() = this is ApiResult.Error && code == 404

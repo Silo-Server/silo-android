@@ -753,7 +753,13 @@ fun MainScreen(
                     onSwitchProfileClick = ::switchProfileFromMenu,
                     onChangeAccountClick = ::changeAccountFromMenu,
                     onSignOutClick = ::signOutFromProfileMenu,
-                    sectionMenu = { if (forYou != null) ForYouSectionMenu(forYou) },
+                    sectionMenu = {
+                        if (forYou != null) {
+                            ForYouSectionMenu(forYou) {
+                                navController.navigate(Route.Collections().route) { launchSingleTop = true }
+                            }
+                        }
+                    },
                     leadingContent = {
                         if (forYou != null) {
                             ForYouHeader(forYou)

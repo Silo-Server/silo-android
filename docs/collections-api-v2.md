@@ -21,6 +21,10 @@ explicit caller action. Order snapshots with `has_more` cannot be submitted as a
 complete order. Moving to Ungrouped sends an explicit JSON null. PATCH no longer
 sends the create-only `collection_type` field.
 
+The phone Collections page, opened from the For You menu, makes empty manual
+collections. If a create loses its response, the list is read again before another
+create, so one that did go through is not made twice.
+
 The phone collection page offers Rename and Delete when the active profile made
 the collection. Each dialog fetches a canonical snapshot before it can write. After
 a conflict or a lost response, it keeps the typed name and offers Retry, which
