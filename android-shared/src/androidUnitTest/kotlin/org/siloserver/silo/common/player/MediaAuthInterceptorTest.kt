@@ -10,8 +10,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.runBlocking
-import okhttp3.Call
-import okhttp3.Connection
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -493,7 +491,7 @@ class MediaAuthInterceptorTest {
 
     private class CapturingChain(
         private val request: Request,
-    ) : Interceptor.Chain {
+    ) : Interceptor.Chain by unusedChain() {
         var capturedRequest: Request? = null
 
         override fun request(): Request = request
@@ -509,11 +507,6 @@ class MediaAuthInterceptorTest {
                 .build()
         }
 
-        override fun connection(): Connection? = null
-        override fun call(): Call = throw UnsupportedOperationException()
-        override fun connectTimeoutMillis(): Int = 0
-        override fun readTimeoutMillis(): Int = 0
-        override fun writeTimeoutMillis(): Int = 0
         override fun withConnectTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
         override fun withReadTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
         override fun withWriteTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
@@ -522,7 +515,7 @@ class MediaAuthInterceptorTest {
     private class SequenceChain(
         private val request: Request,
         private val responseCodes: List<Int>,
-    ) : Interceptor.Chain {
+    ) : Interceptor.Chain by unusedChain() {
         private var calls = 0
         val proceedCalls: Int get() = calls
         val capturedRequests = mutableListOf<Request>()
@@ -536,11 +529,6 @@ class MediaAuthInterceptorTest {
             return mediaAuthTestResponseFor(request, code)
         }
 
-        override fun connection(): Connection? = null
-        override fun call(): Call = throw UnsupportedOperationException()
-        override fun connectTimeoutMillis(): Int = 0
-        override fun readTimeoutMillis(): Int = 0
-        override fun writeTimeoutMillis(): Int = 0
         override fun withConnectTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
         override fun withReadTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
         override fun withWriteTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
@@ -651,3 +639,9 @@ private fun mediaAuthTestResponseFor(
         .message(if (code in 200..299) "OK" else "Error")
         .body(body.toResponseBody("application/json".toMediaType()))
         .build()
+
+/** The members of a chain the interceptor under test never calls. */
+private fun unusedChain(): Interceptor.Chain = java.lang.reflect.Proxy.newProxyInstance(
+    Interceptor.Chain::class.java.classLoader,
+    arrayOf(Interceptor.Chain::class.java),
+) { _, method, _ -> throw UnsupportedOperationException(method.name) } as Interceptor.Chain
