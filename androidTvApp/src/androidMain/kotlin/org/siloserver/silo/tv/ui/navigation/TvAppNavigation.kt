@@ -2305,9 +2305,6 @@ fun TvAppNavigation(
                         }
                     }
                 },
-                onOpenDetail = { contentId ->
-                    if (isTop()) navController.navigateToTvItemDetail(contentId)
-                },
                 onEnded = {
                     if (isTop()) {
                         navController.navigate(TvRoute.WatchPartyHub(showEnded = true).route) {

@@ -10,7 +10,10 @@ advertise `party_upgrades`.
 
 - The picker offers an exact episode with **See all episodes** alongside the
   primary action. A prior shared pick takes priority over the choosing
-  profile's usual season and episode. Continue Together uses shared history.
+  profile's usual season and episode. All episodes open inside the picker,
+  with what each member has seen. In a Host picks lobby one press stages an
+  episode; a suggestion or a change during playback is confirmed first.
+  Continue Together uses shared history.
   Continue Watching uses the viewer's Home data. Hide for me and Undo affect
   the corresponding party row only.
 - Host picks defaults to automatic episode advancement. **Wait for host**

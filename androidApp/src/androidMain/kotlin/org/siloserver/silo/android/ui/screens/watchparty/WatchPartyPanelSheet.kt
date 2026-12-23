@@ -146,7 +146,6 @@ internal fun WatchPartyPanelSheet(
             roomMembers = room.members,
             memberState = { contentId -> repository.memberState(contentId, features) },
             onPick = { item -> onReplaceTitle(item, playing) },
-            onOpenSeries = null,
             onDismiss = { pickerOpen = false },
         )
     }

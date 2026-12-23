@@ -363,7 +363,6 @@ private fun TvWatchPartyPanel(
                 pickerOpen = false
                 onReplaceTitle(item, playing)
             },
-            onOpenSeries = null,
             onDismiss = { pickerOpen = false },
         )
     }

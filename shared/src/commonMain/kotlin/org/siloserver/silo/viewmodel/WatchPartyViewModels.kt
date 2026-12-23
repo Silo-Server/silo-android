@@ -8,6 +8,8 @@ import org.siloserver.silo.network.getOrNull
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.model.catalog.EpisodesResponse
+import org.siloserver.silo.model.catalog.SeasonsResponse
 import org.siloserver.silo.model.watchtogether.AddSuggestionRequest
 import org.siloserver.silo.model.watchtogether.CreateRoomRequest
 import org.siloserver.silo.model.watchtogether.GuestControlPolicy
@@ -44,6 +46,7 @@ import org.siloserver.silo.watchtogether.parseWatchPartyInvite
 import org.siloserver.silo.watchtogether.watchPartyDestination
 import org.siloserver.silo.watchtogether.watchPartyEligibility
 import org.siloserver.silo.watchtogether.watchPartyErrorText
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.BufferOverflow
@@ -670,10 +673,28 @@ class WatchPartyPickerViewModel(
         val episodes = catalog.getEpisodes(seriesId, season.seasonNumber).getOrNull()
             ?.episodes?.sortedBy { it.episodeNumber } ?: return null
         if (!ownsMembership(membership)) return null
-        val next = episodes.firstOrNull { it.userData?.isInProgress == true }
-            ?: episodes.firstOrNull { it.userData?.played != true }
-            ?: episodes.firstOrNull() ?: return null
+        val next = episodes.partyResumeEpisode() ?: return null
         return PickerNextUp(next.contentId, next.seasonNumber, next.episodeNumber, next.title.orEmpty())
+    }
+
+    /** The season and episode list of [series]. It reads in [scope] and only while [membership] lasts. */
+    fun episodes(series: WatchPartySeries, membership: Long, scope: CoroutineScope): WatchPartyEpisodePicker {
+        val catalog = catalog
+        return WatchPartyEpisodePicker(
+            series = series,
+            scope = scope,
+            isCurrent = { ownsMembership(membership) },
+            readSeasons = { catalog?.getSeasons(series.contentId) ?: ApiResult.Success(SeasonsResponse()) },
+            readEpisodes = { season -> catalog?.getEpisodes(series.contentId, season) ?: ApiResult.Success(EpisodesResponse()) },
+            readHistory = { ids ->
+                val features = availability.features
+                if (features?.memberState != true) {
+                    null
+                } else {
+                    (repository.memberState(ids.take(features.maxMemberStateIds)) as? ApiResult.Success)?.data?.items
+                }
+            },
+        )
     }
 
     /** Load the shared rows when the server offers them; otherwise search alone. */
