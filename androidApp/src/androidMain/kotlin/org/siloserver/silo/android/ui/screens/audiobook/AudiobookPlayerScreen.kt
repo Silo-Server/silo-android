@@ -1,13 +1,16 @@
 package org.siloserver.silo.android.ui.screens.audiobook
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
@@ -43,6 +46,7 @@ import org.siloserver.silo.common.audiobook.AudioPlayerBackground
 import org.siloserver.silo.common.audiobook.rememberAudioCoverPalette
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.AudiobookPlayerUiState
 import org.siloserver.silo.common.player.AudiobookPlayerViewModel
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.android.ui.components.ErrorView
@@ -109,16 +113,8 @@ fun AudiobookPlayerScreen(
         )
         val error = state.errorText().takeUnless { state.offerSwitchToAutomatic }
         if (error != null && state.streamUrl == null) {
-            // Nothing is left to control, so the reason and a way on replace the
-            // player. Back keeps the book in the mini player only if its Play
-            // can start it again.
-            val onBack = if (state.canRetryPlayback && state.selectedFileId != null) onMinimize else onStop
-            BackHandler(onBack = onBack)
-            ErrorView(
-                message = error,
-                onRetry = if (state.canRetryPlayback) viewModel::retryPlayback else null,
-                onBack = onBack,
-            )
+            // Nothing is left to control, so the reason and a way on replace the player.
+            AudiobookErrorPage(state, error, viewModel::retryPlayback, onMinimize = onMinimize, onStop = onStop)
             return@Box
         }
         // Apple caps the player column at 560pt, centered, so a tablet or an
@@ -164,17 +160,7 @@ fun AudiobookPlayerScreen(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                // Ends the session; the chevron only minimizes (iOS xmark).
-                IconButton(
-                    onClick = onStop,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.Close,
-                        contentDescription = stringResource(CommonR.string.audiobook_player_stop),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                StopButton(onStop)
             }
             if (showBookmarksSheet) {
                 val bookmarks by viewModel.bookmarks.collectAsState()
@@ -324,6 +310,53 @@ fun AudiobookPlayerScreen(
 
             AboutBook(state.overview)
         }
+    }
+}
+
+/**
+ * Why the book can't play. Back keeps the book in the mini player only if its
+ * Play can start it again, and then Stop is here too: while the failure lasts,
+ * nothing else could close the book.
+ */
+@Composable
+private fun AudiobookErrorPage(
+    state: AudiobookPlayerUiState,
+    message: String,
+    onRetry: () -> Unit,
+    onMinimize: () -> Unit,
+    onStop: () -> Unit,
+) {
+    val backMinimizes = state.canRetryPlayback && state.selectedFileId != null
+    val onBack = if (backMinimizes) onMinimize else onStop
+    BackHandler(onBack = onBack)
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        if (backMinimizes) {
+            StopButton(onStop, Modifier.align(Alignment.End).padding(top = 8.dp, end = 24.dp))
+        }
+        // Scrolls when a short window or large text leaves the buttons no room.
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            ErrorView(
+                message = message,
+                onRetry = if (state.canRetryPlayback) onRetry else null,
+                onBack = onBack,
+                modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+            )
+        }
+    }
+}
+
+/** Ends the session; the chevron only minimizes (iOS xmark). */
+@Composable
+private fun StopButton(onStop: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(
+        onClick = onStop,
+        modifier = modifier.size(48.dp),
+    ) {
+        Icon(
+            Icons.Filled.Close,
+            contentDescription = stringResource(CommonR.string.audiobook_player_stop),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
