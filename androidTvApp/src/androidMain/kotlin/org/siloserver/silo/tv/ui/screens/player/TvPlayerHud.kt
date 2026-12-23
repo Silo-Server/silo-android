@@ -864,10 +864,7 @@ private fun HudStatsPanel(sections: List<PlaybackStatsSection>) {
             modifier = Modifier.width(HudStatsWidth),
             scroll = rememberScrollState(),
         ) {
-            Column {
-                HudEyebrow(stringResource(CommonR.string.options_tabStats))
-                HudStatsPane(sections)
-            }
+            HudStatsPane(sections)
         }
     }
 }
@@ -2101,7 +2098,8 @@ private fun HudStatsPane(sections: List<PlaybackStatsSection>, modifier: Modifie
                     if (index > 0) HudSectionSpacer()
                     HudEyebrow(section.title)
                     section.rows.forEach { row ->
-                        HudReadOnlyRow(label = row.label, value = row.value, maxValueLines = 2)
+                        // The server's warnings are whole sentences.
+                        HudReadOnlyRow(label = row.label, value = row.value, maxValueLines = 5)
                     }
                 }
             }

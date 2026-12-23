@@ -84,7 +84,8 @@ private fun StatsRow(label: String, value: String, separator: Boolean) {
                 text = value,
                 style = PlayerType.Value.copy(color = PlayerChrome.Paper),
                 textAlign = TextAlign.End,
-                maxLines = 2,
+                // The server's warnings are whole sentences.
+                maxLines = 5,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth(),
             )
