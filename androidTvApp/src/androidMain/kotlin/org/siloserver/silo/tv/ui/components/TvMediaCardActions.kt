@@ -62,7 +62,14 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.ui.rememberNotInterestedGeneration
+import org.siloserver.silo.model.catalog.NotInterested
+import org.siloserver.silo.repository.NotInterestedActions
 import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
 import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
@@ -80,11 +87,8 @@ data class TvMediaCardActions(
     val onSetWatched: ((watched: Boolean) -> Unit)? = null,
     val onToggleFavorite: ((favorite: Boolean) -> Unit)? = null,
     val onToggleWatchlist: ((inWatchlist: Boolean) -> Unit)? = null,
-    /**
-     * Marks or clears Not interested. Movies and series only; the row also
-     * needs the card's `user_state.not_interested`, which older servers omit.
-     */
-    val onToggleNotInterested: ((notInterested: Boolean) -> Unit)? = null,
+    /** The movie or series Not Interested marks; null hides the action. See [notInterestedTarget]. */
+    val notInterestedId: String? = null,
     /** Removes the card from its Home row; [removeFromHomeLabel] names the list it leaves. */
     val onRemoveFromHome: (() -> Unit)? = null,
     /** Null shows "Remove from Continue Watching". */
@@ -95,7 +99,6 @@ data class TvMediaCardActions(
             onSetWatched == null &&
             onToggleFavorite == null &&
             onToggleWatchlist == null &&
-            onToggleNotInterested == null &&
             onRemoveFromHome == null
 }
 
@@ -111,8 +114,8 @@ fun TvMediaCardContextMenu(
     isPlayed: Boolean,
     isFavorite: Boolean,
     isInWatchlist: Boolean,
-    /** Null when the server sent no Not interested state, which hides the row. */
-    isNotInterested: Boolean? = null,
+    /** Null when the server sent no Not Interested state, which hides the action. */
+    isNotInterested: Boolean?,
 ) {
     // Nothing to compose while closed — this is called for every card in
     // every rail, so the requester/position-provider allocations below must
@@ -134,7 +137,6 @@ fun TvMediaCardContextMenu(
         actions.onSetWatched != null -> TvMenuAction.Watched
         actions.onToggleFavorite != null -> TvMenuAction.Favorite
         actions.onToggleWatchlist != null -> TvMenuAction.Watchlist
-        actions.onToggleNotInterested != null && isNotInterested != null -> TvMenuAction.NotInterested
         else -> TvMenuAction.RemoveFromHome
     }
 
@@ -258,22 +260,8 @@ private fun TvMediaCardMenuRows(
             },
         )
     }
-    if (isNotInterested != null) actions.onToggleNotInterested?.let { toggle ->
-        TvMenuRow(
-            text = stringResource(
-                if (isNotInterested) CommonR.string.cardMenu_showInRecommendations else CommonR.string.cardMenu_notInterested,
-            ),
-            icon = if (isNotInterested) Icons.Default.ThumbUp else Icons.Default.ThumbDown,
-            onClick = {
-                toggle(!isNotInterested)
-                onDismiss()
-            },
-            modifier = if (firstAction == TvMenuAction.NotInterested) {
-                Modifier.focusRequester(firstRowFocus)
-            } else {
-                Modifier
-            },
-        )
+    if (actions.notInterestedId != null && isNotInterested != null) {
+        TvNotInterestedMenuRow(actions.notInterestedId, isNotInterested, onDismiss)
     }
     actions.onRemoveFromHome?.let { remove ->
         TvMenuRow(
@@ -290,6 +278,28 @@ private fun TvMediaCardMenuRows(
             },
         )
     }
+}
+
+/** [contentId] when Not Interested can mark it: a movie or series, never an episode or season. */
+internal fun notInterestedTarget(contentId: String, type: String?): String? =
+    contentId.takeIf { it.isNotBlank() && NotInterested.canMark(type) }
+
+@Composable
+private fun TvNotInterestedMenuRow(contentId: String, isNotInterested: Boolean, onDismiss: () -> Unit) {
+    val controller: NotInterestedActions = koinInject()
+    val generation = rememberNotInterestedGeneration(controller, contentId) ?: return
+    // The screen outlives the popup. MembershipNoticeHost handles unconfirmed writes.
+    val scope = LocalLifecycleOwner.current.lifecycleScope
+    TvMenuRow(
+        text = stringResource(
+            if (isNotInterested) CommonR.string.cardMenu_showInRecommendations else CommonR.string.cardMenu_notInterested,
+        ),
+        icon = if (isNotInterested) Icons.Default.ThumbUp else Icons.Default.ThumbDown,
+        onClick = {
+            scope.launch { controller.set(generation, contentId, !isNotInterested) }
+            onDismiss()
+        },
+    )
 }
 
 private val MenuSelectKeys = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter)
@@ -321,7 +331,6 @@ private enum class TvMenuAction {
     Watched,
     Favorite,
     Watchlist,
-    NotInterested,
     RemoveFromHome,
 }
 

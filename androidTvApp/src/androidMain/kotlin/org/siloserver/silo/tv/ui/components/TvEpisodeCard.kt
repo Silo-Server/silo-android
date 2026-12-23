@@ -39,9 +39,6 @@ import androidx.tv.material3.CardDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import org.siloserver.silo.common.overlays.CardOverlayVariant
-import org.siloserver.silo.common.overlays.CardOverlays
-import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.tv.ui.theme.RowDimens
 import org.siloserver.silo.tv.ui.theme.cardScaled
@@ -92,7 +89,6 @@ fun TvEpisodeCard(
     contentKey: Any? = null,
     onLongClick: (() -> Unit)? = null,
 ) {
-    val overlayState = LocalCardOverlayUiState.current
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
 
@@ -111,6 +107,7 @@ fun TvEpisodeCard(
             isPlayed = userState?.played == true,
             isFavorite = userState?.isFavorite == true,
             isInWatchlist = userState?.inWatchlist == true,
+            isNotInterested = null,
         )
 
         Card(
@@ -149,24 +146,12 @@ fun TvEpisodeCard(
                         ),
                 )
 
-                // Card-overlay badge layer. Over the still + scrim, under the
-                // play affordance + progress bar. Never intercepts focus.
-                // The lower badges sit in the corner like the upper ones, and
-                // rise clear of the progress bar when the card draws one.
-                if (overlayState.enabled && overlay != null) {
-                    CardOverlays(
-                        data = overlay,
-                        prefs = overlayState.prefs,
-                        variant = CardOverlayVariant.Wide,
-                        scale = TvCardOverlayScale,
-                        bottomInset = if (progress != null && progress > 0f) {
-                            TvEpisodeCardOverlayProgressBottomInset
-                        } else {
-                            TvEpisodeCardOverlayBottomInset
-                        },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
+                TvCardOverlays(
+                    overlay = overlay,
+                    userState = userState,
+                    wide = true,
+                    hasProgressBar = progress != null && progress > 0f,
+                )
 
                 if (progress != null) WatchProgressBar(progress, height = WatchProgressBarDefaults.TvHeight)
             }
@@ -229,13 +214,3 @@ fun tvEpisodeCardWidth(): Dp = TvEpisodeCardWidth.cardScaled()
 
 /** Hoisted so every card shares one instance instead of allocating a shape per composition. */
 private val TvEpisodeCardShape = RoundedCornerShape(8.dp)
-
-/** Unscaled, scaled by [TvCardOverlayScale]: the badges' bottom inset on a card without progress. */
-private val TvEpisodeCardOverlayBottomInset = 12.dp
-
-/**
- * Unscaled. Scaled by [TvCardOverlayScale] it puts the badges just above
- * the progress bar.
- */
-private val TvEpisodeCardOverlayProgressBottomInset =
-    WatchProgressBarDefaults.BadgeClearance / TvCardOverlayScale

@@ -80,6 +80,12 @@ fun WatchPartyLobbyScreen(
     var confirmEnd by rememberSaveable { mutableStateOf(false) }
     var confirmHostLeave by rememberSaveable { mutableStateOf(false) }
 
+    LaunchedEffect(room?.selectionRevision, room?.phase, state.features?.stagedSelection) {
+        if (room != null && state.features?.stagedSelection == true && repository.takeCountdownPicker(room)) {
+            pickerMode = WatchPartyPickMode.Stage
+        }
+    }
+
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { Toast.makeText(context, it.text(context), Toast.LENGTH_SHORT).show() }
     }
@@ -160,6 +166,8 @@ fun WatchPartyLobbyScreen(
         }
 
         override fun start() = viewModel.start().let { }
+        override fun resume() = viewModel.resumePlayback()
+        override fun setAutoAdvance(enabled: Boolean) = viewModel.setAutoAdvance(enabled)
 
         override fun setLobbyReady(ready: Boolean) = viewModel.setLobbyReady(ready)
 
@@ -172,7 +180,7 @@ fun WatchPartyLobbyScreen(
         }
 
         override fun setPolicy(policy: GuestControlPolicy) {
-            if (room.guestControlPolicy != policy) viewModel.setGuestPolicy(policy)
+            viewModel.setGuestPolicy(policy)
         }
 
         override fun leave() {

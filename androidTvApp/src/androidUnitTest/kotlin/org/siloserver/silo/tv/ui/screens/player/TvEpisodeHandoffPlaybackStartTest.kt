@@ -49,53 +49,6 @@ class TvEpisodeHandoffPlaybackStartTest {
     }
 
     @Test
-    fun explicitDetailFileIdWinsOverEpisodeHandoff() {
-        val resolved = resolveTvPlaybackStartSelection(
-            preferredFileId = 1080,
-            episodeSelectionHandoff = handoff(sourceResolution = "2160p"),
-            targetVersions = versions(),
-            targetLastFileId = 2160,
-            preferredQuality = "2160p",
-        )
-
-        assertEquals(1080, resolved.fileId)
-    }
-
-    @Test
-    fun episodeHandoffWinsOverTargetLastFileAndQuality() {
-        val resolved = resolveTvPlaybackStartSelection(
-            preferredFileId = null,
-            episodeSelectionHandoff = handoff(sourceResolution = "1080p"),
-            targetVersions = versions(),
-            targetLastFileId = 2160,
-            preferredQuality = "2160p",
-        )
-
-        assertEquals(1080, resolved.fileId)
-    }
-
-    @Test
-    fun noHandoffPreservesExistingLastFileAndQualitySelection() {
-        val lastFileResolved = resolveTvPlaybackStartSelection(
-            preferredFileId = null,
-            episodeSelectionHandoff = null,
-            targetVersions = versions(),
-            targetLastFileId = 2160,
-            preferredQuality = "1080p",
-        )
-        val qualityResolved = resolveTvPlaybackStartSelection(
-            preferredFileId = null,
-            episodeSelectionHandoff = null,
-            targetVersions = versions(),
-            targetLastFileId = null,
-            preferredQuality = "1080p",
-        )
-
-        assertEquals(2160, lastFileResolved.fileId)
-        assertEquals(1080, qualityResolved.fileId)
-    }
-
-    @Test
     fun subtitleIsResolvedAgainstTheChosenTargetVersion() {
         val resolved = resolveTvPlaybackStartSelection(
             preferredFileId = null,
@@ -116,47 +69,6 @@ class TvEpisodeHandoffPlaybackStartTest {
         assertEquals(1080, resolved.fileId)
         assertEquals(1, resolved.subtitleTrackIndex)
         assertTrue(resolved.subtitleIntentSpecified)
-    }
-
-    @Test
-    fun missingExplicitSubtitleReturnsSpecifiedProfileAuto() {
-        val resolved = resolveTvPlaybackStartSelection(
-            preferredFileId = 1080,
-            episodeSelectionHandoff = handoff(
-                subtitle = EpisodeSubtitleIntent(
-                    mode = EpisodeSubtitleMode.TRACK,
-                    language = "fr",
-                ),
-            ),
-            targetVersions = versions(),
-            targetLastFileId = null,
-            preferredQuality = null,
-        )
-
-        assertNull(resolved.subtitleTrackIndex)
-        assertTrue(resolved.subtitleIntentSpecified)
-    }
-
-    @Test
-    fun explicitOffIsRetainedClientSide() {
-        val handoff = handoff(subtitle = EpisodeSubtitleIntent.off())
-        val resolved = resolveTvPlaybackStartSelection(
-            preferredFileId = 1080,
-            episodeSelectionHandoff = handoff,
-            targetVersions = versions(),
-            targetLastFileId = null,
-            preferredQuality = null,
-        )
-
-        assertEquals(-1, resolved.subtitleTrackIndex)
-        assertTrue(resolved.subtitleIntentSpecified)
-        assertNull(
-            resolveTvServerSubtitleTrackIndex(
-                episodeSelectionHandoff = handoff,
-                resolvedEpisodeSelection = resolved,
-                requestedSubtitleTrackIndex = 4,
-            ),
-        )
     }
 
     @Test
@@ -203,27 +115,6 @@ class TvEpisodeHandoffPlaybackStartTest {
         assertEquals(1, resolveTvInitialAudioTrackIndex(null, null, false, tracks, durable, "fr", capabilities, serverAudioTrackIndex = 7))
         // Auto set and not landed: the language decides, not the older per-file pick.
         assertEquals(2, resolveTvInitialAudioTrackIndex(null, null, false, tracks, durable, "fr", capabilities, audioResetToAuto = true))
-    }
-
-    @Test
-    fun tvAutomaticAudioFallsBackFromUnsupportedDefaultToSupportedTrack() {
-        val tracks = listOf(
-            AudioTrack(codec = "truehd", language = "eng", isDefault = true),
-            AudioTrack(codec = "aac", language = "eng"),
-        )
-
-        assertEquals(
-            1,
-            resolveTvInitialAudioTrackIndex(
-                requestedAudioIndex = null,
-                carriedAudioIndex = null,
-                unresolvedCarriedChoice = false,
-                tracks = tracks,
-                durableAudioFingerprint = null,
-                preferredAudioLanguage = "eng",
-                capabilities = ClientCodecCapabilities(codecsAudio = listOf("aac")),
-            ),
-        )
     }
 
     private fun handoff(

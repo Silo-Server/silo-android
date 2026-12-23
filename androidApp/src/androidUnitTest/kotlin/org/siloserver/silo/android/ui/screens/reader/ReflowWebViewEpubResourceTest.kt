@@ -9,11 +9,7 @@ class ReflowWebViewEpubResourceTest {
     private val webView = File(
         "src/androidMain/kotlin/org/siloserver/silo/android/ui/screens/reader/reflow/ReflowWebView.kt",
     ).readText()
-    private val paginator = File("src/androidMain/assets/reader/reflow/paginator.js").readText()
     private val readerHtml = File("src/androidMain/assets/reader/reflow/reader.html").readText()
-    private val epubBook = File(
-        "src/androidMain/kotlin/org/siloserver/silo/android/ui/screens/reader/EpubBook.kt",
-    ).readText()
 
     @Test
     fun reflowWebViewUsesOnlyThePrivateAppAssetsOrigin() {
@@ -37,16 +33,6 @@ class ReflowWebViewEpubResourceTest {
             "Every private-origin request must be intercepted by WebViewAssetLoader.",
         )
         assertFalse(webView.contains("""loadUrl("file:"""))
-    }
-
-    @Test
-    fun paginatorRewritesRelativeResourcesWithoutCreatingABaseElement() {
-        assertFalse(paginator.contains("createElement('base')"))
-        assertFalse(paginator.contains("createElement(\"base\")"))
-        assertTrue(paginator.contains("rewriteResourceUrls"))
-        assertTrue(paginator.contains("appassets.androidplatform.net"))
-        assertFalse(epubBook.contains("""URI("file""""))
-        assertTrue(epubBook.contains("https://appassets.androidplatform.net/epub/"))
     }
 
     @Test

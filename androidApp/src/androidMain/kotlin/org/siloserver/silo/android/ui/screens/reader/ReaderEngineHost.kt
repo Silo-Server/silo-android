@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -102,6 +103,7 @@ private fun ExternalReadingPanel(
     onToggleChrome: () -> Unit,
 ) {
     val context = LocalContext.current
+    val strings = LocalResources.current
     val target = remember(state.localUri, state.localDisplayName, state.format) {
         DownloadOpenTarget.from(
             isComplete = !state.localUri.isNullOrBlank(),
@@ -147,7 +149,7 @@ private fun ExternalReadingPanel(
             onClick = {
                 val openTarget = target ?: return@Button
                 if (!openDownloadTargetInExternalApp(context, openTarget)) {
-                    Toast.makeText(context, context.getString(CommonR.string.reader_external_noApp), Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, strings.getString(CommonR.string.reader_external_noApp), Toast.LENGTH_LONG).show()
                 }
             },
         ) {

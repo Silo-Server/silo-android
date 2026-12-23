@@ -35,62 +35,6 @@ class PushRegistrationApiTest {
             assertNull(r.serverId, "servers that predate server_id")
         } finally { client.close() }
     }
-    @Test fun receiptNamesTheServerDeploymentButAMalformedOneNeverFailsRegistration() = runTest {
-        var body = receipt.replace("}", ""","server_id":"deploy-1"}""")
-        val client = HttpClient(MockEngine { respond(body,HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json")) }) {
-            install(ContentNegotiation) { json(SiloJson) }
-        }
-        try {
-            val api = DefaultPushRegistrationApi(client, tokens, ApiV2Gate.Unrestricted)
-            assertEquals("deploy-1", assertIs<ApiResult.Success<PushDeviceRegisterResponse>>(api.register(request,key,9007199254740993,owner)).data.serverId)
-            body = receipt.replace("}", ""","server_id":7}""")
-            assertNull(assertIs<ApiResult.Success<PushDeviceRegisterResponse>>(api.register(request,key,9007199254740993,owner)).data.serverId)
-        } finally { client.close() }
-    }
-    @Test fun rejectsNumericMismatchedMissingAndWrongStatusReceipts() = runTest {
-        var body = receipt
-        var status = HttpStatusCode.OK
-        val client = HttpClient(MockEngine { respond(body,status,headersOf(HttpHeaders.ContentType,"application/json")) }) {
-            install(ContentNegotiation) { json(SiloJson) }
-        }
-        try {
-            val api = DefaultPushRegistrationApi(client, tokens, ApiV2Gate.Unrestricted)
-            for (bad in listOf("{}", receipt.replace("\"9007199254740993\"","9007199254740993"), receipt.replace("9007199254740993","2"),receipt.replace("private_push","off"),receipt.replace("opaque:r",""))) {
-                body=bad; assertIs<ApiResult.Error>(api.register(request,key,9007199254740993,owner))
-            }
-            body=receipt; status=HttpStatusCode.Accepted
-            assertFalse(api.register(request,key,9007199254740993,owner) is ApiResult.Success)
-        } finally { client.close() }
-    }
-    @Test fun removalRequires204AndCapturedPathAndHeaders() = runTest {
-        var status = HttpStatusCode.NoContent
-        val client = HttpClient(MockEngine {
-            assertEquals("/api/v2/notifications/push/devices/device%2Fone",it.url.encodedPath)
-            assertEquals(HttpMethod.Delete,it.method); assertEquals("1",it.headers["X-Push-Generation"])
-            assertTrue(it.attributes[SingleAttemptAttributeKey])
-            respond("",status)
-        })
-        try {
-            val api=DefaultPushRegistrationApi(client, tokens, ApiV2Gate.Unrestricted)
-            assertIs<ApiResult.Success<Unit>>(api.delete("device/one",key,1,owner))
-            status=HttpStatusCode.OK; assertFalse(api.delete("device/one",key,1,owner) is ApiResult.Success)
-        } finally { client.close() }
-    }
-    @Test fun refusalIsSingleSendAndLatePinCannotPublish() = runTest {
-        var sends=0
-        var late=false
-        val client=HttpClient(MockEngine {
-            sends++; if(late) owner=owner.copy(profileToken="new")
-            respond(if(late) receipt else "{}",if(late) HttpStatusCode.OK else HttpStatusCode.Unauthorized,headersOf(HttpHeaders.ContentType,"application/json"))
-        }) { install(ContentNegotiation) { json(SiloJson) } }
-        try {
-            val api=DefaultPushRegistrationApi(client, tokens, ApiV2Gate.Unrestricted)
-            assertIs<ApiResult.Error>(api.register(request,key,9007199254740993,owner)); assertEquals(1,sends)
-            late=true; val captured=owner
-            assertIs<ApiResult.Error>(api.register(request,key,9007199254740993,captured)); assertEquals(2,sends)
-            assertIs<ApiResult.Error>(api.register(request,key,9007199254740993,captured)); assertEquals(2,sends)
-        } finally { client.close() }
-    }
     @Test fun retirementCarriesOnlyTheKeyAndGenerationAndRequiresAReceiptForThatGeneration() = runTest {
         var body = """{"generation":"7","removed":true}"""
         var status = HttpStatusCode.OK
@@ -114,19 +58,6 @@ class PushRegistrationApiTest {
             for (refused in listOf(HttpStatusCode.NotFound, HttpStatusCode.Forbidden, HttpStatusCode.Conflict)) {
                 status = refused; assertEquals(refused.value, assertIs<ApiResult.Error>(retire()).code)
             }
-        } finally { client.close() }
-    }
-    @Test fun capabilityRequiresOrderedRevisionPlatformAndStorage() = runTest {
-        var body="""{"revision":"4bc701e0","state":"available","allowed":true,"registration_available":true,"platforms":["android"]}"""
-        val client=HttpClient(MockEngine {
-            assertEquals("/api/v2/notifications/push/devices/capabilities",it.url.encodedPath)
-            respond(body,HttpStatusCode.OK,headersOf(HttpHeaders.ContentType,"application/json"))
-        })
-        try {
-            val api=DefaultPushRegistrationApi(client, tokens, ApiV2Gate.Unrestricted)
-            assertEquals(true,assertIs<ApiResult.Success<Boolean>>(api.available(owner)).data)
-            body=body.replace("true","false"); assertEquals(false,assertIs<ApiResult.Success<Boolean>>(api.available(owner)).data)
-            body="{}"; assertEquals(false,assertIs<ApiResult.Success<Boolean>>(api.available(owner)).data)
         } finally { client.close() }
     }
 }

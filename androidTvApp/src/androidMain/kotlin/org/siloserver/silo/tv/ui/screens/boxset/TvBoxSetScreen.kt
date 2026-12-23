@@ -135,13 +135,13 @@ private fun BoxSetContent(
         { movie: SectionItem ->
             coordinator.tvCardActions(
                 contentId = movie.contentId,
+                type = movie.type,
                 context = context,
                 // The view model follows the write, so it runs as long as the view model does.
                 scope = viewModel.viewModelScope,
                 onWatchedChanged = { watched -> viewModel.onMovieWatchedChanged(movie.contentId, watched) },
                 onWatchedWriteFailed = { viewModel.onMovieWatchedWriteFailed(movie.contentId) },
                 onWatchedWriteSucceeded = { viewModel.onMovieWatchedWriteSucceeded(movie.contentId) },
-                offersNotInterested = org.siloserver.silo.model.catalog.NotInterested.canMark(movie.type),
             )
         }
     }

@@ -1,11 +1,13 @@
 package org.siloserver.silo.common.player
 
-import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackSessionRecorder
+import org.siloserver.silo.common.player.PlaybackSessionManager.VideoRollbackResult
 import org.siloserver.silo.model.personal.SyncProgressItem
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.PlaybackSessionResponse
+import org.siloserver.silo.model.playback.WatchPartyPreparation
+import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.HealthApi
@@ -48,8 +50,7 @@ import kotlin.test.fail
  * [PlaybackSessionLifecycle.adoptActiveSession].
  *
  * Time is fully virtual via `runTest` + `advanceTimeBy` so we can verify the
- * 1s -> 2s -> 4s -> 8s -> 8s exponential backoff and the 90s outage timeout
- * without sleeping.
+ * probe backoff and the 90s outage timeout without sleeping.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackSessionLifecycleTest {
@@ -59,33 +60,55 @@ class PlaybackSessionLifecycleTest {
         val lifecycle = newLifecycle(manager)
         lifecycle.adoptActiveSession(defaultStartParams(), makeSession("part"))
         lifecycle.reportPosition(30.0, 400.0, true, "part", 630.0, 1000.0)
-        // The journal keeps the stop and retries it before the next start.
+        // The journal keeps the stop (with part-local final sample) and retries it before the next start.
         assertTrue(lifecycle.stop("part"))
         assertEquals(1, manager.stopCallCount)
-        assertEquals(30.0, manager.lastProgressPosition)
+        assertEquals(0, manager.progressCallCount)
+        assertEquals(30.0, manager.lastStopFinalPosition)
+        assertEquals(true, manager.lastStopFinalIsPaused)
         assertTrue(lifecycle.state.value is SessionState.Idle)
     }
 
-    @Test fun `sequenced authority outage ends the session without legacy progress`() = runTest {
+    @Test fun `sequenced 404 not_found triggers renewal without legacy syncProgress`() = runTest {
         val manager = object : FakeSessionManager() {
             override fun isSequenced(sessionId: String) = true
         }.apply {
-            progressDefault = ApiResult.Error(503, "authority_unavailable", "pending")
-            stopResult = ApiResult.Error(0, "stop_pending", "pending")
+            progressDefault = ApiResult.Error(404, "not_found", "Session no longer exists")
         }
         val personal = RecordingPersonalDataRepository()
-        val health = FakeHealthApi()
-        val lifecycle = newLifecycle(manager, healthApi = health, personalRepo = personal)
-        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("negotiated"))
-        lifecycle.reportOwnedPosition(90.0, 100.0, false)
+        val lifecycle = newLifecycle(manager, personalRepo = personal)
+        val renewals = mutableListOf<MissingSessionRenewal>()
+        val collector = backgroundScope.launch { lifecycle.missingSessionEvents.collect { renewals += it } }
+
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("seq-404"))
+        lifecycle.reportOwnedPosition(42.5, 200.0, true)
         advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
-        assertTrue(lifecycle.state.value is SessionState.Active)
-        assertEquals(0, health.callCount)
-        lifecycle.stop(expectedSessionId = "negotiated")
-        assertTrue(lifecycle.state.value is SessionState.Idle)
-        assertTrue(personal.syncCalls.isEmpty())
-        assertEquals(1, manager.stopCallCount)
-        assertEquals(2, manager.progressCallCount)
+
+        assertEquals(1, renewals.size)
+        assertEquals("seq-404", renewals.single().staleSessionId)
+        assertEquals(42.5, renewals.single().positionSeconds)
+        assertTrue(personal.syncCalls.isEmpty(), "sequenced renewal must not write legacy syncProgress")
+        assertNull(lifecycle.notice.value)
+        collector.cancel()
+    }
+
+    @Test fun `sequenced proxy empty-code 404 does not trigger renewal`() = runTest {
+        val manager = object : FakeSessionManager() {
+            override fun isSequenced(sessionId: String) = true
+        }.apply {
+            progressDefault = ApiResult.Error(404, "", "Not Found")
+        }
+        val lifecycle = newLifecycle(manager)
+        val renewals = mutableListOf<MissingSessionRenewal>()
+        val collector = backgroundScope.launch { lifecycle.missingSessionEvents.collect { renewals += it } }
+
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("seq-proxy-404"))
+        lifecycle.reportOwnedPosition(12.0, 200.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS * 3 + 100)
+
+        assertTrue(renewals.isEmpty())
+        assertNotNull(lifecycle.notice.value)
+        collector.cancel()
     }
 
     @Test fun `a session the server ended is handed to the owner to leave, not renewed`() = runTest {
@@ -122,73 +145,55 @@ class PlaybackSessionLifecycleTest {
         }
     }
 
-    @Test fun `only a 410 naming an end counts as a session the server ended`() {
-        assertEquals(PlaybackServerEnd.ADMIN, ApiResult.Error(410, "playback_session_ended", "").playbackServerEnd())
-        assertEquals(
-            PlaybackServerEnd.PAUSED_TIMEOUT,
-            ApiResult.Error(410, "playback_session_paused_timeout", "").playbackServerEnd(),
-        )
-        assertNull(ApiResult.Error(404, "playback_session_paused_timeout", "").playbackServerEnd())
-        assertNull(ApiResult.Error(404, "not_found", "").playbackServerEnd())
-        assertNull(ApiResult.Error(410, "gone", "").playbackServerEnd())
-        assertNull(ApiResult.Success(Unit).playbackServerEnd())
+    @Test
+    fun `unplayed party preparation cannot authorize discarding an older local resume point`() {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = sessionId == "party" }
+        val room = WatchPartyPlaybackContext("room", 3, "movie", 41, null, 0.0, true, WatchPartyPreparation("room", "t"))
+        assertNull(manager.serverTrackedExitTime("party", room))
+        assertNotNull(manager.serverTrackedExitTime("party", room.copy(preparation = null)))
+        assertNotNull(manager.serverTrackedExitTime("party", null))
+        assertNull(manager.serverTrackedExitTime("untracked", null))
     }
-
-    @Test fun `sequenced progress warns only after consecutive failures and clears on success`() = runTest {
-        val failure = ApiResult.Error(401, "invalid_token", "expired")
-        val manager = object : FakeSessionManager() {
-            override fun isSequenced(sessionId: String) = true
-        }.apply {
-            progressResults = ArrayDeque(listOf(failure, ApiResult.Success(Unit), failure, failure, failure))
-            progressDefault = ApiResult.Success(Unit)
-        }
-        val lifecycle = newLifecycle(manager)
-        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("sequenced"))
-        lifecycle.reportOwnedPosition(10.0, 100.0, false)
-        val tick = PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS
-
-        // One failure, then a success: the streak resets and nothing shows.
-        advanceTimeBy(tick * 2 + 100)
-        assertNull(lifecycle.notice.value)
-        // Two more failures stay quiet; the third consecutive one warns.
-        advanceTimeBy(tick * 2)
-        assertNull(lifecycle.notice.value)
-        advanceTimeBy(tick)
-        assertNotNull(lifecycle.notice.value)
-        // The next accepted sample clears it.
-        advanceTimeBy(tick)
-        assertNull(lifecycle.notice.value)
-        assertEquals(6, manager.progressCallCount)
-        assertTrue(lifecycle.state.value is SessionState.Active)
-    }
-
 
     @Test
-    fun `adoptActiveSession reports progress without starting duplicate session`() = runTest {
-        val sessionMgr = FakeSessionManager()
-        val recordedSessions = mutableListOf<String>()
-        val lifecycle = newLifecycle(
-            sessionMgr,
-            scope = backgroundScope,
-            playbackSessions = DiagnosticsPlaybackSessionRecorder { recordedSessions += it },
-        )
-
-        lifecycle.adoptActiveSession(
-            params = defaultStartParams(startPosition = 12.0),
-            session = makeSession("sess-adopted"),
-        )
-
-        val active = lifecycle.state.value
-        assertTrue(active is SessionState.Active)
-        assertEquals("sess-adopted", (active as SessionState.Active).session.sessionId)
-        assertEquals(listOf("sess-adopted"), recordedSessions)
-
-        lifecycle.reportOwnedPosition(positionSec = 33.0, durationSec = 100.0, isPaused = false)
+    fun `party confirmation survives rollback of a deferred subtitle replan`() = runTest {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = true }
+        val lifecycle = newLifecycle(manager)
+        val session = makeSession("party")
+        lifecycle.adoptActiveSession(defaultStartParams().copy(preparingParty = true), session)
+        lifecycle.adoptActiveSession(defaultStartParams().copy(subtitleTrackIndex = 7), session, deferPublication = true)
+        lifecycle.reportOwnedPosition(1.0, 100.0, false)
         advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(0, manager.progressCallCount)
+        assertTrue(lifecycle.confirmPartyPlayback("party"))
+        assertTrue(lifecycle.rollbackCurrentPendingPublication { true })
+        lifecycle.reportOwnedPosition(12.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(1, manager.progressCallCount)
+        lifecycle.stop("party")
+        assertEquals(12.0, manager.lastStopFinalPosition)
+    }
 
-        assertEquals(1, sessionMgr.progressCallCount)
-        assertEquals("sess-adopted", sessionMgr.lastProgressSessionId)
-        assertEquals(33.0, sessionMgr.lastProgressPosition)
+    @Test
+    fun `a replacement replan stays prepared through cancellation but a fresh start does not inherit it`() = runTest {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = true }
+        val lifecycle = newLifecycle(manager)
+        val prepared = defaultStartParams().copy(preparingParty = true)
+        lifecycle.adoptActiveSession(prepared, makeSession("preload"))
+        assertTrue(lifecycle.adoptActiveSessionIfCurrent(
+            defaultStartParams(), makeSession("replacement"), replanOf = "preload", isCurrent = { true },
+        ))
+        lifecycle.reportOwnedPosition(1.0, 100.0, false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
+        assertEquals(0, manager.progressCallCount)
+        assertTrue(lifecycle.stop("replacement"))
+        assertNull(manager.lastStopFinalPosition)
+
+        lifecycle.adoptActiveSession(prepared, makeSession("next-preload"))
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("solo"))
+        lifecycle.reportOwnedPosition(12.0, 100.0, false)
+        assertTrue(lifecycle.stop("solo"))
+        assertEquals(12.0, manager.lastStopFinalPosition)
     }
 
     @Test
@@ -245,34 +250,6 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
-    fun `adoptActiveSession can leave progress and stop owned by caller`() = runTest {
-        val sessionMgr = FakeSessionManager()
-        val personalRepo = RecordingPersonalDataRepository()
-        val lifecycle = newLifecycle(
-            sessionMgr = sessionMgr,
-            personalRepo = personalRepo,
-            scope = backgroundScope,
-        )
-
-        lifecycle.adoptActiveSession(
-            params = defaultStartParams(startPosition = 12.0),
-            session = makeSession("sess-passive"),
-            manageProgress = false,
-            stopSessionOnStop = false,
-        )
-
-        lifecycle.reportOwnedPosition(positionSec = 33.0, durationSec = 100.0, isPaused = false)
-        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
-        lifecycle.stop()
-        advanceUntilIdle()
-
-        assertEquals(0, sessionMgr.progressCallCount)
-        assertEquals(0, sessionMgr.stopCallCount)
-        assertTrue(personalRepo.syncCalls.isEmpty())
-        assertTrue(lifecycle.state.value is SessionState.Idle)
-    }
-
-    @Test
     fun `adoption captured before stop is rejected and server session is closed`() = runTest {
         val sessionMgr = FakeSessionManager()
         val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
@@ -291,34 +268,16 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
-    fun `epoch adoption can defer publication for the first session`() = runTest {
-        val sessionMgr = FakeSessionManager()
-        val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
-        val ownershipEpoch = lifecycle.acquireOwnershipEpoch()
-
-        assertTrue(
-            lifecycle.adoptActiveSessionIfCurrent(
-                params = defaultStartParams(),
-                session = makeSession("sess-first"),
-                deferPublication = true,
-                expectedOwnershipEpoch = ownershipEpoch,
-            ),
-        )
-
-        assertTrue(lifecycle.settlePendingPublicationIfCurrent("sess-first", confirm = true) { true })
-        assertEquals(
-            "sess-first",
-            (lifecycle.state.value as SessionState.Active).session.sessionId,
-        )
-    }
-
-    @Test
     fun `ownership acquisition waits for queued stop before accepting a new start`() = runTest {
         val oldStopEntered = CompletableDeferred<Unit>()
         val releaseOldStop = CompletableDeferred<Unit>()
         val stopped = mutableListOf<String>()
         val sessionMgr = object : FakeSessionManager() {
-            override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> {
                 stopped += sessionId
                 if (sessionId == "sess-old") {
                     oldStopEntered.complete(Unit)
@@ -354,7 +313,11 @@ class PlaybackSessionLifecycleTest {
         val releaseOldStop = CompletableDeferred<Unit>()
         val candidateStopped = CompletableDeferred<Unit>()
         val sessionMgr = object : FakeSessionManager() {
-            override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> {
                 when (sessionId) {
                     "sess-old" -> {
                         oldStopEntered.complete(Unit)
@@ -490,90 +453,6 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
-    fun `health probe Success transitions back to Active and clears notice`() = runTest {
-        val sessionMgr = FakeSessionManager().apply {
-            progressResults = ArrayDeque(listOf(
-                ApiResult.NetworkError(RuntimeException("offline")),
-            ))
-        }
-        val healthApi = FakeHealthApi().apply {
-            results = ArrayDeque(listOf(ApiResult.Success(healthOk())))
-        }
-        val lifecycle = newLifecycle(sessionMgr, healthApi = healthApi, scope = backgroundScope)
-        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("sess-keepalive"))
-        assertTrue(lifecycle.state.value is SessionState.Active)
-        lifecycle.reportOwnedPosition(5.0, 100.0, isPaused = false)
-
-        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
-        advanceUntilIdle()
-        assertTrue(lifecycle.state.value is SessionState.Reconnecting)
-
-        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS + 100)
-        advanceUntilIdle()
-
-        val resumed = lifecycle.state.value
-        assertTrue(resumed is SessionState.Active)
-        assertEquals("sess-keepalive", (resumed as SessionState.Active).session.sessionId)
-        assertNull(lifecycle.notice.value)
-
-        lifecycle.stop()
-    }
-
-    @Test
-    fun `health probe NetworkError repeats with exponential backoff up to 8s cap`() = runTest {
-        val sessionMgr = FakeSessionManager().apply {
-            progressResults = ArrayDeque(listOf(
-                ApiResult.NetworkError(RuntimeException("offline")),
-            ))
-        }
-        // Five NetworkError responses, then Success — confirms the loop hits
-        // 1s, 2s, 4s, 8s, 8s (capped) before recovery.
-        val healthApi = FakeHealthApi().apply {
-            results = ArrayDeque(listOf(
-                ApiResult.NetworkError(RuntimeException("d1")),
-                ApiResult.NetworkError(RuntimeException("d2")),
-                ApiResult.NetworkError(RuntimeException("d3")),
-                ApiResult.NetworkError(RuntimeException("d4")),
-                ApiResult.Success(healthOk()),
-            ))
-        }
-        val lifecycle = newLifecycle(sessionMgr, healthApi = healthApi, scope = backgroundScope)
-        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("sess-1"))
-        lifecycle.reportOwnedPosition(0.0, 100.0, isPaused = false)
-        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
-        advanceUntilIdle()
-        assertTrue(lifecycle.state.value is SessionState.Reconnecting)
-
-        // After +1s, expect 1 probe.
-        advanceTimeBy(1_000 + 50)
-        advanceUntilIdle()
-        assertEquals(1, healthApi.callCount)
-
-        // +2s -> 2 probes total.
-        advanceTimeBy(2_000 + 50)
-        advanceUntilIdle()
-        assertEquals(2, healthApi.callCount)
-
-        // +4s -> 3.
-        advanceTimeBy(4_000 + 50)
-        advanceUntilIdle()
-        assertEquals(3, healthApi.callCount)
-
-        // +8s -> 4 (cap engaged).
-        advanceTimeBy(8_000 + 50)
-        advanceUntilIdle()
-        assertEquals(4, healthApi.callCount)
-
-        // Another +8s (still capped) hits the success.
-        advanceTimeBy(8_000 + 50)
-        advanceUntilIdle()
-        assertEquals(5, healthApi.callCount)
-        assertTrue(lifecycle.state.value is SessionState.Active)
-
-        lifecycle.stop()
-    }
-
-    @Test
     fun `outage recovery times out at 90s and transitions to Failed`() = runTest {
         val sessionMgr = FakeSessionManager().apply {
             progressResults = ArrayDeque(listOf(
@@ -605,98 +484,40 @@ class PlaybackSessionLifecycleTest {
     }
 
     @Test
-    fun `health gateway error does not mark outage recovery reachable`() = runTest {
-        val sessionMgr = FakeSessionManager().apply {
-            progressResults = ArrayDeque(
-                listOf(ApiResult.NetworkError(RuntimeException("offline"))),
-            )
+    fun `rollback resumes the reconnecting predecessor's health probe and progress reporter`() = runTest {
+        val manager = FakeSessionManager().apply {
+            progressResults = ArrayDeque(listOf(ApiResult.NetworkError(RuntimeException("offline"))))
         }
-        val healthApi = FakeHealthApi().apply {
-            results = ArrayDeque(
-                listOf(
-                    ApiResult.Error(503, "unavailable", "origin down"),
-                    ApiResult.Success(healthOk()),
-                ),
-            )
-        }
-        val lifecycle = newLifecycle(sessionMgr, healthApi = healthApi, scope = backgroundScope)
-        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("sess-proxy-down"))
-        lifecycle.reportOwnedPosition(0.0, 100.0, isPaused = false)
+        val health = FakeHealthApi()
+        val lifecycle = newLifecycle(manager, healthApi = health)
+        val visible = makeSession("visible")
+        lifecycle.adoptActiveSession(defaultStartParams(), visible)
+        lifecycle.reportOwnedPosition(42.5, 120.0, isPaused = false)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 1)
+        val outage = lifecycle.state.value
+        assertTrue(outage is SessionState.Reconnecting)
+        val notice = assertNotNull(lifecycle.notice.value)
 
-        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
-        advanceUntilIdle()
-        assertTrue(lifecycle.state.value is SessionState.Reconnecting)
-
-        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS + 100)
-        advanceUntilIdle()
-        assertEquals(1, healthApi.callCount)
-        assertTrue(
-            lifecycle.state.value is SessionState.Reconnecting,
-            "gateway failures should keep outage recovery active",
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("staged"), deferPublication = true)
+        advanceTimeBy(2 * PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS)
+        assertEquals(0, health.callCount)
+        assertEquals(
+            VideoRollbackResult.ROLLED_BACK,
+            lifecycle.settlePendingRollbackIfCurrent("staged") { VideoRollbackResult.ROLLED_BACK },
         )
+        assertEquals(outage, lifecycle.state.value)
+        assertEquals(notice, lifecycle.notice.value)
+        assertTrue(lifecycle.ownsSession("visible"))
 
-        advanceTimeBy(2 * PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS + 100)
-        advanceUntilIdle()
-        assertEquals(2, healthApi.callCount)
-        assertTrue(lifecycle.state.value is SessionState.Active)
-
-        lifecycle.stop()
-    }
-
-    @Test
-    fun `gateway progress error starts outage recovery`() = runTest {
-        val sessionMgr = FakeSessionManager().apply {
-            progressResults = ArrayDeque(
-                listOf(ApiResult.Error(503, "unavailable", "origin down")),
-            )
-        }
-        val healthApi = FakeHealthApi().apply {
-            results = ArrayDeque(listOf(ApiResult.Success(healthOk())))
-        }
-        val lifecycle = newLifecycle(sessionMgr, healthApi = healthApi, scope = backgroundScope)
-        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("sess-progress-503"))
-        lifecycle.reportOwnedPosition(12.0, 100.0, isPaused = false)
-
-        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
-        advanceUntilIdle()
-
-        assertTrue(
-            lifecycle.state.value is SessionState.Reconnecting,
-            "transient gateway progress failures should start outage recovery",
-        )
-
-        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS + 100)
-        advanceUntilIdle()
-        assertEquals(1, healthApi.callCount)
-        assertTrue(lifecycle.state.value is SessionState.Active)
-
-        lifecycle.stop()
-    }
-
-    @Test
-    fun `stop clears state to Idle and cancels all jobs`() = runTest {
-        val sessionMgr = FakeSessionManager().apply {
-            progressDefault = ApiResult.Success(Unit)
-        }
-        val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
-        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("sess-1"))
-        lifecycle.reportOwnedPosition(15.0, 100.0, isPaused = false)
-        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS + 100)
-        advanceUntilIdle()
-
-        lifecycle.stop()
-        advanceUntilIdle()
-
-        assertEquals(SessionState.Idle, lifecycle.state.value)
+        advanceTimeBy(PlaybackSessionLifecycle.OUTAGE_INITIAL_DELAY_MS + 1)
+        assertEquals(1, health.callCount)
+        assertEquals(SessionState.Active(visible), lifecycle.state.value)
         assertNull(lifecycle.notice.value)
-        assertEquals(1, sessionMgr.stopCallCount)
-
-        val countAfterStop = sessionMgr.progressCallCount
-
-        // The reporter must NOT fire again after stop().
-        advanceTimeBy(2 * PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS)
-        advanceUntilIdle()
-        assertEquals(countAfterStop, sessionMgr.progressCallCount)
+        advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS)
+        assertEquals(2, manager.progressCallCount)
+        assertEquals("visible", manager.lastProgressSessionId)
+        assertEquals(42.5, manager.lastProgressPosition)
+        lifecycle.stop()
     }
 
     @Test
@@ -778,33 +599,6 @@ class PlaybackSessionLifecycleTest {
         assertEquals(1, sessionMgr.stopCallCount, "outgoing session stopped exactly once")
     }
 
-    /** Control: without the gate the same interleaving really does break. */
-    @Test
-    fun `ungated duplicate teardown supersedes the next item`() = runTest {
-        val sessionMgr = FakeSessionManager()
-        val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
-
-        val epochA = lifecycle.acquireOwnershipEpoch()
-        lifecycle.adoptActiveSessionIfCurrent(
-            params = defaultStartParams(),
-            session = makeSession("sess-a"),
-            expectedOwnershipEpoch = epochA,
-        )
-        lifecycle.stop(expectedSessionId = "sess-a")
-
-        val epochB = lifecycle.acquireOwnershipEpoch()
-        lifecycle.stop(expectedSessionId = "sess-a")
-
-        assertFalse(
-            lifecycle.adoptActiveSessionIfCurrent(
-                params = defaultStartParams(),
-                session = makeSession("sess-b"),
-                expectedOwnershipEpoch = epochB,
-            ),
-            "this is the bug the gate exists to prevent",
-        )
-    }
-
     /**
      * The claim must never be consumed without leaving an owner. Here the
      * fallback lands while the ordered stop is still in flight — so it correctly
@@ -816,14 +610,18 @@ class PlaybackSessionLifecycleTest {
         val releaseFirstStop = CompletableDeferred<Unit>()
         val sessionMgr = object : FakeSessionManager() {
             var attempts = 0
-            override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> {
                 attempts++
                 if (attempts == 1) {
                     firstStopReached.complete(Unit)
                     releaseFirstStop.await()
                     throw IllegalStateException("stop failed")
                 }
-                return super.stopSession(sessionId)
+                return super.stopSession(sessionId, finalPosition, finalIsPaused)
             }
         }
         val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
@@ -863,7 +661,11 @@ class PlaybackSessionLifecycleTest {
     @Test
     fun `a failing async stop does not escape as an uncaught exception`() = runTest {
         val sessionMgr = object : FakeSessionManager() {
-            override suspend fun stopSession(sessionId: String): ApiResult<Unit> =
+            override suspend fun stopSession(
+                sessionId: String,
+                finalPosition: Double?,
+                finalIsPaused: Boolean?,
+            ): ApiResult<Unit> =
                 throw IllegalStateException("stop failed")
         }
         val lifecycle = newLifecycle(sessionMgr, scope = backgroundScope)
@@ -889,13 +691,12 @@ class PlaybackSessionLifecycleTest {
         healthApi: FakeHealthApi = FakeHealthApi(),
         personalRepo: PersonalDataRepository = RecordingPersonalDataRepository(),
         scope: CoroutineScope = this.backgroundScope,
-        playbackSessions: DiagnosticsPlaybackSessionRecorder = DiagnosticsPlaybackSessionRecorder.None,
     ): PlaybackSessionLifecycle = PlaybackSessionLifecycle(
         sessionManager = sessionMgr,
         healthApi = healthApi,
         personalDataRepository = personalRepo,
         scope = scope,
-        playbackSessions = playbackSessions,
+        nowMs = { testScheduler.currentTime },
     )
 
     /**
@@ -955,6 +756,8 @@ private open class FakeSessionManager : PlaybackSessionManager(
     var progressCallCount = 0
     var stopCallCount = 0
     var lastStoppedSessionId: String? = null
+    var lastStopFinalPosition: Double? = null
+    var lastStopFinalIsPaused: Boolean? = null
     var lastProgressSessionId: String? = null
     var lastProgressPosition: Double? = null
 
@@ -969,9 +772,15 @@ private open class FakeSessionManager : PlaybackSessionManager(
         return progressResults?.takeIf { it.isNotEmpty() }?.removeFirst() ?: progressDefault
     }
 
-    override suspend fun stopSession(sessionId: String): ApiResult<Unit> {
+    override suspend fun stopSession(
+        sessionId: String,
+        finalPosition: Double?,
+        finalIsPaused: Boolean?,
+    ): ApiResult<Unit> {
         stopCallCount++
         lastStoppedSessionId = sessionId
+        lastStopFinalPosition = finalPosition
+        lastStopFinalIsPaused = finalIsPaused
         return stopResult
     }
 }

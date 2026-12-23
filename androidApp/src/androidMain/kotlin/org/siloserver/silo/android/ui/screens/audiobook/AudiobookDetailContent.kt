@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.screens.detail.AdaptiveDetailHero
 import org.siloserver.silo.android.ui.screens.detail.DetailFactsList
@@ -77,6 +78,8 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.ui.components.ThumbhashImage
+import org.siloserver.silo.common.ui.eligibleResumePosition
+import org.siloserver.silo.common.ui.resumeFraction
 import org.siloserver.silo.model.audiobook.AudiobookNarration
 import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.FileVersion
@@ -142,8 +145,9 @@ fun AudiobookDetailContent(
     val positionSeconds = (detail.userData?.positionSeconds ?: 0.0).coerceAtLeast(0.0)
     val isFinished = detail.userData?.played == true ||
         (totalSeconds > 0.0 && positionSeconds > 0.0 && positionSeconds >= totalSeconds - 5.0)
-    // Resume only past 30s and before the end; a finished book plays again.
-    val resumeSeconds = positionSeconds.takeIf { it > 30.0 && !isFinished }
+    // Resume only past 30s and before the end. A second listen of a finished
+    // book has a saved place too, so the played flag doesn't rule Resume out.
+    val resumeSeconds = eligibleResumePosition(positionSeconds, totalSeconds)
     // Multi-part books get the stitched whole-book chapters (each starts at its
     // global offset); a single file keeps its own chapters.
     val chapters: List<VersionChapter> = remember(detail, timeline, playableVersion) {
@@ -189,9 +193,6 @@ fun AudiobookDetailContent(
         isFinished -> stringResource(CommonR.string.detail_playAgain)
         else -> stringResource(CommonR.string.common_play)
     }
-    val resumeFraction = resumeSeconds
-        ?.takeIf { totalSeconds > 0 }
-        ?.let { (it / totalSeconds).coerceIn(0.0, 1.0).toFloat() }
 
     val factsLine = listOfNotNull(
         detail.year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) },
@@ -204,7 +205,7 @@ fun AudiobookDetailContent(
             ?: detail.genres.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() },
     )
 
-    val feedState = rememberLazyListState()
+    val feedState = rememberDetailListState()
     // Feed the pinned header (see DetailScrollState).
     val detailScroll = LocalDetailScrollState.current
     if (detailScroll != null) {
@@ -256,7 +257,7 @@ fun AudiobookDetailContent(
                             else -> onPlayClick()
                         }
                     },
-                    primaryProgress = resumeFraction,
+                    primaryProgress = if (playableVersion == null) null else resumeFraction(resumeSeconds, totalSeconds),
                     // Audiobooks always play in the phone's own player.
                     playsOnConnectedTv = false,
                     isFavorite = isFavorite,

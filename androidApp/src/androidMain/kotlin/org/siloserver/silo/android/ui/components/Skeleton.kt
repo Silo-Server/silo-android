@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.theme.SiloSurfaceElevated
-import org.siloserver.silo.common.cards.LocalCardPresentation
 
 private val ShimmerHighlight = Color.White.copy(alpha = 0.06f)
 
@@ -82,8 +81,8 @@ fun MediaRowSkeleton(
     progress: Float,
     modifier: Modifier = Modifier,
     // Scaled and shaped like MediaCard so the placeholder boxes match the
-    // real cards that replace them: a 2:3.3 poster, or square for audiobooks.
-    posterWidth: Dp = 120.dp * LocalCardPresentation.current.posterSize.posterScale,
+    // real cards that replace them: a 2:3 poster, or square for audiobooks.
+    posterWidth: Dp = posterRowCardWidth(),
     posterAspect: Float = PosterArtworkAspectRatio,
     posterHeight: Dp = posterWidth / posterAspect,
     count: Int = 5,

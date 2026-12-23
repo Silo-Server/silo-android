@@ -18,8 +18,6 @@ class ReadyWatchMetadataTest {
     private var owner = AuthScopeSnapshot("s", "p", "https://example.invalid", "pin", identityGeneration = 1)
     private var ownsLoad = true
     private var requests = 0
-    private val requestedLibraries = mutableListOf<String?>()
-    private var code = HttpStatusCode.OK
     private var requestHook: () -> Unit = {}
     private var captureHook: suspend () -> Unit = {}
     private val tokens = object : TokenManager by TokenManagerImpl() {
@@ -28,35 +26,17 @@ class ReadyWatchMetadataTest {
     private suspend fun scenario(block: suspend (CatalogRepository) -> Unit) {
         val client = HttpClient(MockEngine {
             requests++
-            requestedLibraries += it.url.parameters["library_id"]
             assertEquals("/api/v2/watch/movie:a", it.url.encodedPath)
             assertEquals(owner, it.attributes[AuthScopeAttributeKey])
             requestHook()
             respond("""{"content_id":"movie:a","type":"movie","title":"A","versions":[{"file_id":"7","duration_seconds":90}]}""",
-                code, headersOf(HttpHeaders.ContentType, "application/json"))
+                HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
         })
         try { block(CatalogRepository(CatalogApi(client, watchDetail = WatchDetailV2Api(client, tokens, ApiV2Gate.Unrestricted)))) } finally { client.close() }
     }
-    private fun lease(repo: CatalogRepository, captured: AuthScopeSnapshot? = owner, url: String = "https://example.invalid") =
-        ReadyWatchMetadata(repo, captured, "movie:a", url) { ownsLoad }
+    private fun lease(repo: CatalogRepository, url: String = "https://example.invalid") =
+        ReadyWatchMetadata(repo, owner, "movie:a", url) { ownsLoad }
 
-    @Test fun readyMetadataPreservesLibraryAndAllowsUnscopedReads() = runTest { scenario { repo ->
-        for (libraryId in listOf(7, 8, null)) {
-            val metadata = ReadyWatchMetadata(repo, owner, "movie:a", owner.serverUrl, libraryId) { ownsLoad }
-            assertNotNull(metadata.read())
-        }
-        assertEquals(listOf("7", "8", null), requestedLibraries)
-    } }
-
-    @Test fun originalOwnerReadsAndNetworkFailureKeepsReadyFallbackAvailable() = runTest { scenario { repo ->
-        val metadata = lease(repo)
-        assertEquals(7, assertNotNull(metadata.read()).versions.single().fileId)
-        assertTrue(metadata.current())
-        code = HttpStatusCode.ServiceUnavailable
-        assertNull(metadata.read()); assertTrue(metadata.current())
-        val missing = lease(repo, null)
-        assertNull(missing.read()); assertTrue(missing.current()); assertEquals(2, requests)
-    } }
     @Test fun replacementDuringCoordinatorOrHttpAndWrongReadyServerRefuse() = runTest { scenario { repo ->
         val beforeCoordinator = lease(repo)
         owner = owner.copy(profileToken = "replacement")

@@ -1,6 +1,6 @@
 package org.siloserver.silo.domain.player
 
-/** The two connection speed tests. */
+/** Automatic and manual speed tests, including the two phases on capable servers. */
 enum class SpeedTestMode(
     /** The `size` the test asks the probe for. */
     val requestBytes: Long,
@@ -14,7 +14,19 @@ enum class SpeedTestMode(
 
     /** **Test speed** only: the rate held over the final seconds. */
     ACCURATE(requestBytes = 1_000_000_000, maxMs = 10_000, settleWindows = 6),
+
+    /** One connection for Auto, then four equal downloads sharing a single clock. */
+    BASELINE(requestBytes = 200_000_000, maxMs = 3_000, settleWindows = 5),
+    PARALLEL(requestBytes = 800_000_000, maxMs = 7_000, settleWindows = 6),
 }
+
+/**
+ * A test's own request size and time limit in place of its mode's, for a
+ * **Test speed** whose Silo Direct leg runs after it: both legs read for at
+ * most the same time, so their rates compare. A leg whose transfer ends
+ * before [maxMs] is a lower bound.
+ */
+data class SpeedTestLimits(val requestBytes: Long, val maxMs: Long)
 
 /** What a speed test measured: [kbps] from [bytes] over [durationMs], the windows (or whole transfer) the rate came from. */
 data class SpeedTestResult(
@@ -44,9 +56,13 @@ data class SpeedTestResult(
  * transfer instead.
  *
  * @param targetKbps `bandwidth_probe_target_kbps`; the accurate test ignores it.
+ * @param limits replace [mode]'s request size and time limit, and make a
+ *   transfer that ends before that time a lower bound.
  */
-class SpeedTestMeter(private val mode: SpeedTestMode, targetKbps: Int?) {
+class SpeedTestMeter(private val mode: SpeedTestMode, targetKbps: Int?, private val limits: SpeedTestLimits? = null) {
     private val target: Int? = targetKbps.takeIf { mode == SpeedTestMode.QUICK }
+    private val maxMs: Long = limits?.maxMs ?: mode.maxMs
+    private val requestBytes: Long = limits?.requestBytes ?: mode.requestBytes
 
     /** Bytes of each window closed so far, by window number. */
     private val closed = mutableListOf<Long>()
@@ -71,18 +87,18 @@ class SpeedTestMeter(private val mode: SpeedTestMode, targetKbps: Int?) {
      * test stops at its limit.
      */
     fun advanceTo(nowMs: Long) {
-        while (!stopped && (closed.size + 1) * WINDOW_MS <= nowMs) {
+        val throughMs = minOf(nowMs, maxMs)
+        while (!stopped && (closed.size + 1) * WINDOW_MS <= throughMs) {
             val bytes = openBytes
             closed += bytes
             openBytes = 0
-            val windowEndMs = closed.size * WINDOW_MS
             if (closed.size > 1 && target != null && rateKbps(bytes, 1) >= target) {
                 targetWindowBytes = bytes
-                stopAtMs = windowEndMs
-            } else if (windowEndMs >= mode.maxMs) {
-                stopAtMs = mode.maxMs
+                stopAtMs = closed.size * WINDOW_MS
             }
         }
+        // A limit can fall inside a window. Stop there without counting that partial window.
+        if (!stopped && nowMs >= maxMs) stopAtMs = maxMs
     }
 
     /** [bytes] arrived at [atMs]. */
@@ -106,7 +122,7 @@ class SpeedTestMeter(private val mode: SpeedTestMode, targetKbps: Int?) {
      * rate over the last complete windows after window 0, else the
      * whole-transfer average ([wholeTransfer]). Null when the test measured
      * nothing: no complete window after window 0 and a transfer that ended
-     * short of [SpeedTestMode.requestBytes], or under [MIN_KBPS], a target
+     * short of the request size, or under [MIN_KBPS], a target
      * under it included.
      */
     fun result(): SpeedTestResult? {
@@ -120,10 +136,12 @@ class SpeedTestMeter(private val mode: SpeedTestMode, targetKbps: Int?) {
         val bytes = counted.sum()
         val kbps = rateKbps(bytes, counted.size)
         val durationMs = (counted.size * WINDOW_MS).toInt()
+        // With limits, a transfer that ran out of bytes before its time could have gone faster.
+        val endedEarly = limits != null && endMs != null
         return when {
             kbps < MIN_KBPS -> null
             kbps > MAX_KBPS -> SpeedTestResult(MAX_KBPS, lowerBound = true, bytes = bytes, durationMs = durationMs)
-            else -> SpeedTestResult(kbps.toInt(), lowerBound = false, bytes = bytes, durationMs = durationMs)
+            else -> SpeedTestResult(kbps.toInt(), lowerBound = endedEarly, bytes = bytes, durationMs = durationMs)
         }
     }
 
@@ -136,7 +154,7 @@ class SpeedTestMeter(private val mode: SpeedTestMode, targetKbps: Int?) {
      */
     private fun wholeTransfer(): SpeedTestResult? {
         val end = endMs ?: return null
-        if (totalBytes < mode.requestBytes) return null
+        if (totalBytes < requestBytes) return null
         val average = totalBytes * 8 / end.coerceAtLeast(1)
         val kbps = (if (target != null && average >= target) target.toLong() else average).coerceAtMost(MAX_KBPS.toLong())
         if (kbps < MIN_KBPS) return null

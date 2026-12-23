@@ -24,6 +24,17 @@ class OfflineMediaResolver(
     private val storage: DownloadStorage,
     private val legacyImporter: LegacyDownloadImporter,
 ) {
+    /**
+     * Pre-warms the one-time legacy import check and underlying Room database
+     * off the playback path so the first online Play tap does not stall on
+     * cold SQLite initialization inside `tryLocalPlayback`.
+     */
+    suspend fun warm(serverId: String, accountId: String, profileId: String) {
+        legacyImporter.awaitImport(System.currentTimeMillis())
+        if (serverId.isNotBlank() && profileId.isNotBlank()) {
+            metadata.listSidecars(serverId, accountId, profileId)
+        }
+    }
 
     suspend fun listLocalMedia(
         serverId: String,

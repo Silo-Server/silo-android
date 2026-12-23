@@ -6,10 +6,9 @@ import kotlinx.serialization.Transient
 /**
  * One saved server in the multi-server registry.
  *
- * Mirrors the Swift `ServerEntry` shipped on iOS/tvOS. The [id] is a stable,
- * opaque token derived from the normalized URL — two URLs that normalize to
- * the same value share an id, so re-adding the same server upserts rather
- * than duplicates.
+ * The stable [id] owns local accounts and downloads. It is usually derived
+ * from the initial URL and survives address changes. Look up a saved entry
+ * by its current normalized URL when adding a server.
  *
  * Names: [fetchedName] is the server's native branding identity, with the
  * legacy health name used only when branding is unavailable;

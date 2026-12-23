@@ -25,6 +25,12 @@ sealed interface VideoPlaybackStartResult {
         val playbackPlan: PlaybackExecutionPlan? = null,
         val playbackPlanV3: PlaybackPlanV3? = null,
         val requestHeaders: Map<String, String> = emptyMap(),
+        /**
+         * The plan's session when its attempt may send the account header to a
+         * proxy origin ([org.siloserver.silo.model.playback.authorizedMediaOriginSessionId]).
+         * Travels with [requestHeaders] to every mount of the stream.
+         */
+        val authorizedMediaOriginSessionId: String? = null,
         val delivery: PlaybackDelivery? = null,
         val container: String? = null,
         val title: String,
@@ -72,6 +78,8 @@ sealed interface VideoPlaybackStartResult {
         val year: Int? = null,
         /** Catalog item type ("movie", "episode", …); the same line names a film. */
         val contentType: String? = null,
+        /** Full WatchDetail already fetched during start so callers need not re-fetch /watch/{id}. */
+        val watchDetail: org.siloserver.silo.model.catalog.WatchDetail? = null,
     ) : VideoPlaybackStartResult
 
     data class Error(
@@ -87,6 +95,8 @@ sealed interface VideoPlaybackStartResult {
         val terminalReason: String? = null,
         /** When set, the UI shows this catalog string instead of [message]. */
         @StringRes val messageRes: Int? = null,
+        /** The session manager answered `direct_unavailable`: the screen shows the Direct-unavailable stop. */
+        val directUnavailable: Boolean = false,
     ) : VideoPlaybackStartResult
 
     /**
@@ -110,7 +120,7 @@ fun serverTerminalUserMessage(message: String): String =
     message.trim().ifEmpty { SERVER_TERMINAL_FALLBACK_MESSAGE }
 
 /** English of [R.string.player_error_playbackUnavailable], kept for logs and tests. */
-const val SERVER_TERMINAL_FALLBACK_MESSAGE: String = "Playback is unavailable right now."
+const val SERVER_TERMINAL_FALLBACK_MESSAGE: String = org.siloserver.silo.repository.PLAYBACK_UNAVAILABLE_MESSAGE
 
 /**
  * The catalog string to show in place of [serverTerminalUserMessage] when the
@@ -166,3 +176,10 @@ value class PlaybackDiagnosticsCode private constructor(val wireValue: String) {
         )
     }
 }
+
+/**
+ * Whether a video start is a Watch Party start, member or host: it has the
+ * room's playback context, or names a room. Such a start, and its replans,
+ * never ask Silo Direct.
+ */
+fun isWatchPartyStart(hasRoomContext: Boolean, roomId: String?): Boolean = hasRoomContext || !roomId.isNullOrBlank()

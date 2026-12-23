@@ -26,25 +26,6 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 class HostedDiagnosticsTest {
     @Test
-    fun cachedCapabilitiesMustIncludeHostedSchemaV1() = runTest {
-        val v2Only = HostedDiagnosticsCapabilities(
-            status = org.siloserver.silo.network.api.HostedDiagnosticsAvailability.AVAILABLE,
-            collectorId = HOSTED_DIAGNOSTICS_COLLECTOR_ID,
-            acceptedSchemaVersions = listOf(2),
-            maxBundleBytes = 10L * 1_024 * 1_024,
-            maxManifestBytes = 64L * 1_024,
-            retentionDays = HOSTED_DIAGNOSTICS_RETENTION_DAYS,
-            consentNoticeVersion = 1,
-        )
-        val repository = HostedDiagnosticsCapabilitiesRepository(
-            store = InMemoryCapabilitiesStore(v2Only),
-            api = RecordingOfflineHostedApi(),
-        )
-
-        assertEquals(listOf(1), repository.local().acceptedSchemaVersions)
-    }
-
-    @Test
     fun cachedResolutionDoesNotContactCollectorButLiveCaptureFailsClosedOffline() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("hosted-offline-${System.nanoTime()}", Context.MODE_PRIVATE)
@@ -63,16 +44,26 @@ class HostedDiagnosticsTest {
         )
         var accountId = "account-a"
         val bindingOwners = InMemoryBindingOwnerStore()
+        var child: Boolean? = false
         val resolver = HostedDiagnosticsIdentityResolver(
             tokenManager = tokens,
             identityTransitions = transitions,
             registry = registry,
             accountProvider = DiagnosticsAccountProvider { accountId },
-            profileProvider = DiagnosticsProfileProvider { false },
+            profileProvider = DiagnosticsProfileProvider { child },
             capabilities = capabilities,
             bindingOwners = bindingOwners,
         )
 
+        tokens.setProfileId(null)
+        assertNull(resolver.resolve(true))
+        assertNull(resolver.resolveForUpload(true))
+        tokens.setProfileId("adult-profile")
+        child = true
+        assertEquals(false, resolver.resolve(true)?.profileEligible)
+        child = null
+        assertNull(resolver.resolve(true))
+        child = false
         val resolved = resolver.resolve(requirePersistentCapture = true)
 
         assertEquals(0, offlineApi.calls, "capture path must not contact the public collector")

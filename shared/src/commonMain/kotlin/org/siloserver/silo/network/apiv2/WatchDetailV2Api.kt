@@ -41,17 +41,44 @@ internal fun decodeWatchDetail(body: JsonObject, id: String): WatchDetail {
             }
         }
     }
-    val versions = body["versions"] as? JsonArray ?: error("Missing versions")
-    val adapted = body.toMutableMap()
-    adapted["versions"] = JsonArray(versions.map { value ->
+    fun adaptOptionalId(row: MutableMap<String, JsonElement>, key: String) {
+        val raw = row[key]?.takeUnless { it is JsonNull } ?: return
+        val text = (raw as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (text != null && text.isBlank()) {
+            row.remove(key)
+        } else {
+            row[key] = numericId(raw)
+        }
+    }
+    fun adaptVersion(value: JsonElement): JsonObject {
         val row = value.jsonObject.toMutableMap()
         row["file_id"] = numericId(row.getValue("file_id"))
         val duration = row["duration_seconds"] as? JsonPrimitive ?: error("Missing duration")
         check(!duration.isString && duration.double.isFinite() && duration.double >= 0)
         row["duration"] = duration
         adaptMarkers(row)
-        JsonObject(row)
-    })
+        return JsonObject(row)
+    }
+    val versions = body["versions"] as? JsonArray ?: error("Missing versions")
+    val adapted = body.toMutableMap()
+    adapted["versions"] = JsonArray(versions.map(::adaptVersion))
+    body["playback_variants"]?.takeUnless { it is JsonNull }?.jsonArray?.let { variants ->
+        adapted["playback_variants"] = JsonArray(variants.map { variantEl ->
+            val vRow = variantEl.jsonObject.toMutableMap()
+            adaptOptionalId(vRow, "default_file_id")
+            vRow["parts"]?.takeUnless { it is JsonNull }?.jsonArray?.let { parts ->
+                vRow["parts"] = JsonArray(parts.map { partEl ->
+                    val pRow = partEl.jsonObject.toMutableMap()
+                    adaptOptionalId(pRow, "default_file_id")
+                    pRow["versions"]?.takeUnless { it is JsonNull }?.jsonArray?.let { partVersions ->
+                        pRow["versions"] = JsonArray(partVersions.map(::adaptVersion))
+                    }
+                    JsonObject(pRow)
+                })
+            }
+            JsonObject(vRow)
+        })
+    }
     adaptMarkers(adapted)
     body["user_data"]?.takeUnless { it is JsonNull }?.jsonObject?.let { data ->
         val row = data.toMutableMap()

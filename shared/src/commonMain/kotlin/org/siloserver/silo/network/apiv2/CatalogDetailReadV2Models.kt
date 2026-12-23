@@ -31,6 +31,8 @@ internal data class ItemDetailReadV2(
     val tagline: String? = null,
     val runtime: Int = 0,
     @SerialName("content_rating") val contentRating: String? = null,
+    @SerialName("advisory_age") val advisoryAge: Int? = null,
+    @SerialName("advisory_source") val advisorySource: String? = null,
     val genres: List<String> = emptyList(),
     @SerialName("rating_imdb") val ratingImdb: Double? = null,
     @SerialName("rating_tmdb") val ratingTmdb: Double? = null,
@@ -120,6 +122,8 @@ internal data class ItemDetailReadV2(
         tagline = tagline,
         runtime = runtime,
         contentRating = contentRating,
+        advisoryAge = advisoryAge,
+        advisorySource = advisorySource,
         genres = genres,
         ratingImdb = ratingImdb,
         ratingTmdb = ratingTmdb,
@@ -321,6 +325,8 @@ internal data class EpisodeListItemReadV2(
     val files: List<EpisodeFileReadV2> = emptyList(),
     @SerialName("pending_translation_language") val pendingTranslationLanguage: String? = null,
     @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
+    @SerialName("episode_number_end") val episodeNumberEnd: Int? = null,
+    @SerialName("spanned_episodes") val spannedEpisodes: List<SpannedEpisodeReadV2> = emptyList(),
 ) {
     fun toDomain() = EpisodeListItem(
         contentId = contentId,
@@ -340,7 +346,20 @@ internal data class EpisodeListItemReadV2(
         files = files.map { it.toDomain() },
         pendingTranslationLanguage = pendingTranslationLanguage,
         machineTranslatedFields = machineTranslatedFields,
+        episodeNumberEnd = episodeNumberEnd,
+        spannedEpisodes = spannedEpisodes.map { it.toDomain() },
     )
+}
+
+@Serializable
+internal data class SpannedEpisodeReadV2(
+    @SerialName("content_id") val contentId: String,
+    @SerialName("episode_number") val episodeNumber: Int,
+    val title: String? = null,
+    val overview: String? = null,
+    @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
+) {
+    fun toDomain() = SpannedEpisode(contentId, episodeNumber, title, overview, machineTranslatedFields)
 }
 
 @Serializable

@@ -56,20 +56,9 @@ class NotInterestedListViewModelTest {
             }
         }))
         var confirm = false
-        val port = object : MembershipPort {
-            val authority = DurableLoginAuthority("login", AuthScopeSnapshot("s", "p", "https://example.invalid", null))
-            override suspend fun captureAuthority() = authority
-            override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean) =
-                MembershipPort.Command(1, authority, itemId, kind, present)
-            override suspend fun send(command: MembershipPort.Command) = if (confirm) MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
+        val port = object : FakePort() {
+            override suspend fun send(command: MembershipPort.Command) = if (confirm) super.send(command)
                 else MembershipPort.Completion(MembershipPort.Disposition.NEEDS_RECONCILIATION, false)
-            override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
-            override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
-            override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
-            override suspend fun hasLegacyQuarantine() = false
-            override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
-            override suspend fun readyCount() = 0
-            override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
         }
         val identity = DefaultIdentityTransitionBarrier()
         val memberships = MembershipActions(port, identity)
@@ -118,24 +107,10 @@ class NotInterestedListViewModelTest {
                 }
             }
         }))
-        val port = object : MembershipPort {
-            val authority = DurableLoginAuthority("login", AuthScopeSnapshot("s", "p", "https://example.invalid", null))
-            override suspend fun captureAuthority() = authority
-            override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean) =
-                MembershipPort.Command(1, authority, itemId, kind, present)
-            override suspend fun send(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
-            override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
-            override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
-            override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
-            override suspend fun hasLegacyQuarantine() = false
-            override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
-            override suspend fun readyCount() = 0
-            override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
-        }
         val store = ViewModelStore()
         try {
             val identity = DefaultIdentityTransitionBarrier()
-            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), MembershipActions(port, identity), identity)
+            val vm = NotInterestedListViewModel(NotInterestedV2Api(client, tokens, ApiV2Gate.Unrestricted), MembershipActions(FakePort(), identity), identity)
             store.put("list", vm)
             runCurrent()
             assertEquals(listOf("movie:c"), vm.uiState.value.items.map { it.contentId })
@@ -154,22 +129,8 @@ class NotInterestedListViewModelTest {
         Dispatchers.setMain(dispatcher)
         val owner = AuthScopeSnapshot("server", "profile", "https://silo.test", null, identityGeneration = 1)
         val tokens = object : TokenManager by TokenManagerImpl() { override suspend fun snapshotCurrentScope() = owner }
-        val port = object : MembershipPort {
-            val authority = DurableLoginAuthority("login", AuthScopeSnapshot("s", "p", "https://example.invalid", null))
-            override suspend fun captureAuthority() = authority
-            override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean) =
-                MembershipPort.Command(1, authority, itemId, kind, present)
-            override suspend fun send(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
-            override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
-            override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
-            override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
-            override suspend fun hasLegacyQuarantine() = false
-            override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
-            override suspend fun readyCount() = 0
-            override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
-        }
         val identity = DefaultIdentityTransitionBarrier()
-        val memberships = MembershipActions(port, identity)
+        val memberships = MembershipActions(FakePort(), identity)
         val client = HttpClient(MockEngine(MockEngineConfig().apply {
             this.dispatcher = dispatcher
             addHandler { request ->
@@ -222,23 +183,13 @@ class NotInterestedListViewModelTest {
         }))
         val identity = DefaultIdentityTransitionBarrier()
         val recorded = mutableListOf<String>()
-        val port = object : MembershipPort {
+        val port = object : FakePort() {
             // The real port speaks for whichever identity is installed when asked.
-            override suspend fun captureAuthority() = DurableLoginAuthority(
-                "login", AuthScopeSnapshot("s", "p", "https://example.invalid", null, identityGeneration = identity.generation.value),
-            )
+            override suspend fun captureAuthority() = authority(identity.generation.value)
             override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean): MembershipPort.Command {
                 recorded += itemId
-                return MembershipPort.Command(1, authority, itemId, kind, present)
+                return super.record(authority, itemId, kind, present)
             }
-            override suspend fun send(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
-            override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
-            override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
-            override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
-            override suspend fun hasLegacyQuarantine() = false
-            override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
-            override suspend fun readyCount() = 0
-            override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
         }
         val store = ViewModelStore()
         try {
@@ -256,5 +207,23 @@ class NotInterestedListViewModelTest {
         } finally {
             store.clear(); client.close(); Dispatchers.resetMain()
         }
+    }
+
+    /** Acknowledges every write and reads every title as marked. */
+    private open class FakePort : MembershipPort {
+        protected fun authority(generation: Long = 0) = DurableLoginAuthority(
+            "login", AuthScopeSnapshot("s", "p", "https://example.invalid", null, identityGeneration = generation),
+        )
+        override suspend fun captureAuthority() = authority()
+        override suspend fun record(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind, present: Boolean) =
+            MembershipPort.Command(1, authority, itemId, kind, present)
+        override suspend fun send(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.ACKNOWLEDGED, true)
+        override suspend fun reconcile(command: MembershipPort.Command) = MembershipPort.Completion(MembershipPort.Disposition.RECONCILED, true)
+        override suspend fun read(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): ApiResult<Boolean> = ApiResult.Success(true)
+        override suspend fun pending(authority: DurableLoginAuthority, limit: Int) = emptyList<MembershipPort.Command>()
+        override suspend fun hasLegacyQuarantine() = false
+        override suspend fun dispatch(limit: Int) = emptyList<MembershipPort.Completion>()
+        override suspend fun readyCount() = 0
+        override suspend fun projection(authority: DurableLoginAuthority, itemId: String, kind: MembershipPort.Kind): MembershipPort.Projection? = null
     }
 }

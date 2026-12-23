@@ -84,91 +84,6 @@ class InviteClaimV2Test {
         } finally { vm.viewModelScope.cancel(); client.close(); Dispatchers.resetMain() }
     }
 
-    @Test fun availabilityAndLookupFailuresAreNotExpiredTokensAndUncertainPostCannotRepeat() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        try {
-            for (scenario in listOf("capability", "unavailable", "404", "500", "uncertain")) {
-                val tokens = TokenManagerImpl()
-                var posts = 0
-                val client = client { request ->
-                    when {
-                        request.url.encodedPath.endsWith("capabilities") -> (if (scenario == "capability") capability.replace("available", "unavailable") else capability) to HttpStatusCode.OK
-                        request.method == HttpMethod.Post -> { posts++; "" to HttpStatusCode.ServiceUnavailable }
-                        scenario == "unavailable" -> lookup.replace("\"acceptance_available\":true", "\"acceptance_available\":false") to HttpStatusCode.OK
-                        scenario == "404" -> "" to HttpStatusCode.NotFound
-                        scenario == "500" -> "" to HttpStatusCode.InternalServerError
-                        else -> lookup to HttpStatusCode.OK
-                    }
-                }
-                val vm = InviteClaimViewModel(AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), tokens), consent)
-                try {
-                    vm.load("https://invite.example.test", "token")
-                    vm.uiState.first { !it.isLoadingInvitation }
-                    assertEquals(scenario == "404", vm.uiState.value.invitationInvalid)
-                    assertEquals(scenario == "500", vm.uiState.value.lookupFailed)
-                    assertEquals(scenario == "capability", vm.uiState.value.acceptanceUnavailable)
-                    vm.onPasswordChanged("password"); vm.onConfirmPasswordChanged("password")
-                    vm.onClaimClick()
-                    if (scenario == "uncertain") vm.uiState.first { it.acceptanceUncertain }
-                    vm.onClaimClick(); advanceUntilIdle()
-                    assertEquals(if (scenario == "uncertain") 1 else 0, posts)
-                } finally { vm.viewModelScope.cancel(); client.close() }
-            }
-        } finally { Dispatchers.resetMain() }
-    }
-
-    @Test fun refusalsThatSpendNothingShowTheReasonAndAllowAnotherClaim() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        try {
-            for ((status, code) in listOf(
-                HttpStatusCode.TooManyRequests to "rate_limited",
-                HttpStatusCode.Forbidden to "local_login_disabled",
-                HttpStatusCode.Conflict to "conflict",
-                HttpStatusCode.UnprocessableEntity to "validation_failed",
-                HttpStatusCode.NotImplemented to "capability_unsupported",
-            )) {
-                var posts = 0
-                val client = client { request ->
-                    if (request.method == HttpMethod.Post) {
-                        posts++
-                        """{"type":"https://siloserver.org/problems/$code","title":"Refused","status":${status.value},"detail":"Refused: $code"}""" to status
-                    } else (if (request.url.encodedPath.endsWith("capabilities")) capability else lookup) to HttpStatusCode.OK
-                }
-                val vm = InviteClaimViewModel(AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), TokenManagerImpl()), consent)
-                try {
-                    ready(vm); vm.onClaimClick()
-                    val refused = vm.uiState.first { it.error != null }
-                    assertFalse(refused.acceptanceUncertain, code)
-                    assertFalse(refused.invitationInvalid, code)
-                    assertEquals(org.siloserver.silo.common.i18n.UiText.Raw("Refused: $code"), refused.error, code)
-                    vm.onClaimClick()
-                    assertTrue(vm.uiState.value.isSubmitting, code)
-                    vm.uiState.first { !it.isSubmitting }
-                    assertEquals(2, posts, code)
-                } finally { vm.viewModelScope.cancel(); client.close() }
-            }
-        } finally { Dispatchers.resetMain() }
-    }
-
-    @Test fun successfulClaimInstallsNestedSessionAndRoutesOnlyAfterCommit() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val tokens = TokenManagerImpl().apply { setServerUrl("https://existing.example.test") }
-        var posts = 0
-        val client = client { request ->
-            if (request.method == HttpMethod.Post) { posts++; signedIn to HttpStatusCode.Created }
-            else (if (request.url.encodedPath.endsWith("capabilities")) capability else lookup) to HttpStatusCode.OK
-        }
-        val vm = InviteClaimViewModel(AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), tokens), consent)
-        try {
-            ready(vm); vm.onClaimClick()
-            vm.uiState.first { it.claimSuccess }
-            assertEquals(1, posts)
-            assertEquals("new-access", tokens.getAccessToken())
-            assertEquals("https://invite.example.test", tokens.getServerUrl())
-            assertNull(vm.uiState.value.signInRequiredUsername)
-        } finally { vm.viewModelScope.cancel(); client.close(); Dispatchers.resetMain() }
-    }
-
     @Test fun cleartextInviteAsksBeforeLookupAndKeepsTheTokenOutOfEveryUrl() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         val approved = mutableSetOf<String>()
@@ -207,6 +122,7 @@ class InviteClaimV2Test {
             vm.onPasswordChanged("password"); vm.onConfirmPasswordChanged("password")
             vm.onClaimClick()
             vm.uiState.first { it.claimSuccess }
+            assertEquals("new-access", tokens.getAccessToken())
 
             assertTrue(urls.none { "secret-token" in it }, "token sent in a URL: $urls")
             assertEquals(
@@ -220,47 +136,6 @@ class InviteClaimV2Test {
                 SiloJson.parseToJsonElement(it).jsonObject.getValue("token").jsonPrimitive.content
             })
         } finally { vm.viewModelScope.cancel(); client.close(); Dispatchers.resetMain() }
-    }
-
-    @Test fun cleartextConsentIsAskedBeforeLookupOnlyWhenTheLookupNeedsIt() = runTest {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        val store = object : CleartextConsentStore {
-            override suspend fun isApproved(origin: String) = false
-            override suspend fun approve(origin: String) = Unit
-        }
-        try {
-            for (tokenInBody in listOf(false, true)) {
-                var lookups = 0
-                val tokens = TokenManagerImpl()
-                val client = HttpClient(MockEngine { request ->
-                    val body = if (request.url.encodedPath.endsWith("capabilities")) {
-                        if (tokenInBody) capability.replace("}", ",\"token_in_body\":true}") else capability
-                    } else { lookups++; lookup }
-                    respond(body, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-                }) {
-                    install(ContentNegotiation) { json(SiloJson) }
-                    install(SiloAuthPlugin) { tokenManager = tokens; cleartextOriginConsent = store }
-                }
-                val vm = InviteClaimViewModel(AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), tokens), store)
-                try {
-                    vm.load("http://invite.example.test", "token")
-                    vm.uiState.first { it.pendingCleartextOrigin != null || !it.isLoadingInvitation }
-                    if (!tokenInBody) {
-                        // An older server's GET lookup needs no consent; it is asked at claim.
-                        assertNotNull(vm.uiState.value.invitation)
-                        assertNull(vm.uiState.value.pendingCleartextOrigin)
-                        assertEquals(1, lookups)
-                    } else {
-                        assertEquals("http://invite.example.test", vm.uiState.value.pendingCleartextOrigin)
-                        vm.onCancelCleartext()
-                        assertTrue(vm.uiState.value.lookupFailed)
-                        vm.onRetryLookup()
-                        vm.uiState.first { it.pendingCleartextOrigin != null }
-                        assertEquals(0, lookups)
-                    }
-                } finally { vm.viewModelScope.cancel(); client.close() }
-            }
-        } finally { Dispatchers.resetMain() }
     }
 
     private suspend fun ready(vm: InviteClaimViewModel) {

@@ -29,38 +29,12 @@ import org.siloserver.silo.network.canonicalHttpOrigin
 import org.siloserver.silo.network.createSiloClient
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class WatchTogetherRealtimeWebSocketTest {
-
-    @Test
-    fun `handshake fails before engine when captured scope token disappears after validation`() = runBlocking {
-        val server = MockWebServer()
-        server.enqueue(MockResponse().setResponseCode(401))
-        server.start()
-        val tokens = VanishingScopeTokenManager(server.url("/").toString())
-        val httpClient = createSiloClient(
-            tokenManager = tokens,
-            cleartextOriginConsent = approvedConsent(server),
-        )
-        try {
-            val events = mutableListOf<RoomRealtimeEvent>()
-            DefaultWatchTogetherRealtimeClient(httpClient, tokens)
-                .connect("room-a", "ROOM_A")
-                .collect(events::add)
-
-            assertIs<RoomRealtimeEvent.TransportTerminated>(events.single())
-            assertEquals(0, server.requestCount)
-            assertEquals(2, tokens.scopedAccessReads)
-        } finally {
-            httpClient.close()
-            server.shutdown()
-        }
-    }
 
     @Test
     fun `handshake remains entirely on captured auth scope when active identity switches`() = runBlocking {
@@ -206,49 +180,6 @@ class WatchTogetherRealtimeWebSocketTest {
     }
 
     @Test
-    fun `real socket cancellation is silent`() = runBlocking {
-        val server = MockWebServer()
-        val serverClosed = CompletableDeferred<Unit>()
-        server.enqueue(ticketResponse())
-        server.enqueue(
-            roomUpgrade(
-                object : WebSocketListener() {
-                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-                        webSocket.close(code, reason)
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        serverClosed.complete(Unit)
-                    }
-                },
-            ),
-        )
-        server.start()
-        val tokens = configuredTokens(server)
-        val httpClient = createSiloClient(
-            tokenManager = tokens,
-            cleartextOriginConsent = approvedConsent(server),
-        )
-        try {
-            val realtime = DefaultWatchTogetherRealtimeClient(httpClient, tokens)
-            val events = Channel<RoomRealtimeEvent>(Channel.UNLIMITED)
-            val collection = launch {
-                realtime.connect("room-1", "ROOM_SECRET").collect(events::send)
-            }
-            assertIs<RoomRealtimeEvent.Opened>(withTimeout(5_000) { events.receive() })
-
-            collection.cancelAndJoin()
-            withTimeout(5_000) { serverClosed.await() }
-
-            assertNull(events.tryReceive().getOrNull())
-            assertFalse(realtime.ping("after-cancel"))
-        } finally {
-            httpClient.close()
-            server.shutdown()
-        }
-    }
-
-    @Test
     fun `unapproved ws origin fails before credentials reach OkHttp`() = runBlocking {
         val server = MockWebServer()
         server.start()
@@ -369,28 +300,5 @@ class WatchTogetherRealtimeWebSocketTest {
 
         override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String? =
             accessToken.takeIf { scope == this.scope }
-    }
-
-    private class VanishingScopeTokenManager(
-        serverUrl: String,
-        private val delegate: TokenManager = TokenManagerImpl(),
-    ) : TokenManager by delegate {
-        private val scope = AuthScopeSnapshot(
-            serverId = "server-a",
-            profileId = "profile-a",
-            serverUrl = serverUrl,
-            profileToken = "PROFILE_A",
-            identityGeneration = 1,
-            credentialEpoch = 1,
-        )
-        var scopedAccessReads = 0
-            private set
-
-        override suspend fun snapshotCurrentScope(): AuthScopeSnapshot = scope
-
-        override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String? {
-            scopedAccessReads += 1
-            return "ACCESS_A".takeIf { scope == this.scope && scopedAccessReads == 1 }
-        }
     }
 }

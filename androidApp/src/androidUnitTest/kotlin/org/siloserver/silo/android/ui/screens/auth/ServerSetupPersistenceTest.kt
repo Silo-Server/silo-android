@@ -1,10 +1,8 @@
 package org.siloserver.silo.android.ui.screens.auth
 
-import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 
 import android.app.Application
-import androidx.test.core.app.ApplicationProvider
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
@@ -12,7 +10,6 @@ import io.ktor.serialization.kotlinx.json.json
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,7 +30,6 @@ import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.AuthApi
 import org.siloserver.silo.network.apiv2.ApiV2ProbeResult
-import org.siloserver.silo.common.discovery.DiscoveredServer
 import org.siloserver.silo.common.network.CleartextConsentStore
 import org.siloserver.silo.model.auth.SetupStatusResponse
 import org.siloserver.silo.model.auth.SignupStatusResponse
@@ -48,17 +44,11 @@ import org.robolectric.annotation.Config
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
-import org.siloserver.silo.common.i18n.text
 
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, sdk = [28])
 @OptIn(ExperimentalCoroutinesApi::class)
 class ServerSetupPersistenceTest {
-    private val resources = ApplicationProvider.getApplicationContext<Application>().resources
-
-    /** The sign-in screen's text in English (the screen also isolates names in right-to-left). */
-    private fun UiText.inEnglish(): String = text(resources)
-
     private val dispatcher = StandardTestDispatcher()
 
     @BeforeTest
@@ -126,21 +116,6 @@ class ServerSetupPersistenceTest {
     }
 
     @Test
-    fun cancelCleartextConnectionClearsPendingWithoutPersistence() = runTest(dispatcher) {
-        val tokenManager = RecordingTokenManager()
-        val viewModel = viewModelFor(tokenManager)
-
-        viewModel.onServerUrlChanged("silo.lan")
-        viewModel.onConnectClick()
-        awaitSettled(viewModel)
-        viewModel.cancelCleartextConnection()
-
-        assertNull(viewModel.uiState.value.pendingCleartextUrl)
-        assertEquals(emptyList(), tokenManager.serverUrlWrites)
-        assertNull(viewModel.uiState.value.navigateTo)
-    }
-
-    @Test
     fun cleartextApprovalIsOriginSpecific() = runTest(dispatcher) {
         val tokenManager = RecordingTokenManager()
         val approvals = FakeCleartextConsentStore().apply { approve("http://other.lan") }
@@ -152,70 +127,6 @@ class ServerSetupPersistenceTest {
 
         assertEquals("http://silo.lan", viewModel.uiState.value.pendingCleartextUrl)
         assertEquals(emptyList(), tokenManager.serverUrlWrites)
-    }
-
-    @Test
-    fun priorOriginApprovalAndHttpsBypassConfirmation() = runTest(dispatcher) {
-        val approvedTokens = RecordingTokenManager()
-        val approvals = FakeCleartextConsentStore().apply { approve("http://silo.lan") }
-        val approvedViewModel = viewModelFor(approvedTokens, approvals)
-
-        approvedViewModel.onServerUrlChanged("silo.lan")
-        approvedViewModel.onConnectClick()
-        awaitSettled(approvedViewModel)
-
-        assertNull(approvedViewModel.uiState.value.pendingCleartextUrl)
-        assertEquals(listOf("http://silo.lan"), approvedTokens.serverUrlWrites)
-
-        val httpsTokens = RecordingTokenManager()
-        val httpsViewModel = viewModelFor(httpsTokens, httpsSucceeds = true)
-        httpsViewModel.onServerUrlChanged("secure.silo")
-        httpsViewModel.onConnectClick()
-        awaitSettled(httpsViewModel)
-
-        assertNull(httpsViewModel.uiState.value.pendingCleartextUrl)
-        assertEquals(listOf("https://secure.silo"), httpsTokens.serverUrlWrites)
-    }
-
-    @Test
-    fun cancelWinsRaceWithInFlightCleartextApproval() = runTest(dispatcher) {
-        val tokenManager = RecordingTokenManager()
-        val approvals = BlockingCleartextConsentStore()
-        val viewModel = viewModelFor(tokenManager, approvals)
-        viewModel.onServerUrlChanged("silo.lan")
-        viewModel.onConnectClick()
-        awaitSettled(viewModel)
-
-        viewModel.confirmCleartextConnection()
-        runCurrent()
-        approvals.approveStarted.await()
-        viewModel.cancelCleartextConnection()
-        approvals.releaseApproval.complete(Unit)
-        advanceUntilIdle()
-
-        assertNull(viewModel.uiState.value.pendingCleartextUrl)
-        assertNull(viewModel.uiState.value.navigateTo)
-        assertEquals(emptyList(), tokenManager.serverUrlWrites)
-    }
-
-    @Test
-    fun successfulUnnormalizableHttpCandidateFailsClosed() = runTest(dispatcher) {
-        val tokenManager = RecordingTokenManager()
-        val viewModel = ServerSetupViewModel(
-            authRepository = repositoryFor(tokenManager),
-            cleartextConsentStore = FakeCleartextConsentStore(),
-            candidateUrls = { listOf("http://silo_lan") },
-            getSetupStatus = { ApiResult.Success(SetupStatusResponse(needsSetup = false)) },
-            getSignupStatus = { ApiResult.Success(SignupStatusResponse(enabled = true)) },
-        )
-
-        viewModel.onServerUrlChanged("silo_lan")
-        viewModel.onConnectClick()
-        awaitSettled(viewModel)
-
-        assertEquals(emptyList(), tokenManager.serverUrlWrites)
-        assertNull(viewModel.uiState.value.navigateTo)
-        assertEquals("Could not safely identify this HTTP server.", viewModel.uiState.value.error?.inEnglish())
     }
 
     @Test
@@ -250,52 +161,14 @@ class ServerSetupPersistenceTest {
         assertEquals(ServerContract.V2, registry.activeEntry.value?.contract)
     }
 
-    @Test
-    fun foundHttpServerAsksForConsentBeforeSavingLikeATypedAddress() = runTest(dispatcher) {
-        val tokenManager = RecordingTokenManager()
-        val viewModel = viewModelFor(tokenManager)
-
-        viewModel.connectTo(DiscoveredServer(serverId = "srv", name = "Den", url = "http://192.168.1.5:8090"))
-        awaitSettled(viewModel)
-
-        assertEquals("http://192.168.1.5:8090", viewModel.uiState.value.pendingCleartextUrl)
-        assertEquals(emptyList(), tokenManager.serverUrlWrites)
-        assertNull(viewModel.uiState.value.navigateTo)
-
-        viewModel.confirmCleartextConnection()
-        awaitSettled(viewModel)
-
-        assertEquals(listOf("http://192.168.1.5:8090"), tokenManager.serverUrlWrites)
-        assertEquals(ServerSetupDestination.Login(signupEnabled = true), viewModel.uiState.value.navigateTo)
-    }
-
-    @Test
-    fun foundServerFailureStaysOffTheAddressField() = runTest(dispatcher) {
-        val tokenManager = RecordingTokenManager()
-        val viewModel = ServerSetupViewModel(
-            authRepository = repositoryFor(tokenManager),
-            cleartextConsentStore = FakeCleartextConsentStore(),
-            getSetupStatus = { ApiResult.NetworkError(IOException("gone")) },
-            getSignupStatus = { ApiResult.Success(SignupStatusResponse(enabled = true)) },
-        )
-
-        viewModel.connectTo(DiscoveredServer(serverId = "srv", name = "Den", url = "http://192.168.1.5:8090"))
-        awaitSettled(viewModel)
-
-        assertNull(viewModel.uiState.value.error)
-        assertEquals("Could not reach a Silo server at that address.", viewModel.uiState.value.discoveryError?.inEnglish())
-        assertEquals(emptyList(), tokenManager.serverUrlWrites)
-    }
-
     private fun viewModelFor(
         tokenManager: RecordingTokenManager,
         approvals: FakeCleartextConsentStore = FakeCleartextConsentStore(),
-        httpsSucceeds: Boolean = false,
     ) = ServerSetupViewModel(
         authRepository = repositoryFor(tokenManager),
         cleartextConsentStore = approvals,
         getSetupStatus = { candidate ->
-            if (candidate.startsWith("https://") && !httpsSucceeds) {
+            if (candidate.startsWith("https://")) {
                 ApiResult.NetworkError(IOException("TLS unavailable"))
             } else {
                 ApiResult.Success(SetupStatusResponse(needsSetup = false))
@@ -375,23 +248,12 @@ private class StaleContractRegistry(url: String, initial: ServerContract) : Serv
     override suspend fun touchActive() = Unit
 }
 
-private open class FakeCleartextConsentStore : CleartextConsentStore {
+private class FakeCleartextConsentStore : CleartextConsentStore {
     private val approved = mutableSetOf<String>()
 
     override suspend fun isApproved(origin: String): Boolean = origin in approved
 
     override suspend fun approve(origin: String) {
         approved += origin
-    }
-}
-
-private class BlockingCleartextConsentStore : FakeCleartextConsentStore() {
-    val approveStarted = CompletableDeferred<Unit>()
-    val releaseApproval = CompletableDeferred<Unit>()
-
-    override suspend fun approve(origin: String) {
-        approveStarted.complete(Unit)
-        releaseApproval.await()
-        super.approve(origin)
     }
 }

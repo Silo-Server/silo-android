@@ -9,7 +9,10 @@ import kotlinx.serialization.json.jsonObject
 import org.siloserver.silo.network.SiloJson
 
 /** Reads one vendored file under `api/v2/fixtures/` from the test resources. */
-expect fun readApiV2FixtureResource(name: String): String
+fun readApiV2FixtureResource(name: String): String =
+    checkNotNull(ApiV2Fixtures::class.java.classLoader?.getResource("api/v2/fixtures/$name")) {
+        "Missing vendored fixture api/v2/fixtures/$name; run scripts/sync-apiv2-fixtures.sh"
+    }.readText()
 
 /** One entry of the vendored `index.json` (the members these tests consume). */
 @Serializable

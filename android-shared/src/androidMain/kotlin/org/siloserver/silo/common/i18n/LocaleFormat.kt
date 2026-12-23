@@ -60,6 +60,7 @@ object LocaleFormat {
             }
         }.getOrNull()
         resolved = null
+        interfaceResolved = null
     }
 
     /**
@@ -72,6 +73,7 @@ object LocaleFormat {
         deviceLocales = null
         this.shipped = shipped
         resolved = null
+        interfaceResolved = null
     }
 
     /** The locale to format dates, times and numbers in (D26). */
@@ -101,10 +103,22 @@ object LocaleFormat {
     fun interfaceLocale(): Locale {
         val ui = Locale.getDefault()
         val list = shipped ?: return ui
-        if (AppLanguage.isPseudo(ui.toLanguageTag())) return ui
-        val tag = AppLanguage.match(LocaleList.getDefault().toLanguageTags().split(','), list) ?: AppLanguage.DEFAULT
-        return Locale.forLanguageTag(tag)
+        // Every catalog string and number in text asks, many times a frame
+        // while a grid of badged cards scrolls; matching parses every tag.
+        val uiList = LocaleList.getDefault()
+        interfaceResolved?.let { if (it.ui == ui && it.uiList == uiList && it.shipped === list) return it.locale }
+        val locale = if (AppLanguage.isPseudo(ui.toLanguageTag())) {
+            ui
+        } else {
+            Locale.forLanguageTag(AppLanguage.match(uiList.toLanguageTags().split(','), list) ?: AppLanguage.DEFAULT)
+        }
+        interfaceResolved = InterfaceResolved(ui, uiList, list, locale)
+        return locale
     }
+
+    /** The last [interfaceLocale] result, for the default locales and shipped list it came from. */
+    private class InterfaceResolved(val ui: Locale, val uiList: LocaleList, val shipped: List<String>, val locale: Locale)
+    @Volatile private var interfaceResolved: InterfaceResolved? = null
 
     /**
      * The locale for a number inside text (D55): [locale] when it speaks the
@@ -114,8 +128,15 @@ object LocaleFormat {
     fun numberLocale(): Locale {
         val format = locale()
         val text = interfaceLocale()
-        return if (speaksSameLanguage(format, text)) format else text
+        // speaksSameLanguage asks ICU for likely subtags, twice.
+        numberResolved?.let { if (it.format == format && it.text == text) return it.locale }
+        return (if (speaksSameLanguage(format, text)) format else text)
+            .also { numberResolved = NumberResolved(format, text, it) }
     }
+
+    /** The last [numberLocale] result, for the format and interface locales it came from. */
+    private class NumberResolved(val format: Locale, val text: Locale, val locale: Locale)
+    @Volatile private var numberResolved: NumberResolved? = null
 
     private fun speaksSameLanguage(a: Locale, b: Locale): Boolean {
         if (a.language != b.language) return false

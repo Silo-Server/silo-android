@@ -2,10 +2,7 @@ package org.siloserver.silo.android.ui.screens.profiles
 
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,16 +17,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -61,7 +60,7 @@ import org.siloserver.silo.common.ui.components.ProfileAvatarRef
  * @param onNavigateBack Called when the user presses the back arrow.
  * @param onProfileCreated Called after the profile is successfully created.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CreateProfileScreen(
     onNavigateBack: () -> Unit,
@@ -121,7 +120,7 @@ fun CreateProfileScreen(
 
             // Preview
             ProfileAvatar(
-                avatar = ProfileAvatarRef(state.selectedAvatar),
+                avatar = ProfileAvatarRef(state.selectedAvatar, state.selectedAvatarUrl),
                 name = state.name.ifBlank { "?" },
                 size = 80.dp,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -129,17 +128,18 @@ fun CreateProfileScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (avatarRef in AvatarOptions.presets) {
-                    AvatarPickerItem(
-                        avatarRef = avatarRef,
-                        isSelected = state.selectedAvatar == avatarRef,
-                        onClick = { viewModel.onAvatarSelected(avatarRef) },
+            if (state.farmAvatarsSupported) {
+                FarmAvatarPicker(state.selectedAvatar, viewModel::onAvatarSelected)
+            } else if (state.profileLoadFailed) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = stringResource(CommonR.string.profiles_error_loadFailed),
+                        color = AuthColors.OnBackground,
+                        modifier = Modifier.weight(1f),
                     )
+                    TextButton(onClick = viewModel::loadProfiles) {
+                        Text(stringResource(CommonR.string.common_retry), color = AuthColors.Primary)
+                    }
                 }
             }
 
@@ -172,6 +172,16 @@ fun CreateProfileScreen(
                 onLibraryToggled = viewModel::onLibraryToggled,
                 onRetryLibraries = viewModel::loadLibraries,
             )
+
+            if (state.requestsAllowedSupported == true) {
+                Spacer(modifier = Modifier.height(24.dp))
+                SwitchRow(
+                    label = stringResource(CommonR.string.newProfile_requestsAllowed),
+                    checked = state.access.requestsAllowed,
+                    onCheckedChange = viewModel::onRequestsAllowedToggled,
+                    subtitle = stringResource(CommonR.string.newProfile_requestsAllowedHelp),
+                )
+            }
 
             Spacer(modifier = Modifier.height(24.dp))
 
@@ -309,7 +319,7 @@ internal fun DropdownField(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
         )
 
         ExposedDropdownMenu(

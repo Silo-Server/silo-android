@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -75,17 +76,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.android.ui.components.ErrorView
+import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
+import org.siloserver.silo.android.ui.components.posterRowCardWidth
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.calendar.localDisplayAirTime
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
@@ -109,8 +113,6 @@ private val Padding = 16.dp
 private val SmallPadding = 8.dp
 private val LargePadding = 24.dp
 private val SafePadding = 16.dp
-private val PosterCardWidth = 120.dp
-private val PosterCardHeight = 198.dp
 
 // Header card (iOS CalendarView.phoneWeekStrip).
 private val CardCornerRadius = 26.dp
@@ -251,14 +253,10 @@ fun CalendarScreen(
         CalendarHeaderCard(
             state = state,
             locale = locale,
-            hazeModifier = Modifier.hazeEffect(state = haze) {
-                blurRadius = 20.dp
-                noiseFactor = 0f
-                // iOS Glass.regular on a dark canvas reads as a lifted grey;
-                // a light wash over the blur gives the same lift here.
-                tints = listOf(HazeTint(Color.White.copy(alpha = 0.06f)))
-                fallbackTint = HazeTint(Color(0xFF161616).copy(alpha = 0.96f))
-            },
+            hazeModifier = Modifier.hazeBlur(
+                input = HazeInput.Sources(haze),
+                style = CalendarHeaderGlassStyle,
+            ),
             headerActions = headerActions,
             onSelectDay = { day ->
                 viewModel.selectDay(day)
@@ -278,6 +276,16 @@ fun CalendarScreen(
 }
 
 // MARK: - Header card
+
+// Haze compares styles by identity, so this is built once.
+private val CalendarHeaderGlassStyle = HazeBlurStyle {
+    blurRadius(20.dp)
+    noiseFactor(0f)
+    // iOS Glass.regular on a dark canvas reads as a lifted grey; a light wash
+    // over the blur gives the same lift here.
+    colorEffects(listOf(HazeColorEffect.tint(Color.White.copy(alpha = 0.06f))))
+    fallbackColorEffect(HazeColorEffect.tint(Color(0xFF161616).copy(alpha = 0.96f)))
+}
 
 /**
  * The floating glass card: month label · Today · actions on the first row,
@@ -701,19 +709,17 @@ private fun CalendarEventCard(
     item: CalendarItem,
     onClick: () -> Unit,
 ) {
-    // Poster-size preference scales the whole card; height keeps the 120:198
-    // base ratio.
-    val posterScale = LocalCardPresentation.current.posterSize.posterScale
+    val posterWidth = posterRowCardWidth()
     Column(
         modifier = Modifier
-            .width(PosterCardWidth * posterScale)
+            .width(posterWidth)
             .clickable(onClick = onClick),
         verticalArrangement = Arrangement.spacedBy(4.dp), // iOS VStack spacing = 4
     ) {
         Box(
             modifier = Modifier
-                .width(PosterCardWidth * posterScale)
-                .height(PosterCardHeight * posterScale)
+                .width(posterWidth)
+                .aspectRatio(PosterArtworkAspectRatio)
                 .clip(RoundedCornerShape(CornerRadius)),
         ) {
             ThumbhashImage(

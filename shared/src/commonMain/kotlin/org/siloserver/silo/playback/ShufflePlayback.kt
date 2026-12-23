@@ -8,6 +8,7 @@ import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.model.shuffle.Shuffle
 import org.siloserver.silo.model.shuffle.ShuffleScope
+import org.siloserver.silo.model.shuffle.ShuffleScopeKind
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.ShufflesV2Api
 
@@ -32,9 +33,13 @@ data class ShuffleNextPick(
     val airDate: String? = null,
 )
 
-/** Names what a shuffle draws from: "Movies", or "Breaking Bad · Season 2" for a season. */
-fun ShuffleScope.label(): String =
-    parentTitle?.takeIf { it.isNotBlank() }?.let { "$it · $title" } ?: title
+/** Keep the season number until the player can format it in the viewer's language. */
+data class ShuffleScopeLabel(val scope: ShuffleScope, val seasonNumber: Int?) {
+    fun text(seasonLabel: (Int?) -> String): String {
+        val title = if (scope.kind == ShuffleScopeKind.SEASON.wire) seasonLabel(seasonNumber) else scope.title
+        return scope.parentTitle?.takeIf { it.isNotBlank() }?.let { "$it · $title" } ?: title
+    }
+}
 
 /**
  * The pick that plays after [playingContentId], or null when the shuffle is
@@ -88,7 +93,8 @@ class ShufflePlayback(
         private set
 
     /** The scope label once the shuffle has been read, else null. */
-    val scopeLabel: String? get() = latest?.scope?.label()
+    val scopeLabel: ShuffleScopeLabel?
+        get() = latest?.let { ShuffleScopeLabel(it.scope, it.current.seasonNumber ?: it.next.seasonNumber) }
 
     /** The pick after [playingContentId]; null when finished or not yet read. */
     fun nextPickAfter(playingContentId: String): ShuffleNextPick? =

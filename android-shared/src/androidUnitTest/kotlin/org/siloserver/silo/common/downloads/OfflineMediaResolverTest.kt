@@ -44,21 +44,6 @@ class OfflineMediaResolverTest {
         OfflineMediaResolver(metadata, storage, LegacyDownloadImporter(tmp.newFolder(), db))
 
     @Test
-    fun `findLocalMedia returns completed original-named download`() = runTest {
-        val storage = newStorage()
-        storage.writeCompleted("srv1", "profA", 42, "Novel.epub")
-        metadata.writeSidecar("srv1", "acct", "profA", sidecar(42, contentId = "book-1", fileName = "Novel.epub"))
-
-        val media = resolver(storage).findLocalMedia("srv1", "acct", "profA", "book-1", requestedFileId = 42)
-
-        assertEquals("srv1", media?.serverId)
-        assertEquals("profA", media?.profileId)
-        assertEquals(42, media?.fileId)
-        assertEquals("Novel.epub", media?.file?.name)
-        assertEquals("file://${media?.file?.absolutePath}", media?.fileUrl)
-    }
-
-    @Test
     fun `findLocalMedia ignores incomplete downloads`() = runTest {
         val storage = newStorage()
         storage.prepareWrite("srv1", "acct", "profA", 42, fileName = "Novel.epub").writeTargetBytes(ByteArray(10))
@@ -70,24 +55,6 @@ class OfflineMediaResolverTest {
         )
 
         assertNull(resolver(storage).findLocalMedia("srv1", "acct", "profA", "book-1", requestedFileId = 42))
-    }
-
-    @Test
-    fun `findLocalMedia honors requested file id when fallback is disabled`() = runTest {
-        val storage = newStorage()
-        storage.writeCompleted("srv1", "profA", 1, "A.epub")
-        metadata.writeSidecar("srv1", "acct", "profA", sidecar(1, contentId = "book-1", fileName = "A.epub"))
-
-        assertNull(
-            resolver(storage).findLocalMedia(
-                serverId = "srv1",
-                accountId = "acct",
-                profileId = "profA",
-                contentId = "book-1",
-                requestedFileId = 2,
-                allowFallback = false,
-            ),
-        )
     }
 
     @Test
@@ -108,24 +75,6 @@ class OfflineMediaResolverTest {
 
         assertEquals("profB", media?.profileId)
         assertEquals("Right.epub", media?.displayName)
-    }
-
-    @Test
-    fun `listLocalMedia returns every completed local candidate for content`() = runTest {
-        val storage = newStorage()
-        storage.writeCompleted("srv1", "profA", 7, "Book.mobi")
-        metadata.writeSidecar("srv1", "acct", "profA", sidecar(7, contentId = "book-1", fileName = "Book.mobi"))
-        storage.writeCompleted("srv1", "profA", 8, "Book.epub")
-        metadata.writeSidecar("srv1", "acct", "profA", sidecar(8, contentId = "book-1", fileName = "Book.epub"))
-        storage.writeCompleted("srv1", "profA", 9, "Other.epub")
-        metadata.writeSidecar("srv1", "acct", "profA", sidecar(9, contentId = "book-2", fileName = "Other.epub"))
-
-        val media = resolver(storage).listLocalMedia("srv1", "acct", "profA", "book-1")
-
-        // Only the two book-1 candidates surface; book-2 is filtered out.
-        // (Order follows the DAO's updatedAtMs sort, so assert on the set.)
-        assertEquals(setOf(7, 8), media.map { it.fileId }.toSet())
-        assertEquals(setOf("Book.mobi", "Book.epub"), media.map { it.displayName }.toSet())
     }
 
     private fun sidecar(

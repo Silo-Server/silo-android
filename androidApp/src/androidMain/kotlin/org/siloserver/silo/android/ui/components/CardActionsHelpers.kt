@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -12,7 +13,6 @@ import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.model.catalog.MediaItemUserState
-import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -57,8 +57,9 @@ fun rememberBrowseItemCardActions(
         mutableStateOf(item)
     }
 
-    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope) {
+    val actions = remember(item.contentId, item.type, item.title, item.userState, item.positionSeconds, coordinator, scope) {
         MediaCardActions(
+            metadata = MetadataTarget(item.contentId, item.type, item.title, card = true),
             onSetWatched = { watched ->
                 val writeIntent = coordinator.beginWatched(item.contentId, watched)
                 val previous = state
@@ -85,14 +86,6 @@ fun rememberBrowseItemCardActions(
             onToggleWatchlist = { inWatchlist ->
                 val intent = coordinator.memberships.begin(item.contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.WATCHLIST, inWatchlist)
                 scope.launch { coordinator.memberships.perform(intent) }
-            },
-            onToggleNotInterested = if (NotInterested.canMark(item.type)) {
-                { notInterested ->
-                    val intent = coordinator.memberships.begin(item.contentId, org.siloserver.silo.repository.port.MembershipPort.Kind.NOT_INTERESTED, notInterested)
-                    scope.launch { coordinator.memberships.perform(intent) }
-                }
-            } else {
-                null
             },
         )
     }

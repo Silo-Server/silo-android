@@ -385,26 +385,43 @@ class AuthRepository(
      * through [ServerRegistry.remove] instead.
      */
     suspend fun logout() {
-        try {
-            authApi.logout()
-        } finally {
-            tokenManager.signOutCurrentServer()
-        }
+        logout(captureSignOutTarget())
     }
 
     /** The server and login a sign-out is leaving, captured before it waits on anything. */
     suspend fun captureSignOutTarget(): SignOutTarget {
         val scope = tokenManager.snapshotCurrentScope()
-        return SignOutTarget(scope, scope?.serverId?.let { tokenManager.loginSessionId(it) })
+        val loginId = scope?.serverId?.let { tokenManager.loginSessionId(it) }
+        // The two reads take separate locks. Never pair an earlier scope
+        // with the login ID of a replacement, even on the same account.
+        val valid = if (scope == null) {
+            serverRegistry == null // Only a single-server manager may sign out without a pinned scope.
+        } else {
+            scope.credentialGenerationId == null && scope == tokenManager.snapshotCurrentScope()
+        }
+        return SignOutTarget(scope, loginId, valid)
+    }
+
+    /** A replacement login can have the same server, account and profile. */
+    suspend fun isSignOutLoginUnchanged(
+        target: SignOutTarget,
+        serverId: String? = target.scope?.serverId,
+        accountId: String? = target.scope?.accountId,
+    ): Boolean {
+        if (!target.valid) return false
+        if (target.scope == null) return true
+        return serverId != null && target.isSavedLogin(serverId, accountId, tokenManager.loginSessionId(serverId))
     }
 
     /**
-     * [logout] of [target] only: the server's session ends through a request
-     * pinned to that server and login, and this device's credentials are
-     * cleared only while they are still that server's and login's. False,
-     * signing nobody out here, once another server or login has become active.
+     * True means the local credentials were removed. The request to end
+     * [target]'s login (including its Direct enrollments) is best effort.
+     * Offline, the closed Direct client cannot renew its ten-minute lease.
+     * Retain no credentials for a retry. A later device withdrawal could
+     * remove an enrollment belonging to a new login.
      */
     suspend fun logout(target: SignOutTarget): Boolean {
+        if (!isSignOutLoginUnchanged(target)) return false
         var signedOut = false
         try {
             authApi.logout(target.scope)
@@ -495,8 +512,16 @@ class AuthRepository(
         }
         val ready = CompletableDeferred<Unit>()
         val job = scope.launch {
-            select(registry)
-            tokenManager.switchActiveServer(serverId)
+            try {
+                select(registry)
+                tokenManager.switchActiveServer(serverId)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (failure: Exception) {
+                // This job outlives the picker. Deliver a failed activation to its waiting caller.
+                ready.completeExceptionally(failure)
+                return@launch
+            }
             probeContractWithFallback(serverId) {
                 // Launch before releasing the caller so a test joining the
                 // scope's children after the switch returns sees this job.
@@ -506,9 +531,11 @@ class AuthRepository(
                 ready.complete(Unit)
             }
         }
-        // A scope torn down mid-activation must not leave the caller waiting;
-        // completing after the verdict is a no-op.
-        job.invokeOnCompletion { ready.complete(Unit) }
+        // Cancellation before activation finishes must not release the picker as a success.
+        // A completed verdict is unaffected by later background cancellation.
+        job.invokeOnCompletion { failure ->
+            if (failure != null) ready.completeExceptionally(failure)
+        }
         ready.await()
     }
 
@@ -747,20 +774,27 @@ val CONTRACT_PROVEN_BY_V2_RESPONSE: ServerContract = ServerContract.V2
 fun ApiV2ProbeResult.toServerContract(): ServerContract = when (this) {
     is ApiV2ProbeResult.V2 -> ServerContract.V2
     ApiV2ProbeResult.UpdateServer -> ServerContract.UPDATE_REQUIRED
-    is ApiV2ProbeResult.Failure -> ServerContract.UNKNOWN
+    ApiV2ProbeResult.JellyfinCompatEndpoint,
+    is ApiV2ProbeResult.Failure,
+    -> ServerContract.UNKNOWN
 }
 
 /** See [AuthRepository.captureSignOutTarget]. */
 class SignOutTarget internal constructor(
     internal val scope: AuthScopeSnapshot?,
     internal val loginId: String?,
+    internal val valid: Boolean,
 ) {
-    /**
-     * Whether this leaves [serverId]'s saved login [loginId]: not a borrowed
-     * identity installed meanwhile, nor a login made since it was read.
-     */
-    fun isSavedLogin(serverId: String, loginId: String?): Boolean =
-        scope?.serverId == serverId && scope.credentialGenerationId == null && this.loginId == loginId
+    private fun isSavedAccount(serverId: String, accountId: String?): Boolean =
+        valid && scope?.serverId == serverId && scope.accountId == accountId
+
+    /** True only for the saved account and login that requested this sign-out. */
+    fun isSavedLogin(serverId: String, accountId: String?, loginId: String?): Boolean =
+        isSavedAccount(serverId, accountId) && this.loginId == loginId
+
+    /** True only for another durable login on the saved account that requested this sign-out. */
+    fun isReplacementLogin(serverId: String, accountId: String?, loginId: String): Boolean =
+        isSavedAccount(serverId, accountId) && this.loginId != loginId
 
     override fun toString(): String = "SignOutTarget(<redacted>)"
 }

@@ -1,22 +1,39 @@
 package org.siloserver.silo.repository
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.*
+import org.siloserver.silo.model.playback.AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE
 import org.siloserver.silo.model.playback.BUFFERING_QUALITY_V1_FEATURE
+import org.siloserver.silo.model.playback.DirectPlanSource
+import org.siloserver.silo.model.playback.HEADER_AUTHENTICATED_MEDIA_V1_FEATURE
+import org.siloserver.silo.model.playback.INTENT_V3_OPERATIONS
+import org.siloserver.silo.model.playback.MEDIA_TRANSPORT_REGULAR
+import org.siloserver.silo.model.playback.MediaTransportBinding
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
+import org.siloserver.silo.model.playback.PlaybackPlanV3
 import org.siloserver.silo.model.playback.PlaybackStartRequestV3
 import org.siloserver.silo.model.playback.PlaybackReplanRequestV3
 import org.siloserver.silo.model.playback.PlaybackRouteEventV3
+import org.siloserver.silo.model.playback.echoingStartMediaAuthentication
 import org.siloserver.silo.model.playback.gatedForBufferingQuality
+import org.siloserver.silo.model.playback.gatedForHeaderAuthenticatedMedia
 import org.siloserver.silo.model.playback.gatedForHlsSubtitleRenditions
+import org.siloserver.silo.model.playback.withMediaTransport
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.*
 import org.siloserver.silo.util.wallClockMillis
 import kotlin.math.abs
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /** Atomic durable writes must complete before returning; failure prevents dispatch. No credentials. */
 interface PlaybackJournalStore {
@@ -30,6 +47,12 @@ data class PlaybackReplanIntent(
     val response: JsonObject? = null,
     val rejectedCode: Int? = null,
     val rejectedMessage: String? = null,
+)
+
+/** Latest server-acknowledged replan decision recorded in memory for an active session. */
+data class AcknowledgedReplanV3(
+    val replanRequestId: String,
+    val plan: PlaybackPlanV3?,
 )
 
 @Serializable
@@ -68,11 +91,18 @@ class SequencedPlayback(
     private val log: (String) -> Unit = {},
     /** Epoch milliseconds, for the age of journaled route events. */
     private val wallClockMs: () -> Long = ::wallClockMillis,
+    /** Ages the cached startup metadata; a wall-clock step never stretches it. */
+    private val monotonicTime: TimeSource = TimeSource.Monotonic,
+    /** Silo Direct's transport advice (contract v1 step 6); [PlaybackMediaTransport.None] without it. */
+    private val mediaTransport: PlaybackMediaTransport = PlaybackMediaTransport.None,
     private val newId: () -> String,
 ) {
     private companion object {
         /** Settled attempts retained as tombstones. Bounds the journal's size. */
         const val SETTLED_TOMBSTONE_LIMIT = 8
+
+        /** A 503 `Retry-After` longer than this is not waited out under the playback lock; the server sends 5. */
+        const val MAX_DEPENDENCY_RETRY_AFTER_SECONDS = 10L
 
         /** Pending route events one attempt may hold. */
         const val ROUTE_EVENT_LIMIT = 128
@@ -82,7 +112,30 @@ class SequencedPlayback(
 
         /** Login marker for attempts admitted under a temporary remote-playback identity. */
         const val TEMPORARY_LOGIN_PREFIX = "temporary:"
+
+        /** Freshness window for cached playback capabilities and account identity per scope. */
+        val STARTUP_METADATA_CACHE_TTL = 10.minutes
     }
+
+    private data class CachedCapability(
+        val scope: AuthScopeSnapshot,
+        val fetchedAt: TimeMark,
+        val value: PlaybackCapabilitiesV2,
+    )
+
+    private data class CachedAccount(
+        val scope: AuthScopeSnapshot,
+        val loginId: String,
+        val fetchedAt: TimeMark,
+        val accountId: String,
+    )
+
+    private var cachedCapability: CachedCapability? = null
+    private var cachedAccount: CachedAccount? = null
+    // Bumped under [mutex] whenever a start reads capabilities fresh, fills the
+    // account cache, or drops the caches, so a warmup whose fetches began before
+    // cannot publish older answers over them.
+    private var cacheGeneration = 0L
 
     /**
      * Admitted under a phone's temporary remote-playback identity. Those
@@ -94,6 +147,8 @@ class SequencedPlayback(
     private val mutex = Mutex()
     private var entries: List<PlaybackJournalEntry>? = null
     private val adopted = mutableSetOf<String>()
+    // An evicted attempt ID may be reused. Its next decision must never make old subtitle headers current.
+    private var nextAuxiliaryGeneration = 0L
     // Read without the mutex by ProxyAuxiliaryRequestHeaders.isCurrent on a
     // Media3 loader thread; written only under the mutex as whole replacements.
     @kotlin.concurrent.Volatile private var auxiliaryGenerations: Map<String, Long> = emptyMap()
@@ -101,10 +156,50 @@ class SequencedPlayback(
     private val auxiliaryHeaders = mutableMapOf<String, ProxyAuxiliaryRequestHeaders>()
     private val scopes = mutableMapOf<String, AuthScopeSnapshot>()
     @kotlin.concurrent.Volatile private var sessions: Set<String> = emptySet()
+    @kotlin.concurrent.Volatile private var sessionsWithPendingReplan: Set<String> = emptySet()
+    @kotlin.concurrent.Volatile private var latestAcknowledgedReplans: Map<String, AcknowledgedReplanV3> = emptyMap()
     fun owns(sessionId: String): Boolean = sessionId in sessions
+    fun hasPendingReplan(sessionId: String): Boolean = sessionId in sessionsWithPendingReplan
+    fun latestAcknowledgedReplan(sessionId: String): AcknowledgedReplanV3? = latestAcknowledgedReplans[sessionId]
 
     // Read without the mutex by [serverFeatures]; written only under the mutex as whole replacements.
     @kotlin.concurrent.Volatile private var attemptFeatures: Map<String, Set<String>> = emptyMap()
+
+    /**
+     * An attempt that asked Silo Direct keeps the client used for its latest
+     * journaled start or replan. An automatic replan without a context uses
+     * [started], the start's `media_transport`. Only the bearer of [scope]
+     * authorizes its routes. Kept in memory and written under the mutex.
+     */
+    private data class AttemptTransport(
+        val binding: MediaTransportBinding,
+        val started: String,
+        val scope: AuthScopeSnapshot,
+        /** The start was sent while the device was Automatic ([DirectPlanSource.sentAutomatic]). */
+        val automatic: Boolean = false,
+    )
+
+    private val transports = mutableMapOf<String, AttemptTransport>()
+
+    /**
+     * Attempts a Direct-only device sent with no answer from Silo Direct, by
+     * attempt ID, with the identity that sent each: advised
+     * [MediaTransportAdvice.LocalOnly] (no client, on its active Local route),
+     * or answered not eligible while the device followed rule 5 at both reads
+     * of the setting. Every plan of one plays only on a URL that route covers.
+     * Written only under the mutex.
+     */
+    private val localOnly = mutableMapOf<String, AuthScopeSnapshot>()
+
+    /**
+     * Attempts sent as a regular start with no answer from Silo Direct while
+     * the device was Automatic at either read of the setting (among them a
+     * Watch Party start that did not ask, or whose advice was dropped because
+     * the device was Automatic once it answered), by attempt ID, with the
+     * identity that sent each: rule 5 judges their plans once the device is
+     * Direct only ([PlaybackPlanV3.unansweredScope]). Written only under the mutex.
+     */
+    private val unanswered = mutableMapOf<String, AuthScopeSnapshot>()
 
     /**
      * Everything the server advertised for [attemptId]: the `/api/v2` capability
@@ -123,28 +218,55 @@ class SequencedPlayback(
         if (entries == null) { entries = store.read(); publish() }
         return requireNotNull(entries)
     }
+    private fun PlaybackJournalEntry.hasPendingReplan(): Boolean =
+        replans.any { it.response == null && it.rejectedCode == null }
+
+    // A currently adopted in-process player is still owned by this process and
+    // must not be stopped by a concurrent deferred start's recovery pass even
+    // while it has an unresolved replan intent.
     private fun PlaybackJournalEntry.needsRecovery(): Boolean = !terminal &&
-        (stop != null || attemptId !in adopted || replans.any { it.response == null && it.rejectedCode == null })
+        (stop != null || attemptId !in adopted)
 
     private fun publish() {
-        liveAttempts = entries.orEmpty().filter { !it.terminal && it.stop == null }.map { it.attemptId }.toSet()
-        sessions = entries.orEmpty().mapNotNull { it.sessionId }.toSet()
+        val current = entries.orEmpty()
+        val liveEntries = current.filter { !it.terminal && it.stop == null }
+        liveAttempts = liveEntries.map { it.attemptId }.toSet()
+        sessions = current.mapNotNull { it.sessionId }.toSet()
+        val liveSessionIds = liveEntries.mapNotNull { it.sessionId }.toSet()
+        sessionsWithPendingReplan = liveEntries
+            .filter { it.hasPendingReplan() }
+            .mapNotNull { it.sessionId }
+            .toSet()
+        if (latestAcknowledgedReplans.keys.any { it !in liveSessionIds }) {
+            latestAcknowledgedReplans = latestAcknowledgedReplans.filterKeys { it in liveSessionIds }
+        }
     }
     private suspend fun save(entry: PlaybackJournalEntry) {
-        val (temporary, durable) = (load().filterNot { it.attemptId == entry.attemptId } + entry).partition { it.isTemporary }
+        val next = load().filterNot { it.attemptId == entry.attemptId } + entry
+        val (temporary, durable) = next.partition { it.isTemporary }
         // Compacted apart, so titles a phone launched never crowd durable tombstones out.
-        val kept = compactSettled(durable)
-        if (!entry.isTemporary) store.write(kept)
-        // Only the identity that admitted a temporary attempt may act for it, so an ended
-        // identity's attempts can never settle; drop them rather than keep them for the
-        // life of the process, along with the scope and subtitle headers they captured.
-        val liveTemporary = tokens.snapshotCurrentScope()?.credentialGenerationId?.let { TEMPORARY_LOGIN_PREFIX + it }
-        val (current, ended) = temporary.partition { it.loginId == liveTemporary }
-        entries = kept + compactSettled(current)
-        ended.forEach { forget(it.attemptId) }
+        val kept = if (entry.isTemporary) durable else compactSettled(durable)
+        val retained = if (temporary.isEmpty()) kept else {
+            // Only the identity that admitted a temporary attempt can settle it. Check before the
+            // durable write so cancellation here can never leave the cache behind a committed file.
+            val liveTemporary = tokens.snapshotCurrentScope()?.credentialGenerationId?.let { TEMPORARY_LOGIN_PREFIX + it }
+            kept + compactSettled(temporary.filter { it.loginId == liveTemporary })
+        }
+        if (!entry.isTemporary) writeDurable(kept)
+        entries = retained
+        // Release in-memory authority only after the corresponding journal update succeeds.
+        if (retained.size < next.size) {
+            val retainedIds = retained.mapTo(mutableSetOf()) { it.attemptId }
+            next.forEach { if (it.attemptId !in retainedIds) forget(it.attemptId) }
+        }
         if (entry.terminal || entry.stop != null) auxiliaryHeaders.remove(entry.attemptId)
         publish()
     }
+
+    // The Android store switches dispatchers. Let the result of its atomic write reach the
+    // caller even on cancellation, then publish it under the same lock before suspending again.
+    private suspend fun writeDurable(durable: List<PlaybackJournalEntry>) =
+        withContext(NonCancellable) { store.write(durable) }
 
     private fun forget(attemptId: String) {
         scopes.remove(attemptId)
@@ -152,6 +274,9 @@ class SequencedPlayback(
         auxiliaryHeaders.remove(attemptId)
         auxiliaryGenerations = auxiliaryGenerations - attemptId
         attemptFeatures = attemptFeatures - attemptId
+        transports.remove(attemptId)
+        localOnly.remove(attemptId)
+        unanswered.remove(attemptId)
     }
 
     /**
@@ -202,8 +327,9 @@ class SequencedPlayback(
      */
     private fun JsonObject.withoutThroughput(): JsonObject {
         val diagnostics = this["diagnostics"] as? JsonObject ?: return this
-        if ("throughput_kbps" !in diagnostics) return this
-        return JsonObject(this + ("diagnostics" to JsonObject(diagnostics - "throughput_kbps")))
+        val drop = listOf("throughput_kbps", "headroom_kbps", "clean_played_ms").filter { it in diagnostics }
+        if (drop.isEmpty()) return this
+        return JsonObject(this + ("diagnostics" to JsonObject(diagnostics - drop.toSet())))
     }
 
     /**
@@ -241,7 +367,7 @@ class SequencedPlayback(
         val current = load()
         val next = current.map { if (it.isTemporary) it else change(it) }
         if (next == current) return
-        store.write(next.filterNot { it.isTemporary })
+        writeDurable(next.filterNot { it.isTemporary })
         entries = next
         publish()
     }
@@ -290,21 +416,116 @@ class SequencedPlayback(
     }
 
     /**
+     * Best-effort cold-start warmup of playback admission metadata for the
+     * currently active authenticated scope. Keeps the first Play tap off
+     * `/api/v2/playback/capabilities` and `/api/v2/account/me`.
+     *
+     * The metadata is fetched outside [mutex], so a Play tap during a slow
+     * warmup never waits on it; only publishing the answers takes the lock.
+     * Stale sessions are left to [start], which settles them before admission.
+     */
+    suspend fun warmStartupMetadata() {
+        val current = tokens.snapshotCurrentScope() ?: return
+        val live = authorities.snapshotDurableLoginAuthority()
+        val loginId = when {
+            current.credentialGenerationId != null -> TEMPORARY_LOGIN_PREFIX + current.credentialGenerationId
+            live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
+            else -> null
+        } ?: return
+        val (generation, needCap, needAccount) = mutex.withLock {
+            Triple(cacheGeneration, freshCapability(current) == null, freshAccountId(current, loginId) == null)
+        }
+        if (!needCap && !needAccount) return
+        val (capResult, accResult) = coroutineScope {
+            val capDeferred = if (needCap) async { api.capabilities(current) } else null
+            val accDeferred = if (needAccount) async { api.account(current) } else null
+            capDeferred?.await() to accDeferred?.await()
+        }
+        mutex.withLock {
+            if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) return
+            // A start ran meanwhile and refreshed or dropped these answers.
+            if (cacheGeneration != generation) return
+            (capResult as? ApiResult.Success)?.data
+                ?.takeIf { data ->
+                    SEQUENCED_PROGRESS_FEATURE in data.features &&
+                        data.allowed &&
+                        data.state == PlaybackCapabilityStateV2.AVAILABLE &&
+                        !data.installationId.isNullOrBlank() &&
+                        3 in data.protocolVersions
+                }
+                ?.let { cachedCapability = CachedCapability(current, monotonicTime.markNow(), it) }
+            (accResult as? ApiResult.Success)?.data?.id
+                ?.let { cachedAccount = CachedAccount(current, loginId, monotonicTime.markNow(), it) }
+        }
+    }
+
+    private fun isFresh(fetchedAt: TimeMark): Boolean = fetchedAt.elapsedNow() < STARTUP_METADATA_CACHE_TTL
+
+    private fun freshCapability(current: AuthScopeSnapshot): PlaybackCapabilitiesV2? =
+        cachedCapability?.takeIf { current.isSameIdentityAs(it.scope) && isFresh(it.fetchedAt) }?.value
+
+    private fun freshAccountId(current: AuthScopeSnapshot, loginId: String): String? =
+        cachedAccount?.takeIf {
+            current.isSameIdentityAs(it.scope) && it.loginId == loginId && isFresh(it.fetchedAt)
+        }?.accountId
+
+    /**
      * Admission requires v2; unavailable capabilities never select a legacy transport.
-     * [allowsLocalRoute]: see [PlaybackV2Api.start].
+     * [allowsLocalRoute]: see [PlaybackV2Api.start]. An attempt that asks
+     * Silo Direct may take the route whatever it says: its plans are marked,
+     * so its stream may too.
      */
     suspend fun start(request: PlaybackStartRequestV3, expectedMetadataOwner: AuthScopeSnapshot? = null,
-        allowsLocalRoute: Boolean = false): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
+        allowsLocalRoute: Boolean = false,
+        /**
+         * Send `media_transport: regular` whatever Silo Direct advises: the
+         * retry of a start whose Direct plan the bundle could not run.
+         */
+        regularTransport: Boolean = false): ApiResult<PlaybackDecisionResponseV3> {
+        // Contract v1 step 6: the waits for the stored path, the client and (on an Automatic device)
+        // for Silo Direct to find a path run here, before the journal's lock, so another session's
+        // stop, progress or replan never waits behind them. A Watch Party start waits here only as
+        // rule 5 asks. Under the lock the setting is read again as it stands, and the advice for the
+        // identity waited for here does not wait for its decision again, on either branch.
+        //
+        // One wait is still made under the lock, by a Watch Party start as by an ordinary one: a
+        // Direct-only start with no usable client whose account's Local route is not up waits for
+        // that route, at most SiloDirectCoordinator.LOCAL_ROUTE_WAIT_MS (5 s), before its stop; the
+        // route drops for half a second at each network change. A start whose identity is no longer
+        // the one waited for here (AuthScopeSnapshot.isSameIdentityAs: a refreshed token is the
+        // same identity), and a forced regular retry, were waited for by nobody: they wait for
+        // their own decision there (at most SiloDirectCoordinator.DECISION_WAIT_MS).
+        //
+        // A party start on an Automatic device whose path is held waits for nothing here; when the
+        // device is Direct only by the lock, its decision is waited for there, as nobody waited for it.
+        val asking = if (regularTransport) null else tokens.snapshotCurrentScope()?.takeIf { mayAskDirect(request, it) }
+        val awaited = asking?.takeIf {
+            if (request.inWatchParty) mediaTransport.awaitRuleFive(it) else { mediaTransport.awaitDirect(it); true }
+        }
+        return mutex.withLock { startLocked(request, expectedMetadataOwner, allowsLocalRoute, regularTransport, awaited) }
+    }
+
+    /**
+     * [awaited]: the identity whose decision [PlaybackMediaTransport.awaitDirect] (or, for a Watch
+     * Party start, [PlaybackMediaTransport.awaitRuleFive]) already waited for, or null with none.
+     */
+    private suspend fun startLocked(request: PlaybackStartRequestV3, expectedMetadataOwner: AuthScopeSnapshot?,
+        allowsLocalRoute: Boolean, regularTransport: Boolean, awaited: AuthScopeSnapshot?): ApiResult<PlaybackDecisionResponseV3> =
         withStableIdentity(null, expectedMetadataOwner, request.profileId) { guard ->
             val current = tokens.snapshotCurrentScope()
                 ?: return@withStableIdentity failure("identity_unavailable", "Playback needs an authenticated profile.")
-            // Probe availability before admission.
-            val capabilityResult = api.capabilities(current)
-            guard()
-            val capability = when (capabilityResult) {
-                is ApiResult.Success -> capabilityResult.data
-                is ApiResult.Error -> if (capabilityResult.code == 404) null else return@withStableIdentity capabilityResult
-                is ApiResult.NetworkError -> return@withStableIdentity capabilityResult
+            // Probe availability and resolve account identity; reuse recently cached
+            // playable capabilities and account ID for the same scope.
+            val freshCap = freshCapability(current)
+            val capability = freshCap ?: run {
+                // Any fresh read supersedes a warmup fetched earlier, including one this start
+                // refuses on: the warmup must not publish an older `allowed` answer afterwards.
+                cacheGeneration++
+                when (val result = api.capabilities(current)) {
+                    is ApiResult.Success -> result.data
+                    is ApiResult.Error -> if (result.code == 404) null else return@withStableIdentity result
+                    is ApiResult.NetworkError -> return@withStableIdentity result
+                }
             }
             if (!current.isSameIdentityAs(tokens.snapshotCurrentScope())) throw IdentityChanged()
             val live = authorities.snapshotDurableLoginAuthority()
@@ -314,6 +535,7 @@ class SequencedPlayback(
             if (!capability.allowed || capability.state != PlaybackCapabilityStateV2.AVAILABLE || capability.installationId.isNullOrBlank() ||
                 3 !in capability.protocolVersions)
                 return@withStableIdentity failure("playback_unavailable", "Sequenced playback is unavailable for this profile.")
+            if (freshCap == null) cachedCapability = CachedCapability(current, monotonicTime.markNow(), capability)
             val loginId = when {
                 current.profileId != request.profileId -> null
                 // A phone launched this title on the TV under its own profile.
@@ -321,8 +543,12 @@ class SequencedPlayback(
                 live != null && current.isSameIdentityAs(live.scope) && live.scope.credentialGenerationId == null -> live.loginId
                 else -> null
             } ?: return@withStableIdentity failure("identity_unavailable", "Sequenced playback needs a saved login and matching profile.")
-            val account = when (val result = api.account(current)) {
-                is ApiResult.Success -> result.data
+            val accountId = freshAccountId(current, loginId) ?: when (val result = api.account(current)) {
+                is ApiResult.Success -> {
+                    cachedAccount = CachedAccount(current, loginId, monotonicTime.markNow(), result.data.id)
+                    cacheGeneration++
+                    result.data.id
+                }
                 is ApiResult.Error -> return@withStableIdentity result
                 is ApiResult.NetworkError -> return@withStableIdentity result
             }
@@ -332,7 +558,7 @@ class SequencedPlayback(
             // server expires a session nobody stops, so a stop that fails now is retried next time.
             try {
                 if (current.credentialGenerationId != null) settleTemporary(current, loginId)
-                else live?.let { settleDurable(it, account.id, capability.installationId) }
+                else live?.let { settleDurable(it, accountId, capability.installationId) }
             } catch (e: CancellationException) { throw e } catch (e: IdentityChanged) { throw e } catch (_: Exception) {}
             guard()
             if (load().any { it.attemptId == request.playbackAttemptId })
@@ -340,31 +566,91 @@ class SequencedPlayback(
             guard()
             // The server rejects fields it does not know, so the journaled body is the gated one.
             val features = capability.features.toSet()
-            val gated = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
-            val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, account.id,
+            fun PlaybackStartRequestV3.negotiated() = gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
+                .gatedForHeaderAuthenticatedMedia(features)
+            val negotiated = request.negotiated()
+            // Contract v1 step 6: Silo Direct chooses the transport here, as the body is encoded.
+            val mayAsk = mayAskDirect(request, current)
+            // As it stands before the advice: whether a party start asks, and (with the read after it) the mark.
+            val ruleFiveBefore = mayAsk && mediaTransport.followsRuleFive(current)
+            val asks = mayAsk && (!request.inWatchParty || ruleFiveBefore)
+            // The identity waited for before the lock, by the start's own rule (a token refreshed
+            // meanwhile is the same identity): its decision is not waited for again.
+            val decided = !regularTransport && current.isSameIdentityAs(awaited)
+            val supportsDirect = HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in negotiated.clientFeatures
+            val answer = when {
+                !asks -> MediaTransportAdvice.NotEligible
+                // A Direct-only device still follows rule 5 on a server without header authentication.
+                !supportsDirect -> mediaTransport.adviseWithoutDirect(current, decided)
+                decided -> mediaTransport.advise(current)
+                // A forced regular retry or a changed identity only takes a path already up.
+                else -> mediaTransport.adviseWithoutWait(current)
+            }
+            // Automatic with its path held before the advice or once it has answered (it may have
+            // waited; a change of the setting can land on either side of it): an Automatic device's
+            // regular start with no answer from Silo Direct gets the unanswered mark, and an attempt
+            // that asked records that it was sent under Automatic. Either read is enough, because a
+            // mark is never wrong: on an Automatic device it changes nothing, and on a device that
+            // is Direct only once the plan is adopted it is what lets rule 5 judge the plan (refused
+            // off the Local route, kept on it), which the setting then asks for anyway. A missing
+            // mark is what is wrong: the plan would play on over the regular path, never judged.
+            val ruleFiveAfter = mayAsk && mediaTransport.followsRuleFive(current)
+            val automatic = mayAsk && !(ruleFiveBefore && ruleFiveAfter)
+            // A party that switched to Automatic while advice was pending ignores even a refusal.
+            val advice = if (request.inWatchParty && !ruleFiveAfter) MediaTransportAdvice.NotEligible else answer
+            if (advice == MediaTransportAdvice.Stop) return@withStableIdentity directUnavailable()
+            val localOnlyStart = advice == MediaTransportAdvice.LocalOnly
+            val send = (advice as? MediaTransportAdvice.Send)?.takeIf { supportsDirect }
+            val binding = send?.binding
+            // Apply the transport before the gates can strip a stored probe's source.
+            val gated = if (send == null) negotiated else
+                request.withMediaTransport(if (regularTransport) MEDIA_TRANSPORT_REGULAR else send.transport).negotiated()
+            guard()
+            val entry = PlaybackJournalEntry(current.serverId, current.serverUrl, loginId, accountId,
                 request.profileId, capability.installationId, request.playbackAttemptId, gated.v2Body(capability.installationId))
             save(entry)
             // Unless save() just pruned it: its temporary identity ended in between.
             if (load().any { it.attemptId == entry.attemptId }) {
                 scopes[entry.attemptId] = current
                 attemptFeatures = attemptFeatures + (entry.attemptId to features)
+                val transport = gated.mediaTransport
+                if (binding != null && transport != null) {
+                    transports[entry.attemptId] = AttemptTransport(binding, transport, current, automatic)
+                }
+                // Every regular start that may ask and goes out with no answer from Silo Direct is
+                // judged by rule 5. Local-only when the advice said so or the device followed rule 5
+                // at both reads (answered not eligible: no account yet, or not this start's): every
+                // plan plays only on a URL the Local route covers. Unanswered when it was Automatic at
+                // either read: judged once the device is Direct only, as a change of the setting.
+                if (mayAsk && binding == null) {
+                    if (localOnlyStart || !automatic) localOnly[entry.attemptId] = current
+                    else unanswered[entry.attemptId] = current
+                }
             }
             log("start_request quality_preference=${gated.qualityPreference} learned_limit=${gated.learnedLimit} " +
                 "bandwidth_cap_kbps=${gated.bandwidthCapKbps} " +
                 "bandwidth_estimate_kbps=${gated.bandwidthEstimateKbps} " +
                 "bandwidth_estimate_source=${gated.bandwidthEstimateSource} " +
-                "client_features_has_bq=${BUFFERING_QUALITY_V1_FEATURE in gated.clientFeatures}")
+                "client_features_has_bq=${BUFFERING_QUALITY_V1_FEATURE in gated.clientFeatures} " +
+                "header_authenticated_media=${HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in gated.clientFeatures} " +
+                "authorized_media_origins=${AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE in gated.clientFeatures} " +
+                "media_transport=${gated.mediaTransport}")
             // A saved attempt is uncertainty, even if its owner changes before send.
             guard()
-            sendStart(entry, current, expectedMetadataOwner, allowsLocalRoute)
+            // A Watch Party start's request takes the Local route only when its attempt asked Silo
+            // Direct and kept the answer, or carries the Local-only mark: then its stream may too.
+            val asked = entry.attemptId in transports || entry.attemptId in localOnly
+            sendStart(entry, current, expectedMetadataOwner, allowsLocalRoute || asked)
         }
-    }
 
     private suspend fun sendStart(entry: PlaybackJournalEntry, captured: AuthScopeSnapshot,
         expectedMetadataOwner: AuthScopeSnapshot?, allowsLocalRoute: Boolean): ApiResult<PlaybackDecisionResponseV3> =
         withStableIdentity(entry, expectedMetadataOwner, entry.profileId) { guard ->
             var sentHeaders: Map<String, String> = emptyMap()
-            when (val result = api.start(captured, entry.start, allowsLocalRoute) { sentHeaders = it }) {
+            val sent = afterDependencyWait({ guard(); true }) { retryAfter ->
+                api.start(captured, entry.start, allowsLocalRoute, captureHeaders = { sentHeaders = it }, captureRetryAfter = retryAfter)
+            }
+            when (val result = sent) {
                 is ApiResult.Success -> {
                     // Persist the session before decoding a renderer plan, so invalid plans can still be stopped.
                     val session = result.data["session_id"]?.jsonPrimitive?.contentOrNull
@@ -385,26 +671,89 @@ class SequencedPlayback(
                     try {
                         // The sequenced-progress contract is negotiated on /playback/capabilities;
                         // the decision's server_features lists only protocol-v3 plan features.
-                        val decision = decodePlaybackDecisionV2(result.data)
+                        val decision = decodePlaybackDecisionV2(result.data).withNegotiatedMediaOrigins(entry)
                         recordFeatures(entry.attemptId, decision.serverFeatures)
                         guard()
                         val ready = withAuxiliaryAuthority(decision, entry, captured, sentHeaders)
+                            .withDirectSource(entry.attemptId, result.data, sent = entry.start)
                         adopted += entry.attemptId
                         publish()
                         ApiResult.Success(ready)
-                    } catch (e: IdentityChanged) { throw e } catch (e: Exception) { ApiResult.NetworkError(e) }
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: IdentityChanged) { throw e } catch (e: Exception) { ApiResult.NetworkError(e) }
                 }
                 // Preserve uncertain starts, including validation responses until pre-admission is proven.
-                is ApiResult.Error -> result
+                is ApiResult.Error -> {
+                    // Any refusal may mean the server changed under the cached answers (a rollback
+                    // drops a feature the body was gated on), so the next start asks again.
+                    cachedCapability = null
+                    cachedAccount = null
+                    cacheGeneration++
+                    result
+                }
                 is ApiResult.NetworkError -> result
             }
         }
 
+    /**
+     * Sends [send] and, when the server answers `503` with a `Retry-After` of
+     * at most [MAX_DEPENDENCY_RETRY_AFTER_SECONDS], waits that long and
+     * sends the same body once more. A 503 alone cannot tell us if a prior
+     * request committed. [mayResend] rechecks identity before the second send.
+     *
+     * Left as it is on purpose: the wait (10 seconds at most) holds this
+     * journal's lock and, for a start, the session manager's start lock,
+     * as the network calls beside it already do. A `Retry-After` given as
+     * an HTTP date is not retried (see [PlaybackV2Api]).
+     */
+    private suspend fun afterDependencyWait(
+        mayResend: suspend () -> Boolean,
+        send: suspend (captureRetryAfter: (Long?) -> Unit) -> ApiResult<JsonObject>,
+    ): ApiResult<JsonObject> {
+        var retryAfter: Long? = null
+        val first = send { retryAfter = it }
+        val wait = retryAfter
+        if (first !is ApiResult.Error || first.code != 503 || wait == null || wait > MAX_DEPENDENCY_RETRY_AFTER_SECONDS) return first
+        log("playback_request answered 503 retry_after=$wait; sending it once more")
+        delay(wait * 1_000)
+        if (!mayResend()) return first
+        return send { }
+    }
+
+    /** The `client_features` this attempt's start sent, which the server holds for its whole life. */
+    private val PlaybackJournalEntry.startClientFeatures: List<String>
+        get() = (start["client_features"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+
+    /**
+     * This decision as [entry]'s player must read it: its stream is marked
+     * when the start negotiated [AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE] on top
+     * of [HEADER_AUTHENTICATED_MEDIA_V1_FEATURE], which it requires. Only then
+     * may the player send the account's `Authorization` header to a proxy
+     * origin the plan names.
+     */
+    private fun PlaybackDecisionResponseV3.withNegotiatedMediaOrigins(entry: PlaybackJournalEntry): PlaybackDecisionResponseV3 {
+        val plan = playbackPlan ?: return this
+        val negotiated = entry.startClientFeatures.let {
+            HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in it && AUTHORIZED_MEDIA_ORIGINS_V1_FEATURE in it
+        }
+        // Pin the identity that admitted this attempt before a loader can see the stream.
+        // Replayed decisions keep the same owner. The player needs no PIN proof on the plan.
+        val owner = if (negotiated) scopes[entry.attemptId]?.copy(profileToken = null) else null
+        if (owner == null) return this
+        return copy(playbackPlan = plan.copy(stream = plan.stream.copy(
+            authorizedMediaOrigins = true, authorizedMediaOwner = owner,
+        )))
+    }
+
+    /**
+     * [decision] with the request headers captured for the plan's proxy
+     * subtitle references, if it has any.
+     */
     private fun withAuxiliaryAuthority(
         decision: PlaybackDecisionResponseV3, entry: PlaybackJournalEntry,
         captured: AuthScopeSnapshot, sentHeaders: Map<String, String>,
     ): PlaybackDecisionResponseV3 {
-        val generation = (auxiliaryGenerations[entry.attemptId] ?: 0) + 1
+        val generation = ++nextAuxiliaryGeneration
         auxiliaryGenerations = auxiliaryGenerations + (entry.attemptId to generation)
         auxiliaryHeaders.remove(entry.attemptId)
         val plan = decision.playbackPlan ?: return decision
@@ -428,6 +777,49 @@ class SequencedPlayback(
         return decision.copy(playbackPlan = plan.copy(stream = plan.stream.copy(auxiliaryRequestHeaders = ephemeral)))
     }
 
+    /**
+     * Whether [request], sent by [scope], may ask Silo Direct for a
+     * transport: a header-authenticated start (so not Cast or an audiobook)
+     * that does not run under a borrowed identity. A Watch Party start, with
+     * or without a preparation, asks only while it follows Silo rule 5
+     * ([PlaybackMediaTransport.followsRuleFive]) before the advice, and keeps
+     * the answer only while it still does after; on an Automatic device it
+     * goes out as it did before Silo Direct. The advice itself checks that a
+     * client exists for [scope]'s account. An attempt that did not ask, or
+     * whose answer was dropped, never sends `media_transport`, on its start or
+     * on any replan. Every start this allows that goes out with no answer
+     * carries a mark rule 5 reads ([PlaybackPlanV3.localOnlyScope] or
+     * [PlaybackPlanV3.unansweredScope]).
+     */
+    private fun mayAskDirect(request: PlaybackStartRequestV3, scope: AuthScopeSnapshot): Boolean =
+        HEADER_AUTHENTICATED_MEDIA_V1_FEATURE in request.clientFeatures && scope.credentialGenerationId == null
+
+    private val PlaybackStartRequestV3.inWatchParty: Boolean get() = watchParty || watchPartyPreparation != null
+
+    // The code names the cause for a later screen to render; the message is
+    // one the apps already show, translated, for an unavailable playback.
+    private fun directUnavailable() = failure(DIRECT_UNAVAILABLE_ERROR, PLAYBACK_UNAVAILABLE_MESSAGE)
+
+    /**
+     * This decision with its plan's server JSON from [body] attached, for an
+     * attempt whose start asked Silo Direct, with the client used for this
+     * request, the attempt's own identity and the `media_transport` that [sent],
+     * the request body that produced it, carried. The plan the player is on,
+     * not this one, decides what later replans send: see [replan]. A plan of
+     * a Local-only attempt (a Direct-only device's with no answer from Silo Direct) carries its
+     * identity instead ([PlaybackPlanV3.localOnlyScope]), and one an Automatic device sent with no
+     * answer from Silo Direct its own ([PlaybackPlanV3.unansweredScope]).
+     */
+    private fun PlaybackDecisionResponseV3.withDirectSource(attemptId: String, body: JsonObject, sent: JsonObject): PlaybackDecisionResponseV3 {
+        val plan = playbackPlan ?: return this
+        localOnly[attemptId]?.let { return copy(playbackPlan = plan.copy(localOnlyScope = it)) }
+        unanswered[attemptId]?.let { return copy(playbackPlan = plan.copy(unansweredScope = it)) }
+        val known = transports[attemptId] ?: return this
+        val json = body["playback_plan"] as? JsonObject ?: return this
+        val sentTransport = (sent["media_transport"] as? JsonPrimitive)?.contentOrNull
+        return copy(playbackPlan = plan.copy(directSource = DirectPlanSource(json.toString(), known.binding, known.scope, sentTransport, known.automatic)))
+    }
+
     /** Socket authority comes only from the admitted session, never from a fresh capability probe. */
     suspend fun controlOwner(sessionId: String): Pair<AuthScopeSnapshot, String>? = mutex.withLock {
         val entry = load().find { it.sessionId == sessionId && !it.terminal && it.stop == null && it.attemptId in adopted } ?: return@withLock null
@@ -435,7 +827,17 @@ class SequencedPlayback(
         captured to entry.installationId
     }
 
-    suspend fun replan(sessionId: String, request: PlaybackReplanRequestV3): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
+    /**
+     * Sends [request] for [sessionId]. [context] says whether the user asked
+     * for it and which `media_transport` the plan the player is on carries;
+     * see the transport rule below. Without one, its operation decides
+     * whether the user asked, and an app-started one sends the start's.
+     */
+    suspend fun replan(
+        sessionId: String,
+        request: PlaybackReplanRequestV3,
+        context: ReplanTransportContext? = null,
+    ): ApiResult<PlaybackDecisionResponseV3> = mutex.withLock {
         var entry = load().find { it.sessionId == sessionId }
             ?: return@withLock failure("playback_unavailable", "This session has no v2 playback authority. Start playback again.")
         val captured = scope(entry) ?: return@withLock authorityChanged()
@@ -443,14 +845,48 @@ class SequencedPlayback(
         if (request.playbackAttemptId != entry.attemptId) return@withLock failure("identity_changed", "The playback attempt changed.")
         // Every replan passes here, so this is where the server-feature wire gates hold.
         val features = serverFeatures(entry.attemptId)
-        val body = request.gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
-            .v2Body(entry.installationId)
-        val previous = entry.replans.find { it.body["replan_request_id"] == body["replan_request_id"] }
+        val previous = entry.replans.find { it.body["replan_request_id"] == JsonPrimitive(request.replanRequestId) }
+        val known = transports[entry.attemptId]
+        var replacement: AttemptTransport? = null
+        // The `media_transport` this replan sends (contract v1 step 6): none for an attempt whose
+        // start did not ask Silo Direct (an Automatic device's Watch Party start among them), the first send's for a
+        // request sent again, the action's for a replan that answers a `replan` action, a fresh answer for a user-intent replan (track, quality or output
+        // change the user made) and for any replan whose client is gone, and otherwise, for a
+        // replan the app starts itself, the transport of the plan the player is on.
+        val userIntent = context?.userIntent ?: (request.operation in INTENT_V3_OPERATIONS)
+        val transport = when {
+            known == null -> null
+            previous != null -> (previous.body["media_transport"] as? JsonPrimitive)?.contentOrNull
+            // A Silo Direct `replan` action names the transport its recovery sends.
+            context?.actionTransport != null -> context.actionTransport
+            !userIntent && known.binding.isLive ->
+                if (context == null) known.started else context.renderedTransport ?: MEDIA_TRANSPORT_REGULAR
+            else -> {
+                // No replan waits for Direct: it takes Direct when the path is up and never holds a playing stream.
+                val chosen = when (val advice = mediaTransport.adviseWithoutWait(captured, recovery = !userIntent)) {
+                    // No client for this identity: this attempt still names its transport, and regular needs none.
+                    MediaTransportAdvice.NotEligible, MediaTransportAdvice.LocalOnly -> MEDIA_TRANSPORT_REGULAR
+                    MediaTransportAdvice.Stop -> return@withLock directUnavailable()
+                    is MediaTransportAdvice.Send -> {
+                        replacement = known.copy(binding = advice.binding)
+                        advice.transport
+                    }
+                }
+                if (scope(entry) == null) return@withLock authorityChanged()
+                chosen
+            }
+        }
+        // Strip a Direct replan's probe reading before the buffering-quality gate can drop its source.
+        val gated = (if (transport != null) request.withMediaTransport(transport) else request)
+            .gatedForBufferingQuality(features).gatedForHlsSubtitleRenditions(features)
+            // Not gated on the server's features: the attempt keeps what its start negotiated.
+            .echoingStartMediaAuthentication(entry.startClientFeatures)
+        val body = gated.v2Body(entry.installationId)
         if (previous != null) {
             if (previous.body != body) return@withLock failure("replan_conflict", "A replan identity cannot be reused with a different request.")
             previous.response?.let {
                 if (previous !== entry.replans.last()) return@withLock failure("stale_replan", "A newer replan superseded this decision.")
-                val decision = decodePlaybackDecisionV2(it)
+                val decision = decodePlaybackDecisionV2(it).withNegotiatedMediaOrigins(entry)
                 val plan = decision.playbackPlan
                 val hasProxyAuxiliary = plan?.subtitle?.let { subtitle ->
                     (subtitle.inventory.mapNotNull { row -> row.url } + listOfNotNull(subtitle.artifact?.url)).any(::isProxyAuxiliaryUrl)
@@ -458,38 +894,92 @@ class SequencedPlayback(
                 if (hasProxyAuxiliary && plan != null) {
                     val headers = auxiliaryHeaders[entry.attemptId]
                         ?: return@withLock failure("playback_unavailable", "The retained plan has no live auxiliary request authority.")
-                    return@withLock ApiResult.Success(decision.copy(playbackPlan = plan.copy(stream = plan.stream.copy(auxiliaryRequestHeaders = headers))))
+                    return@withLock ApiResult.Success(
+                        decision.copy(playbackPlan = plan.copy(stream = plan.stream.copy(auxiliaryRequestHeaders = headers)))
+                            .withDirectSource(entry.attemptId, it, sent = previous.body),
+                    )
                 }
-                return@withLock ApiResult.Success(decision)
+                return@withLock ApiResult.Success(decision.withDirectSource(entry.attemptId, it, sent = previous.body))
             }
-            previous.rejectedCode?.let { return@withLock ApiResult.Error(it, "replan_rejected", previous.rejectedMessage ?: "Replan is unavailable.") }
-            // The same request again after it got no response: resend its exact body, which the
-            // server either answers for the first time or replays its decision for.
+            previous.rejectedCode?.takeUnless { it == 503 }?.let {
+                return@withLock ApiResult.Error(it, "replan_rejected", previous.rejectedMessage ?: "Replan is unavailable.")
+            }
+            // Both a lost answer and a confirmed dependency refusal can retry their exact body.
             if (previous !== entry.replans.last()) return@withLock failure("stale_replan", "A newer replan superseded this decision.")
         } else if (entry.replans.any { it.response == null && it.rejectedCode == null }) {
             return@withLock failure("replan_pending", "The previous replan outcome is uncertain. Stop this session before starting again.")
         }
         // Settled history fences old request IDs; it is not a lifetime reanchor budget.
-        val intent = previous ?: PlaybackReplanIntent(body).also {
-            entry = entry.copy(replans = entry.replans + it)
+        val pending = previous?.takeIf { it.rejectedCode == null }
+        val intent = pending ?: PlaybackReplanIntent(previous?.body ?: body).also {
+            // A retry of a refused ID becomes pending again before it goes back on the wire.
+            val history = if (previous == null) entry.replans else entry.replans.dropLast(1)
+            entry = entry.copy(replans = history + it)
             save(entry) // A crash or lost response leaves this exact intent pending; never rebase it.
+            // Only the last intent can be replayed. Its binding changes only when a newer intent
+            // is durably recorded, never on a refusal or a failed journal write.
+            replacement?.let { chosen -> transports[entry.attemptId] = chosen }
         }
         if (scope(entry) == null) return@withLock authorityChanged()
+        dispatchReplan(entry, sessionId, intent, captured, priorOutcomeUnknown = pending != null)
+    }
+
+    /**
+     * Re-dispatches the exact journaled body of an unresolved replan for
+     * [sessionId], or returns null when no replan is pending. Unlike [replan],
+     * this never rebuilds the request body, so settings or owed-clear changes
+     * cannot trigger `replan_conflict`.
+     */
+    suspend fun settlePendingReplan(sessionId: String): ApiResult<PlaybackDecisionResponseV3>? = mutex.withLock {
+        val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
+        val captured = scope(entry) ?: return@withLock authorityChanged()
+        if (entry.terminal || entry.stop != null) return@withLock failure("playback_stopping", "Playback is stopping.")
+        val intent = entry.replans.lastOrNull()?.takeIf { it.response == null && it.rejectedCode == null }
+            ?: return@withLock null
+        dispatchReplan(entry, sessionId, intent, captured, priorOutcomeUnknown = true)
+    }
+
+    private suspend fun dispatchReplan(
+        entry: PlaybackJournalEntry,
+        sessionId: String,
+        intent: PlaybackReplanIntent,
+        captured: AuthScopeSnapshot,
+        priorOutcomeUnknown: Boolean,
+    ): ApiResult<PlaybackDecisionResponseV3> {
         var sentHeaders: Map<String, String> = emptyMap()
-        when (val result = api.replan(captured, sessionId, body) { sentHeaders = it }) {
+        // The server's direct-connections API releases a new replan's lease on an enrollment
+        // outage. Its replay gate can give the same 503 for a decision already committed.
+        // Only a request whose every send was explicitly refused can leave the pending set.
+        var onlyDependencyRefusals = !priorOutcomeUnknown
+        val sent = afterDependencyWait({ scope(entry) != null }) { retryAfter ->
+            var hinted = false
+            val response = api.replan(captured, sessionId, intent.body, captureHeaders = { sentHeaders = it },
+                captureRetryAfter = { hinted = it != null; retryAfter(it) })
+            onlyDependencyRefusals = onlyDependencyRefusals && hinted && response is ApiResult.Error &&
+                response.code == 503 && response.error == "dependency_unavailable"
+            response
+        }
+        return when (val result = sent) {
             is ApiResult.Success -> {
-                val decision = decodePlaybackDecisionV2(result.data)
+                val decision = decodePlaybackDecisionV2(result.data).withNegotiatedMediaOrigins(entry)
                 // A terminal decision names no session; only one that names another is foreign.
                 if (listOfNotNull(decision.sessionId, decision.playbackPlan?.sessionId).any { it != sessionId })
-                    return@withLock failure("invalid_decision", "The replacement plan belongs to another session.")
-                save(entry.copy(replans = entry.replans.dropLast(1) + intent.copy(response = result.data)))
-                recordFeatures(entry.attemptId, decision.serverFeatures)
-                if (scope(entry) == null) return@withLock authorityChanged()
-                ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders))
+                    return failure("invalid_decision", "The replacement plan belongs to another session.")
+                val replanRequestId = intent.body["replan_request_id"]?.jsonPrimitive?.contentOrNull
+                withContext(NonCancellable) {
+                    save(entry.copy(replans = entry.replans.dropLast(1) + intent.copy(response = result.data)))
+                    recordFeatures(entry.attemptId, decision.serverFeatures)
+                    if (replanRequestId != null) {
+                        latestAcknowledgedReplans = latestAcknowledgedReplans +
+                            (sessionId to AcknowledgedReplanV3(replanRequestId, decision.playbackPlan))
+                    }
+                }
+                if (scope(entry) == null) return authorityChanged()
+                ApiResult.Success(withAuxiliaryAuthority(decision, entry, captured, sentHeaders).withDirectSource(entry.attemptId, result.data, sent = intent.body))
             }
             is ApiResult.Error -> {
-                // A documented unsupported operation is pre-admission. Other errors remain uncertain.
-                if (result.code == 501) save(entry.copy(replans = entry.replans.dropLast(1) +
+                // Unsupported operations and confirmed enrollment refusals committed no decision.
+                if (result.code == 501 || onlyDependencyRefusals) save(entry.copy(replans = entry.replans.dropLast(1) +
                     intent.copy(rejectedCode = result.code, rejectedMessage = result.message)))
                 result
             }
@@ -501,27 +991,31 @@ class SequencedPlayback(
      * Journals [request] and sends it. [eventId] names an event that may
      * already be journaled, a plan summary [saveRouteEvent] wrote: this one
      * replaces it. Without [eventId] the event gets a new id.
+     *
+     * The mutex is held to journal the event and to drop it once sent, never
+     * across the request, so a playback start never waits on telemetry.
      */
-    suspend fun routeEvent(request: PlaybackRouteEventV3, eventId: String? = null): ApiResult<Unit> = mutex.withLock {
-        val (saved, body, captured) = when (val journaled = journalRouteEvent(request, eventId)) {
-            is ApiResult.Success -> journaled.data
-            is ApiResult.Error -> return@withLock journaled
-            is ApiResult.NetworkError -> return@withLock journaled
-        }
-        if (scope(saved) == null) return@withLock authorityChanged()
-        val sent = setOfNotNull(body.eventId)
-        when (val result = api.routeEvent(captured, body)) {
-            is ApiResult.Success -> {
-                save(saved.withoutRouteEvents(sent))
-                result
+    suspend fun routeEvent(request: PlaybackRouteEventV3, eventId: String? = null): ApiResult<Unit> {
+        val (saved, body, captured) = mutex.withLock {
+            val journaled = when (val result = journalRouteEvent(request, eventId)) {
+                is ApiResult.Success -> result.data
+                is ApiResult.Error -> return result
+                is ApiResult.NetworkError -> return result
             }
-            is ApiResult.Error -> {
-                if (result.code == 429) save(saved.withoutRouteEvents(sent)) // Contract says drop.
-                result
-            }
-            // Retained: [replayRouteEvents] sends it at the next launch, under the same login only.
-            is ApiResult.NetworkError -> result
+            if (scope(journaled.first) == null) return authorityChanged()
+            journaled
         }
+        val result = api.routeEvent(captured, body)
+        // A 429 is dropped as the contract says. A network failure keeps the
+        // event: [replayRouteEvents] sends it at the next launch, under the same login only.
+        if (result is ApiResult.Success || (result is ApiResult.Error && result.code == 429)) {
+            mutex.withLock {
+                // Only this body: one journaled under its id since replaces it.
+                val entry = load().find { it.attemptId == saved.attemptId }
+                if (entry != null && body in entry.routeEvents) save(entry.keepingRouteEvents { it != body })
+            }
+        }
+        return result
     }
 
     /**
@@ -661,18 +1155,100 @@ class SequencedPlayback(
             is ApiResult.NetworkError -> result
         }
     }
-    suspend fun stop(sessionId: String): ApiResult<Unit>? = mutex.withLock {
+    /**
+     * Durably persists the stop record for [sessionId] (including an optional
+     * final [finalPosition] / [finalIsPaused] sample at `sequence + 1`) without
+     * performing network I/O. Idempotent once a stop is already journaled.
+     */
+    suspend fun journalStop(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit>? = mutex.withLock {
         val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
-        stopEntry(entry)
+        ensureStopJournaledLocked(entry, finalPosition, finalIsPaused)
+        ApiResult.Success(Unit)
     }
-    private suspend fun stopEntry(original: PlaybackJournalEntry, attempts: Int = 3): ApiResult<Unit> {
-        if (original.terminal) return ApiResult.Success(Unit)
-        var entry = original
-        if (entry.stop == null) {
-            val sample = entry.progress
-            entry = entry.copy(stop = PlaybackStopV2(entry.installationId, newId(), sample?.sequence, sample?.position, sample?.isPaused))
-            save(entry)
+
+    suspend fun stop(
+        sessionId: String,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit>? = mutex.withLock {
+        val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
+        stopEntry(entry, finalPosition = finalPosition, finalIsPaused = finalIsPaused)
+    }
+
+    private suspend fun ensureStopJournaledLocked(
+        original: PlaybackJournalEntry,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): PlaybackJournalEntry {
+        if (original.terminal || original.stop != null) return original
+        val validFinal = finalPosition != null &&
+            finalPosition.isFinite() &&
+            finalPosition >= 0.0 &&
+            finalIsPaused != null
+        val entry = if (validFinal) {
+            val pending = original.progress
+            when {
+                pending != null && pending.position == finalPosition && pending.isPaused == finalIsPaused ->
+                    original.copy(
+                        stop = PlaybackStopV2(
+                            original.installationId,
+                            newId(),
+                            pending.sequence,
+                            pending.position,
+                            pending.isPaused,
+                        ),
+                    )
+                original.sequence < Long.MAX_VALUE -> {
+                    val nextSequence = original.sequence + 1
+                    original.copy(
+                        sequence = nextSequence,
+                        stop = PlaybackStopV2(
+                            original.installationId,
+                            newId(),
+                            nextSequence,
+                            finalPosition,
+                            finalIsPaused,
+                        ),
+                    )
+                }
+                else -> original.copy(
+                    stop = PlaybackStopV2(
+                        original.installationId,
+                        newId(),
+                        pending?.sequence,
+                        pending?.position,
+                        pending?.isPaused,
+                    ),
+                )
+            }
+        } else {
+            val sample = original.progress
+            original.copy(
+                stop = PlaybackStopV2(
+                    original.installationId,
+                    newId(),
+                    sample?.sequence,
+                    sample?.position,
+                    sample?.isPaused,
+                ),
+            )
         }
+        save(entry)
+        return entry
+    }
+
+    private suspend fun stopEntry(
+        original: PlaybackJournalEntry,
+        attempts: Int = 3,
+        finalPosition: Double? = null,
+        finalIsPaused: Boolean? = null,
+    ): ApiResult<Unit> {
+        if (original.terminal) return ApiResult.Success(Unit)
+        val entry = ensureStopJournaledLocked(original, finalPosition, finalIsPaused)
         fun stopPending() = failure("identity_changed", "Playback authority changed; stop remains pending.")
         val captured = scope(entry) ?: return stopPending()
         repeat(attempts) { attempt ->
@@ -781,4 +1357,27 @@ internal fun decodePlaybackDecisionV2(body: JsonObject): PlaybackDecisionRespons
     }
     return SiloJson.decodeFromJsonElement<PlaybackDecisionResponseV3>(JsonObject(body + ("playback_plan" to JsonObject(fields))))
         .also { require(it.playbackPlan != null) { "Invalid playback v2 plan" } }
+}
+
+/**
+ * This plan as Silo Direct serves it: [routePlanJson] is the plan the bundle
+ * returned when it opened [PlaybackPlanV3.directSource], with its media URLs
+ * moved to the loopback gateway. Decoded as the server's plan is, keeping the
+ * fields that are not on the wire. A gateway plan never names a proxy, so the
+ * proxy subtitle headers stay behind. Throws when the JSON is not a plan.
+ */
+fun PlaybackPlanV3.withRoutePlan(routePlanJson: String): PlaybackPlanV3 {
+    val body = buildMap {
+        put("playback_plan", SiloJson.parseToJsonElement(routePlanJson).jsonObject)
+        sessionId?.let { put("session_id", JsonPrimitive(it)) }
+    }
+    val routed = requireNotNull(decodePlaybackDecisionV2(JsonObject(body)).playbackPlan)
+    return routed.copy(
+        activeQualityReported = activeQualityReported,
+        directSource = directSource,
+        stream = routed.stream.copy(
+            authorizedMediaOrigins = stream.authorizedMediaOrigins,
+            authorizedMediaOwner = stream.authorizedMediaOwner,
+        ),
+    )
 }

@@ -12,22 +12,23 @@ Its GET answers `marked_at` rather than `added_at`; otherwise it follows the sam
 204, single-attempt and 404-means-absent rules, so marks and clears share the
 outbox, projection, reconciliation and notice behavior below. Cards and title
 pages offer it only for movies and series whose `user_state.not_interested` the
-server sent. Home drops a confirmed mark from the rows in
-`NotInterested.hidingSectionTypes` (the server's `sections.HidesNotInterested`)
-and reads again. The Settings list reads `GET /api/v2/not-interested` through
-`NotInterestedV2Api`, and shows only while
-`GET /api/v2/capabilities/not-interested` answers `available`.
+server sent. A confirmed mark drops the title from the Home and library rows in
+`NotInterested.hidingSectionTypes` (the server's `sections.HidesNotInterested`).
+Settings > General > Not Interested reads `GET /api/v2/not-interested` through
+`NotInterestedV2Api`. `NotInterestedActions` asks
+`GET /api/v2/capabilities/not-interested` once per identity; the menus and the
+Settings entry show only while it answers `available`.
 
 GET requires the typed `item_id` and `added_at` entry. Only HTTP 404 becomes an
 absent membership; authorization, server, and malformed-response failures remain
 errors. The response item must match the requested item. Viewer changes during a
 read prevent publication.
 
-PUT and DELETE require the contract's empty 204 response. Each request opts into
-single-attempt auth handling after the normal origin checks, so a 401 returns to
-the caller without token-refresh replay. Other requests retain their existing
-refresh behavior. A captured authority that is already stale is refused before
-sending.
+PUT and DELETE require the contract's empty 204 response. Before sending the
+write, the auth plugin checks the captured account's access token and requests
+a refresh if it has expired or is about to expire. The write is sent at most
+once. A 401 returns to the caller without replay. A captured authority that is
+already stale is refused before sending.
 
 A confirmed acknowledgement is the 204 itself; the caller already knows the
 item, desired membership, and captured authority it sent. It remains available

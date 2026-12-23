@@ -227,6 +227,8 @@ data class ItemDetail(
     val tagline: String? = null,
     val runtime: Int = 0,
     @SerialName("content_rating") val contentRating: String? = null,
+    @SerialName("advisory_age") val advisoryAge: Int? = null,
+    @SerialName("advisory_source") val advisorySource: String? = null,
     val genres: List<String> = emptyList(),
     @SerialName("rating_imdb") val ratingImdb: Double? = null,
     @SerialName("rating_tmdb") val ratingTmdb: Double? = null,
@@ -316,7 +318,11 @@ data class ItemDetail(
      * predates themes or its theme lookup failed.
      */
     val themes: ThemeSelection? = null,
-)
+) {
+    /** Formatted advisory age chip label (e.g., "Common Sense 13+"), or null if absent. */
+    fun advisoryAgeBadgeLabel(): String? =
+        org.siloserver.silo.model.settings.AdvisoryAge.formatBadge(advisoryAge, advisorySource)
+}
 
 /** One owner's ordered theme audio; [items] is empty when it has none. */
 @Serializable
@@ -657,6 +663,23 @@ data class EpisodeListItem(
     @SerialName("pending_translation_language") val pendingTranslationLanguage: String? = null,
     /** Localized fields ("overview") whose text was machine-translated by AI. */
     @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
+    /**
+     * The last episode number this row's video plays when one file holds
+     * several episodes (S12E15-E16 gives 16); null for a single episode.
+     */
+    @SerialName("episode_number_end") val episodeNumberEnd: Int? = null,
+    /** The later episodes this row's video also plays, in order; they are not rows of their own. */
+    @SerialName("spanned_episodes") val spannedEpisodes: List<SpannedEpisode> = emptyList(),
+)
+
+/** An episode a multi-episode row's video also plays; see [EpisodeListItem.spannedEpisodes]. */
+@Serializable
+data class SpannedEpisode(
+    @SerialName("content_id") val contentId: String,
+    @SerialName("episode_number") val episodeNumber: Int,
+    val title: String? = null,
+    val overview: String? = null,
+    @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
 )
 
 @Serializable
@@ -719,6 +742,7 @@ data class WatchDetail(
     val year: Int? = null,
     val overview: String? = null,
     val versions: List<FileVersion> = emptyList(),
+    @SerialName("playback_variants") val playbackVariants: List<PlaybackVariant> = emptyList(),
     val subtitles: List<SubtitleInfo> = emptyList(),
     val intro: TimeRange? = null,
     val credits: TimeRange? = null,

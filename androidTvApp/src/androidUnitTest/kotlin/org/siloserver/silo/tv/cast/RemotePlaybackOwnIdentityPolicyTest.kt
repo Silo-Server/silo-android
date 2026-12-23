@@ -8,6 +8,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.siloserver.silo.network.AndroidServerRegistry
+import org.siloserver.silo.network.AuthScopeSnapshot
 
 /**
  * The same-profile fast path skips the server's profile exchange, so every
@@ -17,11 +18,34 @@ import org.siloserver.silo.network.AndroidServerRegistry
 @Config(sdk = [34], application = Application::class)
 class RemotePlaybackOwnIdentityPolicyTest {
 
-    @Test fun acceptsTheTvsOwnProfileOnItsOwnServer() {
-        assertTrue(accepts())
+    @Test fun differentAddressesRequireTheSameVerifiedDeployment() {
+        assertTrue(accepts(ownServerId = OTHER_SERVER_ID, ownIdentity = "home", offerIdentity = "home"))
+        assertFalse(accepts(ownServerId = OTHER_SERVER_ID, ownIdentity = "home", offerIdentity = "away"))
+        assertFalse(accepts(ownServerId = OTHER_SERVER_ID, ownIdentity = "home"))
+        assertFalse(accepts(ownServerId = null, ownIdentity = "home", offerIdentity = "home"))
+    }
+
+    @Test fun approvalCannotFollowAProfileIdToAnotherAccountOrLogin() {
+        val scope = AuthScopeSnapshot(
+            serverId = SERVER_ID,
+            serverUrl = "https://media.example.test",
+            profileId = "profile-1",
+            profileToken = null,
+            credentialEpoch = 1,
+            accountId = "account-1",
+        )
+        val approval = RemotePlaybackOwnIdentityPolicy.Approval(scope, 3)
+        assertTrue(approval.matches(scope, 3))
+        assertFalse(approval.matches(scope.copy(serverId = OTHER_SERVER_ID), 3))
+        assertFalse(approval.matches(scope.copy(accountId = "account-2"), 3))
+        assertFalse(approval.matches(scope.copy(credentialEpoch = 2), 3))
+        assertFalse(approval.matches(scope.copy(profileId = "profile-2"), 3))
+        assertFalse(approval.matches(scope.copy(credentialGenerationId = "borrowed"), 3))
+        assertFalse(approval.matches(scope, 4))
     }
 
     @Test fun refusesEachMissingCondition() {
+        assertTrue(accepts(), "the TV's own profile on its own server")
         assertFalse(accepts(authorizedAtHello = false), "a controller not authorized at hello")
         assertFalse(accepts(holdsTemporaryIdentity = true), "a phone's identity installed or ending")
         assertFalse(accepts(signedIn = false), "a TV that is signed out")
@@ -38,6 +62,8 @@ class RemotePlaybackOwnIdentityPolicyTest {
         signedIn: Boolean = true,
         ownServerId: String? = SERVER_ID,
         ownProfileId: String? = "profile-1",
+        ownIdentity: String? = null,
+        offerIdentity: String? = null,
     ) = RemotePlaybackOwnIdentityPolicy.accepts(
         authorizedAtHello = authorizedAtHello,
         holdsTemporaryIdentity = holdsTemporaryIdentity,
@@ -46,6 +72,8 @@ class RemotePlaybackOwnIdentityPolicyTest {
         ownProfileId = ownProfileId,
         offerServerId = SERVER_ID,
         offerProfileId = "profile-1",
+        ownServerIdentity = ownIdentity,
+        offerServerIdentity = offerIdentity,
     )
 
     private companion object {

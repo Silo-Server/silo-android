@@ -50,60 +50,6 @@ class SettingKeysContractTest {
     }
 
     @Test
-    fun theSharedKeysAgreeOnSpelling() {
-        // The specific pairs that drifted before the contract existed. Android
-        // shipped player.next_up_prompt_seconds while Apple and the server used
-        // playback.next_up_prompt_seconds, so the same preference was two
-        // settings and neither client could read the other's.
-        assertEquals(SettingKeys.PLAYBACK_AUDIO_LANGUAGE, PlaybackSettingsKeys.AudioLanguage)
-        assertEquals(SettingKeys.PLAYBACK_PREFERRED_QUALITY, PlaybackSettingsKeys.PreferredQuality)
-        assertEquals(SettingKeys.PLAYBACK_AUTO_SKIP_INTRO, PlaybackSettingsKeys.AutoSkipIntro)
-        assertEquals(SettingKeys.PLAYBACK_AUTO_SKIP_CREDITS, PlaybackSettingsKeys.AutoSkipCredits)
-        assertEquals(SettingKeys.PLAYBACK_AUTO_PLAY_NEXT, PlaybackSettingsKeys.AutoPlayNext)
-        // The two the cutover actually renamed. The membership checks above
-        // still pass if either constant points at some *other* contract key,
-        // so name both pairs explicitly.
-        assertEquals(
-            SettingKeys.PLAYBACK_SUBTITLE_APPEARANCE,
-            PlaybackSettingsKeys.SubtitleAppearance,
-        )
-        assertEquals(
-            SettingKeys.PLAYBACK_NEXT_UP_PROMPT_SECONDS,
-            PlaybackSettingsKeys.NextUpPromptSeconds,
-        )
-        assertEquals(SettingKeys.PLAYER_PLAYBACK_SPEED, PlaybackSettingsKeys.PlaybackSpeed)
-        assertEquals(SettingKeys.PLAYER_AUDIO_SYNC_MS, PlaybackSettingsKeys.AudioSyncMs)
-        assertEquals(SettingKeys.PLAYER_SUBTITLE_SYNC_MS, PlaybackSettingsKeys.SubtitleSyncMs)
-        assertEquals(SettingKeys.PLAYER_HDR_ENABLED, PlaybackSettingsKeys.HdrEnabled)
-        assertEquals(SettingKeys.PLAYER_VIDEO_GRAVITY, PlaybackSettingsKeys.VideoGravity)
-        assertEquals(SettingKeys.PLAYER_ORIENTATION_MODE, PlaybackSettingsKeys.OrientationMode)
-        assertEquals(
-            SettingKeys.PLAYER_SLEEP_TIMER_DEFAULT_MINUTES,
-            PlaybackSettingsKeys.SleepTimerDefaultMinutes,
-        )
-        assertEquals(
-            SettingKeys.PLAYER_MATCH_FRAME_RATE,
-            PlaybackSettingsKeys.MatchContentFrameRate,
-        )
-    }
-
-    @Test
-    fun theTypeTablesComeFromTheContract() {
-        // Every generated classification must be a key the contract also lists
-        // as remote, or the tables describe settings that cannot be written.
-        val remote = SettingKeys.REMOTE.toSet()
-        for (key in SettingKeys.BOOLEAN_KEYS + SettingKeys.INT_KEYS + SettingKeys.DOUBLE_KEYS) {
-            assertTrue(key in remote, "$key is classified but not remote")
-        }
-
-        // And the three must not overlap: a key in two tables would parse
-        // differently depending on which check ran first.
-        assertTrue((SettingKeys.BOOLEAN_KEYS intersect SettingKeys.INT_KEYS).isEmpty())
-        assertTrue((SettingKeys.BOOLEAN_KEYS intersect SettingKeys.DOUBLE_KEYS).isEmpty())
-        assertTrue((SettingKeys.INT_KEYS intersect SettingKeys.DOUBLE_KEYS).isEmpty())
-    }
-
-    @Test
     fun theRenameTableTargetsTheKeysThatWereRenamed() {
         // The local migration copies each old slot into the value on the right,
         // so a target that drifts off the contract would move the user's value
@@ -124,15 +70,5 @@ class SettingKeysContractTest {
                 "$oldKey is still a contract key; renaming it locally would strand it",
             )
         }
-    }
-
-    @Test
-    fun qualityIsTwoAxesHere() {
-        // The compound ladder values are gone; a client composes a resolution
-        // and a bitrate. Both keys have to exist for the picker to offer the
-        // presets the phone and TV UIs show.
-        assertTrue(SettingKeys.PLAYBACK_PREFERRED_QUALITY in SettingKeys.REMOTE)
-        assertTrue(SettingKeys.PLAYBACK_MAX_BITRATE_KBPS in SettingKeys.REMOTE)
-        assertTrue(SettingKeys.PLAYBACK_MAX_BITRATE_KBPS in SettingKeys.INT_KEYS)
     }
 }

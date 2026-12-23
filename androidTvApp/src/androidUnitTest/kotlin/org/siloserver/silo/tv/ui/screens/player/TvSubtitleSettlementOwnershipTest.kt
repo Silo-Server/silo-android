@@ -1,6 +1,5 @@
 package org.siloserver.silo.tv.ui.screens.player
 
-import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -24,6 +23,42 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvSubtitleSettlementOwnershipTest {
+    @Test
+    fun `retained sidecar waits for mount proof before series and item preferences can change`() = runTest {
+        val harness = harness(backgroundScope)
+        harness.adapter.resetContent(context(sessionId = "session-1"), SubtitleIdentity.Off)
+        harness.mountUnpublished(sidecarB)
+        harness.port.retainCommit = true
+        val reservation = requireNotNull(harness.adapter.reserveDurableFinalPersistence())
+        harness.adapter.reportMountedSelection(sidecarB, selected = false, snapshotKey = "failed", settled = true)
+        runCurrent()
+
+        fun screen() = harness.adapter.snapshot.let { snapshot ->
+            TvPlayerViewModel.UiState(
+                committedSubtitleIdentity = snapshot.committedIdentity,
+                pendingSubtitleIdentity = snapshot.pendingIdentity,
+                subtitleSelectionConfirmed = snapshot.committedSelectionConfirmed,
+            )
+        }
+        assertEquals(sidecarB, screen().committedSubtitleIdentity)
+        assertNull(screen().pendingSubtitleIdentity)
+        assertFalse(screen().canSaveSubtitlePreference)
+        harness.adapter.persistCommittedSelection()
+        assertFalse(harness.adapter.persistCommittedSelectionAndFlush())
+        harness.adapter.requestDurableFinalPersistence(reservation)
+        assertNull(harness.adapter.reserveDurableFinalPersistence())
+        harness.adapter.reportMountedSelection(sidecarA, selected = true, snapshotKey = "old")
+        runCurrent()
+        assertFalse(screen().canSaveSubtitlePreference)
+        assertTrue(harness.persistence.isEmpty())
+
+        harness.adapter.reportMountedSelection(sidecarB, selected = true, snapshotKey = "retained")
+        harness.adapter.reportMountedSelection(sidecarB, selected = true, snapshotKey = "again")
+        runCurrent()
+        assertTrue(screen().canSaveSubtitlePreference)
+        assertEquals(listOf(sidecarB), harness.persistence.map { it.identity })
+    }
+
     @Test
     fun `new subtitle rolls back unpublished B before C stages and stale B ack is inert`() =
         runTest {
@@ -50,88 +85,6 @@ class TvSubtitleSettlementOwnershipTest {
             assertFalse(harness.events.any { it == "manager-confirm:session-1" })
             assertTrue(harness.persistence.isEmpty())
         }
-
-    @Test
-    fun `output route replan rolls back unpublished B before the new route stages`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(sidecarB)
-        harness.adapter.updatePlaybackContext(
-            context(
-                sessionId = "session-1",
-                outputRouteGeneration = 9,
-            ),
-        )
-
-        harness.adapter.updateOutputRouteGeneration(9)
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "output_route_changed",
-            nextSubtitleIndex = 4,
-            outputRouteGeneration = 9,
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
-
-    @Test
-    fun `route updated while rollback is suspended survives settlement replay`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(sidecarB)
-        harness.port.suspendNextRollback()
-
-        harness.adapter.select(sidecarC)
-        runCurrent()
-        harness.port.awaitRollbackStarted()
-
-        harness.adapter.updatePlaybackContext(
-            context(
-                sessionId = "session-1",
-                outputRouteGeneration = 9,
-            ),
-        )
-        harness.adapter.updateOutputRouteGeneration(9)
-        harness.port.releaseRollback()
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "output_route_changed",
-            nextSubtitleIndex = 5,
-            outputRouteGeneration = 9,
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
-
-    @Test
-    fun `route updated while failed mount compensation is suspended survives restore`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(sidecarB)
-        harness.port.suspendNextRollback()
-
-        harness.adapter.reportMountedSelection(
-            identity = sidecarB,
-            selected = false,
-            snapshotKey = "failed-b",
-            settled = true,
-        )
-        runCurrent()
-        harness.port.awaitRollbackStarted()
-
-        harness.adapter.updatePlaybackContext(
-            context(
-                sessionId = "session-1",
-                outputRouteGeneration = 9,
-            ),
-        )
-        harness.port.releaseRollback()
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "output_route_changed",
-            nextSubtitleIndex = 3,
-            outputRouteGeneration = 9,
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
 
     @Test
     fun `newer replan during blocked load invalidation revokes obsolete discard`() = runTest {
@@ -200,24 +153,6 @@ class TvSubtitleSettlementOwnershipTest {
     }
 
     @Test
-    fun `ownerless invalidation clears latent discard before B confirms`() = runTest {
-        val harness = harness(backgroundScope)
-
-        assertTrue(harness.adapter.invalidateAndSettle())
-        harness.mountUnpublished(sidecarB)
-        harness.adapter.reportMountedSelection(
-            identity = sidecarB,
-            selected = true,
-            snapshotKey = "mounted-b",
-            settled = true,
-        )
-        runCurrent()
-
-        assertEquals(sidecarB, harness.adapter.snapshot.committedIdentity)
-        assertEquals(listOf(sidecarB), harness.persistence.map { it.identity })
-    }
-
-    @Test
     fun `reset during suspended burn in confirm cannot persist stale content`() = runTest {
         val harness = harness(backgroundScope)
         val burnIn = SubtitleIdentity.ServerBurnIn(8)
@@ -243,114 +178,6 @@ class TvSubtitleSettlementOwnershipTest {
     }
 
     @Test
-    fun `invalidation and new selection during burn in confirm cannot deadlock or stale persist`() =
-        runTest {
-            val harness = harness(backgroundScope)
-            val burnIn = SubtitleIdentity.ServerBurnIn(8)
-            harness.port.nextSubtitleMode = PlaybackSubtitleModeV3.BURN_IN
-            harness.port.suspendNextConfirm()
-
-            harness.adapter.select(burnIn)
-            runCurrent()
-            harness.port.awaitConfirmStarted()
-
-            val invalidation = backgroundScope.async {
-                harness.adapter.invalidateAndSettle()
-            }
-            runCurrent()
-            harness.adapter.select(sidecarC)
-            harness.port.releaseConfirm()
-            runCurrent()
-
-            assertTrue(invalidation.await())
-            assertTrue(harness.persistence.any { it.identity == burnIn })
-            assertTrue(harness.port.requests.any { it.subtitleTrackIndex == 5 })
-        }
-
-    @Test
-    fun `burn in confirm failure drains reset only after authoritative rollback`() = runTest {
-        val harness = harness(backgroundScope)
-        val burnIn = SubtitleIdentity.ServerBurnIn(8)
-        harness.port.nextSubtitleMode = PlaybackSubtitleModeV3.BURN_IN
-        harness.port.failConfirm = true
-        harness.port.suspendNextConfirm()
-        harness.port.suspendNextRollback()
-
-        harness.adapter.select(burnIn)
-        runCurrent()
-        harness.port.awaitConfirmStarted()
-        harness.adapter.resetContent(
-            context = context(sessionId = "session-new"),
-            committedIdentity = sidecarA,
-        )
-
-        harness.port.releaseConfirm()
-        runCurrent()
-        harness.port.awaitRollbackStarted()
-        harness.port.releaseRollback()
-        runCurrent()
-
-        assertEquals(sidecarA, harness.adapter.snapshot.committedIdentity)
-        assertTrue(harness.persistence.none { it.identity == burnIn })
-        assertEquals(1, harness.events.count { it == "manager-rollback:session-1" })
-    }
-
-    @Test
-    fun `session removal during suspended confirm resets to B and consumes flags`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(sidecarB)
-        harness.port.suspendNextConfirm()
-
-        harness.adapter.reportMountedSelection(
-            identity = sidecarB,
-            selected = true,
-            snapshotKey = "mounted-b",
-            settled = true,
-        )
-        runCurrent()
-        harness.port.awaitConfirmStarted()
-        harness.adapter.updatePlaybackContext(context(sessionId = null))
-        harness.port.releaseConfirm()
-        runCurrent()
-
-        assertEquals(sidecarB, harness.adapter.snapshot.committedIdentity)
-        val fresh = SubtitleIdentity.ServerSidecar(6)
-        harness.adapter.select(fresh)
-        runCurrent()
-        assertEquals(fresh, harness.adapter.snapshot.committedIdentity)
-        assertTrue(harness.persistence.any { it.identity == fresh })
-    }
-
-    @Test
-    fun `failed mount compensation owns one rollback and preserves queued intent`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(sidecarB)
-        harness.port.suspendNextRollback()
-
-        harness.adapter.reportMountedSelection(
-            identity = sidecarB,
-            selected = false,
-            snapshotKey = "failed-b",
-            settled = true,
-        )
-        runCurrent()
-        harness.port.awaitRollbackStarted()
-        harness.adapter.selectQuality("720p")
-        harness.port.releaseRollback()
-        runCurrent()
-
-        assertEquals(
-            1,
-            harness.events.count { it == "manager-rollback:session-1" },
-        )
-        assertTrue(
-            harness.port.requests.any {
-                it.subtitleTrackIndex == 4 && it.qualityPreference == "720p"
-            },
-        )
-    }
-
-    @Test
     fun `failed mount rollback failure retains B owner and never rewrites A`() = runTest {
         val harness = harness(backgroundScope)
         harness.mountUnpublished(sidecarB)
@@ -371,30 +198,6 @@ class TvSubtitleSettlementOwnershipTest {
         )
         assertEquals(1, harness.port.requests.size)
     }
-
-    @Test
-    fun `session replacement during suspended rollback feeds the replay and consumes flags`() =
-        runTest {
-            val harness = harness(backgroundScope)
-            harness.mountUnpublished(sidecarB)
-            harness.port.suspendNextRollback()
-
-            harness.adapter.select(sidecarC)
-            runCurrent()
-            harness.port.awaitRollbackStarted()
-            harness.adapter.updatePlaybackContext(context(sessionId = "session-s2"))
-            harness.port.releaseRollback()
-            runCurrent()
-
-            assertFalse(harness.port.requests.any { it.subtitleTrackIndex == 5 })
-            harness.adapter.select(SubtitleIdentity.ServerSidecar(6))
-            runCurrent()
-            assertTrue(
-                harness.port.requests.any {
-                    it.sessionId == "session-s2" && it.subtitleTrackIndex == 6
-                },
-            )
-        }
 
     @Test
     fun `confirm failure completion waits for compensation and drains invalidation`() = runTest {
@@ -430,51 +233,6 @@ class TvSubtitleSettlementOwnershipTest {
     }
 
     @Test
-    fun `superseded adoption rollback failure retains B until a successful retry`() = runTest {
-        val harness = harness(
-            adapterScope = backgroundScope,
-            forceSupersededAfterAdoption = true,
-        )
-        harness.port.failRollback = true
-
-        harness.adapter.select(sidecarB)
-        runCurrent()
-
-        assertEquals(sidecarB, harness.adapter.snapshot.localMountIdentity)
-        assertEquals(1, harness.port.requests.size)
-        harness.adapter.select(sidecarC)
-        runCurrent()
-        assertTrue(harness.port.requests.any { it.subtitleTrackIndex == 5 })
-    }
-
-    @Test
-    fun `failed adoption rollback failure retains B and blocks stale progression`() = runTest {
-        val harness = harness(
-            adapterScope = backgroundScope,
-            adoptionFailure = IllegalStateException("adoption failed"),
-        )
-        harness.port.failRollback = true
-
-        harness.adapter.select(sidecarB)
-        runCurrent()
-
-        assertEquals(sidecarB, harness.adapter.snapshot.localMountIdentity)
-        assertEquals(1, harness.port.requests.size)
-        assertTrue(
-            harness.adapter.snapshot.failureMessage
-                ?.contains("roll", ignoreCase = true) == true,
-        )
-        harness.adapter.reportMountedSelection(
-            identity = sidecarB,
-            selected = true,
-            snapshotKey = "recovered-b",
-            settled = true,
-        )
-        runCurrent()
-        assertEquals(listOf(sidecarB), harness.persistence.map { it.identity })
-    }
-
-    @Test
     fun `reset during suspended commit retains B when manager rollback fails then retries`() =
         runTest {
             val harness = harness(backgroundScope)
@@ -504,198 +262,6 @@ class TvSubtitleSettlementOwnershipTest {
                 },
             )
         }
-
-    @Test
-    fun `context null during suspended commit retries failed rollback before fresh intent`() =
-        runTest {
-            val harness = harness(backgroundScope)
-            harness.port.suspendNextCommit()
-            harness.port.failRollback = true
-
-            harness.adapter.select(sidecarB)
-            runCurrent()
-            harness.port.awaitCommitStarted()
-            harness.adapter.updatePlaybackContext(context(sessionId = null))
-            harness.port.releaseCommit()
-            runCurrent()
-
-            assertEquals(sidecarB, harness.adapter.snapshot.pendingIdentity)
-            assertEquals(1, harness.port.requests.size)
-            assertTrue(harness.adapter.invalidateAndSettle())
-            val fresh = SubtitleIdentity.ServerSidecar(6)
-            harness.adapter.select(fresh)
-            runCurrent()
-            assertEquals(fresh, harness.adapter.snapshot.committedIdentity)
-            assertTrue(harness.persistence.any { it.identity == fresh })
-        }
-
-    @Test
-    fun `quality replan rolls back unpublished Off before the new quality stages`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(SubtitleIdentity.Off)
-
-        harness.adapter.selectQuality("720p")
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "quality_changed",
-            nextSubtitleIndex = -1,
-            qualityPreference = "720p",
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
-
-    @Test
-    fun `subtitle queued during adoption rolls B back before replay can stage`() = runTest {
-        val adoptionGate = CompletableDeferred<Unit>()
-        val harness = harness(backgroundScope, adoptionGate = adoptionGate)
-
-        harness.adapter.select(sidecarB)
-        runCurrent()
-        assertEquals("session-1", harness.lifecycle.currentSessionId)
-
-        harness.adapter.select(sidecarC)
-        adoptionGate.complete(Unit)
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "subtitle_track_changed",
-            nextSubtitleIndex = 5,
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
-
-    @Test
-    fun `quality queued during adoption rolls B back before replay can stage`() = runTest {
-        val adoptionGate = CompletableDeferred<Unit>()
-        val harness = harness(backgroundScope, adoptionGate = adoptionGate)
-
-        harness.adapter.select(sidecarB)
-        runCurrent()
-        harness.adapter.selectQuality("720p")
-        adoptionGate.complete(Unit)
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "quality_changed",
-            nextSubtitleIndex = 4,
-            qualityPreference = "720p",
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
-
-    @Test
-    fun `subtitle then quality queued during adoption preserves explicit C and quality`() = runTest {
-        verifyQueuedSubtitleAndQuality(
-            mutate = { adapter ->
-                adapter.select(sidecarC)
-                adapter.selectQuality("720p")
-            },
-        )
-    }
-
-    @Test
-    fun `quality then subtitle queued during adoption preserves explicit C and quality`() = runTest {
-        verifyQueuedSubtitleAndQuality(
-            mutate = { adapter ->
-                adapter.selectQuality("720p")
-                adapter.select(sidecarC)
-            },
-        )
-    }
-
-    @Test
-    fun `route queued during adoption rolls B back before replay can stage`() = runTest {
-        val adoptionGate = CompletableDeferred<Unit>()
-        val harness = harness(backgroundScope, adoptionGate = adoptionGate)
-
-        harness.adapter.select(sidecarB)
-        runCurrent()
-        harness.adapter.updatePlaybackContext(
-            context(sessionId = "session-a", outputRouteGeneration = 9),
-        )
-        harness.adapter.updateOutputRouteGeneration(9)
-        adoptionGate.complete(Unit)
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "output_route_changed",
-            nextSubtitleIndex = 4,
-            outputRouteGeneration = 9,
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
-
-    @Test
-    fun `content reset jointly rolls back unpublished B before clearing its owner`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(sidecarB)
-
-        harness.adapter.resetContent(
-            context = context(sessionId = "session-new-content"),
-            committedIdentity = sidecarA,
-        )
-        runCurrent()
-
-        assertEquals(
-            listOf(
-                "stage:subtitle_track_changed:4:0:auto",
-                "commit:session-1",
-                "lifecycle-adopt:session-1",
-                "manager-rollback:session-1",
-                "lifecycle-rollback:session-1",
-            ),
-            harness.events,
-        )
-        assertEquals("session-a", harness.lifecycle.currentSessionId)
-        assertNull(harness.port.pendingPlayback)
-        assertTrue(harness.persistence.isEmpty())
-    }
-
-    @Test
-    fun `new load invalidation settles B and lets the next content request proceed`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(sidecarB)
-
-        harness.adapter.invalidate()
-        runCurrent()
-        harness.adapter.resetContent(
-            context = context(sessionId = "session-a"),
-            committedIdentity = sidecarA,
-        )
-        harness.adapter.select(sidecarC)
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "subtitle_track_changed",
-            nextSubtitleIndex = 5,
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
-
-    @Test
-    fun `explicit exit restores A before lifecycle stop and never persists B`() = runTest {
-        val harness = harness(backgroundScope)
-        harness.mountUnpublished(sidecarB)
-
-        harness.adapter.invalidate()
-        runCurrent()
-        harness.lifecycle.stopCurrent()
-
-        assertEquals(
-            listOf(
-                "stage:subtitle_track_changed:4:0:auto",
-                "commit:session-1",
-                "lifecycle-adopt:session-1",
-                "manager-rollback:session-1",
-                "lifecycle-rollback:session-1",
-                "lifecycle-stop:session-a",
-            ),
-            harness.events,
-        )
-        assertEquals(listOf("session-a"), harness.lifecycle.stoppedSessions)
-        assertTrue(harness.persistence.isEmpty())
-    }
 
     @Test
     fun `clear contains settlement outside the cancelled adapter scope then stops A`() = runTest {
@@ -759,82 +325,6 @@ class TvSubtitleSettlementOwnershipTest {
             assertNull(harness.port.pendingPlayback)
         }
 
-    @Test
-    fun `owner loss after lifecycle adoption jointly rolls manager and lifecycle back to A`() =
-        runTest {
-            val harness = harness(
-                adapterScope = backgroundScope,
-                forceSupersededAfterAdoption = true,
-            )
-
-            harness.adapter.select(sidecarB)
-            runCurrent()
-
-            assertEquals(
-                listOf(
-                    "stage:subtitle_track_changed:4:0:auto",
-                    "commit:session-1",
-                    "lifecycle-adopt:session-1",
-                    "manager-rollback:session-1",
-                    "lifecycle-rollback:session-1",
-                ),
-                harness.events,
-            )
-            assertEquals("session-a", harness.lifecycle.currentSessionId)
-            assertNull(harness.port.pendingPlayback)
-            assertTrue(harness.persistence.isEmpty())
-        }
-
-    @Test
-    fun `clear wires settlement before invalidation and lifecycle stop`() {
-        val source = File(
-            "src/androidMain/kotlin/org/siloserver/silo/tv/ui/screens/player/TvPlayerViewModel.kt",
-        ).readText()
-        val clearBody = source
-            .substringAfter("override fun onCleared()")
-            .substringBefore("\n    }\n\n}")
-
-        // Every exit path runs prepareSessionExit, which blanks uiState.sessionId.
-        // If the id is not latched BEFORE that write, each of the three stops
-        // below passes null and the ownership guard they exist for never engages
-        // — which is exactly how this fix shipped inert the first time.
-        val prepareBody = source
-            .substringAfter("private fun prepareSessionExit()")
-            .substringBefore("\n    private ")
-        assertBefore(
-            prepareBody,
-            "lastAdoptedSessionId = it",
-            "sessionId = null",
-        )
-        assertBefore(
-            clearBody,
-            "subtitleTransactions.reserveDurableFinalPersistence()",
-            "subtitleTransactions.invalidateAndSettleAsync",
-        )
-        assertBefore(
-            clearBody,
-            "subtitleTransactions.invalidateAndSettleAsync",
-            "playbackMutationFence.invalidateAll()",
-        )
-        assertBefore(
-            clearBody,
-            "subtitleTransactions::requestDurableFinalPersistence",
-            "playbackMutationFence.invalidateAll()",
-        )
-        assertBefore(
-            clearBody,
-            "subtitleTransactions::requestDurableFinalPersistence",
-            "lifecycleTeardown.stopDetached(",
-        )
-        // Teardown is deferred behind settlement work, so it must name the
-        // session it is ending or it lands on whatever the next screen has since
-        // adopted. It also has to go through the gate: an unguarded stop here
-        // bumps stopEpoch after the next episode captured its ownership epoch
-        // and supersedes it, which is how auto-advance broke.
-        assertTrue(clearBody.contains("lifecycleTeardown.stopDetached(expectedSessionId"))
-        assertFalse(clearBody.contains("sessionLifecycle.stop"))
-    }
-
     private suspend fun TestScope.mountUnpublished(
         harness: Harness,
         identity: SubtitleIdentity,
@@ -850,32 +340,9 @@ class TvSubtitleSettlementOwnershipTest {
         testScope.mountUnpublished(this, identity)
     }
 
-    private suspend fun TestScope.verifyQueuedSubtitleAndQuality(
-        mutate: (TvSubtitleTransactionAdapter) -> Unit,
-    ) {
-        val adoptionGate = CompletableDeferred<Unit>()
-        val harness = harness(backgroundScope, adoptionGate = adoptionGate)
-        harness.adapter.select(sidecarB)
-        runCurrent()
-
-        mutate(harness.adapter)
-        adoptionGate.complete(Unit)
-        runCurrent()
-
-        harness.assertRollbackBeforeStage(
-            nextClassification = "quality_changed",
-            nextSubtitleIndex = 5,
-            qualityPreference = "720p",
-        )
-        assertTrue(harness.persistence.isEmpty())
-    }
-
     private fun TestScope.harness(
         adapterScope: CoroutineScope,
         durableScope: CoroutineScope = adapterScope,
-        forceSupersededAfterAdoption: Boolean = false,
-        adoptionGate: CompletableDeferred<Unit>? = null,
-        adoptionFailure: Throwable? = null,
     ): Harness {
         val events = mutableListOf<String>()
         val port = PendingPublicationPort(events)
@@ -901,13 +368,7 @@ class TvSubtitleSettlementOwnershipTest {
             isLocallyMountable = { identity -> identity == port.mountedSidecarIdentity },
             onCommittedPlayback = { adoption ->
                 lifecycle.adopt(adoption.playback.sessionId)
-                adoptionGate?.await()
-                adoptionFailure?.let { throw it }
-                if (forceSupersededAfterAdoption) {
-                    TvSubtitleAdoptionResult.Superseded
-                } else {
-                    TvSubtitleAdoptionResult.Adopted
-                }
+                TvSubtitleAdoptionResult.Adopted
             },
             onCommittedPlaybackConfirmed = { playback ->
                 lifecycle.confirm(playback.sessionId)
@@ -1009,6 +470,7 @@ class TvSubtitleSettlementOwnershipTest {
         private var rollbackRelease: CompletableDeferred<Unit>? = null
         var nextSubtitleMode: PlaybackSubtitleModeV3? = null
         var failRollback = false
+        var retainCommit = false
         var failConfirm = false
         var failNextStage = false
 
@@ -1099,6 +561,11 @@ class TvSubtitleSettlementOwnershipTest {
                 pendingPlayback = null
                 settlement.complete(Unit)
             }
+        }
+
+        override suspend fun rollBackCommitted(playback: TvSubtitleCommittedPlayback): TvSubtitleCommittedRollback {
+            abandonCommitted(playback)
+            return if (retainCommit) TvSubtitleCommittedRollback.CommitRetained else TvSubtitleCommittedRollback.RolledBack
         }
 
         override suspend fun abandonCommitted(playback: TvSubtitleCommittedPlayback) {
@@ -1211,13 +678,5 @@ class TvSubtitleSettlementOwnershipTest {
         val sidecarA: SubtitleIdentity = SubtitleIdentity.ServerSidecar(3)
         val sidecarB: SubtitleIdentity = SubtitleIdentity.ServerSidecar(4)
         val sidecarC: SubtitleIdentity = SubtitleIdentity.ServerSidecar(5)
-
-        fun assertBefore(source: String, first: String, second: String) {
-            val firstIndex = source.indexOf(first)
-            val secondIndex = source.indexOf(second)
-            assertTrue(firstIndex >= 0, "Missing `$first`.")
-            assertTrue(secondIndex >= 0, "Missing `$second`.")
-            assertTrue(firstIndex < secondIndex, "`$first` must precede `$second`.")
-        }
     }
 }

@@ -36,6 +36,7 @@ fun PlaybackConnectionSection(
         val skipped = state.skipped
         SettingsRow(
             label = stringResource(R.string.settings_connection_speed),
+            textAction = true,
             description = if (skipped != null) connectionSpeedSkipLabel(skipped) else connectionSpeedLabel(state.reading, now),
         ) {
             if (skipped == null) {

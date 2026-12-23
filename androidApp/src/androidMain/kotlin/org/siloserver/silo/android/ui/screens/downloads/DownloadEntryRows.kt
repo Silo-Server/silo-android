@@ -30,7 +30,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import org.siloserver.silo.common.downloads.DownloadStorageLimit
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -403,9 +405,11 @@ private fun SingleRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                val isProblemStatus = item.status.isProblemStatus(item.isMissingLocal)
+                val waiting by DownloadStorageLimit.waiting.collectAsState()
+                val blocked = !item.isComplete && !item.isFailed && item.id in waiting
+                val isProblemStatus = blocked || item.status.isProblemStatus(item.isMissingLocal)
                 Text(
-                    text = downloadStatusLabel(
+                    text = if (blocked) stringResource(CommonR.string.downloads_device_storageFull) else downloadStatusLabel(
                         status = item.status,
                         progress = item.progress,
                         isMissingLocal = item.isMissingLocal,

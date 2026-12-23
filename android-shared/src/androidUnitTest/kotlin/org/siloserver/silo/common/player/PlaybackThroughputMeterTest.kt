@@ -35,17 +35,6 @@ class PlaybackThroughputMeterTest {
     }
 
     @Test
-    fun theFirstReadStartsTheClockAndDoesNotCount() {
-        val segment = Source()
-        bytes(segment, 1_000, 4_000_000)
-        bytes(segment, 1_500, 1_000_000)
-        bytes(segment, 3_000, 4_000_000)
-        end(segment, 3_000)
-        // 5 MB over the 2 s from the first byte: 20 Mbps.
-        assertEquals(20_000, meter.takeKbps())
-    }
-
-    @Test
     fun overlappingRequestsCountTheirTimeOnce() {
         val video = Source()
         val audio = Source()
@@ -70,19 +59,6 @@ class PlaybackThroughputMeterTest {
         bytes(second, 21_000, 1_000_000)
         end(second, 21_000)
         assertEquals(8_000, meter.takeKbps())
-    }
-
-    @Test
-    fun aPeekLeavesTheCountAndEachTakeStartsOver() {
-        val progressive = Source()
-        bytes(progressive, 0, 1)
-        bytes(progressive, 2_000, 2_000_000)
-        assertEquals(8_000, meter.peekKbps())
-        assertEquals(8_000, meter.takeKbps())
-        bytes(progressive, 3_000, 2_000_000)
-        end(progressive, 3_000)
-        assertEquals(16_000, meter.takeKbps())
-        assertNull(meter.takeKbps())
     }
 
     @Test
@@ -119,38 +95,44 @@ class PlaybackThroughputMeterTest {
     }
 
     @Test
-    fun onlyLongRequestsCount() {
-        val progressive = Source()
-        bytes(progressive, 0, 1)
-        bytes(progressive, 2_000, 2_000_000)
-        end(progressive, 2_000)
-        val segment = Source()
-        bytes(segment, 1_500, 8)
-        bytes(segment, 1_900, 10_000_000)
-        end(segment, 1_900)
-        // The segment's 10 MB and its time are left out: 2 MB over 2 s.
-        assertEquals(8_000, meter.takeKbps())
+    fun `headroom requires two clean minutes and eight qualifying completed segments`() {
+        repeat(8) { i ->
+            val endAt = 1_000L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        assertNull(meter.takePlanMeasurements(cleanPlayedMs = 119_999L).headroomKbps)
+
+        repeat(8) { i ->
+            val endAt = 10_000L + i * 200L
+            meter.recordCompletedMediaLoad(bytesLoaded = 375_000L, loadDurationMs = 30L, completedAtMs = endAt)
+        }
+        // 8 x 375,000 bytes over 240 ms union span = 100,000 kbps raw -> 40,000 kbps at 0.4x.
+        val measured = meter.takePlanMeasurements(cleanPlayedMs = 120_000L)
+        assertNull(measured.throughputKbps)
+        assertEquals(40_000, measured.headroomKbps)
     }
 
     @Test
-    fun aRateUnderTheEstimatesFloorGivesNothing() {
-        val progressive = Source()
-        bytes(progressive, 0, 1)
-        // 20 kB over 2 s: 80 kbps.
-        bytes(progressive, 2_000, 20_000)
-        end(progressive, 2_000)
-        assertNull(meter.takeKbps())
-    }
+    fun `resetRecovery discards pre-stall bytes and segments while keeping full-plan throughput`() {
+        val stream = Source()
+        bytes(stream, 0, 1)
+        bytes(stream, 2_000, 20_000_000) // 80,000 kbps before stall
+        repeat(8) { i ->
+            meter.recordCompletedMediaLoad(bytesLoaded = 500_000L, loadDurationMs = 20L, completedAtMs = 2_500L + i * 100L)
+        }
+        now = 5_000L
+        meter.resetRecovery()
+        // A load that began before the stall reset does not count toward post-stall headroom.
+        meter.recordCompletedMediaLoad(bytesLoaded = 500_000L, loadDurationMs = 200L, completedAtMs = 5_100L)
+        // Same progressive source resumes slowly post-stall: first read re-anchors clean window,
+        // next 2 MB over 2,000 ms = 8,000 kbps clean sustained.
+        bytes(stream, 6_000, 64_000)
+        bytes(stream, 8_000, 2_000_000)
+        end(stream, 8_000)
 
-    @Test
-    fun localFilesAndShortReceivingGiveNothing() {
-        val file = Source()
-        bytes(file, 0, 1, isNetwork = false)
-        bytes(file, 5_000, 10_000_000, isNetwork = false)
-        val segment = Source()
-        bytes(segment, 10_000, 1)
-        bytes(segment, 10_999, 1_000_000)
-        end(segment, 10_999)
-        assertNull(meter.takeKbps())
+        val measured = meter.takePlanMeasurements(cleanPlayedMs = 120_000L)
+        assertEquals(8_000, measured.headroomKbps)
+        // Full-plan throughput covers [0, 8000] with 22,064,000 bytes -> 22,064 kbps.
+        assertEquals(22_064, measured.throughputKbps)
     }
 }

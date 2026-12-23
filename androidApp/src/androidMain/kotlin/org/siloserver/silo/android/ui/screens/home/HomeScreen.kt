@@ -3,9 +3,7 @@ package org.siloserver.silo.android.ui.screens.home
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -73,9 +71,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
-import org.siloserver.silo.android.ui.components.MediaRowSkeleton
+import org.siloserver.silo.android.ui.components.MediaRowsSkeleton
 import org.siloserver.silo.android.ui.components.ProfileMenu
-import org.siloserver.silo.android.ui.components.rememberShimmerProgress
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsHomeContentState
@@ -115,18 +112,16 @@ private data class WarmedSeriesArtwork(
  *
  * Mirrors iOS `HomeView.swift` (phone) 1:1: the fixed charcoal page canvas (no hero —
  * a `featured` section renders as an ordinary row in its server order; the
- * phone apps have no hero surface at all), a runway spacer that
- * reserves room under the floating chrome, the resume-first section rows, and
- * a floating top chrome (wordmark + search + profile menu) that fades in a
- * subtle glass surface as content scrolls underneath it. The screen owns its
- * own top inset so the chrome floats over the status bar.
+ * phone apps have no hero surface at all). The wordmark scrolls with the
+ * sections while the search and profile actions stay pinned.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
-    onItemClick: (String) -> Unit,
-    onContinueWatchingItemClick: (SectionItem) -> Unit,
-    onPlayClick: (String, Double?) -> Unit,
+    /** Opens a title's detail, in the row's library when the row names one ([ResolvedSection.libraryIdInt]). */
+    onItemClick: (contentId: String, libraryId: Int?) -> Unit,
+    onContinueWatchingItemClick: (item: SectionItem, libraryId: Int?) -> Unit,
+    onPlayClick: (contentId: String, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     /** Opens a row's full page ("Explore all"). */
     onExploreSection: ((org.siloserver.silo.model.section.ResolvedSection) -> Unit)? = null,
     /** Opens a card of a row of collections. */
@@ -148,26 +143,16 @@ fun HomeScreen(
         viewModel.onShown(refreshOnResume = true)
         onPauseOrDispose { viewModel.onHidden() }
     }
-    val sectionPreferences: HomeSectionPreferencesStore = koinInject()
-    val preferenceRevision by sectionPreferences.revision.collectAsState()
     val serverRegistry: ServerRegistry = koinInject()
     val activeServerId by serverRegistry.activeServerId.collectAsState()
     val activeEntry by serverRegistry.activeEntry.collectAsState()
     val sections = state.sections
     val profileScopeId = activeEntry?.profileId ?: activeProfile?.id
     val activeAccountId = activeEntry?.accountId
-    val populatedServerSections = remember(sections) { sections.filter { it.hasCards } }
     // No hero billboard on phone (matches iOS): a `featured` section is just
-    // another row, rendered in the order the server configured it.
-    val regularSections = remember(
-        sections,
-        preferenceRevision,
-        activeServerId,
-        activeAccountId,
-        profileScopeId,
-    ) {
-        sectionPreferences.arrangedSections(sections, profileId = profileScopeId)
-    }
+    // another row. The server already orders and hides rows for this
+    // profile, so Home shows its populated rows exactly in that order.
+    val regularSections = remember(sections) { sections.filter { it.hasCards } }
     val context = LocalContext.current
     val catalogRepository: CatalogRepository = koinInject()
     val catalogLanguage: CatalogLanguageRevision = koinInject()
@@ -177,10 +162,11 @@ fun HomeScreen(
     val seriesWarmTargets = remember(regularSections) {
         regularSections
             .asSequence()
+            // A row in one library opens its series there, which skips the
+            // unscoped reads this warms (see the tap warm-up below).
             .filter { section ->
-                section.sectionType == "continue_watching" ||
-                    section.sectionType == "in_progress" ||
-                    section.sectionType == "next_up"
+                section.libraryIdInt == null &&
+                    section.sectionType in setOf("continue_watching", "in_progress", "next_up")
             }
             .flatMap { it.items.asSequence() }
             .mapNotNull { item ->
@@ -317,24 +303,24 @@ fun HomeScreen(
             .siloPageBackdrop(),
     ) {
         when {
-            state.isLoading && regularSections.isEmpty() -> HomeLoadingSkeleton()
+            state.isLoading && regularSections.isEmpty() -> MediaRowsSkeleton(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.statusBars)
+                    .padding(top = TabContentTop),
+            )
             state.error != null && regularSections.isEmpty() -> ErrorView(
                 message = state.error?.text() ?: stringResource(CommonR.string.status_errorGeneric),
                 onRetry = { viewModel.loadSections() },
             )
-            regularSections.isEmpty() -> {
-                if (populatedServerSections.isNotEmpty()) {
-                    EmptyStateView(
-                        title = stringResource(CommonR.string.home_hiddenSections),
-                        subtitle = stringResource(CommonR.string.home_hiddenSectionsBody),
-                    )
-                } else {
-                    EmptyStateView(
-                        title = stringResource(CommonR.string.home_empty),
-                        subtitle = stringResource(CommonR.string.home_emptyBody),
-                    )
-                }
-            }
+            regularSections.isEmpty() && state.hasHiddenRows -> EmptyStateView(
+                title = stringResource(CommonR.string.home_hiddenSections),
+                subtitle = stringResource(CommonR.string.home_hiddenSectionsBody),
+            )
+            regularSections.isEmpty() -> EmptyStateView(
+                title = stringResource(CommonR.string.home_empty),
+                subtitle = stringResource(CommonR.string.home_emptyBody),
+            )
             else -> PullToRefreshBox(
                 isRefreshing = state.isRefreshing,
                 onRefresh = { viewModel.refresh() },
@@ -351,28 +337,18 @@ fun HomeScreen(
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        // iOS `sectionSpacing` = SiloTheme.largePadding (24).
-                        verticalArrangement = Arrangement.spacedBy(24.dp),
                     ) {
-                        // The wordmark sits in the header row; the space below
-                        // it covers the pill band Libraries and For You use, so
-                        // the first row starts at TabContentTop on every tab.
                         item(key = "homeIdentity") {
-                            Box(
+                            Row(
                                 modifier = Modifier
                                     .windowInsetsPadding(WindowInsets.statusBars)
                                     .fillMaxWidth()
-                                    .height(TabContentTop - TabContentGap),
+                                    .padding(top = TopBarRowTopInset, bottom = TabContentGap)
+                                    .height(TabHeaderRowHeight)
+                                    .padding(horizontal = TopBarEdgeMargin),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(TabHeaderRowHeight)
-                                        .padding(horizontal = TopBarEdgeMargin),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    SiloWordmark()
-                                }
+                                SiloWordmark()
                             }
                         }
 
@@ -384,6 +360,9 @@ fun HomeScreen(
                             val opensUnifiedSeriesDetail =
                                 section.sectionType == "continue_watching" ||
                                     section.sectionType == "in_progress"
+                            // A row filtered to one library opens its cards
+                            // there, as that library's page does.
+                            val libraryId = section.libraryIdInt
                             HomeSectionRow(
                                 section = section,
                                 onItemClick = { contentId ->
@@ -425,16 +404,21 @@ fun HomeScreen(
                                         // The series page reads this route cache-first,
                                         // which only Home's warm-up keeps fresh. For a
                                         // row it has not warmed, start those reads now
-                                        // so the page joins them.
+                                        // so the page joins them. A page opened in a
+                                        // library skips the cache and these unscoped
+                                        // reads, so warm nothing for it.
                                         val target = SeriesWarmTarget(seriesId, item.seasonNumber, item.contentId)
-                                        if (warmedSeriesArtwork[seriesId] == null || target !in seriesWarmTargets) {
+                                        if (
+                                            libraryId == null &&
+                                            (warmedSeriesArtwork[seriesId] == null || target !in seriesWarmTargets)
+                                        ) {
                                             tapWarmupScope.startSeriesWarmup(catalogRepository, target)
                                         }
-                                        onContinueWatchingItemClick(item)
+                                        onContinueWatchingItemClick(item, libraryId)
                                     } else if (opensUnifiedSeriesDetail && item != null) {
-                                        onContinueWatchingItemClick(item)
+                                        onContinueWatchingItemClick(item, libraryId)
                                     } else {
-                                        onItemClick(contentId)
+                                        onItemClick(contentId, libraryId)
                                     }
                                 },
                                 onItemPlay = { item ->
@@ -445,19 +429,19 @@ fun HomeScreen(
                                     // send audiobooks to their detail page, which dispatches
                                     // audiobook playback correctly.
                                     if (isAudiobookItemType(item.type)) {
-                                        onItemClick(item.contentId)
+                                        onItemClick(item.contentId, libraryId)
                                     } else {
-                                        onPlayClick(item.contentId, item.positionSeconds)
+                                        onPlayClick(item.contentId, item.positionSeconds, libraryId)
                                     }
                                 },
                                 onSetWatched = viewModel::setWatched,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onToggleWatchlist = viewModel::toggleWatchlist,
-                                onToggleNotInterested = viewModel::toggleNotInterested,
                                 onRemoveFromHome = viewModel::dismissFromHome,
                                 onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
                                 onCollectionClick = onCollectionClick,
                                 activeProfileId = profileScopeId,
+                                modifier = Modifier.padding(bottom = 24.dp),
                             )
                         }
 
@@ -484,24 +468,6 @@ fun HomeScreen(
             onSignOutClick = onSignOutClick,
         )
 
-    }
-}
-
-@Composable
-private fun HomeLoadingSkeleton() {
-    val shimmer = rememberShimmerProgress()
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
-    ) {
-        Spacer(
-            modifier = Modifier
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .height(TabContentTop - TabContentGap),
-        )
-        repeat(4) {
-            MediaRowSkeleton(progress = shimmer)
-        }
     }
 }
 

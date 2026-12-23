@@ -17,9 +17,8 @@ import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.MembershipActions
-import org.siloserver.silo.repository.withMembership
-import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.repository.port.MembershipPort
+import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
@@ -54,7 +53,7 @@ fun rememberTvBrowseItemCardActions(
         var previous = state
         coordinator.tvCardActions(
             contentId = item.contentId,
-            offersNotInterested = NotInterested.canMark(item.type),
+            type = item.type,
             context = context,
             scope = scope,
             onWatchedChanged = { watched ->
@@ -70,7 +69,7 @@ fun rememberTvBrowseItemCardActions(
     return Triple(actions, displayed, state.positionSeconds)
 }
 
-/** [userState] with the favorite, watchlist and Not interested changes still current for [contentId]. */
+/** [userState] with the membership changes still current for [contentId]. */
 fun MediaActionsCoordinator.withMembershipChanges(
     contentId: String,
     userState: MediaItemUserState?,
@@ -91,14 +90,13 @@ fun MediaActionsCoordinator.withMembershipChanges(
  */
 fun MediaActionsCoordinator.tvCardActions(
     contentId: String,
+    type: String?,
     context: Context,
     scope: CoroutineScope,
     onWatchedChanged: (watched: Boolean) -> Unit,
     onWatchedWriteFailed: () -> Unit,
     /** The latest watched write succeeded. */
     onWatchedWriteSucceeded: () -> Unit = {},
-    /** A movie or series, which can be marked Not interested. */
-    offersNotInterested: Boolean = false,
 ): TvMediaCardActions = TvMediaCardActions(
     onSetWatched = { watched ->
         val writeIntent = beginWatched(contentId, watched)
@@ -122,14 +120,7 @@ fun MediaActionsCoordinator.tvCardActions(
         val intent = memberships.begin(contentId, MembershipPort.Kind.WATCHLIST, inWatchlist)
         scope.launch { memberships.perform(intent) }
     },
-    onToggleNotInterested = if (offersNotInterested) {
-        { notInterested ->
-            val intent = memberships.begin(contentId, MembershipPort.Kind.NOT_INTERESTED, notInterested)
-            scope.launch { memberships.perform(intent) }
-        }
-    } else {
-        null
-    },
+    notInterestedId = notInterestedTarget(contentId, type),
 )
 
 // The menu has already closed, so without this the rollback is the only sign

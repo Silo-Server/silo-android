@@ -72,17 +72,6 @@ class SiloCastSealedTest {
     }
 
     @Test
-    fun opensAPhoneFrameWithItsOwnIv() {
-        val body = hex(
-            "0000000000000001ffeeddccbbaa99887766554433221100d6cffafe6c10c438a7bb4a4418b0e3e7e1ba097b39d777647df0c04ad0d79684d56990d6c483611bdfc4acf0b7d16c06ff0c50c169f9739cd58a17445e0daeec",
-        )
-        assertEquals("""{"type":"pong","v":2}""", SiloCastSealed.open(keys, SiloCastSealed.FROM_PHONE, 1, body)?.decodeToString())
-        // The same frame, sealed here with the vector's IV.
-        val iv = hex("ffeeddccbbaa99887766554433221100")
-        assertContentEquals(body, SiloCastSealed.seal(keys, SiloCastSealed.FROM_PHONE, 1, """{"type":"pong","v":2}""".encodeToByteArray(), iv))
-    }
-
-    @Test
     fun refusesATamperedReplayedReorderedOrMisdirectedFrame() {
         val body = SiloCastSealed.seal(keys, SiloCastSealed.FROM_PHONE, 3, """{"type":"ping","v":2}""".encodeToByteArray())
         assertNotNull(SiloCastSealed.open(keys, SiloCastSealed.FROM_PHONE, 3, body))

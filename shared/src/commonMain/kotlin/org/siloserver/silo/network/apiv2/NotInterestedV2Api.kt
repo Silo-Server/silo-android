@@ -17,23 +17,12 @@ data class NotInterestedPageV2(val items: List<BrowseItem>, val nextCursor: Stri
 
 @Serializable private data class NotInterestedCollectionWireV2(val items: List<BrowseItem>, val page: PageInfo)
 
-@Serializable private data class NotInterestedCapabilityWireV2(val state: String)
-
 /**
- * The read side of Not interested: `GET /api/v2/capabilities/not-interested`
- * and the `GET /api/v2/not-interested` list. Marks and clears go through
- * [MembershipV2Api] and the membership outbox.
+ * The `GET /api/v2/not-interested` list. The capability, marks and clears go
+ * through [MembershipV2Api] and the membership outbox.
  */
 class NotInterestedV2Api(private val client: HttpClient, private val tokens: TokenManager, private val gate: ApiV2Gate) {
     suspend fun capture(): AuthScopeSnapshot? = tokens.captureProfileScope()
-
-    /** Whether the acting profile can mark titles. An older server without the route answers false. */
-    suspend fun isAvailable(owner: AuthScopeSnapshot): ApiResult<Boolean> {
-        val result = ownedV2Call<NotInterestedCapabilityWireV2, Boolean>(gate, tokens, owner, OwnerPolicy.PROFILE, HttpStatusCode.OK, { scope ->
-            client.get("/api/v2/capabilities/not-interested") { authScope(scope!!); requireSiloAuth() }
-        }) { it.state == "available" }
-        return if (result is ApiResult.Error && result.code == 404) ApiResult.Success(false) else result
-    }
 
     /** A page of marked titles after [cursor] (null starts at the newest). */
     suspend fun list(owner: AuthScopeSnapshot, cursor: String?, limit: Int): ApiResult<NotInterestedPageV2> {

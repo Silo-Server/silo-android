@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import kotlinx.coroutines.delay
@@ -32,7 +33,16 @@ internal fun Modifier.tvModalFocusBoundary(): Modifier = this
     // instead would also govern movement between the modal's own controls —
     // trading an escape for a dead D-pad inside the modal. Same idiom as the
     // shell, the audiobook overlay and the player HUD.
-    .focusProperties { exit = { FocusRequester.Cancel } }
+    //
+    // Back is the exception. Compose turns the press into a FocusDirection.Exit
+    // search and consumes it when that search is cancelled. Before Android 16 a
+    // dialog window closes only on a Back whose press it saw, so cancelling Exit
+    // left Back dead in every dialog. Exit cannot reach the page behind.
+    .focusProperties {
+        exit = { direction ->
+            if (direction == FocusDirection.Exit) FocusRequester.Default else FocusRequester.Cancel
+        }
+    }
 
 /**
  * Take a control out of D-pad traversal while a modal owns focus.

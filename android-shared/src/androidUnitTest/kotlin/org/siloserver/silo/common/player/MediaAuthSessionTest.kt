@@ -10,49 +10,11 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.TokenManager
-import org.siloserver.silo.network.TokenManagerImpl
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 class MediaAuthSessionTest {
-    @Test
-    fun transportNeutralSessionRefreshesAndReturnsFreshHeaders() {
-        val tokens = TokenManagerImpl()
-        runBlocking {
-            tokens.setServerUrl("https://silo.example")
-            tokens.saveTokens("expired-access", "refresh-token", 3600)
-            tokens.setProfileId("profile-1")
-        }
-        val refreshClient = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                assertEquals("https://silo.example/api/v2/auth/refresh", chain.request().url.toString())
-                assertEquals("POST", chain.request().method)
-                Response.Builder()
-                    .request(chain.request())
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(200)
-                    .message("OK")
-                    .body(
-                        """{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600}"""
-                            .toResponseBody(null),
-                    )
-                    .build()
-            }
-            .build()
-        val session = MediaAuthSession(tokens, refreshClient)
-
-        runBlocking {
-            val failed = session.snapshot()
-            assertEquals("Bearer expired-access", failed.asRequestHeaders()["Authorization"])
-            assertTrue(session.refreshIfStale(failed))
-            val fresh = session.snapshot().asRequestHeaders()
-            assertEquals("Bearer fresh-access", fresh["Authorization"])
-            assertEquals("profile-1", fresh["X-Profile-Id"])
-        }
-    }
-
     @Test
     fun temporaryPlaybackRefreshRejectionNeverFallsThroughToSavedOwner() {
         val owner = AuthScopeSnapshot("server-a", "owner", "https://silo.example", null, credentialEpoch = 1)

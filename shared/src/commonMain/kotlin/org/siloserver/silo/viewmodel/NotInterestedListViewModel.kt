@@ -2,14 +2,12 @@ package org.siloserver.silo.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.network.ApiResult
@@ -19,53 +17,6 @@ import org.siloserver.silo.network.IdentityTransitionPhase
 import org.siloserver.silo.network.apiv2.NotInterestedV2Api
 import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.port.MembershipPort
-
-/**
- * Whether the server lets the acting profile mark titles Not interested
- * (`GET /api/v2/capabilities/not-interested`). Settings shows its Not
- * Interested entry only while this holds for the current identity; a failed
- * probe keeps the last answer for that identity.
- */
-class NotInterestedCapability(
-    private val api: NotInterestedV2Api,
-    private val identity: IdentityTransitionBarrier,
-) {
-    private val answer = MutableStateFlow<Pair<Long, Boolean>?>(null)
-
-    val available: Flow<Boolean> = combine(answer, identity.generation) { answer, generation ->
-        answer?.first == generation && answer.second
-    }
-
-    /**
-     * Probes for the current identity, and again once each identity change
-     * finishes, while the caller runs. The generation moves before the new
-     * identity is installed, so a probe in between can ask as the old one and
-     * store its answer under the new generation; the change's end drops that
-     * answer, so a failed follow-up probe can't keep it.
-     */
-    suspend fun refreshForEachIdentity() {
-        coroutineScope {
-            launch {
-                identity.transitions.collect {
-                    if (it.phase == IdentityTransitionPhase.DID_CHANGE) {
-                        answer.value = null
-                        refresh()
-                    }
-                }
-            }
-            refresh()
-        }
-    }
-
-    private suspend fun refresh() {
-        val generation = identity.generation.value
-        val owner = api.capture() ?: return
-        val result = api.isAvailable(owner)
-        if (result is ApiResult.Success && generation == identity.generation.value) {
-            answer.value = generation to result.data
-        }
-    }
-}
 
 data class NotInterestedListUiState(
     val items: List<BrowseItem> = emptyList(),

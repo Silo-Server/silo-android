@@ -1,47 +1,183 @@
 package org.siloserver.silo.android.ui.screens.settings
 
-import org.siloserver.silo.common.i18n.text
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
+import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.theme.SettingsDimens
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.player.ArabicSubtitleTypeface
+import org.siloserver.silo.common.ui.settings.TheatreGlassColors
+import org.siloserver.silo.common.ui.withSubtitleBrightness
 import org.siloserver.silo.model.settings.LanguageOptions
 import org.siloserver.silo.model.settings.SettingKeys
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
+import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.model.settings.pointSize
 
 /**
- * Subtitles → Profile (Apple `SubtitleSettingsView` "Profile"): language,
- * behavior, and forced subtitles, with the Apple footer.
+ * Sticky live Subtitle preview pinned at the top of the Subtitles screen,
+ * featuring `SDR | HDR | Dolby Vision` dynamic-range chips and a live luminance
+ * badge matching the Theatre Glass design spec.
  */
 @Composable
-fun SubtitleProfileSection(
+fun PinnedSubtitlePreview(
+    appearance: SubtitleAppearance,
+    brightness: Int,
+    previewRange: SubtitleDynamicRange,
+    onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
+    showRangeChips: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val previewText = stringResource(CommonR.string.settings_subtitles_preview)
+    val safe = appearance.sanitized()
+    val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
+    val fontSize = (safe.fontSize.pointSize * 0.36).sp
+    val foreground = previewColor(safe.fontColor).copy(alpha = safe.textOpacity.coerceIn(1, 100) / 100f)
+        .withSubtitleBrightness(brightness)
+    val outline = previewColor(safe.textOutlineColor).withSubtitleBrightness(brightness)
+    val showOutline = safe.textOutline || safe.backgroundStyle == SubtitleBackgroundStylePreset.Outline
+    val boxed = safe.backgroundStyle == SubtitleBackgroundStylePreset.Box
+    val boxColor = previewColor(safe.backgroundColor).copy(
+        alpha = if (boxed) safe.backgroundOpacity.coerceIn(0, 100) / 100f else 0f,
+    ).withSubtitleBrightness(brightness)
+    val shadow = if (safe.backgroundStyle == SubtitleBackgroundStylePreset.Shadow) {
+        Shadow(color = Color.Black, blurRadius = 6f)
+    } else {
+        null
+    }
+
+    val shape = RoundedCornerShape(SettingsDimens.groupRadius)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(TheatreGlassColors.Glass)
+            .border(BorderStroke(1.dp, TheatreGlassColors.GlassBorder), shape)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(Color(0xFF282C36), Color(0xFF12141B), Color(0xFF0A0B0F)),
+                    ),
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+        ) {
+            // Reserve the badge’s actual height so a wrapped preview cannot cover it.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.55f))
+                    .border(BorderStroke(0.5.dp, Color.White.copy(alpha = 0.14f)), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = stringResource(CommonR.string.settings_subtitles_percent, brightness),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = TheatreGlassColors.PrimaryText.copy(alpha = 0.85f),
+                )
+            }
+
+            Box(Modifier.fillMaxWidth().padding(top = 4.dp).heightIn(min = 62.dp)) {
+                Box(
+                    modifier = Modifier
+                        .align(
+                            when (safe.position) {
+                                SubtitlePositionPreset.Top -> Alignment.TopCenter
+                                SubtitlePositionPreset.LowerThird -> Alignment.Center
+                                SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
+                            },
+                        )
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(boxColor)
+                        .padding(horizontal = if (boxed) 8.dp else 0.dp, vertical = if (boxed) 3.dp else 0.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (showOutline) {
+                        listOf(-1 to -1, -1 to 1, 1 to -1, 1 to 1).forEach { (x, y) ->
+                            Text(
+                                text = previewText,
+                                color = outline,
+                                fontFamily = fontFamily,
+                                fontSize = fontSize,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.offset(x.dp, y.dp).clearAndSetSemantics { },
+                            )
+                        }
+                    }
+                    Text(
+                        text = previewText,
+                        color = foreground,
+                        fontFamily = fontFamily,
+                        fontSize = fontSize,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(shadow = shadow),
+                    )
+                }
+            }
+        }
+
+        if (showRangeChips) {
+            val rows = SubtitleBrightnessLabels.ROWS
+            SettingsChoices(
+                options = rows.map { stringResource(it.third) },
+                selectedIndex = rows.indexOfFirst { it.first == previewRange },
+                enabled = true,
+                onIndexSelected = { onPreviewRangeChanged(rows[it].first) },
+            )
+        }
+    }
+}
+
+/**
+ * Subtitles → Tracks: Subtitle language, inline Subtitle mode (`Off | Auto | Always`),
+ * and Forced subtitles. Edits write at `profile` scope and clear any stale
+ * `profile_device` override automatically (`gpt-4`).
+ */
+@Composable
+fun SubtitleTracksSection(
     subtitleLanguage: String,
     subtitleLanguageSuggestions: List<String>,
     subtitleMode: SubtitleMode,
@@ -60,7 +196,6 @@ fun SubtitleProfileSection(
     }
     SettingsSection(
         title = stringResource(CommonR.string.settings_subtitles_profile),
-        footer = stringResource(CommonR.string.settings_subtitles_languageFooter),
         modifier = modifier,
     ) {
         val languageValue = LanguageOptions.label(subtitleLanguage, SettingKeys.PLAYBACK_SUBTITLE_LANGUAGE)
@@ -71,11 +206,11 @@ fun SubtitleProfileSection(
             options = languageLabels.map { it.text() },
             selectedIndex = languageLabels.indexOf(languageValue),
             onIndexSelected = { onLanguageChanged(subtitleLanguageOptions[it].first) },
+            showDivider = false,
         )
 
-        SettingsIndexedDropdownRow(
+        SettingsSegmentedRow(
             label = stringResource(CommonR.string.settings_control_behavior),
-            value = stringResource(subtitleMode.label),
             options = SubtitleMode.entries.map { stringResource(it.label) },
             selectedIndex = subtitleMode.ordinal,
             onIndexSelected = { onModeChanged(SubtitleMode.entries[it]) },
@@ -90,342 +225,212 @@ fun SubtitleProfileSection(
 }
 
 /**
- * Subtitles → Metadata, shown while the server's Metadata AI is on. The footer
- * is the settings contract's own description of the key.
+ * Subtitles → Appearance: `Use system captions` (collapses all manual controls
+ * when On), inline style & swatch controls, conditional Box opacity/color,
+ * conditional Outline color (`textOutline || backgroundStyle == Outline` per `gpt-16`),
+ * lossless SDR/HDR/Dolby Vision brightness steppers (rev 32+), unified
+ * `This device only` toggle (`gpt-5`, `gpt-13`), and `Reset subtitle style`.
  */
 @Composable
-fun SubtitleMetadataSection(
-    metadataLanguage: String,
-    metadataLanguageSuggestions: List<String>,
-    onMetadataLanguageChanged: (String) -> Unit,
+fun SubtitleAppearanceControlsSection(
+    appearance: SubtitleAppearance,
+    brightness: SubtitleBrightness,
+    subtitleMatchesDevice: Boolean,
+    subtitleUsesDeviceOverride: Boolean,
+    showTextOpacity: Boolean,
+    showBrightness: Boolean,
+    onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
+    onSubtitleDeviceOverrideChanged: (Boolean) -> Unit,
+    onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
+    onBrightnessChanged: (SubtitleDynamicRange, Int) -> Unit,
+    onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
+    onResetStyle: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val metadataLanguageOptions = remember(metadataLanguage, metadataLanguageSuggestions) {
-        LanguageOptions.options(
-            key = SettingKeys.CATALOG_METADATA_LANGUAGE,
-            currentValue = metadataLanguage,
-            runtimeValues = metadataLanguageSuggestions,
-        )
-    }
+    var confirmingReset by rememberSaveable { mutableStateOf(false) }
+
     SettingsSection(
-        title = stringResource(CommonR.string.settings_section_metadata),
-        footer = stringResource(CommonR.string.settingsManifest_catalog_metadata_language_description),
+        title = stringResource(CommonR.string.settings_subtitles_appearance),
         modifier = modifier,
     ) {
-        val metadataValue = LanguageOptions.label(metadataLanguage, SettingKeys.CATALOG_METADATA_LANGUAGE)
-        val metadataLabels = metadataLanguageOptions.map { it.second }
-        SettingsIndexedDropdownRow(
-            label = stringResource(CommonR.string.settings_control_metadataLanguage),
-            value = metadataValue.text(),
-            options = metadataLabels.map { it.text() },
-            selectedIndex = metadataLabels.indexOf(metadataValue),
-            onIndexSelected = { onMetadataLanguageChanged(metadataLanguageOptions[it].first) },
-        )
-    }
-}
-
-/**
- * Subtitles → Appearance: the live preview, then "Use Device Settings" and
- * "Only on This Device", whose footer says where the style comes from and
- * where edits are saved. The preview draws [previewAppearance], the style
- * playback uses, so it shows the device caption style while Use Device
- * Settings is on. The Text, Background, and Layout groups below edit the same
- * appearance the player's Subtitle Style sheet does — the profile's, unless
- * Only on This Device is on.
- */
-@Composable
-fun SubtitleAppearanceSection(
-    previewAppearance: SubtitleAppearance,
-    subtitleMatchesDevice: Boolean,
-    onSubtitleMatchesDeviceChanged: (Boolean) -> Unit,
-    subtitleUsesDeviceOverride: Boolean,
-    onSubtitleDeviceOverrideChanged: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        SettingsSectionHeader(stringResource(CommonR.string.settings_subtitles_appearance))
-        SubtitleAppearancePreview(previewAppearance)
-        Spacer(modifier = Modifier.height(SettingsDimens.sectionGap))
-        SettingsSection(
-            title = null,
-            footer = stringResource(
-                when {
-                    subtitleMatchesDevice -> CommonR.string.settings_subtitles_appearance_followsDevice
-                    subtitleUsesDeviceOverride -> CommonR.string.settings_subtitles_scopeDevice
-                    else -> CommonR.string.settings_subtitles_scopeProfile
-                },
-            ),
-        ) {
-            SettingsSwitchRow(
-                label = stringResource(CommonR.string.settings_subtitles_useDeviceSettings),
-                checked = subtitleMatchesDevice,
-                onCheckedChange = onSubtitleMatchesDeviceChanged,
-            )
-            SettingsSwitchRow(
-                label = stringResource(CommonR.string.settings_subtitles_onlyOnThisDevice),
-                checked = subtitleUsesDeviceOverride,
-                onCheckedChange = onSubtitleDeviceOverrideChanged,
-                enabled = !subtitleMatchesDevice,
-            )
-        }
-    }
-}
-
-/**
- * Subtitles → Text. Dimmed and disabled while the device caption style is in
- * use, as on the Apple page.
- */
-@Composable
-fun SubtitleTextSection(
-    appearance: SubtitleAppearance,
-    enabled: Boolean,
-    showTextOpacity: Boolean,
-    onEdit: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    SettingsSection(title = stringResource(CommonR.string.settings_subtitles_text), modifier = modifier) {
-        SubtitleChoiceRow(
-            label = stringResource(CommonR.string.settings_subtitles_fontSize),
-            choices = SubtitleOptionLabels.FONT_SIZES,
-            current = appearance.fontSize,
-            enabled = enabled,
-            onSelected = { size -> onEdit { it.copy(fontSize = size) } },
-        )
-        SubtitleChoiceRow(
-            label = stringResource(CommonR.string.settings_subtitles_fontFamily),
-            choices = SubtitleOptionLabels.FONT_FAMILIES,
-            current = SubtitleOptionLabels.FONT_FAMILIES.firstOrNull { it.first.equals(appearance.fontFamily, ignoreCase = true) }?.first,
-            fallback = appearance.fontFamily,
-            enabled = enabled,
-            onSelected = { family -> onEdit { it.copy(fontFamily = family) } },
-        )
-        SubtitleColorRow(
-            label = stringResource(CommonR.string.settings_subtitles_fontColor),
-            palette = SubtitleOptionLabels.FONT_COLORS,
-            hex = appearance.fontColor,
-            enabled = enabled,
-            onSelected = { hex -> onEdit { it.copy(fontColor = hex) } },
-        )
-        if (showTextOpacity) {
-            val steps = SubtitleOptionLabels.percentSteps(5, appearance.textOpacity)
-            SubtitlePercentRow(
-                steps = steps,
-                current = appearance.textOpacity,
-                enabled = enabled,
-                onSelected = { percent -> onEdit { it.copy(textOpacity = percent) } },
-            )
-        }
         SettingsSwitchRow(
-            label = stringResource(CommonR.string.settings_subtitles_textOutline),
-            checked = appearance.textOutline,
-            enabled = enabled,
-            onCheckedChange = { outline -> onEdit { it.copy(textOutline = outline) } },
+            label = stringResource(CommonR.string.settings_subtitles_useSystemCaptions),
+            checked = subtitleMatchesDevice,
+            onCheckedChange = onSubtitleMatchesDeviceChanged,
+            showDivider = false,
         )
-        SubtitleColorRow(
-            label = stringResource(CommonR.string.settings_subtitles_outlineColor),
-            palette = SubtitleOptionLabels.DARK_COLORS,
-            hex = appearance.textOutlineColor,
-            enabled = enabled && appearance.textOutline,
-            onSelected = { hex -> onEdit { it.copy(textOutlineColor = hex) } },
-        )
-    }
-}
 
-/** Subtitles → Background. Opacity and colour apply only to the box style. */
-@Composable
-fun SubtitleBackgroundSection(
-    appearance: SubtitleAppearance,
-    enabled: Boolean,
-    onEdit: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val boxed = appearance.backgroundStyle == SubtitleBackgroundStylePreset.Box
-    SettingsSection(title = stringResource(CommonR.string.settings_subtitles_background), modifier = modifier) {
-        SubtitleChoiceRow(
-            label = stringResource(CommonR.string.settings_subtitles_backgroundStyleShort),
-            choices = SubtitleOptionLabels.BACKGROUND_STYLES,
-            current = appearance.backgroundStyle,
-            enabled = enabled,
-            onSelected = { style -> onEdit { it.copy(backgroundStyle = style) } },
-        )
-        val steps = SubtitleOptionLabels.percentSteps(0, appearance.backgroundOpacity)
-        SubtitlePercentRow(
-            steps = steps,
-            current = appearance.backgroundOpacity,
-            enabled = enabled && boxed,
-            onSelected = { percent -> onEdit { it.copy(backgroundOpacity = percent) } },
-        )
-        SubtitleColorRow(
-            label = stringResource(CommonR.string.settings_subtitles_backgroundColorShort),
-            palette = SubtitleOptionLabels.DARK_COLORS,
-            hex = appearance.backgroundColor,
-            enabled = enabled && boxed,
-            onSelected = { hex -> onEdit { it.copy(backgroundColor = hex) } },
-        )
-    }
-}
+        if (!subtitleMatchesDevice) {
+            // Font size inline pills
+            SettingsSegmentedRow(
+                label = stringResource(CommonR.string.settings_subtitles_fontSize),
+                options = SubtitleOptionLabels.FONT_SIZES.map { stringResource(it.second) },
+                selectedIndex = SubtitleOptionLabels.FONT_SIZES.indexOfFirst { it.first == appearance.fontSize }
+                    .coerceAtLeast(0),
+                onIndexSelected = { index ->
+                    onEditAppearance { it.copy(fontSize = SubtitleOptionLabels.FONT_SIZES[index].first) }
+                },
+            )
 
-/** Subtitles → Layout. */
-@Composable
-fun SubtitleLayoutSection(
-    appearance: SubtitleAppearance,
-    enabled: Boolean,
-    onEdit: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    SettingsSection(title = stringResource(CommonR.string.settings_subtitles_layout), modifier = modifier) {
-        SubtitleChoiceRow(
-            label = stringResource(CommonR.string.settings_subtitles_position),
-            choices = SubtitleOptionLabels.POSITIONS,
-            current = appearance.position,
-            enabled = enabled,
-            onSelected = { position -> onEdit { it.copy(position = position) } },
-        )
-    }
-}
+            // Font family inline pills
+            SettingsSegmentedRow(
+                label = stringResource(CommonR.string.settings_subtitles_fontFamily),
+                options = SubtitleOptionLabels.FONT_FAMILIES.map { stringResource(it.second) },
+                selectedIndex = SubtitleOptionLabels.FONT_FAMILIES.indexOfFirst {
+                    it.first.equals(appearance.fontFamily, ignoreCase = true)
+                }.coerceAtLeast(0),
+                onIndexSelected = { index ->
+                    onEditAppearance { it.copy(fontFamily = SubtitleOptionLabels.FONT_FAMILIES[index].first) }
+                },
+            )
 
+            // Text color inline swatches
+            SettingsColorSwatchRow(
+                label = stringResource(CommonR.string.settings_subtitles_fontColor),
+                palette = SubtitleOptionLabels.FONT_COLORS,
+                selectedHex = appearance.fontColor,
+                onHexSelected = { hex -> onEditAppearance { it.copy(fontColor = hex) } },
+            )
 
+            // Text opacity (rev 14+, lossless for off-list 1..100 values)
+            if (showTextOpacity) {
+                val steps = SubtitleOptionLabels.percentSteps(5, appearance.textOpacity)
+                SettingsIndexedDropdownRow(
+                    label = stringResource(CommonR.string.settings_subtitles_textOpacity),
+                    value = stringResource(CommonR.string.settings_subtitles_percent, appearance.textOpacity),
+                    options = steps.map { stringResource(CommonR.string.settings_subtitles_percent, it) },
+                    selectedIndex = steps.indexOf(appearance.textOpacity),
+                    onIndexSelected = { idx -> onEditAppearance { it.copy(textOpacity = steps[idx]) } },
+                )
+            }
 
-/**
- * The Apple page's live preview: sample text over a dark gradient, drawn with
- * the current font, colour, opacity, outline, background, and position.
- */
-@Composable
-private fun SubtitleAppearancePreview(appearance: SubtitleAppearance) {
-    val previewText = stringResource(CommonR.string.settings_subtitles_preview)
-    val safe = appearance.sanitized()
-    val fontFamily = when (safe.fontFamily.lowercase()) {
-        SubtitleAppearance.SERIF -> FontFamily.Serif
-        SubtitleAppearance.MONOSPACE -> FontFamily.Monospace
-        else -> FontFamily.SansSerif
-    }
-    val fontSize = (safe.fontSize.pointSize * 0.36).sp
-    val foreground = previewColor(safe.fontColor).copy(alpha = safe.textOpacity.coerceIn(1, 100) / 100f)
-    val outline = previewColor(safe.textOutlineColor)
-    val showOutline = safe.textOutline || safe.backgroundStyle == SubtitleBackgroundStylePreset.Outline
-    val boxed = safe.backgroundStyle == SubtitleBackgroundStylePreset.Box
-    val boxColor = previewColor(safe.backgroundColor).copy(
-        alpha = if (boxed) safe.backgroundOpacity.coerceIn(0, 100) / 100f else 0f,
-    )
-    val shadow = if (safe.backgroundStyle == SubtitleBackgroundStylePreset.Shadow) {
-        Shadow(color = Color.Black, blurRadius = 6f)
-    } else {
-        null
-    }
+            // Background style inline pills (`Box | Shadow | Outline | None`, default `Box`)
+            SettingsSegmentedRow(
+                label = stringResource(CommonR.string.settings_subtitles_backgroundStyleShort),
+                options = SubtitleOptionLabels.BACKGROUND_STYLES.map { stringResource(it.second) },
+                selectedIndex = SubtitleOptionLabels.BACKGROUND_STYLES.indexOfFirst { it.first == appearance.backgroundStyle }
+                    .coerceAtLeast(0),
+                onIndexSelected = { index ->
+                    onEditAppearance { it.copy(backgroundStyle = SubtitleOptionLabels.BACKGROUND_STYLES[index].first) }
+                },
+            )
 
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(118.dp)
-            .clip(RoundedCornerShape(SettingsDimens.groupRadius))
-            .background(Brush.linearGradient(colors = listOf(Color(0xFF55575A), Color(0xFF101113))))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        contentAlignment = when (safe.position) {
-            SubtitlePositionPreset.Top -> Alignment.TopCenter
-            SubtitlePositionPreset.LowerThird -> Alignment.Center
-            SubtitlePositionPreset.Bottom -> Alignment.BottomCenter
-        },
-    ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(boxColor)
-                .padding(horizontal = if (boxed) 8.dp else 0.dp, vertical = if (boxed) 3.dp else 0.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (showOutline) {
-                listOf(-1 to -1, -1 to 1, 1 to -1, 1 to 1).forEach { (x, y) ->
-                    Text(
-                        text = previewText,
-                        color = outline,
-                        fontFamily = fontFamily,
-                        fontSize = fontSize,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.offset(x.dp, y.dp),
+            // Conditional Box opacity & color (ONLY shown when backgroundStyle == Box)
+            if (appearance.backgroundStyle == SubtitleBackgroundStylePreset.Box) {
+                val bgSteps = SubtitleOptionLabels.percentSteps(0, appearance.backgroundOpacity)
+                SettingsIndexedDropdownRow(
+                    label = stringResource(CommonR.string.settings_subtitles_opacity),
+                    value = stringResource(CommonR.string.settings_subtitles_percent, appearance.backgroundOpacity),
+                    options = bgSteps.map { stringResource(CommonR.string.settings_subtitles_percent, it) },
+                    selectedIndex = bgSteps.indexOf(appearance.backgroundOpacity),
+                    onIndexSelected = { idx -> onEditAppearance { it.copy(backgroundOpacity = bgSteps[idx]) } },
+                )
+                SettingsColorSwatchRow(
+                    label = stringResource(CommonR.string.settings_subtitles_backgroundColorShort),
+                    palette = SubtitleOptionLabels.DARK_COLORS,
+                    selectedHex = appearance.backgroundColor,
+                    onHexSelected = { hex -> onEditAppearance { it.copy(backgroundColor = hex) } },
+                )
+            }
+
+            // Text outline toggle + conditional Outline color (`textOutline || backgroundStyle == Outline`, gpt-16)
+            SettingsSwitchRow(
+                label = stringResource(CommonR.string.settings_subtitles_textOutline),
+                checked = appearance.textOutline,
+                onCheckedChange = { outline -> onEditAppearance { it.copy(textOutline = outline) } },
+            )
+            if (appearance.textOutline || appearance.backgroundStyle == SubtitleBackgroundStylePreset.Outline) {
+                SettingsColorSwatchRow(
+                    label = stringResource(CommonR.string.settings_subtitles_outlineColor),
+                    palette = SubtitleOptionLabels.DARK_COLORS,
+                    selectedHex = appearance.textOutlineColor,
+                    onHexSelected = { hex -> onEditAppearance { it.copy(textOutlineColor = hex) } },
+                )
+            }
+
+            // Position inline pills (`Bottom | Lower Third | Top`)
+            SettingsSegmentedRow(
+                label = stringResource(CommonR.string.settings_subtitles_position),
+                options = SubtitleOptionLabels.POSITIONS.map { stringResource(it.second) },
+                selectedIndex = SubtitleOptionLabels.POSITIONS.indexOfFirst { it.first == appearance.position }
+                    .coerceAtLeast(0),
+                onIndexSelected = { index ->
+                    onEditAppearance { it.copy(position = SubtitleOptionLabels.POSITIONS[index].first) }
+                },
+            )
+
+            // SDR / HDR / Dolby Vision brightness steppers (rev 32+)
+            if (showBrightness) {
+                SubtitleBrightnessLabels.ROWS.forEach { (range, labelRes, _) ->
+                    SettingsBrightnessStepperRow(
+                        label = stringResource(labelRes),
+                        percent = brightness.forRange(range),
+                        onPercentChanged = { percent ->
+                            onPreviewRangeChanged(range)
+                            onBrightnessChanged(range, percent)
+                        },
                     )
                 }
             }
-            Text(
-                text = previewText,
-                color = foreground,
-                fontFamily = fontFamily,
-                fontSize = fontSize,
-                fontWeight = FontWeight.SemiBold,
-                style = TextStyle(shadow = shadow),
+
+            // Reset subtitle style (resets both appearance & brightness)
+            SettingsDestructiveRow(
+                label = stringResource(CommonR.string.settings_subtitles_resetStyle),
+                onClick = { confirmingReset = true },
             )
         }
+        SettingsSwitchRow(
+            label = stringResource(CommonR.string.settings_subtitles_thisDeviceOnly),
+            description = stringResource(
+                if (subtitleUsesDeviceOverride) {
+                    CommonR.string.settings_subtitles_thisDeviceOnlyOnCaption
+                } else {
+                    CommonR.string.settings_subtitles_thisDeviceOnlyOffCaption
+                },
+            ),
+            checked = subtitleUsesDeviceOverride,
+            onCheckedChange = onSubtitleDeviceOverrideChanged,
+        )
+    }
+
+    if (confirmingReset) {
+        SiloConfirmDialog(
+            title = stringResource(CommonR.string.settings_subtitles_resetStyleTitle),
+            body = stringResource(CommonR.string.settings_subtitles_resetStyleMessage),
+            confirmLabel = stringResource(CommonR.string.settings_subtitles_resetConfirm),
+            onConfirm = {
+                confirmingReset = false
+                onResetStyle()
+            },
+            onDismiss = { confirmingReset = false },
+        )
     }
 }
 
+internal object SubtitleBrightnessLabels {
+    val ROWS = listOf(
+        Triple(
+            SubtitleDynamicRange.Sdr,
+            CommonR.string.settings_subtitles_brightnessSdr,
+            CommonR.string.settings_subtitles_previewSdr,
+        ),
+        Triple(
+            SubtitleDynamicRange.Hdr,
+            CommonR.string.settings_subtitles_brightnessHdr,
+            CommonR.string.settings_subtitles_previewHdr,
+        ),
+        Triple(
+            SubtitleDynamicRange.DolbyVision,
+            CommonR.string.settings_subtitles_brightnessDolbyVision,
+            CommonR.string.settings_subtitles_previewDolbyVision,
+        ),
+    )
+}
+
 private fun previewColor(hex: String): Color =
-    runCatching { Color(hex.toColorInt()) }.getOrDefault(Color.White)
+    runCatching { Color(("#" + hex.removePrefix("#")).toColorInt()) }.getOrDefault(Color.White)
 
-/**
- * A picker over [choices] (value to label), checking [current]. A value the
- * palette doesn't name shows as [fallback] with nothing checked.
- */
-@Composable
-private fun <T> SubtitleChoiceRow(
-    label: String,
-    choices: List<Pair<T, Int>>,
-    current: T?,
-    enabled: Boolean,
-    onSelected: (T) -> Unit,
-    fallback: String = "",
-) {
-    val index = choices.indexOfFirst { it.first == current }
-    SettingsIndexedDropdownRow(
-        label = label,
-        value = if (index >= 0) stringResource(choices[index].second) else fallback,
-        options = choices.map { stringResource(it.second) },
-        selectedIndex = index,
-        enabled = enabled,
-        onIndexSelected = { onSelected(choices[it].first) },
-    )
-}
-
-/** A colour picker over [palette]; a colour set elsewhere shows as its hex. */
-@Composable
-private fun SubtitleColorRow(
-    label: String,
-    palette: List<Pair<String, Int>>,
-    hex: String,
-    enabled: Boolean,
-    onSelected: (String) -> Unit,
-) = SubtitleChoiceRow(
-    label = label,
-    choices = palette,
-    current = palette.firstOrNull { it.first.equals(hex, ignoreCase = true) }?.first,
-    fallback = hex,
-    enabled = enabled,
-    onSelected = onSelected,
-)
-
-/** An "Opacity" picker over percent [steps], checking [current]. */
-@Composable
-private fun SubtitlePercentRow(
-    steps: List<Int>,
-    current: Int,
-    enabled: Boolean,
-    onSelected: (Int) -> Unit,
-) {
-    SettingsIndexedDropdownRow(
-        label = stringResource(CommonR.string.settings_subtitles_opacity),
-        value = stringResource(CommonR.string.settings_subtitles_percent, current),
-        options = steps.map { stringResource(CommonR.string.settings_subtitles_percent, it) },
-        selectedIndex = steps.indexOf(current),
-        enabled = enabled,
-        onIndexSelected = { onSelected(steps[it]) },
-    )
-}
-
-/**
- * Option labels for the Text / Background / Layout groups, in the Apple apps'
- * wording. The palettes match silo-apple `SubtitleAppearance` and the TV app's
- * `TvSubtitleAppearanceOptions`. Android also offers the outline background
- * style, which the Apple apps draw as a text outline.
- */
-private object SubtitleOptionLabels {
+internal object SubtitleOptionLabels {
     val FONT_SIZES = listOf(
         SubtitleFontSizePreset.Small to CommonR.string.settings_subtitles_size_small,
         SubtitleFontSizePreset.Medium to CommonR.string.settings_subtitles_size_medium,
@@ -452,7 +457,6 @@ private object SubtitleOptionLabels {
         "#000000" to CommonR.string.settings_subtitles_color_black,
     )
 
-    /** Background and outline palette (Apple `backgroundColors` / `outlineColors`). */
     val DARK_COLORS = listOf(
         "#000000" to CommonR.string.settings_subtitles_color_black,
         "#374151" to CommonR.string.settings_subtitles_color_darkGray,
@@ -474,10 +478,5 @@ private object SubtitleOptionLabels {
         SubtitlePositionPreset.Top to CommonR.string.settings_subtitles_position_top,
     )
 
-    /**
-     * Percent steps of five from [from] to 100, plus the saved value so one set
-     * off the five-point cadence (the player sheet types any percent) is still
-     * the checked option rather than silently replaced.
-     */
     fun percentSteps(from: Int, current: Int): List<Int> = ((from..100 step 5) + current).toSortedSet().toList()
 }

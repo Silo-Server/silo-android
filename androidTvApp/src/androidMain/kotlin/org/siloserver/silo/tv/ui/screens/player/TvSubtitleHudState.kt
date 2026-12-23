@@ -93,12 +93,17 @@ internal data class TvSubtitleHudPresentation(
  *
  * A server burn-in track has already been composited into the video frames, so
  * nothing the client does can change it.
+ *
+ * Brightness reaches every client-drawn track: text through the caption style,
+ * image cues by redrawing their bitmap, and ASS through the libass overlay.
  */
 internal data class TvSubtitleAppearanceApplicability(
     /** Position and Size — the cue-geometry presets. */
     val geometryApplies: Boolean,
     /** Font, Background, Opacity, Outline and the colour swatches. */
     val stylingApplies: Boolean,
+    /** Subtitle brightness; false only for a server burn-in. */
+    val brightnessApplies: Boolean,
     /** One-line explanation for the pane, or null when everything applies. */
     @StringRes val note: Int?,
 )
@@ -109,17 +114,20 @@ internal fun tvSubtitleAppearanceApplicability(
     identity is SubtitleIdentity.ServerBurnIn -> TvSubtitleAppearanceApplicability(
         geometryApplies = false,
         stylingApplies = false,
+        brightnessApplies = false,
         note = CommonR.string.player_subtitles_burnedInNote,
     )
     isBitmapSubtitleCodecFamily(identity?.subtitleMediaIdentityOrNull()?.codecFamily) ->
         TvSubtitleAppearanceApplicability(
             geometryApplies = true,
             stylingApplies = false,
+            brightnessApplies = true,
             note = CommonR.string.player_subtitles_imageStylingNote,
         )
     else -> TvSubtitleAppearanceApplicability(
         geometryApplies = true,
         stylingApplies = true,
+        brightnessApplies = true,
         note = null,
     )
 }

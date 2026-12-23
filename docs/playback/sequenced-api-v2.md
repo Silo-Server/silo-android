@@ -25,13 +25,19 @@ and authorized server admission; unavailable capabilities must remain visible.
 
 The shared repository owns the protocol so staged candidates, cast sessions and
 orphan cleanup use the same stop path. Start bodies are persisted before sending.
-Progress samples receive increasing sequences; an uncertain sample retries with
-its original position and paused state before a newer sample is allocated.
-Backward seeks can therefore supersede older positions without changing the
-bytes of an unresolved sample.
+Regular progress samples receive increasing sequences; an uncertain periodic
+sample retries with its original position and paused state before a newer
+periodic sample is allocated. Backward seeks can therefore supersede older
+positions without changing the bytes of an unresolved periodic sample.
 
-Stops persist one UUID and body before dispatch. Only a matching HTTP 200 stopped
-or replayed receipt confirms completion. Network errors and HTTP 503 responses
+Stops persist one UUID and body before dispatch — including before candidate
+cleanup on teardown. When a sequenced session exits with a final position and
+paused state, that final sample is journaled directly into the stop body at
+`sequence + 1` (reusing an identical pending sample when unchanged) instead of
+issuing a separate final `POST /progress`, because the server accepts any stop
+whose sequence exceeds its last accepted sequence. This preserves the exit
+position even if an earlier periodic sample failed during a transient outage.
+Only a matching HTTP 200 stopped or replayed receipt confirms completion. Network errors and HTTP 503 responses
 keep the stop in the journal after the bounded retry sequence, and playback
 moves on regardless. The next start for the same login, server and profile
 first resends any retained stop, then starts whether or not that succeeded.
@@ -80,6 +86,20 @@ resumes from the detail's whole-book progress position. Progress and stop
 samples are part-local; whole-book resume is written through the personal
 data path, not the playback session.
 
+## Media URL authentication
+
+`SequencedPlayback.start` drops `header_authenticated_media_v1` from a start
+unless the playback capabilities advertise it, and
+`authorized_media_origins_v1` unless they advertise both, before the body is
+journaled. `SequencedPlayback.replan` then makes each replan list the two
+features exactly as the journaled start does, so the attempt keeps one answer
+and a resent replan compares equal to its journaled body. Every decision
+returned for an attempt whose start lists both carries a transient mark,
+`PlaybackStreamV3.authorizedMediaOrigins`, which is never serialized. The
+player needs it to send the account header to a proxy origin. Only phone and TV
+video starts ask. Request headers per origin are described in the
+[player architecture](01-media3-only-player-architecture.md#media-request-authorization).
+
 ## Other transports and validation limits
 
 Negotiated sessions use v2 control, replan and route-event operations. Unsupported
@@ -109,7 +129,11 @@ selectors, including their encoded bytes. The matching explicit response and
 plan `session_id` bind auxiliary references to the playback session. A signed
 primary stream supplies the issued origin; its opaque path is never parsed to
 recover identity. Captured auxiliary headers are not attached to that signed
-primary or to unissued sibling routes. PGS `windowed`, `position` and
+primary or to unissued sibling routes. A header-authenticated primary on the
+proxy origin of an attempt that negotiated `authorized_media_origins_v1` does
+not take them either: its playlist, segments and progressive bytes carry the
+live session's bearer, which a token refresh replaces and a replan does not
+retire. PGS `windowed`, `position` and
 `duration` options remain unchanged. Duplicate pins are preserved for the
 producer's authoritative rejection. Do not append an access token or substitute
 `source_file_id` for `file_id`.
@@ -131,8 +155,9 @@ disabled. Existing signed `/stream/subtitles/{token}/...` references and API
 executor references with opaque `st` remain separate URL families. Android has
 no runtime font-bundle loader in this path; DTO inventory does not establish
 `/fonts` consumption or justify creating one. The URL-only Cast receiver cannot
-supply the proxy header contract; Cast preparation refuses proxy v3 routes before
-its existing query-signing step rather than appending an access token.
+supply the proxy header contract; Cast starts do not ask for header-authenticated
+media, and Cast preparation refuses proxy v3 routes before its existing
+query-signing step rather than appending an access token.
 
 This requires the server proxy auxiliary producer, immutable artifact
 construction and configured admission to be joined and reviewed. Native source

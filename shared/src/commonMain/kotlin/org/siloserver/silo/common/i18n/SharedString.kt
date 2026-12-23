@@ -49,6 +49,9 @@ enum class SharedString(val key: String) {
     // Load errors.
     HomeLoadFailed("home.error.loadFailed"),
     HomeSignedOut("home.error.signedOut"),
+    HomeEditorLoadFailed("home.editor.loadFailed"),
+    HomeEditorSaveFailed("home.editor.saveFailed"),
+    SettingSaveFailed("settings.spoilers.saveFailedDetail"),
     CalendarLoadFailed("calendar.error.loadFailed"),
     CalendarSignedOut("calendar.error.signedOut"),
     BoxSetLoadFailed("boxSets.error.loadFailed"),
@@ -315,6 +318,12 @@ enum class SharedString(val key: String) {
     EpisodeCodeColon("player.eyebrow.episode"),
     EpisodeCodeSpaced("catalog.episodeCaption"),
     EpisodeCardTitle("detail.episodeCard.title"),
+    EpisodeRangeCode("detail.episodeRangeCode"),
+    EpisodeRangeTag("catalog.episodeRangeTag"),
+    EpisodeRangeSpoken("detail.episodeRangeSpoken"),
+    EpisodePartCode("detail.episodePartCode"),
+    EpisodePartSpoken("detail.episodePartSpoken"),
+    EpisodePartOf("detail.episodePartOf"),
     EpisodeCardMetadata("detail.episodeCard.metadata"),
     RuntimeHoursMinutes("catalog.runtimeHoursMinutes"),
     RuntimeMinutesShort("catalog.runtimeMinutesShort"),
@@ -372,4 +381,5 @@ enum class SharedPlural(val key: String, val countIndex: Int = 0) {
     TitleCount("library.titleCount"),
     TitleCountMore("library.titleCountMore"),
     PersonTitlesOf("person.countOf"),
+    EpisodeRangeCount("detail.episodeRangeCount"),
 }

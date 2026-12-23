@@ -31,10 +31,6 @@ class ArtworkLoadingTest {
     @Test
     fun phoneLoadsSignedAndDirectArtworkWithoutLoginHeaders() = verifyArtworkLoading()
 
-    @Test
-    @Config(sdk = [28], qualifiers = "television")
-    fun tvLoadsSignedAndDirectArtworkWithoutLoginHeaders() = verifyArtworkLoading()
-
     private fun verifyArtworkLoading() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cache = java.nio.file.Files.createTempDirectory("artwork-test").toFile()

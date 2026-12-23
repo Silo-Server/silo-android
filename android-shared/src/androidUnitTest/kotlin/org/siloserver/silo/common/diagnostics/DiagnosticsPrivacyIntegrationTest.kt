@@ -5,6 +5,7 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.zip.GZIPInputStream
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -15,10 +16,12 @@ import org.siloserver.silo.model.diagnostics.DiagnosticsDeviceSummary
 import org.siloserver.silo.model.diagnostics.DiagnosticsLogCategory
 import org.siloserver.silo.model.diagnostics.DiagnosticsPlatform
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
+import org.siloserver.silo.network.IdentityTransition
+import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionKind
+import org.siloserver.silo.network.IdentityTransitionPhase
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -44,7 +47,12 @@ class DiagnosticsPrivacyIntegrationTest {
         )
         val capture = captureController(root, ring, reports, UnconfinedTestDispatcher(testScheduler))
         val identity = MutableIdentity(CHILD)
-        val transitions = DefaultIdentityTransitionBarrier()
+        // Keep the real inline gate but deliver the notification after the
+        // explicit refresh has already started the adult's log.
+        val notifications = MutableSharedFlow<IdentityTransition>()
+        val transitions = object : IdentityTransitionBarrier by DefaultIdentityTransitionBarrier() {
+            override val transitions = notifications
+        }
         val coordinator = coordinator(
             root = root,
             identity = identity,
@@ -55,6 +63,7 @@ class DiagnosticsPrivacyIntegrationTest {
             scope = backgroundScope,
         )
         coordinator.start()
+        testScheduler.runCurrent()
         coordinator.refresh()
 
         SiloLog.i(DiagnosticsLogCategory.OTHER, "PrivacyTest", "child evidence")
@@ -63,95 +72,23 @@ class DiagnosticsPrivacyIntegrationTest {
         }
         coordinator.refresh()
         SiloLog.i(DiagnosticsLogCategory.OTHER, "PrivacyTest", "adult evidence")
+        notifications.emit(
+            IdentityTransition(
+                IdentityTransitionPhase.DID_CHANGE, IdentityTransitionKind.PROFILE_SWITCH,
+                transitions.generation.value,
+            ),
+        )
+        testScheduler.runCurrent()
 
         val reportId = requireNotNull(coordinator.captureNow())
         val report = requireNotNull(reports.load(reportId))
         val bundle = FileDiagnosticsBundleBuilder().build(report, redactionTokens = emptyList())
         val archiveText = GZIPInputStream(ByteArrayInputStream(bundle.bytes)).use { it.readBytes() }.decodeToString()
 
-        assertFalse(archiveText.contains("child evidence"))
-        assertTrue(archiveText.contains("adult evidence"))
+        assertFalse(archiveText.contains("child evidence"), "the child log must be cleared during the switch")
+        assertTrue(archiveText.contains("adult evidence"), "a delayed notification must preserve the new adult log")
         assertEquals(ADULT.ownershipGeneration, report.binding.ownershipGeneration)
         assertEquals(ADULT.profileId, report.binding.profileId)
-    }
-
-    @Test
-    fun publishedManualReportDoesNotHideFrozenRawCleanupFailureAndRestartRetriesIt() = runTest {
-        val root = temporaryFolder.newFolder()
-        val reports = FilePendingReportStore(
-            root,
-            nowMs = { CAPTURED_AT },
-            directorySync = {},
-            atomicRename = ::testAtomicRename,
-        )
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        var failFrozenCleanup = false
-        val logger = DiagnosticsFileLogger(
-            noBackupFilesDir = root,
-            writerDispatcher = dispatcher,
-            deleteRecursively = { target ->
-                if (failFrozenCleanup && target.name == "generation-1") false else target.deleteRecursively()
-            },
-            directorySync = {},
-        )
-        val capture = FileDiagnosticsCaptureController(
-            logBuffer = LogRing(),
-            fileLogger = logger,
-            reports = reports,
-            deviceSnapshots = DeviceSnapshotCollector(StableProbe, nowRfc3339 = { "2026-07-22T00:00:00Z" }),
-            deviceSnapshotCache = DeviceSnapshotCache(),
-            environment = ENVIRONMENT,
-            nowMs = { CAPTURED_AT },
-            sessionIdFactory = { "manual-cleanup-boundary" },
-        )
-        val active = capture.start(ADULT)
-        SiloLog.i(DiagnosticsLogCategory.OTHER, "CleanupBoundary", "raw captured line")
-        failFrozenCleanup = true
-
-        assertFailsWith<IllegalStateException> { capture.stop(active, ADULT) }
-
-        assertEquals(1, reports.list(ADULT.binding).size, "bounded report was published first")
-        val rawGeneration = root.resolve("client-diagnostics/logs/generation-1")
-        assertTrue(rawGeneration.isDirectory, "failed cleanup must remain observable")
-
-        DiagnosticsFileLogger(root, writerDispatcher = dispatcher, directorySync = {})
-
-        assertFalse(rawGeneration.exists(), "restart reconciliation must remove detached raw bytes")
-    }
-
-    @Test
-    fun debugAndTimedCaptureImmediatelyReenablePersistentBreadcrumbs() = runTest {
-        val root = temporaryFolder.newFolder()
-        val dispatcher = UnconfinedTestDispatcher(testScheduler)
-        val journal = BreadcrumbJournal(root, writerDispatcher = dispatcher, directorySync = {})
-        val capture = FileDiagnosticsCaptureController(
-            logBuffer = LogRing(),
-            fileLogger = DiagnosticsFileLogger(root, dispatcher, directorySync = {}),
-            breadcrumbJournal = journal,
-            reports = FilePendingReportStore(
-                root,
-                nowMs = { CAPTURED_AT },
-                directorySync = {},
-                atomicRename = ::testAtomicRename,
-            ),
-            deviceSnapshots = DeviceSnapshotCollector(StableProbe, nowRfc3339 = { "2026-07-22T00:00:00Z" }),
-            deviceSnapshotCache = DeviceSnapshotCache(),
-            environment = ENVIRONMENT,
-            nowMs = { CAPTURED_AT },
-        )
-
-        capture.setPersistentBreadcrumbs(ADULT, true)
-        capture.setDebugLogging(ADULT, true)
-        val debugLine = diagnosticsLine("debug-run", "debug capture breadcrumb")
-        journal.offer(debugLine)
-
-        assertEquals(listOf(debugLine), journal.linesForRun("debug-run", ADULT.identityKey))
-
-        capture.start(ADULT)
-        val timedLine = diagnosticsLine("timed-run", "timed capture breadcrumb")
-        journal.offer(timedLine)
-
-        assertEquals(listOf(timedLine), journal.linesForRun("timed-run", ADULT.identityKey))
     }
 
     @Test
@@ -393,85 +330,14 @@ class DiagnosticsPrivacyIntegrationTest {
         assertFalse("crash/tombstone.pb" in bundle.manifest.archive.entries)
     }
 
-    @Test
-    fun jvmMarkerAndExitInfoProduceOneCoordinatorReport() = runTest {
-        val root = temporaryFolder.newFolder()
-        val reports = FilePendingReportStore(
-            root,
-            nowMs = { CAPTURED_AT + 1_000 },
-            directorySync = {},
-            atomicRename = ::testAtomicRename,
-        )
-        val ledger = DiagnosticsRunLedger(
-            root,
-            tokenFactory = { RUN_TOKEN },
-            directorySync = {},
-            atomicRename = ::testAtomicRename,
-        )
-        val adult = ADULT.copy(ownershipGeneration = 0)
-        ledger.beginRun(adult, CAPTURED_AT - 10_000, "capture-1")
-        val marker = JvmCrashMarkerRecord(
-            occurredAtEpochMs = CAPTURED_AT,
-            threadName = "main",
-            threadId = 1,
-            throwableType = "java.lang.IllegalStateException",
-            stack = "java.lang.IllegalStateException: boom",
-            binding = PendingReportBinding(
-                serverInstanceId = adult.binding.serverInstanceId,
-                accountUserId = adult.binding.accountUserId,
-                profileId = adult.profileId,
-                ownershipGeneration = adult.ownershipGeneration,
-            ),
-            captureSessionId = "capture-1",
-            runToken = RUN_TOKEN,
-            foreground = true,
-            playbackSessionIds = emptyList(),
-            deviceSnapshotJson = DEVICE_JSON,
-            logLines = emptyList(),
-            logDroppedCount = 0,
-            logTornCount = 0,
-            logGeneration = adult.ownershipGeneration,
-            truncated = false,
-        )
-        val markers = InMemoryMarkers(marker)
-        val collector = ExitInfoCollector(
-            source = AndroidExitInfoSource { listOf(jvmExit()) },
-            ledger = ledger,
-            reports = reports,
-            markers = markers,
-            environment = ENVIRONMENT,
-            deviceSnapshotBytes = { DEVICE_JSON.encodeToByteArray() },
-            noticeVersion = { adult.noticeVersion },
-        )
-        val transitions = DefaultIdentityTransitionBarrier()
-        val coordinator = coordinator(
-            root = root,
-            identity = MutableIdentity(adult),
-            transitions = transitions,
-            capture = NoOpCapture,
-            reports = reports,
-            actorDispatcher = UnconfinedTestDispatcher(testScheduler),
-            scope = backgroundScope,
-            incidentCollector = DiagnosticsIncidentCollector { _, _ -> collector.collect() },
-        )
-
-        coordinator.start()
-        coordinator.refresh()
-
-        assertEquals(1, reports.list(adult.binding).size)
-        assertEquals(1, coordinator.state.value.pending.size)
-        assertTrue(markers.deleted)
-    }
-
     private fun coordinator(
         root: File,
         identity: MutableIdentity,
-        transitions: DefaultIdentityTransitionBarrier,
+        transitions: IdentityTransitionBarrier,
         capture: DiagnosticsCaptureController,
         reports: PendingReportStore,
         actorDispatcher: kotlinx.coroutines.CoroutineDispatcher,
         scope: kotlinx.coroutines.CoroutineScope,
-        incidentCollector: DiagnosticsIncidentCollector = DiagnosticsIncidentCollector { _, _ -> emptyList() },
     ): DiagnosticsCoordinator {
         val settings = DiagnosticsSettingsStore(
             PreferenceDataStoreFactory.create {
@@ -489,7 +355,6 @@ class DiagnosticsPrivacyIntegrationTest {
             capture = capture,
             uploader = DiagnosticsUploader { DiagnosticsUploadDecision.KeptUnavailable },
             uploadScheduler = DiagnosticsUploadScheduler { },
-            incidentCollector = incidentCollector,
         )
     }
 
@@ -511,19 +376,6 @@ class DiagnosticsPrivacyIntegrationTest {
         playbackSessions = playbackSessions,
     )
 
-    private fun jvmExit() = object : AndroidExitInfoRecord {
-        override val reason = AndroidExitReason.JVM_CRASH
-        override val timestampMs = CAPTURED_AT + 100
-        override val pid = 123
-        override val processName = "org.siloserver.silo"
-        override val status = 0
-        override val processStateSummary = RUN_TOKEN.encodeToByteArray()
-        override fun trace(maxBytes: Int): ByteArray? = null
-    }
-
-    private fun diagnosticsLine(run: String, message: String): String =
-        """{"ts":"2026-07-22T00:00:00Z","run":"$run","lvl":"I","cat":"lifecycle","tag":"Test","msg":"$message"}"""
-
     private class MutableIdentity(var current: DiagnosticsCaptureContext?) : DiagnosticsIdentityResolver {
         override suspend fun resolve(requirePersistentCapture: Boolean): DiagnosticsCaptureContext? = current
     }
@@ -534,16 +386,6 @@ class DiagnosticsPrivacyIntegrationTest {
         override fun delete(marker: JvmCrashMarkerRecord) {
             deleted = true
         }
-    }
-
-    private object NoOpCapture : DiagnosticsCaptureController {
-        override fun closeGate() = Unit
-        override suspend fun start(context: DiagnosticsCaptureContext) =
-            ActiveDiagnosticsCapture(1, context.identityKey, CAPTURED_AT)
-        override suspend fun stop(active: ActiveDiagnosticsCapture, context: DiagnosticsCaptureContext): PendingReport? = null
-        override suspend fun cancel(active: ActiveDiagnosticsCapture) = Unit
-        override suspend fun captureNow(context: DiagnosticsCaptureContext): PendingReport? = null
-        override suspend fun purgeCurrentEvidence() = Unit
     }
 
     private object StableProbe : DiagnosticsDeviceProbe {

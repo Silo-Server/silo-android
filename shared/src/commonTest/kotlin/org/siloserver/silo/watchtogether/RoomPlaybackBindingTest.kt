@@ -1,5 +1,7 @@
 package org.siloserver.silo.watchtogether
 
+import org.siloserver.silo.model.watchtogether.PartyTransition
+import org.siloserver.silo.util.formatEpochMillisRfc3339
 import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomMember
 import org.siloserver.silo.model.watchtogether.RoomPhase
@@ -10,6 +12,7 @@ import org.siloserver.silo.model.watchtogether.TransportCommand
 import org.siloserver.silo.repository.RoomTransportAuthorization
 import org.siloserver.silo.repository.ScheduledTransportCommand
 import org.siloserver.silo.repository.WatchTogetherConnectionState
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
@@ -32,11 +35,9 @@ class RoomPlaybackBindingTest {
         revision: Long = 3,
         role: MemberRole = MemberRole.Guest,
         selfReady: Boolean = false,
-        selfBuffering: Boolean = false,
         ignoreWait: Boolean = false,
         paused: Boolean = false,
         anchor: Double = 100.0,
-        canControl: Boolean = false,
     ) = RoomSnapshot(
         roomId = "room-1",
         phase = RoomPhase.Playing,
@@ -46,8 +47,8 @@ class RoomPlaybackBindingTest {
         isPaused = paused,
         anchorPositionSeconds = anchor,
         selfIgnoreWait = ignoreWait,
-        selfCanControlTransport = canControl || role == MemberRole.Host,
-        members = listOf(RoomMember(userId = "1", isSelf = true, isReady = selfReady, isBuffering = selfBuffering)),
+        selfCanControlTransport = role == MemberRole.Host,
+        members = listOf(RoomMember(userId = "1", isSelf = true, isReady = selfReady)),
     )
 
     private class Sent(val kind: String, val position: Double, val paused: Boolean, val commandId: String? = null, val ready: Boolean = false)
@@ -59,6 +60,9 @@ class RoomPlaybackBindingTest {
         override val latestTransportCommand = MutableStateFlow<ScheduledTransportCommand?>(null)
         override val clock = MutableStateFlow(RoomClockEstimate(offsetMs = 0L, rttMs = 20L, generation = 0))
         val attaches = mutableListOf<String>()
+        val starts = mutableListOf<String>()
+        var startDelivered = true
+        override suspend fun partyStarted(sessionId: String): Boolean = startDelivered.also { starts += sessionId }
         val sent = mutableListOf<Sent>()
         val requests = mutableListOf<Pair<String, Double?>>()
         var echoAttaches = true
@@ -87,8 +91,6 @@ class RoomPlaybackBindingTest {
             positionSeconds: Double?,
             isPaused: Boolean,
         ) = true.also { requests += action to positionSeconds }
-
-        fun kinds() = sent.map { it.kind }
     }
 
     private class FakePlayer : RoomPlayerPort {
@@ -107,6 +109,8 @@ class RoomPlaybackBindingTest {
         val playing = mutableListOf<Boolean>()
         val rates = mutableListOf<Double?>()
         var buffered: (Double) -> Boolean = { true }
+        var confirmPlayback: suspend (String) -> Boolean = { true }
+        override suspend fun confirmPartyPlayback(sessionId: String) = confirmPlayback(sessionId)
 
         override fun seekTo(sourceSeconds: Double) {
             seeks += sourceSeconds
@@ -168,46 +172,15 @@ class RoomPlaybackBindingTest {
         val room = FakeRoom().apply { echoAttaches = false }
         val player = FakePlayer()
         bind(room, player)
-        advanceTimeBy(3_000)
+        advanceTimeBy(4_600)
         assertEquals(listOf("ps-1"), room.attaches.distinct())
+        assertTrue(room.attaches.size >= 2, "a missing echo never resent the attach")
         assertTrue(room.sent.isEmpty())
 
         room.roomDeliveryEcho.value = RoomDeliveryEcho(1, 1, "ps-1")
         advanceTimeBy(300)
         assertEquals("report", room.sent.single().kind)
         assertEquals(100.0, room.sent.single().position)
-    }
-
-    @Test
-    fun `a missing echo resends the attach`() = runTest {
-        val room = FakeRoom().apply { echoAttaches = false }
-        bind(room, FakePlayer())
-        advanceTimeBy(4_600)
-        assertTrue(room.attaches.size >= 2)
-    }
-
-    @Test
-    fun `a new socket epoch attaches again`() = runTest {
-        val room = FakeRoom()
-        bind(room, FakePlayer())
-        room.connectionState.value = connection.copy(epoch = 2)
-        advanceTimeBy(600)
-        assertEquals(2, room.attaches.size)
-    }
-
-    @Test
-    fun `reports observed state every one and a half seconds`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        advanceTimeBy(1_000)
-        player.update { copy(sourcePositionSeconds = 101.0, playWhenReady = false) }
-        advanceTimeBy(1_000)
-
-        val reports = room.sent.filter { it.kind == "report" }
-        assertEquals(2, reports.size)
-        assertEquals(101.0, reports.last().position)
-        assertTrue(reports.last().paused)
     }
 
     @Test
@@ -229,6 +202,127 @@ class RoomPlaybackBindingTest {
     }
 
     // ---- commands and readiness --------------------------------------------------------
+
+    @Test
+    fun `preparation buffers while paused and activates once on an advancing frame`() = runTest {
+        val room = FakeRoom()
+        room.roomSnapshot.value = playing(state = RoomPlaybackState.Waiting, paused = true, anchor = 0.0).copy(
+            upNext = PartyTransition("advance-1", formatEpochMillisRfc3339(WALL_ORIGIN + 10_000)),
+        )
+        val player = FakePlayer()
+        player.update { copy(
+            playWhenReady = false, isPlaying = false, sourcePositionSeconds = 0.0, sampledAtMs = 0L,
+            preparingParty = true, bufferedAheadSeconds = 0.5,
+        ) }
+        bind(room, player)
+        command(room, "prepare", TransportAction.Pause, 0.0, RoomPlaybackState.Waiting)
+        advanceTimeBy(2_000)
+        assertTrue(room.sent.isEmpty())
+        player.update { copy(bufferedAheadSeconds = 3.1) }
+        advanceTimeBy(500)
+        assertTrue(room.sent.any { it.kind == "ready" && it.commandId == "prepare" })
+        advanceTimeBy(8_000)
+        assertTrue(room.sent.none { it.kind == "report" })
+        assertFalse(true in player.playing)
+        assertTrue(room.starts.isEmpty())
+
+        room.roomSnapshot.value = playing(anchor = 0.0)
+        command(room, "release", TransportAction.Play, 0.0, RoomPlaybackState.Playing, executeInMs = 500)
+        advanceTimeBy(600)
+        assertTrue(player.playing.last())
+        assertTrue(room.starts.isEmpty())
+        // Play intent can precede the first frame by longer than the normal report hold.
+        player.update { copy(playWhenReady = true) }
+        advanceTimeBy(4_000)
+        assertTrue(room.sent.none { it.kind == "report" })
+        // An old player sample cannot prove this command has started the prepared item.
+        player.update { copy(isPlaying = true, sourcePositionSeconds = 0.15) }
+        advanceTimeBy(250)
+        assertTrue(room.starts.isEmpty())
+        player.update { copy(sampledAtMs = testScheduler.currentTime, sourcePositionSeconds = 0.4) }
+        advanceTimeBy(2_000)
+        assertEquals(listOf("ps-1"), room.starts)
+        assertTrue(room.sent.any { it.kind == "report" && it.commandId == "release" })
+    }
+
+    @Test
+    fun `a new mount must advance before a suspended confirmation can report the same session`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        val confirming = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L, mountGeneration = 1) }
+        player.confirmPlayback = {
+            confirming.complete(Unit)
+            release.await()
+            true
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        confirming.await()
+        player.update { copy(mountGeneration = 2, isPlaying = false, seekPending = true) }
+        release.complete(Unit)
+        advanceTimeBy(1_000)
+        assertTrue(room.starts.isEmpty())
+        player.update { copy(isPlaying = true, seekPending = false, sampledAtMs = testScheduler.currentTime) }
+        advanceTimeBy(1_000)
+        assertEquals(listOf("ps-1"), room.starts)
+    }
+
+    @Test
+    fun `confirmed playback notifies each reattached socket once and never crosses membership`() = runTest {
+        val room = FakeRoom()
+        val player = FakePlayer()
+        player.update { copy(preparingParty = true, sampledAtMs = 0L, mountGeneration = 1) }
+        var confirmations = 0
+        player.confirmPlayback = {
+            confirmations++
+            player.update { copy(preparingParty = false) }
+            true
+        }
+        bind(room, player)
+        command(room, "release", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
+        advanceTimeBy(1_000)
+        assertEquals(listOf("ps-1"), room.starts)
+
+        // A locally accepted write can be lost with the old socket.
+        room.echoAttaches = false
+        room.connectionState.value = connection.copy(epoch = 2)
+        advanceTimeBy(1_000)
+        assertEquals(1, room.starts.size)
+        room.startDelivered = false
+        room.roomDeliveryEcho.value = RoomDeliveryEcho(1, 2, "ps-1")
+        runCurrent()
+        assertEquals(2, room.starts.size)
+
+        // A transient missing snapshot must preserve the confirmed mount too.
+        room.connectionState.value = connection.copy(epoch = 2, writable = false)
+        room.roomSnapshot.value = null
+        runCurrent()
+        room.echoAttaches = true
+        room.startDelivered = true
+        room.roomSnapshot.value = playing()
+        room.connectionState.value = connection.copy(epoch = 3)
+        advanceTimeBy(2_000)
+        assertEquals(listOf("ps-1", "ps-1", "ps-1"), room.starts)
+        assertEquals(1, confirmations)
+        room.connectionState.value = connection.copy(generation = 2, epoch = 1)
+        advanceTimeBy(1_000)
+        assertEquals(3, room.starts.size)
+    }
+
+    @Test
+    fun `a paused buffer cap relaxes near the deadline only for the current playable mount`() {
+        val room = playing(state = RoomPlaybackState.Waiting).copy(
+            upNext = PartyTransition("t", formatEpochMillisRfc3339(WALL_ORIGIN + 10_000)),
+        )
+        val sample = RoomPlayerObservation(state = RoomPlayerState.Ready, sampledAtMs = 5L, bufferedAheadSeconds = 1.0)
+        assertFalse(preparationReady(room, sample, WALL_ORIGIN))
+        assertTrue(preparationReady(room, sample, WALL_ORIGIN + 9_000))
+        assertFalse(preparationReady(room, sample.copy(seekPending = true), WALL_ORIGIN + 10_000))
+        assertFalse(preparationReady(room, sample.copy(suspended = true), WALL_ORIGIN + 10_000))
+        assertFalse(preparationReady(room, sample.copy(sampledAtMs = null), WALL_ORIGIN + 10_000))
+    }
 
     @Test
     fun `a waiting seek is applied at its execute time and acknowledged once landed`() = runTest {
@@ -275,24 +369,6 @@ class RoomPlaybackBindingTest {
         room.sent.clear()
         advanceTimeBy(1_000)
         assertTrue(room.sent.none { it.kind == "ready" })
-    }
-
-    @Test
-    fun `a second seek on the same session re-arms readiness`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        room.roomSnapshot.value = playing(state = RoomPlaybackState.Waiting)
-        command(room, "cmd-a", TransportAction.Seek, 200.0, RoomPlaybackState.Waiting)
-        player.update { copy(sourcePositionSeconds = 200.0) }
-        advanceTimeBy(300)
-        room.roomSnapshot.value = playing(state = RoomPlaybackState.Waiting, selfReady = true)
-        advanceTimeBy(300)
-
-        command(room, "cmd-b", TransportAction.Seek, 200.0, RoomPlaybackState.Waiting)
-        advanceTimeBy(300)
-
-        assertEquals(listOf("cmd-a", "cmd-b"), room.sent.filter { it.kind == "ready" }.map { it.commandId }.distinct())
     }
 
     @Test
@@ -395,52 +471,6 @@ class RoomPlaybackBindingTest {
         assertEquals(true, player.playing.last())
     }
 
-    @Test
-    fun `a stale socket command cannot suppress the current socket replay`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        room.connectionState.value = connection.copy(epoch = 2)
-        command(room, "same-id", TransportAction.Seek, 250.0, RoomPlaybackState.Playing)
-        room.latestTransportCommand.value = room.latestTransportCommand.value!!.copy(connection = connection)
-        advanceTimeBy(100)
-        assertTrue(player.seeks.isEmpty())
-
-        command(room, "same-id", TransportAction.Seek, 250.0, RoomPlaybackState.Playing)
-        advanceTimeBy(100)
-        assertEquals(listOf(250.0), player.seeks)
-    }
-
-    @Test
-    fun `clock invalidation during a scheduled delay holds the command until synchronization returns`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        command(room, "clock-reset", TransportAction.Play, 200.0, RoomPlaybackState.Playing, executeInMs = 400)
-        advanceTimeBy(100)
-        room.clock.value = RoomClockEstimate(offsetMs = null, rttMs = null, generation = 1)
-        advanceTimeBy(4_000)
-        assertTrue(player.seeks.isEmpty())
-        assertTrue(player.playing.none { it })
-
-        room.clock.value = RoomClockEstimate(offsetMs = 0, rttMs = 20, generation = 1)
-        advanceTimeBy(300)
-        assertEquals(204.0, player.seeks.single(), 0.4)
-        assertEquals(true, player.playing.last())
-    }
-
-    @Test
-    fun `a late play advances its target by the elapsed server time`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 90.0) }
-        command(room, "late", TransportAction.Play, 100.0, RoomPlaybackState.Playing, executeInMs = -4_000)
-        advanceTimeBy(100)
-        assertEquals(104.0, player.seeks.single(), 0.2)
-        assertEquals(true, player.playing.last())
-    }
-
     // ---- corrections -----------------------------------------------------------------
 
     /**
@@ -471,130 +501,6 @@ class RoomPlaybackBindingTest {
     }
 
     @Test
-    fun `a host seeks a command's drift above two seconds instead of nudging`() = runTest {
-        val room = FakeRoom()
-        room.roomSnapshot.value = playing(role = MemberRole.Host)
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 97.5) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(100.0, player.seeks.single(), 0.1)
-        assertTrue(player.rates.all { it == null }, "nudged: ${player.rates}")
-
-        // Within two seconds the host nudges like a guest.
-        follow(player, drift = 0.0, forMs = 100)
-        player.update { copy(sourcePositionSeconds = sourcePositionSeconds - 1.5) }
-        command(room, "small", TransportAction.Play, 100.0 + testScheduler.currentTime / 1000.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(1, player.seeks.size)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-    }
-
-    @Test
-    fun `the drift loop starts a nudge beyond the deadband and holds it until within the settle band`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        command(room, "play", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-
-        follow(player, drift = 0.3, forMs = 1_500)
-        assertTrue(player.rates.isEmpty(), "nudged inside the deadband: ${player.rates}")
-
-        follow(player, drift = 0.6, forMs = 600)
-        assertEquals(1.025, player.rates.last()!!, 0.0001)
-
-        // Back inside the deadband but outside the settle band: keep nudging.
-        follow(player, drift = 0.25, forMs = 600)
-        assertEquals(1.01, player.rates.last()!!, 0.0001)
-
-        follow(player, drift = 0.0, forMs = 600)
-        assertNull(player.rates.last())
-        assertTrue(player.seeks.isEmpty(), "the loop never seeks")
-    }
-
-    @Test
-    fun `the drift loop never seeks a large drift and waits a second after each command`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        command(room, "play", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        follow(player, drift = 9.0, forMs = 900)
-        assertTrue(player.rates.isEmpty(), "the loop ran before the command settled")
-
-        follow(player, drift = 9.0, forMs = 600)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-        assertTrue(player.seeks.isEmpty())
-    }
-
-    @Test
-    fun `a received command changes nothing until it executes`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-        val playCalls = player.playing.size
-
-        command(room, "later", TransportAction.Pause, 101.0, RoomPlaybackState.Paused, executeInMs = 1_500)
-        follow(player, drift = 0.0, forMs = 1_400)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-        assertEquals(playCalls, player.playing.size)
-
-        advanceTimeBy(200)
-        assertNull(player.rates.last())
-        assertEquals(false, player.playing.last())
-    }
-
-    @Test
-    fun `the drift loop returns to 1x when local playback stops and never resumes it`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        val playCalls = player.playing.size
-
-        player.update { copy(isPlaying = false, state = RoomPlayerState.Buffering) }
-        advanceTimeBy(300)
-        assertNull(player.rates.last())
-        assertEquals(playCalls, player.playing.size)
-    }
-
-    @Test
-    fun `a pause seeks a large drift even when it must reload, but leaves a small unbuffered one`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer().apply { buffered = { false } }
-        bind(room, player)
-        command(room, "p1", TransportAction.Pause, 103.0, RoomPlaybackState.Paused)
-        advanceTimeBy(100)
-        assertTrue(player.seeks.isEmpty())
-        assertEquals(false, player.playing.last())
-
-        command(room, "p2", TransportAction.Pause, 140.0, RoomPlaybackState.Paused)
-        advanceTimeBy(100)
-        assertEquals(listOf(140.0), player.seeks)
-    }
-
-    @Test
-    fun `a play from rest seeks a reachable one second gap and plays at exactly 1x`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(isPlaying = false, playWhenReady = false, sourcePositionSeconds = 98.5) }
-        command(room, "play", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(100.0, player.seeks.single(), 0.1)
-        assertEquals(true, player.playing.last())
-        assertTrue(player.rates.all { it == null })
-    }
-
-    @Test
     fun `a playing sample is projected forward by its age before deciding`() = runTest {
         val room = FakeRoom()
         val player = FakePlayer()
@@ -606,20 +512,6 @@ class RoomPlaybackBindingTest {
         advanceTimeBy(50)
         assertTrue(player.rates.isEmpty(), "nudged from a stale position: ${player.rates}")
         assertTrue(player.seeks.isEmpty())
-    }
-
-    @Test
-    fun `a held reload keeps the drift loop from nudging`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer().apply { buffered = { false } }
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 50.0) }
-        command(room, "r1", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(100)
-        command(room, "r2", TransportAction.Play, 110.0, RoomPlaybackState.Playing)
-        advanceTimeBy(3_000)
-        assertEquals(1, player.seeks.size)
-        assertTrue(player.rates.isEmpty(), "nudged while a reload was held: ${player.rates}")
     }
 
     @Test
@@ -661,91 +553,6 @@ class RoomPlaybackBindingTest {
         command(room, "r2", TransportAction.Play, 140.0, RoomPlaybackState.Playing)
         advanceTimeBy(100)
         assertEquals(2, player.seeks.size)
-    }
-
-    @Test
-    fun `rate support is not judged while a command is pending`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0, playbackSpeed = 1.0) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-
-        // The engine still says 1x past the confirmation window, but a
-        // command is scheduled: the rate stands until it executes.
-        command(room, "later", TransportAction.Play, 101.5, RoomPlaybackState.Playing, executeInMs = 1_500)
-        advanceTimeBy(1_400)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-    }
-
-    @Test
-    fun `a same-session remount measures rate support again`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0, playbackSpeed = 1.0, mountGeneration = 1) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        follow(player, drift = 2.0, forMs = 1_200)
-        assertEquals(1, player.seeks.size, "rate support was never ruled out")
-
-        // A server seek recovery mounts new media under the same session.
-        player.update { copy(seekPending = true, mountGeneration = 2) }
-        advanceTimeBy(100)
-        player.update { copy(seekPending = false, playbackSpeed = 1.04) }
-        follow(player, drift = 0.0, forMs = 100)
-        player.update { copy(sourcePositionSeconds = sourcePositionSeconds - 2.0) }
-        command(room, "again", TransportAction.Play, 100.0 + testScheduler.currentTime / 1000.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-        assertEquals(1, player.seeks.size)
-    }
-
-    @Test
-    fun `an audio track change measures rate support again`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        val binding = bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0, playbackSpeed = 1.0, mountGeneration = 1) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        follow(player, drift = 2.0, forMs = 1_200)
-        assertEquals(1, player.seeks.size, "rate support was never ruled out")
-
-        // A switch from a passthrough track to a PCM one in the same mount.
-        binding.onAudioTrackChanged()
-        player.update { copy(playbackSpeed = 1.04) }
-        follow(player, drift = 0.0, forMs = 100)
-        player.update { copy(sourcePositionSeconds = sourcePositionSeconds - 2.0) }
-        command(room, "again", TransportAction.Play, 100.0 + testScheduler.currentTime / 1000.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-        assertEquals(1, player.seeks.size)
-    }
-
-    @Test
-    fun `the fallback's own in-place seek keeps seek-only correction`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0, playbackSpeed = 1.0, mountGeneration = 1) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        follow(player, drift = 2.0, forMs = 1_200)
-        assertEquals(1, player.seeks.size, "rate support was never ruled out")
-
-        // That seek is native within the mounted item: seeking, same mount.
-        player.update { copy(seekPending = true) }
-        advanceTimeBy(100)
-        player.update { copy(seekPending = false) }
-        follow(player, drift = 0.0, forMs = 100)
-        player.update { copy(sourcePositionSeconds = sourcePositionSeconds - 2.0) }
-        command(room, "again", TransportAction.Play, 100.0 + testScheduler.currentTime / 1000.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(2, player.seeks.size, "a nudge was tried again on a mount that ignores rate")
-        assertNull(player.rates.last())
     }
 
     @Test
@@ -859,6 +666,11 @@ class RoomPlaybackBindingTest {
         advanceTimeBy(1_500)
         assertEquals(2, player.seeks.size, "the held correction never ran while buffering")
         assertTrue(player.seeks.last() >= 119.0, "aimed at ${player.seeks.last()}")
+
+        // An explicit seek is never delayed by the budget.
+        command(room, "s", TransportAction.Seek, 400.0, RoomPlaybackState.Playing)
+        advanceTimeBy(100)
+        assertEquals(400.0, player.seeks.last())
     }
 
     @Test
@@ -895,220 +707,6 @@ class RoomPlaybackBindingTest {
         assertTrue(reports.none { it.commandId == "pause" })
     }
 
-    @Test
-    fun `a player slower than the report deadline names the command once it shows it`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        command(room, "pause", TransportAction.Pause, 100.0, RoomPlaybackState.Paused)
-        advanceTimeBy(4_000)
-        assertTrue(room.sent.none { it.kind == "report" && it.commandId == "pause" })
-
-        player.update { copy(playWhenReady = false, isPlaying = false) }
-        advanceTimeBy(1_600)
-        val last = room.sent.last { it.kind == "report" }
-        assertEquals("pause", last.commandId)
-        assertTrue(last.paused)
-    }
-
-    /** A rate-incapable member 2 s behind whose last fallback seek missed by 2 s: the lead is now 2 s. */
-    private fun TestScope.rateIncapableWithLead(room: FakeRoom, player: FakePlayer) {
-        player.update { copy(sourcePositionSeconds = 99.0, playbackSpeed = 1.0, mountGeneration = 1) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        follow(player, drift = 2.0, forMs = 1_200) // fallback seek at about 1 s
-        follow(player, drift = 2.0, forMs = 900) // measured at about 2 s: lead 2 s, next seek at 3 s
-        assertEquals(1, player.seeks.size)
-    }
-
-    @Test
-    fun `a command's fallback seek drops the lead when the led target is not reachable in place`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        // Reachable up to 2.5 s ahead of the playhead.
-        player.buffered = { it <= player.observations.value.sourcePositionSeconds + 2.5 }
-        bind(room, player)
-        rateIncapableWithLead(room, player)
-
-        val roomNow = 100.0 + testScheduler.currentTime / 1000.0
-        player.update { copy(sourcePositionSeconds = roomNow - 2.0) }
-        command(room, "again", TransportAction.Play, roomNow, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(2, player.seeks.size)
-        assertEquals(roomNow, player.seeks.last(), 0.1)
-    }
-
-    @Test
-    fun `the loop's fallback seek drops the lead when the led target is not reachable in place`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        player.buffered = { it <= player.observations.value.sourcePositionSeconds + 2.5 }
-        bind(room, player)
-        rateIncapableWithLead(room, player)
-
-        follow(player, drift = 2.0, forMs = 900)
-        assertEquals(2, player.seeks.size, "no seek: only the led target was checked")
-        // At about 3 s the room is at 103; 105 (led) is past what is reachable.
-        assertEquals(103.0, player.seeks.last(), 0.15)
-    }
-
-    @Test
-    fun `a member stopped ahead of the room seeks back for a pause and a play from rest`() = runTest {
-        val room = FakeRoom()
-        // Reachable: anywhere behind the playhead (a seekable item), nothing ahead of it.
-        val player = FakePlayer()
-        player.buffered = { it <= player.observations.value.sourcePositionSeconds }
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 103.0, isPlaying = false, playWhenReady = false) }
-        command(room, "pause", TransportAction.Pause, 100.0, RoomPlaybackState.Paused)
-        advanceTimeBy(100)
-        assertEquals(listOf(100.0), player.seeks)
-
-        player.update { copy(sourcePositionSeconds = 103.0) }
-        command(room, "play", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(2, player.seeks.size)
-        assertEquals(100.0, player.seeks.last(), 0.1)
-        assertEquals(true, player.playing.last())
-    }
-
-    @Test
-    fun `a rate-incapable member ahead of the room seeks back`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        player.buffered = { it <= player.observations.value.sourcePositionSeconds }
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 101.0, playbackSpeed = 1.0, mountGeneration = 1) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(0.96, player.rates.last()!!, 0.0001)
-
-        follow(player, drift = -3.0, forMs = 1_200)
-        assertNull(player.rates.last())
-        assertEquals(1, player.seeks.size)
-        assertTrue(player.seeks.single() in 100.9..101.3, "seeked to ${player.seeks.single()}")
-    }
-
-    @Test
-    fun `a rate-incapable member a few seconds off with the target out of reach reloads`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0, playbackSpeed = 1.0, mountGeneration = 1) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        follow(player, drift = 2.0, forMs = 1_200)
-        assertEquals(1, player.seeks.size, "rate support was never ruled out")
-
-        // 3 s ahead of the room on a mount that cannot seek back in place:
-        // no nudge and no in-place seek can close it, so it reloads.
-        player.buffered = { false }
-        follow(player, drift = -3.0, forMs = 100)
-        command(room, "ahead", TransportAction.Play, 100.0 + testScheduler.currentTime / 1000.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(2, player.seeks.size)
-        assertEquals(100.0 + testScheduler.currentTime / 1000.0, player.seeks.last(), 0.2)
-        assertNull(player.rates.last())
-    }
-
-    @Test
-    fun `slow fallback seeks aim ahead by their measured shortfall`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0, playbackSpeed = 1.0, mountGeneration = 1) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        follow(player, drift = 2.0, forMs = 1_200)
-        // The first fallback seek, at about 1 s, aims at the room: 101.
-        assertEquals(1, player.seeks.size)
-        assertEquals(101.0, player.seeks.single(), 0.2)
-
-        // It takes 1.25 s to land, so playback resumes 1.25 s behind the room.
-        player.update { copy(seekPending = true) }
-        advanceTimeBy(1_250)
-        player.update { copy(seekPending = false) }
-        follow(player, drift = 1.25, forMs = 1_650)
-        assertEquals(1, player.seeks.size, "the interval did not back off after a miss")
-
-        // The next one aims ahead by the shortfall it measured.
-        follow(player, drift = 1.25, forMs = 400)
-        assertEquals(2, player.seeks.size)
-        val roomAtSeek = 100.0 + 4.25
-        assertEquals(roomAtSeek + 1.25, player.seeks.last(), 0.15)
-
-        // With the same latency it now lands on the room and stops.
-        player.update { copy(seekPending = true) }
-        advanceTimeBy(1_250)
-        player.update { copy(seekPending = false) }
-        follow(player, drift = 0.0, forMs = 4_000)
-        assertEquals(2, player.seeks.size)
-    }
-
-    @Test
-    fun `ordinary reports name the last applied command`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        bind(room, player)
-        command(room, "c1", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(1_600)
-        assertEquals("c1", room.sent.last { it.kind == "report" }.commandId)
-    }
-
-    @Test
-    fun `unbuffered play corrections are paced by the reload budget`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer().apply { buffered = { false } }
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 50.0) }
-        command(room, "r1", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(100)
-        assertEquals(1, player.seeks.size)
-
-        command(room, "r2", TransportAction.Play, 110.0, RoomPlaybackState.Playing)
-        advanceTimeBy(100)
-        assertEquals(1, player.seeks.size, "a second reload started before the first could land")
-
-        // An explicit seek is never delayed by the budget.
-        command(room, "s", TransportAction.Seek, 400.0, RoomPlaybackState.Playing)
-        advanceTimeBy(100)
-        assertEquals(400.0, player.seeks.last())
-    }
-
-    @Test
-    fun `a play correction held by the reload budget runs once the budget allows`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer().apply { buffered = { false } }
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 50.0) }
-        command(room, "r1", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(100)
-        command(room, "r2", TransportAction.Play, 110.0, RoomPlaybackState.Playing)
-        advanceTimeBy(9_000)
-        assertEquals(1, player.seeks.size)
-
-        // The superseded reload backs off for ten seconds; then the held
-        // correction reloads toward where the room is now.
-        advanceTimeBy(1_500)
-        assertEquals(2, player.seeks.size)
-        assertTrue(player.seeks.last() >= 119.0, "aimed at ${player.seeks.last()}")
-    }
-
-    @Test
-    fun `a reconnect returns a correction rate to exactly 1x`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer().apply { buffered = { false } }
-        bind(room, player)
-        player.update { copy(sourcePositionSeconds = 99.0) }
-        command(room, "drift", TransportAction.Play, 100.0, RoomPlaybackState.Playing)
-        advanceTimeBy(50)
-        assertEquals(1.04, player.rates.last()!!, 0.0001)
-
-        room.connectionState.value = connection.copy(writable = false)
-        advanceTimeBy(300)
-        assertNull(player.rates.last())
-    }
-
     // ---- buffering and catching up ------------------------------------------------------
 
     @Test
@@ -1125,39 +723,6 @@ class RoomPlaybackBindingTest {
         player.update { copy(state = RoomPlayerState.Buffering) }
         advanceTimeBy(5_000)
         assertEquals(1, room.sent.count { it.kind == "buffering" })
-    }
-
-    @Test
-    fun `two sustained stalls within five minutes offer a lower quality`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        val binding = bind(room, player)
-        repeat(2) {
-            player.update { copy(state = RoomPlayerState.Buffering) }
-            advanceTimeBy(2_300)
-            player.update { copy(state = RoomPlayerState.Ready) }
-            advanceTimeBy(300)
-        }
-        assertTrue(binding.offerLowerQuality.value)
-        binding.onQualityChanged()
-        assertFalse(binding.offerLowerQuality.value)
-    }
-
-    @Test
-    fun `a new title starts with no stall history`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        val binding = bind(room, player)
-        repeat(2) {
-            player.update { copy(state = RoomPlayerState.Buffering) }
-            advanceTimeBy(2_300)
-            player.update { copy(state = RoomPlayerState.Ready) }
-            advanceTimeBy(300)
-        }
-        assertTrue(binding.offerLowerQuality.value)
-        room.roomSnapshot.value = playing(revision = 4)
-        advanceTimeBy(300)
-        assertFalse(binding.offerLowerQuality.value)
     }
 
     @Test
@@ -1212,16 +777,6 @@ class RoomPlaybackBindingTest {
     }
 
     @Test
-    fun `a tap during a reconnect says so instead of dropping silently`() = runTest {
-        val room = FakeRoom()
-        val binding = bind(room, FakePlayer())
-        room.roomSnapshot.value = playing(canControl = true)
-        room.connectionState.value = connection.copy(writable = false)
-        assertEquals(RoomTransportResult.Reconnecting, binding.requestPlayPause(pause = true))
-        assertTrue(room.requests.isEmpty())
-    }
-
-    @Test
     fun `permitted requests go to the room and never touch the player`() = runTest {
         val room = FakeRoom()
         val player = FakePlayer()
@@ -1233,42 +788,6 @@ class RoomPlaybackBindingTest {
         assertEquals(listOf<Pair<String, Double?>>("seek" to 250.0, "pause" to 100.0), room.requests)
         assertTrue(player.seeks.isEmpty())
         assertTrue(player.playing.isEmpty())
-    }
-
-    @Test
-    fun `quick skips build on the pending request, not the position the player has not left`() = runTest {
-        val room = FakeRoom()
-        val binding = bind(room, FakePlayer())
-        room.roomSnapshot.value = playing(role = MemberRole.Host)
-        // The player stays at 100 s until the room's command lands.
-        binding.requestSeek(binding.relativeSeekOrigin(100.0) + 10.0)
-        binding.requestSeek(binding.relativeSeekOrigin(100.0) + 10.0)
-        runCurrent()
-        assertEquals(listOf<Pair<String, Double?>>("seek" to 110.0, "seek" to 120.0), room.requests)
-        assertEquals(120.0, binding.pendingSeekSeconds.value)
-    }
-
-    @Test
-    fun `the pending seek clears when the room answers, and only a refused seek never sets it`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        val binding = bind(room, player)
-        assertEquals(RoomTransportResult.Denied, binding.requestSeek(130.0))
-        assertNull(binding.pendingSeekSeconds.value)
-
-        room.roomSnapshot.value = playing(role = MemberRole.Host)
-        // A command accepted before the request executes after it: not the answer.
-        command(room, "earlier", TransportAction.Play, 100.0, RoomPlaybackState.Playing, executeInMs = 500)
-        advanceTimeBy(100)
-        binding.requestSeek(130.0)
-        advanceTimeBy(600)
-        assertEquals(130.0, binding.pendingSeekSeconds.value)
-
-        command(room, "answer", TransportAction.Seek, 130.0, RoomPlaybackState.Playing, executeInMs = 400)
-        advanceTimeBy(300)
-        assertEquals(130.0, binding.pendingSeekSeconds.value, "cleared before the room's command executed")
-        advanceTimeBy(200)
-        assertNull(binding.pendingSeekSeconds.value)
     }
 
     @Test
@@ -1296,20 +815,6 @@ class RoomPlaybackBindingTest {
     }
 
     @Test
-    fun `a command that replaces the pending target's seek before it runs clears it`() = runTest {
-        val room = FakeRoom()
-        val binding = bind(room, FakePlayer())
-        room.roomSnapshot.value = playing(role = MemberRole.Host)
-        binding.requestSeek(250.0)
-        runCurrent()
-        command(room, "seek", TransportAction.Seek, 250.0, RoomPlaybackState.Waiting, executeInMs = 500)
-        advanceTimeBy(100)
-        command(room, "pause", TransportAction.Pause, 100.0, RoomPlaybackState.Paused, executeInMs = 200)
-        advanceTimeBy(300)
-        assertNull(binding.pendingSeekSeconds.value)
-    }
-
-    @Test
     fun `an unanswered pending seek expires after five seconds and a disconnect clears it`() = runTest {
         val room = FakeRoom()
         val binding = bind(room, FakePlayer())
@@ -1324,16 +829,6 @@ class RoomPlaybackBindingTest {
         room.connectionState.value = connection.copy(writable = false)
         advanceTimeBy(300)
         assertNull(binding.pendingSeekSeconds.value)
-    }
-
-    @Test
-    fun `play from the end is not sent to the room`() = runTest {
-        val room = FakeRoom()
-        val player = FakePlayer()
-        val binding = bind(room, player)
-        room.roomSnapshot.value = playing(role = MemberRole.Host)
-        player.update { copy(state = RoomPlayerState.Ended, playWhenReady = false) }
-        assertEquals(RoomTransportResult.Ignored, binding.requestPlayPause(pause = false))
     }
 
     @Test

@@ -1,11 +1,14 @@
 package org.siloserver.silo.network
 
+import org.siloserver.silo.model.watchtogether.PartyActivity
 import org.siloserver.silo.model.watchtogether.RoomSnapshot
 import org.siloserver.silo.model.watchtogether.Suggestion
 import org.siloserver.silo.model.watchtogether.TransportCommand
 
 /** Room WS server-frame type discriminators (mirrors the server `"type"` strings). */
 object WatchTogetherRealtime {
+    const val TypeActivity = "room_activity"
+    const val TypePartyResult = "party_result"
     const val TypeSnapshot = "snapshot"
     const val TypeTransportCommand = "transport_command"
     const val TypeSuggestionsUpdate = "suggestions_update"
@@ -24,6 +27,8 @@ sealed class RoomRealtimeEvent {
     /** A physical connection completed its handshake and is writable. */
     data object Opened : RoomRealtimeEvent()
 
+    data class Activity(val value: PartyActivity) : RoomRealtimeEvent()
+    data class PartyResult(val requestId: String, val action: String, val ok: Boolean) : RoomRealtimeEvent()
     data class SnapshotEvent(val room: RoomSnapshot) : RoomRealtimeEvent()
     data class TransportCommandEvent(val command: TransportCommand) : RoomRealtimeEvent()
     data class SuggestionsEvent(val suggestions: List<Suggestion>) : RoomRealtimeEvent()

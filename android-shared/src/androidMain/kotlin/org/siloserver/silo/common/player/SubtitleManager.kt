@@ -1,6 +1,11 @@
 package org.siloserver.silo.common.player
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.text.SpannableStringBuilder
@@ -32,6 +37,7 @@ import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
+import org.siloserver.silo.model.settings.SubtitleBrightness
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
 import org.siloserver.silo.model.settings.SubtitlePositionPreset
 import org.siloserver.silo.playback.downloadedSubtitleArtifactTrackId
@@ -89,6 +95,25 @@ class SubtitleManager(
             if (field == value) return
             field = value
             videoRectSyncs.values.forEach { it.appearance = value }
+        }
+
+    /**
+     * Subtitle brightness in percent ([SubtitleBrightness.MIN]..100) last
+     * handed to [applyAppearance]. Text cues take it through the caption
+     * style; bitmap cues are redrawn dimmed by the sync.
+     */
+    private var brightness: Int = SubtitleBrightness.MAX
+        set(value) {
+            if (field == value) return
+            field = value
+            videoRectSyncs.values.forEach { it.brightness = value }
+        }
+
+    /** The text styles [applyAppearance] built; the cue forwarding picks one per cue group. */
+    private var captionStyles: SubtitleCaptionStyles? = null
+        set(value) {
+            field = value
+            videoRectSyncs.values.forEach { it.captionStyles = value }
         }
 
     /**
@@ -267,15 +292,28 @@ class SubtitleManager(
      *
      * Bitmap cues (PGS/DVB) take Position and Size only, and not through this
      * view-level API at all — see [remapBitmapCue].
+     *
+     * [brightness] (percent, 10..100) dims every kind of cue without changing
+     * its opacity: the text style's colours, bitmap cues' pixels, and the
+     * libass overlay. The caller picks it for the dynamic range on screen.
      */
-    fun applyAppearance(playerView: PlayerView, appearance: SubtitleAppearance) {
+    fun applyAppearance(
+        playerView: PlayerView,
+        appearance: SubtitleAppearance,
+        brightness: Int = SubtitleBrightness.MAX,
+    ) {
         val subtitleView = playerView.subtitleView ?: return
+        val safeBrightness = brightness.coerceIn(SubtitleBrightness.MIN, SubtitleBrightness.MAX)
+        libassBridge?.setBrightness(safeBrightness / 100f)
         libassBridge?.attachTo(subtitleView)
         val safe = appearance.sanitized()
         this.appearance = safe
+        // Before the caption styles below: each sync re-forwards the cue on
+        // screen when either changes, so a paused PGS cue dims at once.
+        this.brightness = safeBrightness
 
         val captionStyle = try {
-            buildCaptionStyle(safe)
+            buildCaptionStyle(safe, safeBrightness)
         } catch (_: NumberFormatException) {
             // Defense-in-depth: fall back to default white-on-transparent.
             CaptionStyleCompat(
@@ -291,6 +329,13 @@ class SubtitleManager(
         subtitleView.setApplyEmbeddedStyles(false)
         subtitleView.setApplyEmbeddedFontSizes(false)
         subtitleView.setStyle(captionStyle)
+        // After setStyle: assigning re-forwards the cue on screen, which picks
+        // the Arabic style when that cue needs it.
+        captionStyles = SubtitleCaptionStyles(
+            text = captionStyle,
+            arabic = ArabicSubtitleTypeface.forFamily(subtitleView.context, safe.fontFamily)
+                ?.let { captionStyle.withTypeface(it) },
+        )
         applyAndroidSubtitleTextSize(
             subtitleView,
             androidSubtitleTextSize(presentation, safe.fontSize),
@@ -302,6 +347,25 @@ class SubtitleManager(
         // past the picture, which only the sync knows.
         subtitleView.setBottomPaddingFraction(bottomPaddingFor(safe.position))
         syncSubtitleVideoBounds(playerView)
+    }
+
+    /**
+     * Pads the cue canvas's bottom by [liftPx] so Media3's text cues sit above
+     * on-screen controls; 0 removes the lift. The libass overlay is scaled
+     * evenly to fit above the padding instead, so the whole ASS script stays
+     * readable and in proportion rather than having its bottom dialogue
+     * clipped away while the controls show.
+     */
+    fun liftTextCues(subtitleView: SubtitleView, liftPx: Int) {
+        val changed = subtitleView.paddingBottom != liftPx
+        if (changed) {
+            subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, subtitleView.paddingRight, liftPx)
+        }
+        // The canvas can resize while the controls stay open.
+        if (presentation == AndroidSubtitlePresentation.Phone && (changed || liftPx > 0)) {
+            applyAndroidSubtitleTextSize(subtitleView, androidSubtitleTextSize(presentation, appearance.fontSize))
+        }
+        libassBridge?.fitOverlayAboveHostPadding(subtitleView)
     }
 
     /**
@@ -322,6 +386,8 @@ class SubtitleManager(
                 it.letterbox = letterbox
                 it.titleSafeFraction = titleSafeFraction
                 it.appearance = appearance
+                it.brightness = brightness
+                it.captionStyles = captionStyles
                 videoRectSyncs[playerView] = it
             }
         } else {
@@ -330,15 +396,22 @@ class SubtitleManager(
         sync.updateAndReconcileAfterLayout()
     }
 
-    private fun buildCaptionStyle(appearance: SubtitleAppearance): CaptionStyleCompat {
+    private fun buildCaptionStyle(appearance: SubtitleAppearance): CaptionStyleCompat =
+        buildCaptionStyle(appearance, SubtitleBrightness.MAX)
+
+    /**
+     * [brightness] scales the RGB of the text, box and edge colours and leaves
+     * their alpha alone, so dimming never makes a subtitle more transparent.
+     */
+    private fun buildCaptionStyle(appearance: SubtitleAppearance, brightness: Int): CaptionStyleCompat {
         val foregroundAlpha = appearance.textOpacity.coerceIn(1, 100) * 255 / 100
-        val foreground = parseHexColor(appearance.fontColor, foregroundAlpha)
+        val foreground = scaleSubtitleColorBrightness(parseHexColor(appearance.fontColor, foregroundAlpha), brightness)
         val backgroundAlpha = if (appearance.backgroundStyle == SubtitleBackgroundStylePreset.Box) {
             (appearance.backgroundOpacity.coerceIn(0, 100) * 255 / 100)
         } else {
             0
         }
-        val background = parseHexColor(appearance.backgroundColor, backgroundAlpha)
+        val background = scaleSubtitleColorBrightness(parseHexColor(appearance.backgroundColor, backgroundAlpha), brightness)
         val edgeType = when {
             appearance.backgroundStyle == SubtitleBackgroundStylePreset.Shadow ->
                 CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW
@@ -347,7 +420,7 @@ class SubtitleManager(
             appearance.textOutline -> CaptionStyleCompat.EDGE_TYPE_OUTLINE
             else -> CaptionStyleCompat.EDGE_TYPE_NONE
         }
-        val edgeColor = parseHexColor(appearance.textOutlineColor)
+        val edgeColor = scaleSubtitleColorBrightness(parseHexColor(appearance.textOutlineColor), brightness)
         val typeface = typefaceFor(appearance.fontFamily)
         // Box renders through windowColor: Media3's SubtitlePainter draws the
         // window as one block behind the whole cue with INNER_PADDING_RATIO
@@ -373,6 +446,9 @@ class SubtitleManager(
             else -> Typeface.create(family, Typeface.NORMAL)
         }
     }
+
+    private fun CaptionStyleCompat.withTypeface(typeface: Typeface) =
+        CaptionStyleCompat(foregroundColor, backgroundColor, windowColor, edgeType, edgeColor, typeface)
 
     private fun bottomPaddingFor(position: SubtitlePositionPreset): Float =
         subtitleBottomPaddingFraction(position, titleSafeFraction)
@@ -923,6 +999,47 @@ internal fun subtitleCanvasRectFor(
 }
 
 /**
+ * Where the libass overlay goes inside the caption canvas: over [videoRect],
+ * the whole displayed video, in [canvasRect]'s own coordinates, or null when
+ * the canvas already is the video and the overlay simply fills it.
+ *
+ * The canvas is laid out for Media3's cues and takes insets they need (TV
+ * title safe area, a detected letterbox, the Bottom preset's reach into the
+ * bar). libass renders ASS in the script's PlayRes space scaled to its frame,
+ * with the script's own margins, so it needs the video's frame, not the
+ * canvas: inheriting the title-safe inset cut off signs authored near the
+ * frame edges. Both rects are in the content frame's space.
+ *
+ * A side the canvas pads (the phone's docked player menu pads the right)
+ * bounds the overlay. Fit the script proportionally in the remaining width
+ * and center it on the video, even when the canvas extends into a bar.
+ */
+internal fun libassOverlayRectInCanvas(
+    videoRect: SubtitleVideoRect,
+    canvasRect: SubtitleVideoRect,
+    canvasPaddingLeft: Int = 0,
+    canvasPaddingRight: Int = 0,
+): SubtitleVideoRect? {
+    if (videoRect == canvasRect || videoRect.width <= 0 || videoRect.height <= 0) return null
+    var left = videoRect.left - canvasRect.left
+    var right = left + videoRect.width
+    if (canvasPaddingLeft > 0) left = maxOf(left, canvasPaddingLeft)
+    if (canvasPaddingRight > 0) right = minOf(right, canvasRect.width - canvasPaddingRight)
+    val width = (right - left).coerceAtLeast(1)
+    val height = (videoRect.height * (width.toDouble() / videoRect.width)).roundToInt().coerceAtLeast(1)
+    return SubtitleVideoRect(
+        left = left,
+        top = videoRect.top - canvasRect.top + (videoRect.height - height) / 2,
+        width = width,
+        height = height,
+    )
+}
+
+/** True when this overlay rect, in the canvas's coordinates, reaches outside the canvas. */
+private fun SubtitleVideoRect.overflows(canvasWidth: Int, canvasHeight: Int): Boolean =
+    left < 0 || top < 0 || left + width > canvasWidth || top + height > canvasHeight
+
+/**
  * The bottom padding fraction for a canvas that may extend past the picture.
  *
  * Media3 reads the fraction against the SubtitleView's own height, so the
@@ -1013,8 +1130,23 @@ internal fun remapBitmapCue(
     titleSafeFraction: Float,
     bottomPaddingFraction: Float =
         subtitleBottomPaddingFraction(appearance.position, titleSafeFraction),
+    brightness: Int = SubtitleBrightness.MAX,
+    dimBitmap: (Bitmap, Int) -> Bitmap = ::dimSubtitleBitmap,
 ): Cue {
-    if (cue.bitmap == null) return cue
+    val source = cue.bitmap ?: return cue
+    // Geometry and brightness are independent: a cue whose fractions are
+    // unusable still dims.
+    val placed = remapBitmapCueGeometry(cue, appearance, bottomPaddingFraction)
+    if (brightness >= SubtitleBrightness.MAX) return placed
+    return placed.buildUpon().setBitmap(dimBitmap(source, brightness)).build()
+}
+
+@UnstableApi
+private fun remapBitmapCueGeometry(
+    cue: Cue,
+    appearance: SubtitleAppearance,
+    bottomPaddingFraction: Float,
+): Cue {
     val width = cue.size.takeIf(::isUsableCueFraction) ?: return cue
     val height = cue.bitmapHeight.takeIf(::isUsableCueFraction) ?: return cue
     val position = cue.position.takeIf { it.isFinite() && it >= 0f && it <= 1f } ?: return cue
@@ -1081,6 +1213,60 @@ internal fun remapBitmapCue(
 private fun isUsableCueFraction(value: Float): Boolean =
     value.isFinite() && value > 0f && value <= 1f
 
+/**
+ * Multiplies [color]'s red, green and blue by [brightness] percent and keeps
+ * its alpha, so a dimmed colour is darker but exactly as opaque.
+ */
+internal fun scaleSubtitleColorBrightness(color: Int, brightness: Int): Int {
+    if (brightness >= SubtitleBrightness.MAX) return color
+    val scale = brightness.coerceIn(0, SubtitleBrightness.MAX) / 100f
+    fun channel(shift: Int): Int = (((color ushr shift) and 0xFF) * scale).roundToInt().coerceIn(0, 255) shl shift
+    return (color and 0xFF000000.toInt()) or channel(16) or channel(8) or channel(0)
+}
+
+/**
+ * [source] redrawn with its colour channels scaled to [brightness] percent and
+ * its alpha untouched. A new bitmap the size of the cue; [BitmapCueDimmer]
+ * keeps it so the same cue is not redrawn on every forward.
+ */
+internal fun dimSubtitleBitmap(source: Bitmap, brightness: Int): Bitmap {
+    val scale = brightness.coerceIn(0, SubtitleBrightness.MAX) / 100f
+    val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setScale(scale, scale, scale, 1f) })
+    }
+    Canvas(out).drawBitmap(source, 0f, 0f, paint)
+    return out
+}
+
+/**
+ * The dimmed copies of the bitmap cues on screen, keyed by the source bitmap's
+ * identity and the brightness. Holding them means a re-forward (a layout pass,
+ * a position change) reuses the copy instead of redrawing it; [retainOnly]
+ * drops the copies of cues that have left the screen.
+ */
+internal class BitmapCueDimmer(
+    private val dim: (Bitmap, Int) -> Bitmap = ::dimSubtitleBitmap,
+) {
+    private class Entry(val source: Bitmap, val brightness: Int, val dimmed: Bitmap)
+
+    private val entries = ArrayList<Entry>(2)
+
+    fun dimmed(source: Bitmap, brightness: Int): Bitmap {
+        entries.firstOrNull { it.source === source && it.brightness == brightness }?.let { return it.dimmed }
+        entries.removeAll { it.source === source }
+        return dim(source, brightness).also { entries += Entry(source, brightness, it) }
+    }
+
+    fun retainOnly(cues: List<Cue>) {
+        entries.removeAll { entry -> cues.none { it.bitmap === entry.source } }
+    }
+
+    fun clear() = entries.clear()
+
+    internal val size: Int get() = entries.size
+}
+
 @UnstableApi
 internal fun remapBitmapCues(
     cueGroup: CueGroup,
@@ -1088,11 +1274,13 @@ internal fun remapBitmapCues(
     titleSafeFraction: Float,
     bottomPaddingFraction: Float =
         subtitleBottomPaddingFraction(appearance.position, titleSafeFraction),
+    brightness: Int = SubtitleBrightness.MAX,
+    dimBitmap: (Bitmap, Int) -> Bitmap = ::dimSubtitleBitmap,
 ): CueGroup {
     if (cueGroup.cues.isEmpty()) return cueGroup
     var changed = false
     val mapped = cueGroup.cues.map { original ->
-        val next = remapBitmapCue(original, appearance, titleSafeFraction, bottomPaddingFraction)
+        val next = remapBitmapCue(original, appearance, titleSafeFraction, bottomPaddingFraction, brightness, dimBitmap)
         if (next !== original) changed = true
         next
     }
@@ -1118,6 +1306,20 @@ internal fun neutralizeFullWidthCueSizes(cueGroup: CueGroup): CueGroup {
  * parent is declining the geometry and retrying would only spin.
  */
 private const val MAX_SUBTITLE_RELAYOUT_ATTEMPTS = 3
+
+/**
+ * The text cue styles for one appearance: [arabic] has the bundled Arabic face
+ * ([ArabicSubtitleTypeface]) and draws any cue group with Arabic letters;
+ * [text] draws the rest. [arabic] is null when the family has no Arabic face.
+ */
+@UnstableApi
+private class SubtitleCaptionStyles(
+    val text: CaptionStyleCompat,
+    val arabic: CaptionStyleCompat?,
+) {
+    fun forCues(cues: List<Cue>): CaptionStyleCompat =
+        if (arabic != null && cues.any { ArabicSubtitleTypeface.appliesTo(it.text) }) arabic else text
+}
 
 @UnstableApi
 private class SubtitleVideoRectSync(
@@ -1163,6 +1365,8 @@ private class SubtitleVideoRectSync(
     private var relayoutAttempts = 0
     private var pendingLayoutRequest = false
     private var pendingCanvasPlacement = false
+    /** The pending placement must lay the canvas out even if its bounds match. */
+    private var pendingCanvasPlacementForced = false
     /** Mirrors the content frame's `clipChildren`, which starts out enabled. */
     private var contentFrameClipped = true
 
@@ -1197,6 +1401,16 @@ private class SubtitleVideoRectSync(
             reforwardLastCues()
         }
 
+    /** Percent; below 100 bitmap cues are forwarded as dimmed copies ([bitmapDimmer]). */
+    var brightness: Int = SubtitleBrightness.MAX
+        set(value) {
+            if (field == value) return
+            field = value
+            reforwardLastCues()
+        }
+
+    private val bitmapDimmer = BitmapCueDimmer()
+
     /**
      * The bottom padding fraction [applyRect] resolved for the current canvas,
      * shared by the text path (`SubtitleView.setBottomPaddingFraction`) and the
@@ -1206,6 +1420,21 @@ private class SubtitleVideoRectSync(
     private var canvasBottomPaddingFraction: Float? = null
         set(value) {
             if (field == value) return
+            field = value
+            reforwardLastCues()
+        }
+
+    /**
+     * The style this sync last applied. [SubtitleManager.applyAppearance] also
+     * sets the text style directly, but each call builds new style objects, so
+     * the identity check below can't skip a style the view doesn't have.
+     */
+    private var appliedCaptionStyle: CaptionStyleCompat? = null
+
+    /** Set by [SubtitleManager.applyAppearance]; re-forwards so the cue on screen takes the new face. */
+    var captionStyles: SubtitleCaptionStyles? = null
+        set(value) {
+            if (field === value) return
             field = value
             reforwardLastCues()
         }
@@ -1360,8 +1589,19 @@ private class SubtitleVideoRectSync(
             titleSafeFraction = titleSafeFraction,
             bottomPaddingFraction = canvasBottomPaddingFraction
                 ?: subtitleBottomPaddingFraction(appearance.position, titleSafeFraction),
+            brightness = brightness,
+            dimBitmap = bitmapDimmer::dimmed,
         ).cues
+        bitmapDimmer.retainOnly(cueGroup.cues)
         logSubtitleCueGeometry(cues)
+        // setStyle re-renders the cues on screen, so skip it when the style
+        // the group needs is already applied.
+        captionStyles?.forCues(cues)?.let { style ->
+            if (style !== appliedCaptionStyle) {
+                subtitleView.setStyle(style)
+                appliedCaptionStyle = style
+            }
+        }
         subtitleView.setCues(cues)
     }
 
@@ -1423,6 +1663,7 @@ private class SubtitleVideoRectSync(
                     playerBottomInParentSpace > parentHeight
                 )
         ) {
+            val overlayMoved = libassBridge?.fillHost() == true
             applyLayoutParams(
                 subtitleView = subtitleView,
                 width = FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1430,9 +1671,10 @@ private class SubtitleVideoRectSync(
                 leftMargin = 0,
                 topMargin = 0,
                 gravity = gravity,
+                childrenChanged = overlayMoved,
             )
             setContentFrameClipping(clipped = true)
-            libassBridge?.constrainOverlayHeight(0)
+            setCanvasClipping(subtitleView, clipped = true)
             applyBottomPadding(
                 subtitleView = subtitleView,
                 position = position,
@@ -1460,27 +1702,44 @@ private class SubtitleVideoRectSync(
             videoPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
             resizeMode = resizeMode,
         )
-        val pictureRect = selectSubtitleCanvasRect(
+        val videoRect = selectSubtitleCanvasRect(
             contentFrameRect = playerView.contentFrameSubtitleRect(),
             displayedVideoRect = displayedVideoRect,
-        ).insetByLetterbox(letterbox).insetByTitleSafe(titleSafeFraction)
+        )
+        val pictureRect = videoRect.insetByLetterbox(letterbox).insetByTitleSafe(titleSafeFraction)
         val rect = subtitleCanvasRectFor(
             position = position,
             pictureRect = pictureRect,
             playerBottomInParentSpace = playerBottomInParentSpace,
         )
-        // Only a canvas that actually reaches past the frame needs the frame to
-        // stop clipping, and only while it does: extending back over the
-        // title-safe bottom inset stays inside the frame and changes nothing.
-        // The canvas never leaves the PlayerView, so the frame is the one
-        // ancestor in the way.
-        setContentFrameClipping(clipped = rect.top + rect.height <= parentHeight)
-        // libass scales the script to the frame it is given, so the ASS overlay
-        // must NOT follow the canvas into the bar — authored typesetting keeps
-        // the picture on every preset.
-        libassBridge?.constrainOverlayHeight(
-            if (rect.height > pictureRect.height) pictureRect.height else 0,
-        )
+        // The ASS overlay covers the whole video, not the canvas; see
+        // libassOverlayRectInCanvas. Where that reaches outside the canvas
+        // (the title-safe inset), the canvas must not clip it, and neither may
+        // the frame, which clips the canvas's drawing to the canvas's bounds.
+        val overlayRect = libassBridge
+            ?.takeIf(LibassBridge::isRenderingSupported)
+            ?.let {
+                libassOverlayRectInCanvas(
+                    videoRect = videoRect,
+                    canvasRect = rect,
+                    canvasPaddingLeft = subtitleView.paddingLeft,
+                    canvasPaddingRight = subtitleView.paddingRight,
+                )
+            }
+        val overlayOverflows = overlayRect?.overflows(rect.width, rect.height) == true
+        // Otherwise only a canvas that actually reaches past the frame needs
+        // the frame to stop clipping, and only while it does: extending back
+        // over the title-safe bottom inset stays inside the frame and changes
+        // nothing. The canvas never leaves the PlayerView, so the frame is the
+        // one ancestor in the way.
+        setContentFrameClipping(clipped = rect.top + rect.height <= parentHeight && !overlayOverflows)
+        setCanvasClipping(subtitleView, clipped = !overlayOverflows)
+        val overlayMoved = if (overlayRect == null) {
+            libassBridge?.fillHost() == true
+        } else {
+            // The bridge scales this frame above the TV controls on layout.
+            libassBridge.placeOverlay(overlayRect.left, overlayRect.top, overlayRect.width, overlayRect.height)
+        }
         applyLayoutParams(
             subtitleView = subtitleView,
             width = rect.width,
@@ -1488,6 +1747,9 @@ private class SubtitleVideoRectSync(
             leftMargin = rect.left,
             topMargin = rect.top,
             gravity = gravity,
+            // The overlay's new params, written during this layout pass, need
+            // the canvas laid out again even when the canvas itself is right.
+            childrenChanged = overlayMoved,
         )
         applyBottomPadding(
             subtitleView = subtitleView,
@@ -1527,6 +1789,19 @@ private class SubtitleVideoRectSync(
         )
         subtitleView.setBottomPaddingFraction(fraction)
         canvasBottomPaddingFraction = fraction
+    }
+
+    /**
+     * Lets the ASS overlay draw outside the caption canvas while it covers
+     * video the canvas leaves out. Media3's own cue output stays inside the
+     * canvas either way, so only the overlay can use it.
+     */
+    private fun setCanvasClipping(subtitleView: SubtitleView, clipped: Boolean) {
+        if (subtitleView.clipChildren != clipped) subtitleView.clipChildren = clipped
+        // A padded canvas (the TV lifts cues over its controls with bottom
+        // padding) also clips children to the padded area on every side, which
+        // would cut the overlay at the title-safe inset again.
+        if (subtitleView.clipToPadding != clipped) subtitleView.clipToPadding = clipped
     }
 
     /**
@@ -1584,6 +1859,7 @@ private class SubtitleVideoRectSync(
         leftMargin: Int,
         topMargin: Int,
         gravity: Int,
+        childrenChanged: Boolean = false,
     ) {
         val requested = RequestedCanvas(width, height, leftMargin, topMargin, gravity)
         if (requested != requestedCanvas) {
@@ -1615,9 +1891,10 @@ private class SubtitleVideoRectSync(
         // consulted: the stuck state IS a set flag that no ancestor acts on, so
         // reading it as "a layout is coming" is what makes the wedge permanent.
         // The laid-out bounds are the only honest signal.
-        if (subtitleLayoutMatches(subtitleView, width, height, leftMargin, topMargin)) return
+        if (!childrenChanged && subtitleLayoutMatches(subtitleView, width, height, leftMargin, topMargin)) return
+        if (childrenChanged) relayoutAttempts = 0
         requestSubtitleLayout(subtitleView)
-        placeSubtitleCanvas(subtitleView, width, height, leftMargin, topMargin)
+        placeSubtitleCanvas(subtitleView, width, height, leftMargin, topMargin, force = childrenChanged)
     }
 
     /**
@@ -1674,8 +1951,10 @@ private class SubtitleVideoRectSync(
      * willing to run it. `SubtitleView.onLayout` still positions its own
      * children from here, so the ASS overlay keeps matching.
      *
-     * Only ever reached when the bounds already disagree, so it cannot fight a
-     * parent that is doing its job. Deferred out of an in-progress layout pass,
+     * Only reached when the bounds already disagree, so it cannot fight a
+     * parent that is doing its job, or with [force] when the ASS overlay's
+     * params changed under a canvas that is already right, so the canvas has
+     * to lay that child out again. Deferred out of an in-progress layout pass,
      * where measuring another subtree is not safe.
      */
     private fun placeSubtitleCanvas(
@@ -1684,16 +1963,20 @@ private class SubtitleVideoRectSync(
         height: Int,
         leftMargin: Int,
         topMargin: Int,
+        force: Boolean = false,
     ) {
         if (subtitleView.isInLayout) {
+            pendingCanvasPlacementForced = pendingCanvasPlacementForced || force
             if (pendingCanvasPlacement) return
             pendingCanvasPlacement = true
             subtitleView.post {
                 pendingCanvasPlacement = false
+                val forced = pendingCanvasPlacementForced
+                pendingCanvasPlacementForced = false
                 if (
                     !isDisposed &&
                     subtitleView.isAttachedToWindow &&
-                    !subtitleLayoutMatches(subtitleView, width, height, leftMargin, topMargin)
+                    (forced || !subtitleLayoutMatches(subtitleView, width, height, leftMargin, topMargin))
                 ) {
                     measureAndLayoutSubtitleCanvas(
                         subtitleView,
@@ -1785,6 +2068,7 @@ private class SubtitleVideoRectSync(
         observedPlayer = null
         // Cues hold decoded bitmaps; do not outlive the view they were for.
         lastCueGroup = null
+        bitmapDimmer.clear()
         playerView?.removeOnLayoutChangeListener(this)
         playerView?.removeOnAttachStateChangeListener(this)
         contentFrameRef.get()?.removeOnLayoutChangeListener(this)

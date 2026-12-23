@@ -6,7 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class DownloadSidecarMappingTest {
-    private fun sidecar(contentId: String, episodeId: String?) = DownloadSidecar(
+    private fun sidecar(contentId: String, episodeId: String) = DownloadSidecar(
         record = DownloadRecord(
             id = "dl-1",
             contentId = contentId,
@@ -29,12 +29,5 @@ class DownloadSidecarMappingTest {
 
         assertEquals("episode-2", entity.contentId)
         assertEquals("series-1", entity.seriesContentId)
-    }
-
-    @Test
-    fun `a movie keeps its own content id`() {
-        val entity = sidecar(contentId = "movie-1", episodeId = null).toEntity("server", "acct", "profile")
-
-        assertEquals("movie-1", entity.contentId)
     }
 }

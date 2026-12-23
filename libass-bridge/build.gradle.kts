@@ -4,11 +4,16 @@ plugins {
 
 android {
     namespace = "org.siloserver.silo.libass"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         minSdk = 24
     }
+
+    // Java only.
+    enableKotlin = false
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_21
@@ -17,10 +22,8 @@ android {
 }
 
 dependencies {
-    // Kept behind this Java-only module because ass-media 0.5.1 is compiled
-    // with Kotlin 2.2 while the Silo application remains on Kotlin 2.1. The
-    // wrapper's public API exposes only Java/Media3 types, so Kotlin metadata
-    // from the implementation never enters android-shared's compile classpath.
+    // Expose only Java and Media3 types so ass-media's Kotlin metadata stays
+    // off the android-shared compile classpath.
     implementation(libs.ass.media)
     implementation(libs.ass.kt)
     implementation(libs.media3.common)

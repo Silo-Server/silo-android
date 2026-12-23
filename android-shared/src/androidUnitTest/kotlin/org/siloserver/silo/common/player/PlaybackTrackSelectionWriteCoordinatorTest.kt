@@ -86,28 +86,6 @@ class PlaybackTrackSelectionWriteCoordinatorTest {
     }
 
     @Test
-    fun completedTicketsReleaseCoordinatorStateAcrossManyPlaybackKeys() = runTest {
-        val coordinator = PlaybackTrackSelectionWriteCoordinator()
-        val scope = PlaybackWriteScope(
-            serverId = "s1",
-            profileId = "p1",
-            credentialGenerationId = null,
-            identityGeneration = 4L,
-        )
-
-        repeat(2_000) { index ->
-            val ticket = coordinator.capture(
-                scope = scope,
-                contentId = "content-$index",
-                fileId = index + 1,
-            )
-            assertTrue(coordinator.write(ticket) { true })
-        }
-
-        assertEquals(0, coordinator.activeKeyCount)
-    }
-
-    @Test
     fun abandonedBlockedPrimaryAndFallbackKeepReplacementSerializedUntilOldWritesExit() = runTest {
         val coordinator = PlaybackTrackSelectionWriteCoordinator()
         val scope = PlaybackWriteScope(

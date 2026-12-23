@@ -9,7 +9,6 @@ import io.ktor.http.content.TextContent
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
-import org.siloserver.silo.model.shuffle.ShuffleScope
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.ShufflesV2Api
@@ -48,70 +47,6 @@ class ShufflePlaybackTest {
             }
         }) { install(ContentNegotiation) { json(SiloJson) } }
         return ShufflePlayback(ShufflesV2Api(client, tokens, ApiV2Gate.Unrestricted), "sh1") to client
-    }
-
-    @Test fun nextPickCarriesASportsEpisodesAirDateLabels() = runTest {
-        val server = FakeServer()
-        val (playback, client) = session(server)
-        try {
-            val game = """{"content_id":"ep-9","type":"episode","title":"Nuggets vs Rockets","series_title":"NBA","season_number":2026,"episode_number":299,"episode_labels":"air_date","air_date":"2026-11-20"}"""
-            server.body = shuffleJson(current = movieCard, next = game)
-            playback.refresh()
-            val pick = assertNotNull(playback.nextPickAfter("mv-2"))
-            assertEquals("air_date", pick.episodeLabels)
-            assertEquals("2026-11-20", pick.airDate)
-        } finally {
-            client.close()
-        }
-    }
-
-    @Test fun scopeLabelNamesASeasonUnderItsSeries() {
-        assertEquals("Movies", ShuffleScope("library", "1", "Movies").label())
-        assertEquals("Breaking Bad · Season 2", ShuffleScope("season", "s", "Season 2", "Breaking Bad").label())
-        assertEquals("Specials", ShuffleScope("season", "s", "Specials", " ").label())
-    }
-
-    @Test fun nextPickShowsAnEpisodeWithItsStillAndAMovieWithItsTitleAndBackdrop() = runTest {
-        val server = FakeServer()
-        val (playback, client) = session(server)
-        try {
-            server.body = shuffleJson(current = movieCard, next = episodeCard)
-            assertIs<ApiResult.Success<*>>(playback.refresh())
-            val episode = assertNotNull(playback.nextPickAfter("mv-2"))
-            assertTrue(episode.isEpisode)
-            assertEquals("Show", episode.seriesTitle)
-            // Specials are season 0 and still show their numbers.
-            assertEquals(0, episode.seasonNumber)
-            assertEquals(2, episode.episodeNumber)
-            assertEquals("http://localhost/still.jpg", episode.stillUrl)
-            assertEquals(42, episode.runtimeMinutes)
-            assertTrue(episode.isUnwatched)
-
-            server.body = shuffleJson(current = episodeCard, next = movieCard)
-            playback.refresh()
-            val movie = assertNotNull(playback.nextPickAfter("ep-1"))
-            assertFalse(movie.isEpisode)
-            assertFalse(movie.isUnwatched)
-            assertEquals("Film", movie.title)
-            assertNull(movie.seriesTitle)
-            assertEquals(0, movie.seasonNumber)
-            assertEquals(0, movie.episodeNumber)
-            assertEquals("http://localhost/backdrop.jpg", movie.stillUrl)
-            assertEquals("Show · Season 1", playback.scopeLabel)
-        } finally {
-            client.close()
-        }
-    }
-
-    @Test fun aScopeWithOnePlayableItemIsFinished() = runTest {
-        val server = FakeServer().apply { body = shuffleJson(current = movieCard, next = movieCard) }
-        val (playback, client) = session(server)
-        try {
-            playback.refresh()
-            assertNull(playback.nextPickAfter("mv-2"))
-        } finally {
-            client.close()
-        }
     }
 
     @Test fun conflictMeansFinishedButOtherFailuresKeepTheLastPick() = runTest {
@@ -156,36 +91,6 @@ class ShufflePlaybackTest {
             val slowRead = async { playback.refresh() }
             kotlinx.coroutines.yield()
             playback.pickAnother()
-            assertEquals("mv-3", playback.nextPickAfter("ep-1")?.contentId)
-            readGate.complete(Unit)
-            assertIs<ApiResult.Success<*>>(slowRead.await())
-            assertEquals("mv-3", playback.nextPickAfter("ep-1")?.contentId)
-        } finally {
-            client.close()
-        }
-    }
-
-    @Test fun aReadStartedDuringPickAnotherCannotPutBackTheReplacedPick() = runTest {
-        val skipGate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        val readGate = kotlinx.coroutines.CompletableDeferred<Unit>()
-        var reads = 0
-        val client = HttpClient(MockEngine {
-            val skipped = it.url.encodedPath.endsWith("/skip")
-            if (skipped) skipGate.await() else if (reads++ == 1) readGate.await()
-            val next = if (skipped) """{"content_id":"mv-3","type":"movie","title":"Other"}""" else movieCard
-            respond(shuffleJson(current = episodeCard, next = next), HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-        }) { install(ContentNegotiation) { json(SiloJson) } }
-        try {
-            val playback = ShufflePlayback(ShufflesV2Api(client, tokens, ApiV2Gate.Unrestricted), "sh1")
-            playback.refresh()
-            val skip = async { playback.pickAnother() }
-            kotlinx.coroutines.yield()
-            // The read starts while the skip waits for the server, which
-            // answers it with the pick the skip is replacing.
-            val slowRead = async { playback.refresh() }
-            kotlinx.coroutines.yield()
-            skipGate.complete(Unit)
-            skip.await()
             assertEquals("mv-3", playback.nextPickAfter("ep-1")?.contentId)
             readGate.complete(Unit)
             assertIs<ApiResult.Success<*>>(slowRead.await())

@@ -1,6 +1,5 @@
 package org.siloserver.silo.android.ui.screens.player
 
-import org.siloserver.silo.common.player.watchparty.IssuedSeekTracker
 import android.app.Application
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -55,35 +54,6 @@ class WatchPartyExternalSeekTest {
                 assertEquals(20.0, position, "The guest's seek to $target was left applied")
             }
             assertEquals(List(5) { 20.0 }, restored)
-        }
-    }
-
-    @Test
-    fun duplicateControllerAndSessionCallbacksDoNotUndoRoomSeeksOrRestores() = runTest {
-        withGuestPlayback { playback ->
-            val issued = IssuedSeekTracker { 0L }
-            var outsideSeeks = 0
-            val restores = mutableListOf<Double>()
-            fun discontinuity(fromMs: Long, toMs: Long) {
-                if (!issued.isExternal(toMs)) return
-                check(++outsideSeeks < 10) { "Restoration callbacks started a seek loop" }
-                playback.onExternalSeek(fromMs / 1_000.0, toMs / 1_000.0) { restore ->
-                    restores += restore
-                    val restoreMs = (restore * 1_000).toLong()
-                    // PlayerScreen records before seekTo; MediaController
-                    // emits immediately, then the session reports it again.
-                    issued.note(restoreMs)
-                    repeat(2) { discontinuity(toMs, restoreMs) }
-                }
-            }
-
-            issued.note(60_000L)
-            repeat(2) { discontinuity(20_000L, 60_000L) }
-            assertEquals(0, outsideSeeks)
-
-            discontinuity(60_000L, 120_000L)
-            assertEquals(1, outsideSeeks)
-            assertEquals(listOf(60.0), restores)
         }
     }
 

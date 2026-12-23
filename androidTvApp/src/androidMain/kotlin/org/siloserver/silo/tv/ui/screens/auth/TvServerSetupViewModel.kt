@@ -14,6 +14,7 @@ import org.siloserver.silo.common.network.cleartextOrigin
 import org.siloserver.silo.model.auth.SetupStatusResponse
 import org.siloserver.silo.model.auth.SignupStatusResponse
 import org.siloserver.silo.model.server.ServerContract
+import org.siloserver.silo.network.apiv2.ApiV2Probe
 import org.siloserver.silo.network.apiv2.ApiV2ProbeResult
 import org.siloserver.silo.repository.CONTRACT_PROVEN_BY_V2_RESPONSE
 import org.siloserver.silo.network.ApiResult
@@ -312,8 +313,15 @@ internal suspend fun probeTvServerSetupCandidates(
         val isLastCandidate = index == candidates.lastIndex
 
         // One contract probe per established connection: a v1-only server is
-        // the explicit update-server state, never a v1 retry.
+        // the explicit update-server state, never a v1 retry, and Silo's
+        // Jellyfin compatibility listener tells the viewer to use the main
+        // Silo server address instead.
         val probe = probeContract(candidate)
+        if (probe is ApiV2ProbeResult.JellyfinCompatEndpoint) {
+            return TvServerSetupProbeResult.Failure(
+                message = UiText.Res(CommonR.string.setup_error_jellyfinCompat),
+            )
+        }
         if (probe is ApiV2ProbeResult.UpdateServer) {
             return TvServerSetupProbeResult.Failure(
                 message = ServerContract.UPDATE_REQUIRED_TEXT,
@@ -336,6 +344,11 @@ internal suspend fun probeTvServerSetupCandidates(
                 }
             }
             is ApiResult.Error -> {
+                if (result.error == ApiV2Probe.JELLYFIN_COMPAT_ENDPOINT_PROBLEM) {
+                    return TvServerSetupProbeResult.Failure(
+                        message = UiText.Res(CommonR.string.setup_error_jellyfinCompat),
+                    )
+                }
                 if (!isLastCandidate) continue
                 // A bare HTTP error (a 404 from something that isn't Silo)
                 // carries no message; fall back to Apple TV's wording.

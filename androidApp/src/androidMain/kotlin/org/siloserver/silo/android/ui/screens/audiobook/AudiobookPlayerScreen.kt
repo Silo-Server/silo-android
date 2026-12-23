@@ -17,10 +17,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,6 +61,7 @@ fun AudiobookPlayerScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val currentChapterIndex by viewModel.currentChapterIndex.collectAsState()
+    val hasNextChapter by viewModel.hasNextChapter.collectAsState()
 
     // Apple's AudioCoverPalette: the cover's quadrant colors tint the
     // backdrop and its most vivid one becomes the controls' accent.
@@ -71,6 +74,23 @@ fun AudiobookPlayerScreen(
             chapter.title.takeIf { it.isNotBlank() }
                 ?: stringResource(CommonR.string.detail_audiobook_chapter, LocaleFormat.integer(index + 1))
         }
+
+    if (state.offerSwitchToAutomatic) {
+        AlertDialog(
+            onDismissRequest = onMinimize,
+            text = { Text(state.errorText().orEmpty()) },
+            confirmButton = {
+                TextButton(onClick = viewModel::switchToAutomatic) {
+                    Text(stringResource(CommonR.string.player_error_switchToAutomatic))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onStop) {
+                    Text(stringResource(CommonR.string.audiobook_player_stop))
+                }
+            },
+        )
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         // The player stays on black like the video player; the cover mesh
@@ -181,6 +201,7 @@ fun AudiobookPlayerScreen(
                 // After a failure Play stays live: it starts playback again.
                 enabled = state.streamUrl != null || state.canRetryPlayback,
                 hasChapters = state.chapters.isNotEmpty(),
+                hasNextChapter = hasNextChapter,
                 skipBackSeconds = state.skipBackSeconds,
                 skipForwardSeconds = state.skipForwardSeconds,
                 onPrevChapter = { viewModel.skipToPreviousChapter() },
@@ -282,9 +303,11 @@ fun AudiobookPlayerScreen(
                     Text(stringResource(CommonR.string.audiobook_player_loading))
                 }
             }
-            state.errorText()?.let { err ->
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(text = err, color = MaterialTheme.colorScheme.error)
+            if (!state.offerSwitchToAutomatic) {
+                state.errorText()?.let { err ->
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(text = err, color = MaterialTheme.colorScheme.error)
+                }
             }
         }
     }

@@ -1,14 +1,12 @@
 package org.siloserver.silo.android
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -78,6 +76,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.ServerDrivenConfigRefresher
 import org.siloserver.silo.common.startup.StartupArtworkPlan
 import org.siloserver.silo.common.startup.warmAuthenticatedStartup
+import org.siloserver.silo.common.startup.warmPlaybackStartup
 import org.siloserver.silo.common.startup.warmProfileSelectionStartup
 import org.siloserver.silo.common.ui.components.StartupSplashVideo
 import org.siloserver.silo.network.ServerRegistry
@@ -296,30 +295,6 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
-            }
-        }
-    }
-
-    /**
-     * While the full Remote Control owns volume, consume both halves of each
-     * hardware-key event so Android neither changes local volume nor shows its
-     * volume HUD. Repeated ACTION_DOWN events intentionally remain individual
-     * remote steps when the user holds a button.
-     */
-    @SuppressLint("RestrictedApi")
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val step = when (event.keyCode) {
-            KeyEvent.KEYCODE_VOLUME_UP -> 1
-            KeyEvent.KEYCODE_VOLUME_DOWN -> -1
-            else -> return super.dispatchKeyEvent(event)
-        }
-        val controller = get<SiloCastController>(SiloCastController::class.java)
-        return when (event.action) {
-            KeyEvent.ACTION_DOWN -> {
-                controller.stepVolumeOptimistic(step) || super.dispatchKeyEvent(event)
-            }
-            else -> {
-                controller.shouldInterceptHardwareVolumeKeys() || super.dispatchKeyEvent(event)
             }
         }
     }
@@ -782,6 +757,28 @@ class MainActivity : ComponentActivity() {
                 ),
                 serverUrl = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value?.url,
                 artworkPlan = StartupArtworkPlan.phone(),
+                warmPlayback = {
+                    val entry = get<ServerRegistry>(ServerRegistry::class.java).activeEntry.value
+                    warmPlaybackStartup(
+                        playerSettingsStore = get(org.siloserver.silo.common.settings.PlayerSettingsStore::class.java),
+                        playbackRepository = get(org.siloserver.silo.repository.PlaybackRepository::class.java),
+                        capabilityDetector = get(org.siloserver.silo.common.player.PlaybackCapabilityDetector::class.java),
+                        mediaClient = get(
+                            okhttp3.OkHttpClient::class.java,
+                            org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER,
+                        ),
+                        serverUrl = entry?.url,
+                        warmOfflineMedia = {
+                            get<org.siloserver.silo.common.downloads.OfflineMediaResolver>(
+                                org.siloserver.silo.common.downloads.OfflineMediaResolver::class.java,
+                            ).warm(
+                                serverId = entry?.id.orEmpty(),
+                                accountId = entry?.accountId.orEmpty(),
+                                profileId = entry?.profileId.orEmpty(),
+                            )
+                        },
+                    )
+                },
             )
         }
     }

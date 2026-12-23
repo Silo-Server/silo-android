@@ -92,9 +92,13 @@ class HdrDisplayController {
             lastAppliedSignature = signature
             return
         }
+        // Read before the request: a mode that is already active needs no
+        // HDMI re-handshake, so the pause guard stays off.
+        val switchesMode = display.mode.modeId != best.modeId
         params.preferredDisplayModeId = best.modeId
         w.attributes = params
         lastAppliedSignature = signature
+        if (switchesMode) DisplayModeSwitchGuard.markSwitched()
         Log.i(
             TAG,
             "Applied display mode ${best.modeId}: ${best.physicalWidth}x${best.physicalHeight}@${best.refreshRate} for content $signature",

@@ -13,7 +13,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -27,12 +26,10 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Button
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.model.section.SectionItem
-import org.siloserver.silo.tv.data.preferences.TvHomeSectionPreferences
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
 import org.siloserver.silo.tv.ui.components.TvMediaCardActions
@@ -40,11 +37,11 @@ import org.siloserver.silo.tv.ui.components.TvSkylineDetailPrefetchTarget
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
 import org.siloserver.silo.tv.ui.components.isTvContinueWatchingRow
 import org.siloserver.silo.tv.ui.components.isTvProgressRow
+import org.siloserver.silo.tv.ui.components.notInterestedTarget
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
-import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.viewmodel.HomeDismissal
 import org.siloserver.silo.viewmodel.HomeViewModel
 import androidx.compose.ui.res.stringResource
@@ -64,13 +61,19 @@ internal fun shouldShowHomeEmptyState(
  */
 @Composable
 fun TvHomeScreen(
-    onItemClick: (contentId: String) -> Unit,
+    /**
+     * Opens a title's detail, in the row's library when the row names one
+     * ([ResolvedSection.libraryIdInt]), as that library's page does.
+     */
+    onItemClick: (contentId: String, libraryId: Int?) -> Unit,
     onItemDetailSelection: (
         contentId: String,
         seasonNumber: Int?,
         episodeContentId: String?,
-    ) -> Unit = { contentId, _, _ -> onItemClick(contentId) },
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit = { _, _, _ -> },
+        libraryId: Int?,
+    ) -> Unit = { contentId, _, _, libraryId -> onItemClick(contentId, libraryId) },
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit =
+        { _, _, _, _ -> },
     onSeeAll: () -> Unit = {},
     onOpenForYou: () -> Unit = {},
     /** Opens a row's full page from its "Explore all" card. */
@@ -95,22 +98,13 @@ fun TvHomeScreen(
     viewModel: HomeViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val homeSectionPreferences: TvHomeSectionPreferences = koinInject()
-    val homeSectionPreferenceState by homeSectionPreferences.state.collectAsState()
-    val normalizedSections = remember(state.sections, homeCollectionLibraryIds) {
-        state.sections.normalizeTvHomeSections().withTvShownCollections(homeCollectionLibraryIds)
-    }
-    val visibleSections = remember(normalizedSections, homeSectionPreferenceState.layout) {
-        TvHomeSectionPreferences.arrange(
-            sections = normalizedSections,
-            layout = homeSectionPreferenceState.layout,
-        )
-    }
-    val sectionsHiddenByPreference =
-        normalizedSections.isNotEmpty() && visibleSections.isEmpty()
-
-    LaunchedEffect(homeSectionPreferences) {
-        homeSectionPreferences.refresh()
+    // The server already orders and hides rows for this profile, so Home
+    // shows its populated rows in that order. A split-off Continue Listening
+    // row sits right after the row it came from.
+    val visibleSections = remember(state.sections, homeCollectionLibraryIds) {
+        state.sections.normalizeTvHomeSections()
+            .withTvShownCollections(homeCollectionLibraryIds)
+            .filter { it.hasCards }
     }
 
     // TV has no pull-to-refresh, so ON_RESUME is the only manual freshness
@@ -141,39 +135,36 @@ fun TvHomeScreen(
         )
         shouldShowHomeEmptyState(state.isLoading, state.error, visibleSections.size) ->
             TvHomeEmptyState(
-                onRefresh = viewModel::loadSections,
                 onOpenSettings = onOpenSettings,
-                sectionsHiddenByPreference = sectionsHiddenByPreference,
+                sectionsHiddenByPreference = state.hasHiddenRows,
+                onRefresh = viewModel::loadSections,
                 focusRequester = firstRowFocusRequester,
                 focusRequest = focusRequest,
                 onInitialContentFocus = onInitialContentFocus,
             )
-        else -> key(homeSectionPreferenceState.layoutRevision) {
-            TvHomeContent(
-                sections = visibleSections,
-                sectionsFullyResolved = state.sectionsFullyResolved,
-                onItemClick = onItemClick,
-                onItemDetailSelection = onItemDetailSelection,
-                onPlayItem = onPlayItem,
-                onSeeAll = onSeeAll,
-                onOpenForYou = onOpenForYou,
-                onExploreSection = onExploreSection,
-                onInitialContentFocus = onInitialContentFocus,
-                focusRequest = focusRequest,
-                detailReturnFocusRequest = detailReturnFocusRequest,
-                detailReturnCardFocusRequester = detailReturnCardFocusRequester,
-                firstRowFocusRequester = firstRowFocusRequester,
-                firstRowContainerFocusRequester = firstRowContainerFocusRequester,
-                onContentUpFallbackChanged = onContentUpFallbackChanged,
-                onCollectionClick = onCollectionClick,
-                onSetWatched = viewModel::setWatched,
-                onMarqueeTranslated = viewModel::refreshFromRealtime,
-                onToggleFavorite = viewModel::toggleFavorite,
-                onToggleWatchlist = viewModel::toggleWatchlist,
-                onToggleNotInterested = viewModel::toggleNotInterested,
-                onRemoveFromHome = viewModel::dismissFromHome,
-            )
-        }
+        else -> TvHomeContent(
+            sections = visibleSections,
+            sectionsFullyResolved = state.sectionsFullyResolved,
+            onItemClick = onItemClick,
+            onItemDetailSelection = onItemDetailSelection,
+            onPlayItem = onPlayItem,
+            onSeeAll = onSeeAll,
+            onOpenForYou = onOpenForYou,
+            onExploreSection = onExploreSection,
+            onInitialContentFocus = onInitialContentFocus,
+            focusRequest = focusRequest,
+            detailReturnFocusRequest = detailReturnFocusRequest,
+            detailReturnCardFocusRequester = detailReturnCardFocusRequester,
+            firstRowFocusRequester = firstRowFocusRequester,
+            firstRowContainerFocusRequester = firstRowContainerFocusRequester,
+            onContentUpFallbackChanged = onContentUpFallbackChanged,
+            onCollectionClick = onCollectionClick,
+            onSetWatched = viewModel::setWatched,
+            onMarqueeTranslated = viewModel::refreshFromRealtime,
+            onToggleFavorite = viewModel::toggleFavorite,
+            onToggleWatchlist = viewModel::toggleWatchlist,
+            onRemoveFromHome = viewModel::dismissFromHome,
+        )
     }
 }
 
@@ -248,9 +239,9 @@ private fun TvHomeEmptyState(
 @Composable
 private fun TvHomeContent(
     sections: List<ResolvedSection>,
-    onItemClick: (String) -> Unit,
-    onItemDetailSelection: (String, Int?, String?) -> Unit,
-    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?) -> Unit,
+    onItemClick: (contentId: String, libraryId: Int?) -> Unit,
+    onItemDetailSelection: (String, Int?, String?, Int?) -> Unit,
+    onPlayItem: (contentId: String, type: String?, resumePositionSeconds: Double?, libraryId: Int?) -> Unit,
     onSeeAll: () -> Unit = {},
     onOpenForYou: () -> Unit = {},
     onExploreSection: ((ResolvedSection) -> Unit)? = null,
@@ -265,13 +256,10 @@ private fun TvHomeContent(
     onSetWatched: (String, Boolean) -> Unit = { _, _ -> },
     onToggleFavorite: (String, Boolean) -> Unit = { _, _ -> },
     onToggleWatchlist: (String, Boolean) -> Unit = { _, _ -> },
-    onToggleNotInterested: (String, Boolean) -> Unit = { _, _ -> },
     onRemoveFromHome: (SectionItem) -> Unit = {},
     sectionsFullyResolved: Boolean = true,
     onMarqueeTranslated: () -> Unit = {},
 ) {
-    val resumeText = stringResource(CommonR.string.cardMenu_resume)
-    val playText = stringResource(CommonR.string.cardMenu_play)
     TvSkylineSectionFeed(
         onMarqueeTranslated = onMarqueeTranslated,
         onCollectionClick = onCollectionClick,
@@ -281,7 +269,7 @@ private fun TvHomeContent(
         contentVerticalOffset = 28.dp,
         sections = sections,
         sectionsComplete = sectionsFullyResolved,
-        onItemClick = onItemClick,
+        onItemClick = { contentId -> onItemClick(contentId, null) },
         focusRequest = focusRequest,
         detailReturnFocusRequest = detailReturnFocusRequest,
         detailReturnCardFocusRequester = detailReturnCardFocusRequester,
@@ -303,6 +291,7 @@ private fun TvHomeContent(
             section.tvHomeRowStyle()
         },
         clickActionForSection = { section, item ->
+            val libraryId = section.libraryIdInt
             if (section.isTvContinueWatchingRow()) {
                 {
                     val target = item.tvContinueWatchingDetailTarget()
@@ -310,48 +299,68 @@ private fun TvHomeContent(
                         target.contentId,
                         target.seasonNumber,
                         target.episodeContentId,
+                        libraryId,
                     )
                 }
             } else {
-                null
+                libraryId?.let { { onItemClick(item.contentId, it) } }
             }
         },
         priorityDetailPrefetchTargetForSection = { section, item ->
-            if (section.isTvContinueWatchingRow()) {
+            // A row in one library opens its detail there, which skips the
+            // unscoped reads this prefetch warms.
+            if (section.isTvContinueWatchingRow() && section.libraryIdInt == null) {
                 item.tvContinueWatchingPrefetchTarget()
             } else {
                 null
             }
         },
-        cardActions = { section, item ->
-            val isContinueWatching = section.isTvContinueWatchingRow()
-            val dismissal = if (section.isTvProgressRow()) HomeDismissal.of(item) else null
-            TvMediaCardActions(
-                onPlay = if (isContinueWatching) {
-                    {
-                        onPlayItem(
-                            item.contentId,
-                            item.type,
-                            item.positionSeconds,
-                        )
-                    }
-                } else {
-                    null
-                },
-                playLabel = if (item.positionSeconds != null) resumeText else playText,
-                onSetWatched = { watched -> onSetWatched(item.contentId, watched) },
-                onToggleFavorite = { fav -> onToggleFavorite(item.contentId, fav) },
-                onToggleWatchlist = { wl -> onToggleWatchlist(item.contentId, wl) },
-                onToggleNotInterested = if (NotInterested.canMark(item.type)) {
-                    { marked -> onToggleNotInterested(item.contentId, marked) }
-                } else {
-                    null
-                },
-                onRemoveFromHome = dismissal?.let { { onRemoveFromHome(item) } },
-                removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
-            )
-        },
+        cardActions = tvSectionCardActions(
+            onPlayItem = onPlayItem,
+            onSetWatched = onSetWatched,
+            onToggleFavorite = onToggleFavorite,
+            onToggleWatchlist = onToggleWatchlist,
+            onRemoveFromHome = onRemoveFromHome,
+        ),
     )
+}
+
+/** Home and a library's Recommended rows offer the same actions for the same card. */
+@Composable
+internal fun tvSectionCardActions(
+    onPlayItem: (String, String?, Double?, Int?) -> Unit,
+    onSetWatched: (String, Boolean) -> Unit,
+    onToggleFavorite: (String, Boolean) -> Unit,
+    onToggleWatchlist: (String, Boolean) -> Unit,
+    onRemoveFromHome: (SectionItem) -> Unit,
+): (ResolvedSection, SectionItem) -> TvMediaCardActions {
+    val resumeText = stringResource(CommonR.string.cardMenu_resume)
+    val playText = stringResource(CommonR.string.cardMenu_play)
+    return { section, item ->
+        val isContinueWatching = section.isTvContinueWatchingRow()
+        val dismissal = if (section.isTvProgressRow()) HomeDismissal.of(item) else null
+        TvMediaCardActions(
+            onPlay = if (isContinueWatching) {
+                {
+                    onPlayItem(
+                        item.contentId,
+                        item.type,
+                        item.positionSeconds,
+                        section.libraryIdInt,
+                    )
+                }
+            } else {
+                null
+            },
+            playLabel = if (item.positionSeconds != null) resumeText else playText,
+            onSetWatched = { watched -> onSetWatched(item.contentId, watched) },
+            onToggleFavorite = { fav -> onToggleFavorite(item.contentId, fav) },
+            onToggleWatchlist = { wl -> onToggleWatchlist(item.contentId, wl) },
+            notInterestedId = notInterestedTarget(item.contentId, item.type),
+            onRemoveFromHome = dismissal?.let { { onRemoveFromHome(item) } },
+            removeFromHomeLabel = dismissal?.menuLabel.orEmpty(),
+        )
+    }
 }
 
 internal data class TvContinueWatchingDetailTarget(

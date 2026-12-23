@@ -1,11 +1,8 @@
 package org.siloserver.silo.android.ui.screens.profiles
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +30,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.screens.auth.AuthColors
 import org.siloserver.silo.android.ui.screens.auth.AuthErrorBanner
 import org.siloserver.silo.android.ui.screens.auth.SiloButton
@@ -49,7 +47,7 @@ import org.koin.compose.viewmodel.koinViewModel
  * @param profileId The ID of the profile to edit.
  * @param onNavigateBack Called when the user presses the back arrow or save succeeds.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditProfileScreen(
     profileId: String,
@@ -102,6 +100,11 @@ fun EditProfileScreen(
             ) {
                 CircularProgressIndicator(color = AuthColors.Primary)
             }
+        } else if (state.requestsAllowedSupported == null) {
+            ErrorView(
+                message = state.error?.text() ?: stringResource(CommonR.string.profiles_error_loadOne),
+                onRetry = { viewModel.loadProfile(profileId) },
+            )
         } else {
             Column(
                 modifier = Modifier
@@ -127,18 +130,8 @@ fun EditProfileScreen(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (avatarRef in AvatarOptions.presets) {
-                        AvatarPickerItem(
-                            avatarRef = avatarRef,
-                            isSelected = state.selectedAvatar == avatarRef,
-                            onClick = { viewModel.onAvatarSelected(avatarRef) },
-                        )
-                    }
+                if (state.farmAvatarsSupported) {
+                    FarmAvatarPicker(state.selectedAvatar, viewModel::onAvatarSelected)
                 }
 
                 Spacer(modifier = Modifier.height(24.dp))
@@ -170,6 +163,16 @@ fun EditProfileScreen(
                     onLibraryToggled = viewModel::onLibraryToggled,
                     onRetryLibraries = viewModel::loadLibraries,
                 )
+
+                if (state.requestsAllowedSupported == true) {
+                    Spacer(modifier = Modifier.height(24.dp))
+                    SwitchRow(
+                        label = stringResource(CommonR.string.newProfile_requestsAllowed),
+                        checked = state.access.requestsAllowed,
+                        onCheckedChange = viewModel::onRequestsAllowedToggled,
+                        subtitle = stringResource(CommonR.string.newProfile_requestsAllowedHelp),
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(24.dp))
 

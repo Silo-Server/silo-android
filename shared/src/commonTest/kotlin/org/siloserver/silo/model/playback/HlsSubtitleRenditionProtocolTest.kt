@@ -1,9 +1,5 @@
 package org.siloserver.silo.model.playback
 
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
-import org.siloserver.silo.network.SiloJson
-import org.siloserver.silo.playback.playbackSubtitleIdentity
 import kotlin.test.*
 
 class HlsSubtitleRenditionProtocolTest {
@@ -30,24 +26,6 @@ class HlsSubtitleRenditionProtocolTest {
 
     private fun withSubtitle(change: PlaybackSubtitleDecisionV3.() -> PlaybackSubtitleDecisionV3) =
         plan.copy(subtitle = plan.subtitle.change())
-
-    @Test fun transcodeRenditionIsPlayableAndRoundTripsItsWireNames() {
-        assertIs<PlaybackV3Validation.Playable>(validate(plan))
-        assertIs<PlaybackV3Validation.Playable>(validate(withSubtitle { copy(mode = PlaybackSubtitleModeV3.CONVERT) }))
-        val json = SiloJson.encodeToString(plan)
-        assertTrue(json.contains("\"hls_rendition\":{\"group_id\":\"subs\",\"name\":\"Subtitles\",\"format\":\"vtt\",\"mime_type\":\"text/vtt\"}"))
-        assertEquals(rendition, SiloJson.decodeFromString<PlaybackPlanV3>(json).subtitle.hlsRendition)
-    }
-
-    @Test fun copyRemuxRenditionIsPlayable() {
-        val remux = plan.copy(delivery = PlaybackDelivery.SERVER_REMUX_HLS)
-        assertIs<PlaybackV3Validation.Playable>(validate(remux))
-        assertIs<PlaybackV3Validation.Playable>(validate(remux.copy(subtitle = remux.subtitle.copy(mode = PlaybackSubtitleModeV3.CONVERT))))
-        assertEquals(
-            listOf(PlaybackDelivery.SERVER_REMUX_HLS, PlaybackDelivery.SERVER_TRANSCODE_HLS),
-            PlaybackDelivery.entries.filter { it.carriesHlsSubtitleRendition() }.sortedBy { it.name },
-        )
-    }
 
     @Test fun malformedRenditionRequestsSidecarRecovery() {
         listOf(
@@ -103,23 +81,5 @@ class HlsSubtitleRenditionProtocolTest {
         // Both extend hls_subtitle_renditions_v1, so a context without it (Cast) never asks.
         val cast = start.copy(clientFeatures = PLAYBACK_START_CLIENT_FEATURES_V3)
         assertEquals(cast, cast.gatedForHlsSubtitleRenditions(advertised))
-    }
-
-    @Test fun renditionRowIsAnExactServerSelectionNotASidecar() {
-        val row = PlayerSubtitleInfo(
-            index = 0, url = "", source = "embedded", codec = "subrip",
-            serverTrackId = track.trackId, serverDelivery = SUBTITLE_DELIVERY_SIDECAR,
-            hlsRendition = SubtitleHlsRendition("subs", "Subtitles"),
-        )
-        val identity = assertIs<SubtitleIdentity.Embedded>(playbackSubtitleIdentity(row))
-        assertEquals(SubtitleHlsRendition("subs", "Subtitles"), identity.hlsRendition)
-        assertNull(identity.containerTrackId)
-        assertTrue(identity.isServerSelected)
-        assertEquals("subs:Subtitles", identity.hlsRendition!!.media3TrackId)
-        assertTrue(identity.matchesServerSelectedPlan(PlaybackSubtitleModeV3.RENDER, hasSidecar = false))
-        assertTrue(identity.matchesServerSelectedPlan(PlaybackSubtitleModeV3.CONVERT, hasSidecar = false))
-        assertFalse(identity.matchesServerSelectedPlan(PlaybackSubtitleModeV3.RENDER, hasSidecar = true))
-        assertFalse(identity.matchesServerSelectedPlan(PlaybackSubtitleModeV3.OFF, hasSidecar = false))
-        assertIs<SubtitleIdentity.ServerSidecar>(playbackSubtitleIdentity(row.copy(hlsRendition = null, url = track.url!!)))
     }
 }

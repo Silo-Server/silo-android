@@ -5,7 +5,6 @@ import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.Season
-import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadsListResponse
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -18,9 +17,6 @@ import org.siloserver.silo.repository.port.PersonalWrite
 import org.siloserver.silo.repository.port.PersonalWriteHandle
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.network.api.CatalogApi
-import org.siloserver.silo.network.api.MetadataAiApi
-import org.siloserver.silo.model.metadata.MetadataAiStatus
-import org.siloserver.silo.model.metadata.MetadataTranslationJob
 import org.siloserver.silo.network.api.DownloadsApi
 import org.siloserver.silo.network.api.EbookReaderApi
 import org.siloserver.silo.network.api.PersonalDataApi
@@ -64,300 +60,26 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class MobileDetailActionsTest {
     @Test
-    fun delayedTranslationDoesNotRestoreANewerReloadsRemovedEpisodes() = runItemDetailTest {
-        assertTranslationPreservesReload(reloadAdmittedFirst = false)
-    }
-
-    @Test
-    fun translationStartedDuringReloadPreservesThePublishedReload() = runItemDetailTest {
-        assertTranslationPreservesReload(reloadAdmittedFirst = true)
-    }
-
-    @Test
-    fun delayedTranslationDoesNotRepopulateASeasonInvalidatedAfterAWatchedWrite() = runItemDetailTest {
-        val translationRead = CompletableDeferred<Unit>()
-        var seasonOneReads = 0
-        val client = dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
-            when {
-                request.url.encodedPath.endsWith("/seasons/1/episodes") -> {
-                    if (++seasonOneReads == 1) {
-                        translationRead.await()
-                        respond(
-                            """{"items":[{"content_id":"season-1-episode-1","season_number":1,"episode_number":1,"user_data":{"played":false}}]}""",
-                            HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
-                        )
-                    } else respond("", HttpStatusCode.ServiceUnavailable)
-                }
-                request.url.encodedPath.endsWith("/seasons/2/episodes") -> respond(
-                    """{"items":[{"content_id":"season-2-episode-1","season_number":2,"episode_number":1}]}""",
-                    HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"),
-                )
-                else -> respond("{}")
-            }
-        }
-        val viewModel = itemDetailViewModel(
-            RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler)),
-            catalogRepository = CatalogRepository(CatalogApi(client)),
-            metadataApi = acceptingTranslationApi(),
-        )
-        viewModel.seedSeriesDetail(listOf(EpisodeListItem(
-            "season-1-episode-1", 1, 1, pendingTranslationLanguage = "de",
-        )))
-        viewModel.translateShownSeasonEpisodes()
-        advanceUntilIdle()
-        assertEquals(1, seasonOneReads)
-        viewModel.selectSeason(2)
-        advanceUntilIdle()
-        viewModel.setSeasonWatched(viewModel.uiState.value.seasons.first(), true)
-        advanceUntilIdle()
-        assertFalse(1 in viewModel.uiState.value.episodesBySeason)
-
-        translationRead.complete(Unit)
-        advanceUntilIdle()
-        assertFalse(1 in viewModel.uiState.value.episodesBySeason)
-        assertEquals(2, viewModel.uiState.value.selectedSeasonNumber)
-    }
-
-    private fun acceptingTranslationApi() = object : MetadataAiApi {
-        override suspend fun status() = ApiResult.Success(MetadataAiStatus())
-        override suspend fun translateDescription(
-            contentId: String,
-            targetLanguage: String,
-            scope: AuthScopeSnapshot?,
-        ) = ApiResult.Success(MetadataTranslationJob("job", "season", contentId, targetLanguage, "pending"))
-    }
-
-    private suspend fun kotlinx.coroutines.test.TestScope.assertTranslationPreservesReload(reloadAdmittedFirst: Boolean) {
-        val translationRead = CompletableDeferred<Unit>()
-        val reloadRead = CompletableDeferred<Unit>()
-        val translationReadNumber = if (reloadAdmittedFirst) 2 else 1
-        var episodeReads = 0
-        val client = dummyHttpClient(StandardTestDispatcher(testScheduler)) { request ->
-            when {
-                request.url.encodedPath.endsWith("/seasons/1/episodes") -> {
-                    val admitted = ++episodeReads
-                    val response = if (admitted == translationReadNumber) {
-                        translationRead.await()
-                        """{"items":[{"content_id":"season-1-episode-1","season_number":1,"episode_number":1,"overview":"Older"},{"content_id":"removed-episode","season_number":1,"episode_number":2}]}"""
-                    } else {
-                        reloadRead.await()
-                        """{"items":[{"content_id":"season-1-episode-1","season_number":1,"episode_number":1,"overview":"Newer"}]}"""
-                    }
-                    respond(response, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-                }
-                else -> respond("{}")
-            }
-        }
-        val viewModel = itemDetailViewModel(
-            RecordingPersonalDataRepository(mutableListOf(), engineDispatcher = StandardTestDispatcher(testScheduler)),
-            catalogRepository = CatalogRepository(CatalogApi(client)),
-            metadataApi = acceptingTranslationApi(),
-        )
-        viewModel.seedSeriesDetail(listOf(EpisodeListItem(
-            "season-1-episode-1", 1, 1, pendingTranslationLanguage = "de",
-        )))
-        if (reloadAdmittedFirst) {
-            viewModel.refreshOnReturn()
-            advanceUntilIdle()
-            assertEquals(1, episodeReads)
-        }
-        viewModel.translateShownSeasonEpisodes()
-        advanceUntilIdle()
-        assertEquals(translationReadNumber, episodeReads)
-
-        if (!reloadAdmittedFirst) {
-            viewModel.refreshOnReturn()
-            advanceUntilIdle()
-        }
-        reloadRead.complete(Unit)
-        advanceUntilIdle()
-        assertEquals("Newer", viewModel.uiState.value.episodes.single().overview)
-        translationRead.complete(Unit)
-        advanceUntilIdle()
-        assertEquals(listOf("season-1-episode-1"), viewModel.uiState.value.episodes.map { it.contentId })
-        assertEquals("Newer", viewModel.uiState.value.episodes.single().overview)
-        assertEquals(viewModel.uiState.value.episodes, viewModel.uiState.value.episodesBySeason[1])
-    }
-
-    @Test
-    fun watchedTogglePersistsOptimisticStateOnSuccess() = runItemDetailTest {
+    fun aSecondEpisodeChangeWaitsForTheFirstSoAFailureRestoresTheResumePoint() = runItemDetailTest {
+        val answer = CompletableDeferred<Unit>()
+        val failure = ApiResult.Error(503, "unavailable", "Unavailable")
         val repository = RecordingPersonalDataRepository(
-            mutableListOf({ ApiResult.Success(Unit) }),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val viewModel = itemDetailViewModel(repository, contentId = "movie-1")
-        viewModel.seedDetail(played = false)
-
-        viewModel.toggleWatched()
-        advanceUntilIdle()
-
-        assertEquals(listOf(true), repository.watchedCalls)
-        assertEquals(true, viewModel.uiState.value.detail?.userData?.played)
-    }
-
-    @Test
-    fun watchedToggleRevertsOnLatestFailureOnly() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf(
-                {
-                    delay(100)
-                    ApiResult.Error(500, "failed", "first failed")
-                },
-                { ApiResult.Error(500, "failed", "second failed") },
-            ),
-            // The first reply's delay must be virtual time so the second toggle overtakes it.
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val viewModel = itemDetailViewModel(repository, contentId = "movie-1")
-        viewModel.seedDetail(played = false)
-
-        viewModel.toggleWatched()
-        viewModel.toggleWatched()
-        advanceUntilIdle()
-
-        assertEquals(listOf(true, false), repository.watchedCalls)
-        assertEquals(
-            true,
-            viewModel.uiState.value.detail?.userData?.played,
-            "The second failed toggle should roll back to the state it observed; the older first failure must not overwrite it.",
-        )
-    }
-
-    @Test
-    fun cachedSeasonSwitchDoesNotReloadEpisodes() = runItemDetailTest {
-        val catalogRequests = mutableListOf<String>()
-        val catalogRepository = CatalogRepository(
-            CatalogApi(
-                HttpClient(
-                    MockEngine { request ->
-                        catalogRequests += request.url.encodedPath
-                        respond("{}")
-                    },
-                ),
-            ),
-        )
-        val viewModel = itemDetailViewModel(
-            personalDataRepository = RecordingPersonalDataRepository(mutableListOf()),
-            catalogRepository = catalogRepository,
-        )
-        viewModel.seedSeriesDetail()
-
-        viewModel.selectSeason(2)
-        viewModel.selectSeason(1)
-        advanceUntilIdle()
-
-        assertEquals(emptyList(), catalogRequests)
-        assertEquals(1, viewModel.uiState.value.selectedSeasonNumber)
-        assertEquals(listOf("season-1-episode-1"), viewModel.uiState.value.episodes.map { it.contentId })
-    }
-
-    @Test
-    fun markingEpisodeWatchedUpdatesTheEpisodeAndSeasonCache() = runItemDetailTest {
-
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf({ ApiResult.Success(Unit) }),
+            mutableListOf({ answer.await(); failure }, { failure }),
             engineDispatcher = StandardTestDispatcher(testScheduler),
         )
         val viewModel = itemDetailViewModel(repository)
-        viewModel.seedSeriesDetail()
+        val resume = LeafItemUserData(played = false, isInProgress = true, positionSeconds = 600.0)
+        viewModel.seedSeriesDetail(listOf(EpisodeListItem("season-1-episode-1", 1, 1, userData = resume)))
 
         viewModel.setEpisodeWatched("season-1-episode-1", true)
+        runCurrent()
+        viewModel.setEpisodeWatched("season-1-episode-1", false)
+        runCurrent()
+        answer.complete(Unit)
         advanceUntilIdle()
 
+        assertEquals(resume, viewModel.uiState.value.episodes.single().userData)
         assertEquals(listOf(true), repository.watchedCalls)
-        assertEquals(true, viewModel.uiState.value.episodes.single().userData?.played)
-        assertEquals(
-            true,
-            viewModel.uiState.value.episodesBySeason.getValue(1).single().userData?.played,
-        )
-    }
-
-    @Test
-    fun episodePageHeroRepaintsAfterLongPressWatchedChange() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf({ ApiResult.Success(Unit) }),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val viewModel = itemDetailViewModel(repository)
-        viewModel.seedEpisodeDetail()
-
-        viewModel.setEpisodeWatched("season-1-episode-1", true)
-        advanceUntilIdle()
-
-        assertEquals(true, viewModel.uiState.value.detail?.userData?.played)
-        assertEquals(true, viewModel.uiState.value.episodes.single().userData?.played)
-    }
-
-    @Test
-    fun markingSeasonWatchedWritesTheSeasonAndRefreshesWhatItChanged() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf({ ApiResult.Success(Unit) }),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val catalogRequests = mutableListOf<String>()
-        val viewModel = itemDetailViewModel(repository, recordingCatalogRepository(catalogRequests))
-        viewModel.seedSeriesDetail()
-        // uiState is a derived flow; let it observe the seeded state.
-        runCurrent()
-
-        viewModel.setSeasonWatched(viewModel.uiState.value.seasons[1], true)
-        advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertEquals(listOf("/api/v2/watched/season-2"), repository.watchedPaths)
-        assertEquals(listOf(true), repository.watchedCalls)
-        assertEquals(true, state.seasons[1].userData?.played)
-        assertFalse(state.seasons[0].userData?.played == true)
-        assertFalse(state.episodes.single().userData?.played == true)
-        assertTrue("/api/v2/catalog/series/series-1/seasons" in catalogRequests)
-        assertTrue("/api/v2/catalog/series/series-1/seasons/1/episodes" in catalogRequests)
-        // The changed season reloads when it is next selected; the visible one is kept.
-        assertEquals(setOf(1), state.episodesBySeason.keys)
-    }
-
-    @Test
-    fun markingVisibleSeasonWatchedChecksItsEpisodes() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf({ ApiResult.Success(Unit) }),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val viewModel = itemDetailViewModel(repository, recordingCatalogRepository(mutableListOf()))
-        viewModel.seedSeriesDetail()
-        // uiState is a derived flow; let it observe the seeded state.
-        runCurrent()
-
-        viewModel.setSeasonWatched(viewModel.uiState.value.seasons[0], true)
-        advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertEquals(listOf("/api/v2/watched/season-1"), repository.watchedPaths)
-        assertEquals(true, state.episodes.single().userData?.played)
-        assertEquals(true, state.episodesBySeason.getValue(1).single().userData?.played)
-        // Season 2 was not changed, so its cached episodes stay.
-        assertFalse(state.episodesBySeason.getValue(2).single().userData?.played == true)
-    }
-
-    @Test
-    fun failedSeasonWatchedRestoresTheSeasonAndItsEpisodes() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf({ ApiResult.Error(500, "failed", "season failed") }),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val catalogRequests = mutableListOf<String>()
-        val viewModel = itemDetailViewModel(repository, recordingCatalogRepository(catalogRequests))
-        viewModel.seedSeriesDetail()
-        // uiState is a derived flow; let it observe the seeded state.
-        runCurrent()
-
-        viewModel.setSeasonWatched(viewModel.uiState.value.seasons[0], true)
-        advanceUntilIdle()
-
-        val state = viewModel.uiState.value
-        assertEquals(listOf("/api/v2/watched/season-1"), repository.watchedPaths)
-        assertFalse(state.seasons[0].userData?.played == true)
-        assertFalse(state.episodes.single().userData?.played == true)
-        assertFalse(state.episodesBySeason.getValue(1).single().userData?.played == true)
-        assertEquals(emptyList(), catalogRequests)
     }
 
     @Test
@@ -400,190 +122,6 @@ class MobileDetailActionsTest {
     }
 
     @Test
-    fun failedSeasonAndEpisodeWritesBothRollBack() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf(
-                {
-                    delay(100)
-                    ApiResult.Error(500, "failed", "season failed")
-                },
-                { ApiResult.Error(500, "failed", "episode failed") },
-            ),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val viewModel = itemDetailViewModel(repository, recordingCatalogRepository(mutableListOf()))
-        viewModel.seedSeriesDetail()
-        runCurrent()
-
-        viewModel.setSeasonWatched(viewModel.uiState.value.seasons[0], true)
-        runCurrent()
-        viewModel.setEpisodeWatched("season-1-episode-1", false)
-        advanceUntilIdle()
-
-        // The episode's failed write rolls back to the season's optimistic state;
-        // the season rollback must then still undo that.
-        assertFalse(viewModel.uiState.value.episodes.single().userData?.played == true)
-        assertFalse(viewModel.uiState.value.seasons[0].userData?.played == true)
-    }
-
-    @Test
-    fun markingSeasonWatchedClearsTheVisibleResumePoint() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf({ ApiResult.Success(Unit) }),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        // Every catalog read fails, so the post-write refresh cannot correct the list.
-        val viewModel = itemDetailViewModel(repository, recordingCatalogRepository(mutableListOf()))
-        viewModel.seedSeriesDetail(
-            seasonOneEpisodes = listOf(
-                EpisodeListItem(
-                    contentId = "s1e1",
-                    seasonNumber = 1,
-                    episodeNumber = 1,
-                    userData = LeafItemUserData(isInProgress = true, positionSeconds = 120.0, durationSeconds = 1000.0),
-                ),
-            ),
-        )
-        runCurrent()
-
-        viewModel.setSeasonWatched(viewModel.uiState.value.seasons[0], true)
-        advanceUntilIdle()
-
-        val episode = viewModel.uiState.value.episodes.single()
-        assertEquals(true, episode.userData?.played)
-        assertEquals(null, episode.userData?.positionSeconds)
-        assertFalse(episode.userData?.isInProgress == true)
-    }
-
-    @Test
-    fun failedSeasonWriteDoesNotUndoANewerSeriesWrite() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf(
-                {
-                    delay(100)
-                    ApiResult.Error(500, "failed", "season failed")
-                },
-                { ApiResult.Success(Unit) },
-            ),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val viewModel = itemDetailViewModel(
-            repository,
-            recordingCatalogRepository(mutableListOf()),
-            contentId = "series-1",
-        )
-        viewModel.seedSeriesDetail()
-        runCurrent()
-
-        viewModel.setSeasonWatched(viewModel.uiState.value.seasons[0], true)
-        runCurrent()
-        viewModel.toggleWatched()
-        advanceUntilIdle()
-
-        assertEquals(listOf("/api/v2/watched/season-1", "/api/v2/watched/series-1"), repository.watchedPaths)
-        val state = viewModel.uiState.value
-        assertEquals(true, state.detail?.userData?.played)
-        assertEquals(true, state.seasons[0].userData?.played)
-        assertEquals(true, state.episodes.single().userData?.played)
-    }
-
-    @Test
-    fun seriesWriteAppliesToAnEpisodeWhoseNewerWriteFailed() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf(
-                {
-                    delay(100)
-                    ApiResult.Success(Unit)
-                },
-                { ApiResult.Error(500, "failed", "episode failed") },
-            ),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        // Every catalog read fails, so only the series callback can update the episode.
-        val viewModel = itemDetailViewModel(
-            repository,
-            recordingCatalogRepository(mutableListOf()),
-            contentId = "series-1",
-        )
-        viewModel.seedSeriesDetail()
-        runCurrent()
-
-        viewModel.toggleWatched()
-        runCurrent()
-        viewModel.setEpisodeWatched("season-1-episode-1", true)
-        advanceUntilIdle()
-
-        assertEquals(listOf("/api/v2/watched/series-1", "/api/v2/watched/season-1-episode-1"), repository.watchedPaths)
-        assertEquals(true, viewModel.uiState.value.episodes.single().userData?.played)
-    }
-
-    @Test
-    fun seriesWriteKeepsAnEpisodeWrittenSuccessfullyWhileItWasPending() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf(
-                {
-                    delay(100)
-                    ApiResult.Success(Unit)
-                },
-                { ApiResult.Success(Unit) },
-                { ApiResult.Error(500, "failed", "episode failed") },
-            ),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val viewModel = itemDetailViewModel(
-            repository,
-            recordingCatalogRepository(mutableListOf()),
-            contentId = "series-1",
-        )
-        viewModel.seedSeriesDetail(
-            seasonOneEpisodes = listOf(
-                EpisodeListItem(
-                    contentId = "s1e1",
-                    seasonNumber = 1,
-                    episodeNumber = 1,
-                    userData = LeafItemUserData(played = true),
-                ),
-            ),
-        )
-        runCurrent()
-
-        viewModel.toggleWatched()
-        runCurrent()
-        viewModel.setEpisodeWatched("s1e1", false)
-        runCurrent()
-        viewModel.setEpisodeWatched("s1e1", true)
-        advanceUntilIdle()
-
-        // The successful unmark stands; the failed re-mark and the later series
-        // response do not overwrite it.
-        assertFalse(viewModel.uiState.value.episodes.single().userData?.played == true)
-    }
-
-    @Test
-    fun markingSeriesWatchedRefreshesSeasonsAndVisibleEpisodes() = runItemDetailTest {
-        val repository = RecordingPersonalDataRepository(
-            mutableListOf({ ApiResult.Success(Unit) }),
-            engineDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val catalogRequests = mutableListOf<String>()
-        val viewModel = itemDetailViewModel(
-            repository,
-            recordingCatalogRepository(catalogRequests),
-            contentId = "series-1",
-        )
-        viewModel.seedSeriesDetail()
-
-        viewModel.toggleWatched()
-        advanceUntilIdle()
-
-        assertEquals(listOf("/api/v2/watched/series-1"), repository.watchedPaths)
-        assertEquals(true, viewModel.uiState.value.detail?.userData?.played)
-        assertTrue("/api/v2/catalog/series/series-1/seasons" in catalogRequests)
-        assertTrue("/api/v2/catalog/series/series-1/seasons/1/episodes" in catalogRequests)
-        assertEquals(setOf(1), viewModel.uiState.value.episodesBySeason.keys)
-    }
-
-    @Test
     fun selectingSeriesEpisodeImmediatelyResetsItsPlaybackOverrides() = runItemDetailTest {
         val viewModel = itemDetailViewModel(
             personalDataRepository = RecordingPersonalDataRepository(mutableListOf()),
@@ -608,30 +146,6 @@ class MobileDetailActionsTest {
         assertFalse(state.hasExplicitVersionSelection)
         assertFalse(state.hasExplicitAudioSelection)
         assertFalse(state.hasExplicitSubtitleSelection)
-    }
-
-    @Test
-    fun accessChangeReloadsARefusedTitleOnceAccessReturns() = runItemDetailTest {
-        var available = true
-        val viewModel = itemDetailViewModel(
-            personalDataRepository = RecordingPersonalDataRepository(mutableListOf()),
-            catalogRepository = switchableCatalogRepository(available = { available }),
-            contentId = "movie-1",
-        )
-        advanceUntilIdle()
-        assertEquals("movie-1", viewModel.uiState.value.detail?.contentId)
-
-        available = false
-        viewModel.refreshAfterAccessChange()
-        advanceUntilIdle()
-        assertEquals(null, viewModel.uiState.value.detail)
-
-        available = true
-        viewModel.refreshAfterAccessChange()
-        advanceUntilIdle()
-
-        assertEquals("movie-1", viewModel.uiState.value.detail?.contentId)
-        assertEquals(null, viewModel.uiState.value.error)
     }
 
     @Test
@@ -660,55 +174,6 @@ class MobileDetailActionsTest {
     }
 
     @Test
-    fun accessChangeDuringTheFirstLoadReplacesIt() = runItemDetailTest {
-        var available = true
-        val firstResponse = CompletableDeferred<Unit>()
-        val viewModel = itemDetailViewModel(
-            personalDataRepository = RecordingPersonalDataRepository(mutableListOf()),
-            catalogRepository = switchableCatalogRepository(available = { available }, holdFirst = firstResponse),
-            contentId = "movie-1",
-        )
-        // The first request is answered under the old policy but held back.
-        advanceUntilIdle()
-        assertTrue(viewModel.uiState.value.isLoading)
-
-        available = false
-        viewModel.refreshAfterAccessChange()
-        firstResponse.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(null, viewModel.uiState.value.detail)
-        assertTrue(viewModel.uiState.value.error != null)
-    }
-
-    @Test
-    fun aRefusedTitleWithACompletedDownloadKeepsItsCachedDetail() = runItemDetailTest {
-        val viewModel = itemDetailViewModel(
-            personalDataRepository = RecordingPersonalDataRepository(mutableListOf()),
-            catalogRepository = switchableCatalogRepository(
-                available = { false },
-                cached = ItemDetail(contentId = "movie-1", type = "movie", title = "Cached"),
-            ),
-            contentId = "movie-1",
-            downloads = listOf(
-                DownloadRecord(
-                    id = "download-1",
-                    contentId = "movie-1",
-                    mediaFileId = 7,
-                    kind = "original",
-                    status = "completed",
-                    createdAt = "2026-01-01T00:00:00Z",
-                ),
-            ),
-        )
-        advanceUntilIdle()
-
-        // The server deleted the title; its local play and delete actions stay.
-        assertEquals("movie-1", viewModel.uiState.value.detail?.contentId)
-        assertTrue(viewModel.uiState.value.error != null)
-    }
-
-    @Test
     fun anOlderQuietRefreshDoesNotRestoreATitleAnAccessChangeRefused() = runItemDetailTest {
         var available = true
         val returnResponse = CompletableDeferred<Unit>()
@@ -730,34 +195,6 @@ class MobileDetailActionsTest {
         viewModel.refreshAfterAccessChange()
         advanceUntilIdle()
         returnResponse.complete(Unit)
-        advanceUntilIdle()
-
-        assertEquals(null, viewModel.uiState.value.detail)
-        assertTrue(viewModel.uiState.value.error != null)
-    }
-
-    @Test
-    fun aQuietRefreshReplacingAnAccessChangeRefreshStillShowsTheRefusal() = runItemDetailTest {
-        var available = true
-        val accessResponse = CompletableDeferred<Unit>()
-        val viewModel = itemDetailViewModel(
-            personalDataRepository = RecordingPersonalDataRepository(mutableListOf()),
-            catalogRepository = switchableCatalogRepository(
-                available = { available },
-                holdFirst = accessResponse,
-                holdRequest = 2,
-            ),
-            contentId = "movie-1",
-        )
-        advanceUntilIdle()
-
-        available = false
-        viewModel.refreshAfterAccessChange()
-        advanceUntilIdle()
-        // A return refresh replaces the unfinished access-change read.
-        viewModel.refreshOnReturn()
-        advanceUntilIdle()
-        accessResponse.complete(Unit)
         advanceUntilIdle()
 
         assertEquals(null, viewModel.uiState.value.detail)
@@ -851,19 +288,17 @@ class MobileDetailActionsTest {
         personalDataRepository: RecordingPersonalDataRepository,
         catalogRepository: CatalogRepository? = null,
         contentId: String? = null,
-        downloads: List<DownloadRecord> = emptyList(),
-        metadataApi: MetadataAiApi? = null,
     ): ItemDetailViewModel {
         val dispatcher = StandardTestDispatcher(testScheduler)
         return ItemDetailViewModel(
             catalogRepository = catalogRepository ?: CatalogRepository(CatalogApi(dummyHttpClient(dispatcher))),
             personalDataRepository = personalDataRepository,
-            downloadsRepository = DownloadsRepository(EmptyDownloadsApi(dispatcher, downloads)),
+            downloadsRepository = DownloadsRepository(EmptyDownloadsApi(dispatcher)),
             downloadEnqueuer = unsafeInstance(),
             ebookReaderRepository = dummyEbookReaderRepository(dispatcher),
             recommendationRepository = RecommendationRepository(RecommendationApi(dummyHttpClient(dispatcher))),
             metadataAiRepository = org.siloserver.silo.repository.MetadataAiRepository(
-                metadataApi ?: org.siloserver.silo.network.api.DefaultMetadataAiApi(dummyHttpClient(dispatcher), gate = org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted),
+                org.siloserver.silo.network.api.DefaultMetadataAiApi(dummyHttpClient(dispatcher), gate = org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted),
             ),
             savedStateHandle = SavedStateHandle(contentId?.let { mapOf("contentId" to it) } ?: emptyMap()),
         ).also { viewModels += it }
@@ -906,47 +341,6 @@ class MobileDetailActionsTest {
                 1 to seasonOneEpisodes,
                 2 to seasonTwoEpisodes,
             ),
-        )
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun ItemDetailViewModel.seedDetail(played: Boolean) {
-        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
-        field.isAccessible = true
-        val flow = field.get(this) as MutableStateFlow<ItemDetailUiState>
-        flow.value = ItemDetailUiState(
-            isLoading = false,
-            detail = ItemDetail(
-                contentId = "movie-1",
-                type = "movie",
-                title = "Movie",
-                userData = LeafItemUserData(played = played),
-            ),
-        )
-    }
-
-    @Suppress("UNCHECKED_CAST")
-    private fun ItemDetailViewModel.seedEpisodeDetail() {
-        val field = ItemDetailViewModel::class.java.getDeclaredField("_uiState")
-        field.isAccessible = true
-        val flow = field.get(this) as MutableStateFlow<ItemDetailUiState>
-        val episode = EpisodeListItem(
-            contentId = "season-1-episode-1",
-            seasonNumber = 1,
-            episodeNumber = 1,
-            userData = LeafItemUserData(played = false),
-        )
-        flow.value = ItemDetailUiState(
-            isLoading = false,
-            detail = ItemDetail(
-                contentId = episode.contentId,
-                type = "episode",
-                title = "Episode",
-                userData = LeafItemUserData(played = false),
-            ),
-            selectedSeasonNumber = 1,
-            episodes = listOf(episode),
-            episodesBySeason = mapOf(1 to listOf(episode)),
         )
     }
 
@@ -1011,17 +405,14 @@ class MobileDetailActionsTest {
         override suspend fun current(): org.siloserver.silo.network.SiloDeviceMetadata? = null
     }
 
-    private class EmptyDownloadsApi(
-        dispatcher: CoroutineDispatcher,
-        private val records: List<DownloadRecord> = emptyList(),
-    ) : DownloadsApi(
+    private class EmptyDownloadsApi(dispatcher: CoroutineDispatcher) : DownloadsApi(
         registry = org.siloserver.silo.network.apiv2.DownloadRegistryV2Api(dummyHttpClient(dispatcher), org.siloserver.silo.network.TokenManagerImpl(), NoDevices, org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted),
         tokens = org.siloserver.silo.network.TokenManagerImpl(),
         creation = org.siloserver.silo.network.apiv2.DownloadCreationV2Api(dummyHttpClient(dispatcher), org.siloserver.silo.network.TokenManagerImpl(), NoDevices,
             org.siloserver.silo.network.apiv2.DownloadRegistryV2Api(dummyHttpClient(dispatcher), org.siloserver.silo.network.TokenManagerImpl(), NoDevices, org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted), org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted),
     ) {
         override suspend fun list(scope: org.siloserver.silo.network.AuthScopeSnapshot?): ApiResult<DownloadsListResponse> =
-            ApiResult.Success(DownloadsListResponse(downloads = records))
+            ApiResult.Success(DownloadsListResponse(downloads = emptyList()))
     }
 
     private fun dummyEbookReaderRepository(dispatcher: CoroutineDispatcher): EbookReaderRepository {

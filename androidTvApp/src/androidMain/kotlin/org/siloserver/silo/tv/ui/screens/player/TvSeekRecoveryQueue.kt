@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.seek.PlaybackReplanMountPosition
+
 /**
  * A server operation used to recover or re-anchor playback after a source-time seek.
  *
@@ -23,6 +25,8 @@ internal sealed interface TvSeekRecoveryOperation {
         val classification: String,
         val notice: String,
         val diagnostics: Map<String, String> = emptyMap(),
+        val failedTrackType: Int? = null,
+        val allowStuckPlaybackQuarantine: Boolean = false,
     ) : TvSeekRecoveryOperation
 }
 
@@ -51,6 +55,10 @@ internal class TvSeekRecoveryQueue {
 
     val hasInFlight: Boolean
         get() = inFlight != null
+
+    /** The target of the seek waiting behind the one in flight, the newest the viewer asked for, if any. */
+    val queuedTargetSourceSeconds: Double?
+        get() = queued?.operation?.targetSourceSeconds
 
     fun submit(
         seekId: Long,
@@ -81,6 +89,24 @@ internal class TvSeekRecoveryQueue {
             request.generation == generation &&
             request.seekId == activeSeekId &&
             queued == null
+
+    /**
+     * Recheck the mount under the lifecycle lock. If a seek moved while
+     * waiting, retry only the local adoption on the latest usable position.
+     * A reset or a plan the screen no longer owns ends the attempt.
+     */
+    suspend fun adoptMount(
+        request: TvSeekRecoveryRequest,
+        resolve: () -> PlaybackReplanMountPosition?,
+        adopt: suspend (PlaybackReplanMountPosition, () -> Boolean) -> Boolean,
+    ): PlaybackReplanMountPosition? {
+        fun currentMount() = if (inFlight == request) resolve() else null
+        while (true) {
+            val mount = currentMount() ?: return null
+            val adopted = adopt(mount) { currentMount() == mount }
+            if (currentMount() == mount) return mount.takeIf { adopted }
+        }
+    }
 
     /** Completes [request] and promotes the newest queued request, if any. */
     fun complete(request: TvSeekRecoveryRequest): TvSeekRecoveryRequest? {

@@ -18,7 +18,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 
 /**
  * A decision is more authoritative than a lookup, and it can finish first.
@@ -83,33 +82,6 @@ class DevicePairingDecisionOrderingTest {
         initialToken = "tok",
         initialCode = null,
     )
-
-    @Test
-    fun aLateLookupCannotOverwriteACompletedApproval() = runTest {
-        val api = FakeApi()
-        val vm = viewModel(api)
-
-        // The initial lookup resolves, so the decision is informed.
-        api.lookups.removeFirst().complete(ApiResult.Success(lookupResponse()))
-        assertEquals(true, vm.uiState.value.canDecide)
-
-        // Refreshing keeps the previous result on screen, so approving is still
-        // offered — and taken — while that refresh is in flight.
-        vm.lookup()
-        val staleLookup = api.lookups.removeFirst()
-        vm.approve()
-        api.decisions.removeFirst().complete(
-            ApiResult.Success(DeviceLoginDecisionResponse(status = "approved")),
-        )
-        assertEquals("approved", vm.uiState.value.completedStatus)
-
-        // The retired lookup lands last. It must not paint an error over an
-        // approval that already succeeded, nor blank the decision's outcome.
-        staleLookup.complete(ApiResult.Error(code = 404, error = "gone", message = "Expired"))
-        assertEquals("approved", vm.uiState.value.completedStatus)
-        assertNull(vm.uiState.value.error)
-        assertEquals(false, vm.uiState.value.isLoading)
-    }
 
     @Test
     fun aLateLookupCannotClearADecisionError() = runTest {

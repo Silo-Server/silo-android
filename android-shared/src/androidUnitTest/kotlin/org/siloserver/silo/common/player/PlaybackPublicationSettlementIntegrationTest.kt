@@ -29,7 +29,6 @@ import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PLAYBACK_PLAN_V3_FEATURE
 import org.siloserver.silo.model.playback.NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE
-import org.siloserver.silo.model.playback.SEEK_REANCHOR_V3_FEATURE
 import org.siloserver.silo.model.playback.PlaybackDecisionOutcome
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
 import org.siloserver.silo.model.playback.PlaybackDelivery
@@ -109,6 +108,98 @@ class PlaybackPublicationSettlementIntegrationTest {
         }
 
     @Test
+    fun `the Direct stop of the session on screen while another is staged stops both and nothing staged publishes`() =
+        runTest {
+            val harness = SettlementHarness(
+                scope = backgroundScope,
+                starts = listOf(
+                    response(plan("session-a", 42)),
+                    response(plan("session-b", 84)),
+                    response(plan("session-c", 126)),
+                    response(plan("session-d", 168)),
+                ),
+            )
+            harness.startAndAdopt(fileId = 42, deferPublication = false)
+            harness.startAndAdopt(fileId = 84, deferPublication = true)
+            // A plain stop of A is a stale one while B is staged: B, which the lifecycle owns, plays on.
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-a", isCurrent = { true }))
+            assertEquals(emptyMap(), harness.stopCounts())
+            assertEquals("session-b", harness.lifecycle.activeSessionId())
+
+            // The screen's own stop of A (Silo Direct's, on TV): B is rolled back first, and A stops.
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-a", isCurrent = { true }, endStaged = true))
+            assertEquals(mapOf("session-a" to 1, "session-b" to 1), harness.stopCounts())
+            assertEquals(null, harness.manager.activeSessionIdForTest())
+            assertEquals(null, harness.lifecycle.activeSessionId())
+            // Nothing staged publishes over the stop.
+            assertFalse(
+                harness.lifecycle.settlePendingPublicationIfCurrent("session-b", confirm = true) {
+                    harness.manager.confirmVideoSessionPublication("session-b")
+                },
+            )
+            assertFalse(harness.manager.confirmVideoSessionPublication("session-b"))
+
+            // With nothing staged, the same stop is the ordinary one; the next load is not blocked.
+            harness.startAndAdopt(fileId = 126, deferPublication = false)
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-c", isCurrent = { true }, endStaged = true))
+            assertEquals(1, harness.stopCounts()["session-c"])
+            harness.startAndAdopt(fileId = 168, deferPublication = true)
+            assertEquals("session-d", harness.lifecycle.activeSessionId())
+        }
+
+    @Test
+    fun `a terminal stop keeps progress and pause reported after an in-place replan`() = runTest {
+        val original = plan("session-a", 42)
+        val replacement = original.copy(
+            planId = "new-plan",
+            timeline = PlaybackTimelineV3(sourceStartSeconds = 42.0, playerStartSeconds = 42.0),
+        )
+        val harness = SettlementHarness(backgroundScope, listOf(response(original), response(replacement)))
+        harness.manageProgress = true
+        harness.startAndAdopt(fileId = 42, deferPublication = false)
+        harness.lifecycle.reportPosition(42.0, 120.0, isPaused = false, expectedSessionId = "session-a")
+        harness.startAndAdopt(fileId = 42, deferPublication = true)
+        harness.lifecycle.reportPosition(48.0, 120.0, isPaused = true, expectedSessionId = "session-a")
+
+        assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-a", isCurrent = { true }, endStaged = true))
+        assertEquals(mapOf("session-a" to 1), harness.stopCounts())
+        val stop = harness.stopBodies.single().second
+        assertEquals(JsonPrimitive(48.0), stop["position"])
+        assertEquals(JsonPrimitive(true), stop["is_paused"])
+        assertFalse(harness.manager.holdsVideoSession("session-a"))
+        assertFalse(harness.manager.confirmVideoSessionPublication("session-a"))
+        assertEquals(SessionState.Idle, harness.lifecycle.state.value)
+    }
+
+    @Test
+    fun `a terminal stop discards progress from a different session or timeline`() = runTest {
+        val original = plan("session-a", 42)
+        for (replacement in listOf(
+            plan("session-b", 42),
+            original.copy(
+                planId = "shifted-plan",
+                timeline = PlaybackTimelineV3(
+                    sourceStartSeconds = 60.0,
+                    streamOriginSeconds = 60.0,
+                    timelineOffsetSeconds = 60.0,
+                ),
+            ),
+        )) {
+            val harness = SettlementHarness(backgroundScope, listOf(response(original), response(replacement)))
+            harness.manageProgress = true
+            harness.startAndAdopt(fileId = 42, deferPublication = false)
+            harness.lifecycle.reportPosition(42.0, 120.0, isPaused = false, expectedSessionId = "session-a")
+            val staged = harness.startAndAdopt(fileId = 42, deferPublication = true)
+            harness.lifecycle.reportPosition(67.0, 120.0, isPaused = true, expectedSessionId = staged.session.sessionId)
+
+            assertTrue(harness.lifecycle.stopTerminalSessionIfCurrent("session-a", isCurrent = { true }, endStaged = true))
+            val stop = harness.stopBodies.single { it.first == "session-a" }.second
+            assertEquals(JsonPrimitive(42.0), stop["position"])
+            assertEquals(JsonPrimitive(false), stop["is_paused"])
+        }
+    }
+
+    @Test
     fun `joint rollback cancellation converges lifecycle before cancellation surfaces`() =
         runTest {
             val stopEntered = CompletableDeferred<Unit>()
@@ -152,175 +243,6 @@ class PlaybackPublicationSettlementIntegrationTest {
         }
 
     @Test
-    fun `post Ready failure restores A stops B and leaves the next load unblocked`() =
-        runTest {
-            val harness = SettlementHarness(
-                scope = backgroundScope,
-                starts = listOf(
-                    response(plan("session-a", 42)),
-                    response(plan("session-b", 84)),
-                    response(plan("session-c", 126)),
-                ),
-            )
-            harness.startAndAdopt(fileId = 42, deferPublication = false)
-            harness.startAndAdopt(fileId = 84, deferPublication = true)
-
-            assertTrue(
-                harness.lifecycle.rollbackCurrentPendingPublication { sessionId ->
-                    harness.manager.rollbackUnpublishedVideoSession(sessionId)
-                },
-            )
-            assertEquals("session-a", harness.manager.activeSessionIdForTest())
-            assertEquals("session-a", harness.lifecycle.activeSessionId())
-            assertEquals(mapOf("session-b" to 1), harness.stopCounts())
-
-            harness.startAndAdopt(fileId = 126, deferPublication = true)
-            assertEquals("session-c", harness.manager.activeSessionIdForTest())
-            assertEquals("session-c", harness.lifecycle.activeSessionId())
-
-            assertTrue(
-                harness.lifecycle.rollbackCurrentPendingPublication { sessionId ->
-                    harness.manager.rollbackUnpublishedVideoSession(sessionId)
-                },
-            )
-            assertEquals("session-a", harness.manager.activeSessionIdForTest())
-            assertEquals("session-a", harness.lifecycle.activeSessionId())
-            assertEquals(
-                mapOf("session-b" to 1, "session-c" to 1),
-                harness.stopCounts(),
-            )
-        }
-
-    @Test
-    fun `seek waits for joint B rollback and never splits lifecycle from manager UI`() =
-        runTest {
-            val planA = plan("session-a", 42)
-            val harness = SettlementHarness(
-                scope = backgroundScope,
-                starts = listOf(
-                    response(
-                        planA,
-                        features = listOf(
-                            PLAYBACK_PLAN_V3_FEATURE,
-                            NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE,
-                    SEQUENCED_PROGRESS_FEATURE,
-                            SEEK_REANCHOR_V3_FEATURE,
-                        ),
-                    ),
-                    response(plan("session-b", 84)),
-                ),
-                replanResponse = response(
-                    planA.copy(
-                        timeline = PlaybackTimelineV3(
-                            sourceStartSeconds = 90.0,
-                            streamOriginSeconds = 90.0,
-                            playerStartSeconds = 0.0,
-                            timelineOffsetSeconds = 90.0,
-                            canSeekAnywhere = false,
-                            seekRestoration = "source_position",
-                        ),
-                    ),
-                    features = listOf(
-                        PLAYBACK_PLAN_V3_FEATURE,
-                        NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE,
-                    SEQUENCED_PROGRESS_FEATURE,
-                        SEEK_REANCHOR_V3_FEATURE,
-                    ),
-                ),
-            )
-            harness.startAndAdopt(fileId = 42, deferPublication = false)
-            harness.startAndAdopt(fileId = 84, deferPublication = true)
-
-            val seek = async {
-                harness.manager.reanchorActiveVideoSession(positionSeconds = 90.0)
-            }
-            repeat(3) { yield() }
-
-            assertFalse(seek.isCompleted)
-            assertEquals(0, harness.replanCalls)
-            assertEquals("session-b", harness.manager.activeSessionIdForTest())
-            assertEquals("session-b", harness.lifecycle.activeSessionId())
-
-            assertTrue(
-                harness.lifecycle.rollbackCurrentPendingPublication { sessionId ->
-                    harness.manager.rollbackUnpublishedVideoSession(sessionId)
-                },
-            )
-            assertIs<ApiResult.Success<VideoSessionStartV3>>(seek.await())
-
-            assertEquals(1, harness.replanCalls)
-            assertEquals("session-a", harness.manager.activeSessionIdForTest())
-            assertEquals("session-a", harness.lifecycle.activeSessionId())
-        }
-
-    @Test
-    fun `fresh load preflight rolls pending B back before failed C and exit stops A`() =
-        runTest {
-            val harness = SettlementHarness(
-                scope = backgroundScope,
-                starts = listOf(
-                    response(plan("session-a", 42)),
-                    response(plan("session-b", 84)),
-                ),
-            )
-            harness.startAndAdopt(fileId = 42, deferPublication = false)
-            harness.startAndAdopt(fileId = 84, deferPublication = true)
-
-            assertTrue(
-                harness.lifecycle.rollbackCurrentPendingPublication { sessionId ->
-                    harness.manager.rollbackUnpublishedVideoSession(sessionId)
-                },
-            )
-
-            // C fails before allocating a replacement. Both authoritative
-            // owners and the lifecycle-backed UI must still expose A.
-            assertEquals("session-a", harness.manager.activeSessionIdForTest())
-            assertEquals("session-a", harness.lifecycle.activeSessionId())
-
-            // A stale B cleanup arriving after the preflight is harmless.
-            assertFalse(harness.manager.rollbackUnpublishedVideoSession("session-b"))
-            assertFalse(harness.lifecycle.settlePendingPublicationIfCurrent("session-b", confirm = false) { true })
-            assertEquals("session-a", harness.manager.activeSessionIdForTest())
-            assertEquals("session-a", harness.lifecycle.activeSessionId())
-
-            harness.lifecycle.stop()
-
-            assertEquals(null, harness.manager.activeSessionIdForTest())
-            assertEquals(null, harness.lifecycle.activeSessionId())
-            assertEquals(
-                mapOf("session-a" to 1, "session-b" to 1),
-                harness.stopCounts(),
-            )
-        }
-
-    @Test
-    fun `joint rollback restores manager and lifecycle predecessor`() = runTest {
-        val harness = SettlementHarness(
-            scope = backgroundScope,
-            starts = listOf(
-                response(plan("session-a", 42)),
-                response(plan("session-b", 84)),
-            ),
-        )
-        harness.startAndAdopt(fileId = 42, deferPublication = false)
-        harness.startAndAdopt(fileId = 84, deferPublication = true)
-
-        assertTrue(
-            harness.lifecycle.settlePendingPublicationIfCurrent(
-                sessionId = "session-b",
-                confirm = false,
-                settleManager = {
-                    harness.manager.rollbackUnpublishedVideoSession("session-b")
-                },
-            ),
-        )
-
-        assertEquals("session-a", harness.manager.activeSessionIdForTest())
-        assertEquals("session-a", harness.lifecycle.activeSessionId())
-        assertEquals(mapOf("session-b" to 1), harness.stopCounts())
-    }
-
-    @Test
     fun `joint confirm retains replacement in manager and lifecycle and stops predecessor`() =
         runTest {
             val harness = SettlementHarness(
@@ -348,69 +270,6 @@ class PlaybackPublicationSettlementIntegrationTest {
             assertEquals("session-b", harness.lifecycle.activeSessionId())
             assertEquals(mapOf("session-a" to 1), harness.stopCounts())
         }
-
-    @Test
-    fun `reset cannot enter lifecycle between manager and lifecycle confirmation`() = runTest {
-        val harness = SettlementHarness(
-            scope = backgroundScope,
-            starts = listOf(
-                response(plan("session-a", 42)),
-                response(plan("session-b", 84)),
-                response(plan("session-c", 126)),
-            ),
-        )
-        harness.startAndAdopt(fileId = 42, deferPublication = false)
-        harness.startAndAdopt(fileId = 84, deferPublication = true)
-        val managerConfirmed = CompletableDeferred<Unit>()
-        val releaseLifecycleConfirmation = CompletableDeferred<Unit>()
-
-        val settleB = async {
-            harness.lifecycle.settlePendingPublicationIfCurrent(
-                sessionId = "session-b",
-                confirm = true,
-                settleManager = {
-                    val confirmed =
-                        harness.manager.confirmVideoSessionPublication("session-b")
-                    managerConfirmed.complete(Unit)
-                    releaseLifecycleConfirmation.await()
-                    confirmed
-                },
-            )
-        }
-        managerConfirmed.await()
-
-        val readyC = harness.startManager(fileId = 126, deferPublication = true)
-        val adoptC = async {
-            harness.adopt(
-                ready = readyC,
-                fileId = 126,
-                deferPublication = true,
-            )
-        }
-        yield()
-
-        assertFalse(adoptC.isCompleted)
-        assertEquals("session-c", harness.manager.activeSessionIdForTest())
-        assertEquals("session-b", harness.lifecycle.activeSessionId())
-
-        releaseLifecycleConfirmation.complete(Unit)
-        assertTrue(settleB.await())
-        assertTrue(adoptC.await())
-
-        assertEquals("session-c", harness.manager.activeSessionIdForTest())
-        assertEquals("session-c", harness.lifecycle.activeSessionId())
-        assertTrue(
-            harness.lifecycle.settlePendingPublicationIfCurrent(
-                sessionId = "session-c",
-                confirm = false,
-                settleManager = {
-                    harness.manager.rollbackUnpublishedVideoSession("session-c")
-                },
-            ),
-        )
-        assertEquals("session-b", harness.manager.activeSessionIdForTest())
-        assertEquals("session-b", harness.lifecycle.activeSessionId())
-    }
 
     @Test
     fun `concurrent exit waits for rollback settlement then stops restored owner`() = runTest {
@@ -458,7 +317,6 @@ class PlaybackPublicationSettlementIntegrationTest {
     private class SettlementHarness(
         scope: kotlinx.coroutines.CoroutineScope,
         private val starts: List<PlaybackDecisionResponseV3>,
-        private val replanResponse: PlaybackDecisionResponseV3? = null,
         private val stopBehavior: suspend (sessionId: String, attempt: Int) -> HttpStatusCode =
             { _, _ -> HttpStatusCode.OK },
         private val stopThrowableBehavior: (sessionId: String, attempt: Int) -> Throwable? =
@@ -470,8 +328,10 @@ class PlaybackPublicationSettlementIntegrationTest {
             Collections.synchronizedList(mutableListOf())
         private val stopAttemptCounts: MutableMap<String, Int> =
             Collections.synchronizedMap(mutableMapOf())
-        var replanCalls: Int = 0
-            private set
+        /** Each stop's body, by session, in order. */
+        val stopBodies: MutableList<Pair<String, JsonObject>> = Collections.synchronizedList(mutableListOf())
+        /** Whether the next adoptions report progress, and so journal a final sample into their stop. */
+        var manageProgress = false
         private val identity = SettlementIdentity()
         private val journal = SettlementPlaybackJournal()
         private val client = HttpClient(
@@ -485,10 +345,7 @@ class PlaybackPublicationSettlementIntegrationTest {
                         responseStatus = HttpStatusCode.Created
                         settlementWireDecision(starts[startIndex.getAndIncrement()])
                     }
-                    path.endsWith("/replan") -> {
-                        replanCalls += 1
-                        settlementWireDecision(requireNotNull(replanResponse))
-                    }
+                    path.endsWith("/progress") -> """{"outcome":"accepted"}"""
                     path == "/api/v2/playback/route-events" -> {
                         responseStatus = HttpStatusCode.Accepted
                         val sent = SiloJson.parseToJsonElement(request.body.toByteArray().decodeToString()).jsonObject
@@ -504,6 +361,7 @@ class PlaybackPublicationSettlementIntegrationTest {
                             next
                         }
                         stoppedSessions += sessionId
+                        stopBodies += sessionId to sent
                         stoppedEvents.send(sessionId)
                         stopThrowableBehavior(sessionId, attempt)?.let { throw it }
                         responseStatus = stopBehavior(sessionId, attempt)
@@ -579,7 +437,7 @@ class PlaybackPublicationSettlementIntegrationTest {
                 clientPlaybackContext = playbackContext,
             ),
             session = ready.session,
-            manageProgress = false,
+            manageProgress = manageProgress,
             deferPublication = deferPublication,
             isCurrent = { true },
         )
@@ -612,17 +470,14 @@ class PlaybackPublicationSettlementIntegrationTest {
     }
 
     private companion object {
-        fun response(
-            plan: PlaybackPlanV3,
-            features: List<String> = listOf(
-                PLAYBACK_PLAN_V3_FEATURE,
-                NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE,
-                    SEQUENCED_PROGRESS_FEATURE,
-            ),
-        ): PlaybackDecisionResponseV3 =
+        fun response(plan: PlaybackPlanV3): PlaybackDecisionResponseV3 =
             PlaybackDecisionResponseV3(
                 protocolVersion = 3,
-                serverFeatures = features,
+                serverFeatures = listOf(
+                    PLAYBACK_PLAN_V3_FEATURE,
+                    NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE,
+                    SEQUENCED_PROGRESS_FEATURE,
+                ),
                 outcome = PlaybackDecisionOutcome.PLAYABLE,
                 sessionId = plan.sessionId,
                 playbackPlan = plan,

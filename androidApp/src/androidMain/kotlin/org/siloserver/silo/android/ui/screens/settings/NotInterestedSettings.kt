@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
@@ -35,11 +37,12 @@ import org.siloserver.silo.common.catalog.notInterestedCaption
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.viewmodel.NotInterestedListUiState
 import org.siloserver.silo.viewmodel.NotInterestedListViewModel
 
 /**
- * Settings → Not Interested (web Settings › Personalize): the titles the
- * profile marked, newest first, each with Show in Recommendations.
+ * Settings → General → Not Interested (web Settings › Personalize): the titles
+ * the profile marked, newest first, each with Show in Recommendations.
  */
 @Composable
 fun SettingsNotInterestedScreen(
@@ -48,56 +51,76 @@ fun SettingsNotInterestedScreen(
     viewModel: NotInterestedListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    SettingsPageScaffold(
+        title = stringResource(CommonR.string.settings_notInterested_title),
+        onBackClick = onBackClick,
+        itemGap = TitleGap,
+    ) { notInterestedTitles(state, viewModel, onItemClick) }
+}
 
-    SettingsPageScaffold(title = stringResource(CommonR.string.settings_notInterested_title), onBackClick = onBackClick) {
-        item(key = "description") {
-            SettingsSectionFooter(stringResource(CommonR.string.settings_notInterested_description))
-        }
-        when {
-            state.isLoading -> item(key = "loading") {
-                SettingsSection(title = null) {
-                    SettingsProse(body = stringResource(CommonR.string.settings_notInterested_loading))
-                }
+/** The same list in the tablet's detail pane. */
+@Composable
+internal fun SettingsNotInterestedPane(
+    onItemClick: (String) -> Unit,
+    viewModel: NotInterestedListViewModel = koinViewModel(),
+) {
+    val state by viewModel.uiState.collectAsState()
+    // The view model outlives the pane, so each opening reads the marks again.
+    LaunchedEffect(viewModel) { viewModel.reloadIfSettled() }
+    SettingsSplitDetailLazyColumn(itemGap = TitleGap) { notInterestedTitles(state, viewModel, onItemClick) }
+}
+
+private val TitleGap = 10.dp
+
+private fun LazyListScope.notInterestedTitles(
+    state: NotInterestedListUiState,
+    viewModel: NotInterestedListViewModel,
+    onItemClick: (String) -> Unit,
+) {
+    item(key = "description") {
+        SettingsSectionFooter(stringResource(CommonR.string.settings_notInterested_description))
+    }
+    when {
+        state.isLoading -> item(key = "loading") {
+            SettingsSection(title = null) {
+                SettingsProse(body = stringResource(CommonR.string.settings_notInterested_loading))
             }
-            state.loadFailed -> item(key = "load-failed") {
-                SettingsSection(title = null) {
-                    SettingsProse(body = stringResource(CommonR.string.settings_notInterested_loadFailed))
-                    SettingsButtonRow(
-                        label = stringResource(CommonR.string.common_retry),
-                        onClick = viewModel::retry,
-                        labelColor = SiloOnSurface,
+        }
+        state.loadFailed -> item(key = "load-failed") {
+            SettingsSection(title = null) {
+                SettingsProse(body = stringResource(CommonR.string.settings_notInterested_loadFailed))
+                SettingsButtonRow(
+                    label = stringResource(CommonR.string.common_retry),
+                    onClick = viewModel::retry,
+                    labelColor = SiloOnSurface,
+                )
+            }
+        }
+        state.isEmpty -> item(key = "empty") {
+            SettingsSection(title = null) {
+                SettingsProse(body = stringResource(CommonR.string.settings_notInterested_empty))
+            }
+        }
+        else -> {
+            items(state.items, key = { "title-${it.contentId}" }) { item ->
+                SettingsSectionCard {
+                    NotInterestedRow(
+                        item = item,
+                        restoring = item.contentId in state.restoring,
+                        restoreFailed = item.contentId in state.restoreFailed,
+                        onClick = { onItemClick(item.contentId) },
+                        onRestore = { viewModel.restore(item.contentId) },
                     )
                 }
             }
-            state.isEmpty -> item(key = "empty") {
-                SettingsSection(title = null) {
-                    SettingsProse(body = stringResource(CommonR.string.settings_notInterested_empty))
-                }
-            }
-            else -> {
-                item(key = "titles") {
-                    SettingsSectionCard {
-                        state.items.forEachIndexed { index, item ->
-                            NotInterestedRow(
-                                item = item,
-                                showDivider = index > 0,
-                                restoring = item.contentId in state.restoring,
-                                restoreFailed = item.contentId in state.restoreFailed,
-                                onClick = { onItemClick(item.contentId) },
-                                onRestore = { viewModel.restore(item.contentId) },
-                            )
-                        }
-                    }
-                }
-                if (state.hasMore || state.loadMoreFailed) {
-                    item(key = "more") {
-                        LoadMoreFooter(
-                            loadedCount = state.items.size,
-                            loading = state.isLoadingMore,
-                            failed = state.loadMoreFailed,
-                            onLoadMore = viewModel::loadMore,
-                        )
-                    }
+            if (state.hasMore || state.loadMoreFailed) {
+                item(key = "more") {
+                    LoadMoreFooter(
+                        loadedCount = state.items.size,
+                        loading = state.isLoadingMore,
+                        failed = state.loadMoreFailed,
+                        onLoadMore = viewModel::loadMore,
+                    )
                 }
             }
         }
@@ -107,7 +130,6 @@ fun SettingsNotInterestedScreen(
 @Composable
 private fun NotInterestedRow(
     item: BrowseItem,
-    showDivider: Boolean,
     restoring: Boolean,
     restoreFailed: Boolean,
     onClick: () -> Unit,
@@ -116,7 +138,6 @@ private fun NotInterestedRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .settingsRowDivider(showDivider)
             .clickable(onClick = onClick)
             .padding(horizontal = SettingsDimens.rowHorizontalPadding, vertical = SettingsDimens.rowVerticalPadding),
         verticalAlignment = Alignment.CenterVertically,

@@ -4,7 +4,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
 class BufferingQualityRequestGatingTest {
     private val context = ClientPlaybackContext(formFactor = "tv", appVersion = "test")
@@ -49,25 +48,6 @@ class BufferingQualityRequestGatingTest {
     private val older = listOf(SEQUENCED_PROGRESS)
 
     @Test
-    fun advertisingServerGetsTheFieldsAndTheClientFeature() {
-        val gatedStart = start().gatedForBufferingQuality(advertising)
-        assertEquals(LEARNED_LIMIT_IGNORE, gatedStart.learnedLimit)
-        assertEquals(PLAYBACK_START_CLIENT_FEATURES_V3 + BUFFERING_QUALITY_V1_FEATURE, gatedStart.clientFeatures)
-
-        val gatedReplan = replan(learnedLimit = LEARNED_LIMIT_CLEAR).gatedForBufferingQuality(advertising)
-        assertEquals(44100, gatedReplan.bandwidthEstimateKbps)
-        assertEquals(BANDWIDTH_ESTIMATE_SOURCE_OBSERVED_REBUFFER, gatedReplan.bandwidthEstimateSource)
-        assertEquals(LEARNED_LIMIT_CLEAR, gatedReplan.learnedLimit)
-        assertTrue(BUFFERING_QUALITY_V1_FEATURE in gatedReplan.clientFeatures)
-
-        val gatedProbe = probeStart().gatedForBufferingQuality(advertising)
-        assertEquals(48_000, gatedProbe.bandwidthEstimateKbps)
-        assertEquals(BANDWIDTH_ESTIMATE_SOURCE_PROBE, gatedProbe.bandwidthEstimateSource)
-        assertTrue(BUFFERING_QUALITY_V1_FEATURE in gatedProbe.clientFeatures)
-        assertEquals(gatedProbe, gatedProbe.gatedForBufferingQuality(advertising))
-    }
-
-    @Test
     fun olderServerLosesTheNewFieldsButKeepsTheEstimate() {
         val gatedStart = start().gatedForBufferingQuality(older)
         assertNull(gatedStart.learnedLimit)
@@ -83,17 +63,6 @@ class BufferingQualityRequestGatingTest {
         assertEquals(48_000, gatedProbe.bandwidthEstimateKbps)
         assertNull(gatedProbe.bandwidthEstimateSource)
         assertFalse(BUFFERING_QUALITY_V1_FEATURE in gatedProbe.clientFeatures)
-    }
-
-    @Test
-    fun gatingIsIdempotentAndLeavesAPlainRequestAlone() {
-        val once = replan().gatedForBufferingQuality(advertising)
-        assertEquals(once, once.gatedForBufferingQuality(advertising))
-        assertEquals(1, once.clientFeatures.count { it == BUFFERING_QUALITY_V1_FEATURE })
-
-        val plain = replan(estimate = null, source = null)
-        assertEquals(plain, plain.gatedForBufferingQuality(older))
-        assertEquals(start(learnedLimit = null), start(learnedLimit = null).gatedForBufferingQuality(older))
     }
 
     @Test

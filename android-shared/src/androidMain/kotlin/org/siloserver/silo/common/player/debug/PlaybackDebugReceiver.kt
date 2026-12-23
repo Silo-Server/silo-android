@@ -8,6 +8,7 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import org.json.JSONArray
 import org.json.JSONObject
 import org.koin.java.KoinJavaComponent
 import org.siloserver.silo.common.BuildConfig
@@ -15,7 +16,11 @@ import org.siloserver.silo.cast.SiloCastProtocol
 import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.cast.SiloCastNsdBrowser
 import org.siloserver.silo.common.cast.SiloCastTarget
+import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.direct.SiloDirectCoordinator
 import org.siloserver.silo.common.player.ActivePlayerHolder
+import org.siloserver.silo.common.player.updatedVideoDecoderCounters
+import org.siloserver.silo.common.player.audio.AppPackedFallback
 import org.siloserver.silo.common.player.watchparty.WatchPartyDebugRegistry
 import org.siloserver.silo.repository.WatchTogetherRepository
 
@@ -31,6 +36,12 @@ import org.siloserver.silo.repository.WatchTogetherRepository
  *     -a org.siloserver.silo.debug.PLAYBACK_STATUS
  * Command:
  *   ... -a org.siloserver.silo.debug.PLAYBACK_COMMAND --es cmd seek --el positionMs 300000
+ * Force the next IEC 61937 open to fail, to see the decode fallback (`--ez on false` undoes it):
+ *   ... -a org.siloserver.silo.debug.PLAYBACK_COMMAND --es cmd iecFailOpen --ez on true
+ * Keep the Silo Direct path from coming up (the API host's node key is replaced
+ * with one no host has; `--ez on false` undoes it, as does a new process). Not a
+ * cut network: the engine may still hold a path to the real host.
+ *   ... -a org.siloserver.silo.debug.PLAYBACK_COMMAND --es cmd directUnreachable --ez on true
  * Remote Control (emulators sit behind NAT that mDNS can't cross):
  *   ... -a org.siloserver.silo.debug.CAST_STATUS    (TV: the live port + TXT record)
  *   ... -a org.siloserver.silo.debug.CAST_TARGET --es host 10.0.2.2 --ei port 4711 \
@@ -108,9 +119,22 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
         json.put("sampledElapsedMs", SystemClock.elapsedRealtime())
         json.put("sampledWallMs", System.currentTimeMillis())
         partyJson()?.let { json.put("party", it) }
+        directJson(SiloDirect.coordinator)?.let { json.put("direct", it) }
         PlaybackDebugState.screenError?.let { json.put("screenError", it) }
         PlaybackDebugState.screenPositionSec?.let { json.put("screenPositionSec", it) }
         PlaybackDebugState.screenDurationSec?.let { json.put("screenDurationSec", it) }
+        PlaybackDebugState.subtitleBrightness?.let { brightness ->
+            json.put(
+                "subtitleBrightness",
+                JSONObject()
+                    .put("decodedDynamicRange", brightness.decodedDynamicRange)
+                    .put("activeDynamicRange", brightness.activeDynamicRange)
+                    .put("sdr", brightness.sdr)
+                    .put("hdr", brightness.hdr)
+                    .put("dolbyVision", brightness.dolbyVision)
+                    .put("effectivePercent", brightness.effectivePercent),
+            )
+        }
         if (player == null) {
             return json.put("player", "none")
         }
@@ -141,10 +165,35 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
         (player as? ExoPlayer)?.let { exo ->
             exo.videoFormat?.let { json.put("videoFormat", Format.toLogString(it)) }
             exo.audioFormat?.let { json.put("audioFormat", Format.toLogString(it)) }
-            exo.videoDecoderCounters?.let { counters ->
+            exo.updatedVideoDecoderCounters()?.let { counters ->
                 json.put("droppedFrames", counters.droppedBufferCount)
                 json.put("renderedFrames", counters.renderedOutputBufferCount)
             }
+        }
+        return json
+    }
+
+    /** Silo Direct's client and status; never a ticket, node key or capability document. */
+    internal fun directJson(coordinator: SiloDirectCoordinator?): JSONObject? {
+        val state = coordinator?.state?.value ?: return null
+        val json = JSONObject().put("client", state.hasClient)
+        // The debug switch that keeps the direct path from coming up, and whether the document
+        // the client holds is the one with the key replaced (a fetch must bring it first).
+        json.put("unreachable", coordinator.unreachable)
+        json.put("unreachableHandedOver", coordinator.unreachableHandedOver)
+        // The playing plan's own transport and executor, never its URLs.
+        SiloDirect.playing?.let { route ->
+            json.put("playingTransport", route.mediaTransport)
+            json.put("playingExecutor", route.executor)
+        }
+        state.reason?.let { json.put("reason", it) }
+        state.status?.let { status ->
+            json.put("engine", status.engine)
+            json.put("path", status.path)
+            json.put("advice", status.advice)
+            json.put("adviceReason", status.adviceReason)
+            json.put("facts", JSONArray(status.facts))
+            json.put("pendingActions", JSONArray(status.actions.map { it.type }))
         }
         return json
     }
@@ -203,6 +252,21 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
         val json = JSONObject()
         val cmd = intent.getStringExtra(EXTRA_CMD)
         json.put("cmd", cmd ?: "missing")
+        // Needs no player: it applies to the next IEC 61937 track opened.
+        if (cmd == "iecFailOpen") {
+            val on = intent.getBooleanExtra(EXTRA_ON, false)
+            AppPackedFallback.forceOpenFailure = on
+            if (!on) AppPackedFallback.clear()
+            return json.put("ok", true).put("forceOpenFailure", on)
+        }
+        // Needs no player either: the next capability handover takes it.
+        if (cmd == "directUnreachable") {
+            val coordinator = SiloDirect.coordinator
+                ?: return json.put("ok", false).put("reason", "no Direct coordinator")
+            val on = intent.getBooleanExtra(EXTRA_ON, false)
+            coordinator.debugUnreachable(on)
+            return json.put("ok", true).put("unreachable", on)
+        }
         if (player == null) {
             return json.put("ok", false).put("reason", "no active player")
         }
@@ -229,6 +293,7 @@ class PlaybackDebugReceiver : BroadcastReceiver() {
         const val ACTION_CAST_TARGET = "org.siloserver.silo.debug.CAST_TARGET"
         const val EXTRA_CMD = "cmd"
         const val EXTRA_POSITION_MS = "positionMs"
+        const val EXTRA_ON = "on"
         const val EXTRA_HOST = "host"
         const val EXTRA_PORT = "port"
         const val EXTRA_NAME = "name"

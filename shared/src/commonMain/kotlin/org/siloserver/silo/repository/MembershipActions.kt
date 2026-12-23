@@ -204,5 +204,5 @@ class MembershipActions(private val port: MembershipPort?, private val identity:
 fun MediaItemUserState.withMembership(kind: MembershipPort.Kind, present: Boolean): MediaItemUserState = when (kind) {
     MembershipPort.Kind.FAVORITE -> copy(isFavorite = present)
     MembershipPort.Kind.WATCHLIST -> copy(inWatchlist = present)
-    MembershipPort.Kind.NOT_INTERESTED -> copy(notInterested = present)
+    MembershipPort.Kind.NOT_INTERESTED -> if (notInterested == null) this else copy(notInterested = present)
 }

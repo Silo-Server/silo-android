@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.common.ui.components.EpisodeRangeCountTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -62,6 +64,9 @@ sealed class TvHeroFactToken {
     data class ExternalRating(val rating: DisplayRating) : TvHeroFactToken()
     data class Rating(val value: String) : TvHeroFactToken()
     data class Chip(val value: String) : TvHeroFactToken()
+
+    /** "2 episodes" with a stack icon: the row's one video plays [count] episodes. */
+    data class EpisodeCount(val count: Int) : TvHeroFactToken()
 }
 
 /**
@@ -166,6 +171,12 @@ private fun FactToken(token: TvHeroFactToken, style: TextStyle) {
             )
             Text(text = token.value, style = style, maxLines = 1)
         }
+        is TvHeroFactToken.EpisodeCount -> EpisodeRangeCountTag(
+            count = token.count,
+            color = style.color,
+            fontSize = style.fontSize,
+            iconSize = with(LocalDensity.current) { style.fontSize.toDp() },
+        )
         is TvHeroFactToken.Chip -> Text(
             text = formatChipLabel(token.value),
             style = style.merge(

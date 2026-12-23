@@ -8,7 +8,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import org.siloserver.silo.repository.port.CatalogCacheScope
 
 /**
- * Bumps when the active profile's metadata language changes on this device.
+ * Bumps when the active profile changes its metadata language or edits the catalog.
  *
  * The server localizes titles and descriptions per profile, so every catalog
  * list on screen holds text in the old language until it is read again. Home,
