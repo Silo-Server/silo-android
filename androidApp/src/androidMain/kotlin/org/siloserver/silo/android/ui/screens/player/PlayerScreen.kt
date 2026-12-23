@@ -410,13 +410,25 @@ fun PlayerScreen(
         mutableFloatStateOf(currentBrightness())
     }
 
+    fun setWindowBrightness(level: Float?) {
+        val window = activity?.window ?: return
+        val attributes = window.attributes
+        attributes.screenBrightness = level ?: -1f
+        window.attributes = attributes
+    }
+
     DisposableEffect(activity, originalWindowBrightness) {
-        onDispose {
-            val window = activity?.window ?: return@onDispose
-            val attributes = window.attributes
-            attributes.screenBrightness = originalWindowBrightness ?: -1f
-            window.attributes = attributes
-        }
+        onDispose { setWindowBrightness(originalWindowBrightness) }
+    }
+
+    // A small window would hold the whole phone at the player's level, so
+    // Picture in Picture gives the phone its own brightness back, as on Apple.
+    // Below the effect above, so leaving the player still ends on the original.
+    DisposableEffect(activity, isInPictureInPictureMode) {
+        if (!isInPictureInPictureMode) return@DisposableEffect onDispose {}
+        val playerLevel = activity?.window?.attributes?.screenBrightness
+        setWindowBrightness(originalWindowBrightness)
+        onDispose { setWindowBrightness(playerLevel) }
     }
 
     // Google Cast (Chromecast). Distinct from the NSD/mDNS SiloCast device
@@ -2332,11 +2344,7 @@ fun PlayerScreen(
                         onSetBrightness = { fraction ->
                             val appliedBrightness = fraction.coerceIn(MIN_PLAYER_BRIGHTNESS, 1f)
                             playerBrightnessFraction = appliedBrightness
-                            activity?.window?.let { window ->
-                                val attributes = window.attributes
-                                attributes.screenBrightness = appliedBrightness
-                                window.attributes = attributes
-                            }
+                            setWindowBrightness(appliedBrightness)
                         },
                         spinnerVisible = spinnerVisible && activeTabletopPaneLayout == null,
                         // One Cast session at a time, so the rooms wait until it ends.
