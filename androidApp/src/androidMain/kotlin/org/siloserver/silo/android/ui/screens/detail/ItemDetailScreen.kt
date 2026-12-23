@@ -433,6 +433,7 @@ fun ItemDetailScreen(
     val allowedVideoQualities = downloadCapability?.allowedQualities()
         ?: DownloadQuality.entries.toList()
     var pendingCancelDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingLargeDownload by remember { mutableStateOf<LargeDownload?>(null) }
     val savedDownloadQuality by playerSettingsStore.defaultDownloadQualityFlow
         .collectAsState(initial = DownloadQuality.Original.wire)
     /** The Download Options sheet on screen, if any. */
@@ -445,6 +446,7 @@ fun ItemDetailScreen(
 
     fun runDownloadQualityAction(
         requirePermission: Boolean = true,
+        version: FileVersion,
         options: DownloadOptionsRequest? = null,
         allowedQualities: List<DownloadQuality> = allowedVideoQualities,
         action: (DownloadQuality) -> Unit,
@@ -455,8 +457,11 @@ fun ItemDetailScreen(
             val presets = allowedQualities.ifEmpty { listOf(DownloadQuality.Original) }
             if (presets.size <= 1 || options == null) {
                 // A single choice (books, or a transcode-disabled account) needs
-                // no sheet — download it directly at the only allowed quality.
-                action(presets.first())
+                // no sheet — download it directly at the only allowed quality,
+                // after the size warning the sheet would have shown.
+                val quality = presets.first()
+                val large = LargeDownload.of(version, quality, downloadStorage.usableSpaceBytes()) { action(quality) }
+                if (large != null) pendingLargeDownload = large else action(quality)
             } else {
                 downloadOptions = options
             }
@@ -465,6 +470,7 @@ fun ItemDetailScreen(
 
     fun runDownloadTap(
         downloadState: DetailDownloadState,
+        version: FileVersion,
         directAction: () -> Unit,
         qualityAction: (DownloadQuality) -> Unit,
         options: DownloadOptionsRequest? = null,
@@ -474,6 +480,7 @@ fun ItemDetailScreen(
             !downloadState.isDownloaded && downloadState.progress == null -> {
                 runDownloadQualityAction(
                     requirePermission = true,
+                    version = version,
                     options = options,
                     allowedQualities = allowedQualities,
                     action = qualityAction,
@@ -715,6 +722,7 @@ fun ItemDetailScreen(
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
+                                        version = version,
                                         directAction = {
                                             viewModel.onDownloadTapped(
                                                 version,
@@ -728,6 +736,7 @@ fun ItemDetailScreen(
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                                 downloadQuality = quality,
+                                                startOnly = true,
                                             )
                                         },
                                         // Bitrate presets are video-only; audiobooks
@@ -783,6 +792,7 @@ fun ItemDetailScreen(
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
+                                        version = version,
                                         directAction = {
                                             viewModel.onDownloadTapped(
                                                 version,
@@ -796,6 +806,7 @@ fun ItemDetailScreen(
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                                 downloadQuality = quality,
+                                                startOnly = true,
                                             )
                                         },
                                         // eBooks have no bitrate variants — download
@@ -1118,6 +1129,7 @@ fun ItemDetailScreen(
                                     {
                                         runDownloadTap(
                                             downloadState = episodeDownloadState,
+                                            version = version,
                                             directAction = {
                                                 viewModel.onDownloadTapped(
                                                     episodeDownloadVersion ?: version, episode.title,
@@ -1130,6 +1142,7 @@ fun ItemDetailScreen(
                                                     version, episode.title,
                                                     forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
                                                     downloadQuality = quality,
+                                                    startOnly = true,
                                                     episode = episode,
                                                 )
                                             },
@@ -1350,6 +1363,7 @@ fun ItemDetailScreen(
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
+                                        version = v,
                                         directAction = {
                                             viewModel.onDownloadTapped(
                                                 downloadVersion ?: v,
@@ -1363,6 +1377,7 @@ fun ItemDetailScreen(
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                                 downloadQuality = quality,
+                                                startOnly = true,
                                             )
                                         },
                                         options = movieDownloadOptions,
@@ -1437,6 +1452,18 @@ fun ItemDetailScreen(
                 onLaunched = onOpenCastRemote,
                 onOpenRemote = onOpenCastRemote,
                 controller = siloCastController,
+            )
+        }
+
+        pendingLargeDownload?.let { large ->
+            LargeDownloadDialog(
+                large = large,
+                onConfirm = {
+                    pendingLargeDownload = null
+                    // The right can be withdrawn while the question is up.
+                    if (mayStartDownloads(viewModel.downloadCapability.value)) large.start()
+                },
+                onDismiss = { pendingLargeDownload = null },
             )
         }
 
