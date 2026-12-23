@@ -89,8 +89,12 @@ class OtherDownloads(
 
     private fun Owner.owns(row: ScopedDownloadSidecar): Boolean =
         row.serverId == serverId && row.profileId == profileId &&
-            // Files saved before accounts existed also belong to the account that took them over.
-            (row.accountId == accountId || (row.accountId.isEmpty() && storage.legacyFilesOwner(serverId) == accountId))
+            // Files saved before accounts existed also belong to the account that takes them over.
+            (row.accountId == accountId || (row.accountId.isEmpty() && legacyOwner(serverId) == accountId))
+
+    /** The account to take them over may not have done so yet: that needs free space, and waits for the startup pass. */
+    private fun legacyOwner(serverId: String): String? = storage.legacyFilesOwner(serverId)
+        ?: registry.accounts.value.firstOrNull { it.serverId == serverId && it.adoptsLegacyData }?.localAccountId
 
     private fun savedBytes(row: ScopedDownloadSidecar): Long {
         val uri = row.sidecar.localUri
