@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import org.siloserver.silo.android.ui.theme.SiloBorder
 import org.siloserver.silo.android.ui.theme.SiloOnSurface
 import org.siloserver.silo.android.ui.theme.SiloSecondaryText
@@ -182,10 +182,15 @@ private fun SwipeToRevealCancel(
     val state = remember { AnchoredDraggableState(initialValue = false) }
     val latestOpenChange by rememberUpdatedState(onOpenChange)
     LaunchedEffect(state) {
-        snapshotFlow { state.settledValue }.drop(1).collect { latestOpenChange(it) }
+        // Reports the first value too, since a row that comes back into the list starts closed. Waits
+        // out the closing slide, so a row caught partway and let go open is reported open again.
+        snapshotFlow { state.settledValue.takeUnless { state.isAnimationRunning } }
+            .filterNotNull()
+            .collect { latestOpenChange(it) }
     }
-    LaunchedEffect(isOpen, canCancel) {
-        if (!isOpen || !canCancel) state.animateTo(false)
+    val mayStayOpen = isOpen && canCancel
+    LaunchedEffect(mayStayOpen) {
+        if (!mayStayOpen) state.animateTo(false)
     }
     Box(modifier) {
         if (onCancel != null) {
