@@ -131,17 +131,15 @@ class ManageCollectionTest {
 
     @Test
     fun aCollectionDeletedElsewhereCountsAsDeleted() {
-        val server = Server()
-        manageTest(server) { viewModel ->
-            server.gone = true
-            viewModel.openDialog(CollectionDialog.Rename)
-            await(viewModel) { it.dialogError != null }
-            assertFalse(viewModel.uiState.value.deleted)
-            viewModel.closeDialog()
-
-            viewModel.openDialog(CollectionDialog.Delete)
-            await(viewModel) { it.deleted }
-            assertTrue(server.writes.isEmpty())
+        for (dialog in CollectionDialog.entries) {
+            val server = Server()
+            manageTest(server) { viewModel ->
+                server.gone = true
+                viewModel.openDialog(dialog)
+                await(viewModel) { it.deleted }
+                assertNull(viewModel.uiState.value.dialog)
+                assertTrue(server.writes.isEmpty())
+            }
         }
     }
 

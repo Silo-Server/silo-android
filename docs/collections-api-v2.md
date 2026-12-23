@@ -23,7 +23,9 @@ sends the create-only `collection_type` field.
 
 The phone Collections page, opened from the For You menu, makes empty manual
 collections. If a create loses its response, the list is read again before another
-create, so one that did go through is not made twice.
+create. A new collection with the same name counts as the one just made. This makes
+a duplicate less likely but can't rule one out: the create may still finish after
+that read, and v2 has no request ID to match it by.
 
 The phone collection page offers Rename and Delete when the active profile made
 the collection. Each dialog fetches a canonical snapshot before it can write. After

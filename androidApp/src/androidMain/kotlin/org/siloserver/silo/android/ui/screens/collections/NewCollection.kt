@@ -62,7 +62,10 @@ class NewCollectionViewModel(private val repository: CollectionRepository) : Vie
         // A create already sent must report its result here.
         if (_uiState.value.isSaving) return
         job?.cancel()
-        _uiState.update { NewCollectionUiState(created = it.created) }
+        // After a lost response the collection may exist, so the list behind must reload.
+        val reload = if (unconfirmedName != null) 1 else 0
+        unconfirmedName = null
+        _uiState.update { NewCollectionUiState(created = it.created + reload) }
     }
 
     fun setName(name: String) = _uiState.update { it.copy(name = name) }
@@ -76,6 +79,7 @@ class NewCollectionViewModel(private val repository: CollectionRepository) : Vie
             val current = session ?: repository.newCollection()
             session = current
             val result = current?.load()
+            if (result.profileChanged()) forgetProfile()
             when {
                 result == null -> fail(uiText(CommonR.string.error_permission_denied))
                 result is ApiResult.Success -> {
@@ -113,16 +117,26 @@ class NewCollectionViewModel(private val repository: CollectionRepository) : Vie
             // The server may have made it. Read the list before another create.
             val lost = result.needsFreshRead()
             if (lost) unconfirmedName = name
+            val changed = result.profileChanged()
+            if (changed) forgetProfile()
             _uiState.update {
-                it.copy(isSaving = false, ready = !lost, error = result.errorText(CommonR.string.catalog_error_unknown))
+                it.copy(isSaving = false, ready = !lost && !changed, error = result.errorText(CommonR.string.catalog_error_unknown))
             }
         }
+    }
+
+    /** Another profile is active now. Its list can't show what happened to the old one's create. */
+    private fun forgetProfile() {
+        session = null
+        unconfirmedName = null
     }
 
     private fun fail(error: UiText) = _uiState.update { it.copy(ready = false, error = error) }
 
     private fun finish() = _uiState.update { NewCollectionUiState(created = it.created + 1) }
 }
+
+private fun ApiResult<*>?.profileChanged() = this is ApiResult.Error && error == "identity_changed"
 
 @Composable
 internal fun NewCollectionDialog(state: NewCollectionUiState, viewModel: NewCollectionViewModel) {

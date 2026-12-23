@@ -62,10 +62,13 @@ fun CollectionsScreen(
     OnViewerAccessChanged(koinInject<AccessChangeSignals>(), viewModel.accessChanges) { viewModel.refresh() }
 
     // Coming back from a collection renamed or deleted on its page, or after making one.
-    // The first load is still running when the page opens.
+    // The first load is still running when the page opens; one made during it needs a new load.
     val creating by newCollection.uiState.collectAsState()
     LaunchedEffect(creating.created) {
-        if (!viewModel.uiState.value.isLoading) viewModel.refresh()
+        when {
+            !viewModel.uiState.value.isLoading -> viewModel.refresh()
+            creating.created > 0 -> viewModel.loadCollections()
+        }
     }
     NewCollectionDialog(creating, newCollection)
 

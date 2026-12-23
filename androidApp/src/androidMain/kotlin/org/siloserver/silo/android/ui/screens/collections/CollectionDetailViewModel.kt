@@ -340,8 +340,7 @@ class CollectionDetailViewModel(
 
     /** Reads the version a write must match. Keeps the typed name when retried after a conflict. */
     fun loadEditor() {
-        val dialog = _uiState.value.dialog ?: return
-        if (_uiState.value.isSaving) return
+        if (_uiState.value.dialog == null || _uiState.value.isSaving) return
         dialogJob?.cancel()
         editor = null
         _uiState.update { it.copy(editorReady = false, dialogError = null) }
@@ -357,7 +356,7 @@ class CollectionDetailViewModel(
                         it.copy(title = name, draftName = if (draftEdited) it.draftName else name, editorReady = true)
                     }
                 }
-                dialog == CollectionDialog.Delete && result.isGone() -> finishDelete()
+                result.isGone() -> finishDelete()
                 else -> _uiState.update { it.copy(dialogError = result.errorText(CommonR.string.collections_error_load)) }
             }
         }

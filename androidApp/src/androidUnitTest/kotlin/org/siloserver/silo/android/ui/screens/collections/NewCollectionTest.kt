@@ -81,6 +81,32 @@ class NewCollectionTest {
             await(viewModel) { it.error != null }
             assertFalse(viewModel.uiState.value.isSaving)
             assertTrue(server.writes.isEmpty())
+
+            // The old profile's list can't be used again. Retry reads the new one's.
+            assertFalse(viewModel.uiState.value.ready)
+            viewModel.load()
+            await(viewModel) { it.ready }
+            viewModel.create()
+            await(viewModel) { !it.open }
+            assertEquals(1, server.writes.size)
+        }
+    }
+
+    @Test
+    fun cancellingAfterALostResponseStillReloadsTheList() {
+        val server = Server().apply { loseResponse = true }
+        createTest(server) { viewModel ->
+            viewModel.setName("Rainy days")
+            viewModel.create()
+            await(viewModel) { it.error != null }
+            viewModel.close()
+            assertFalse(viewModel.uiState.value.open)
+            assertEquals(1, viewModel.uiState.value.created)
+
+            viewModel.open()
+            await(viewModel) { it.ready }
+            viewModel.close()
+            assertEquals(1, viewModel.uiState.value.created)
         }
     }
 
@@ -92,7 +118,7 @@ class NewCollectionTest {
         val writes = mutableListOf<String>()
 
         private fun json(index: Int) =
-            """{"id":"c$index","name":"${names[index]}","collection_type":"manual","creator_profile_id":"viewer","profile_id":"viewer"}"""
+            """{"id":"c$index","name":"${names[index]}","collection_type":"manual","creator_profile_id":"$profile","profile_id":"$profile"}"""
 
         val client = HttpClient(
             MockEngine { request ->
