@@ -8634,6 +8634,11 @@ class TvPlayerViewModel(
                 ?: state.playbackPlan?.claims?.video?.let(planAffected)
                 ?: false
             if (!currentIsAffected) return@launch
+            // A TV with no HDR output gets the same picture either way.
+            val hdrOutput = capabilityDetector.detect(
+                forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first(),
+            ).hdr
+            if (!hdrOutput) return@launch
             Log.i(TAG, "output_toggle setting=$setting value=$value restart_in_place file_id=$fileId")
             // "In flight" until the replacement session is adopted AND has
             // frames moving — adoption is quick (~1s) but the viewer's wait is
