@@ -6,7 +6,6 @@ import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPick
 import org.siloserver.silo.common.i18n.localizedResources
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.android.ui.components.MediaActionRow
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,8 +20,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -31,8 +28,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -126,8 +121,6 @@ fun MovieDetailContent(
     modifier: Modifier = Modifier,
 ) {
     val addToCollection = rememberCollectionPicker(detail.contentId, detail.title, onCollectionsChanged)
-    var showAudioPicker by remember { mutableStateOf(false) }
-    var showSubtitlePicker by remember { mutableStateOf(false) }
 
     val dominantColor by rememberDominantColor(
         imageUrl = detail.backdropUrl,
@@ -213,24 +206,21 @@ fun MovieDetailContent(
                             )
                             if (audioTracks.isNotEmpty()) {
                                 PlaybackSelectorDivider()
-                                TrackSelectorRow(
-                                    icon = Icons.Outlined.AudioFile,
-                                    label = stringResource(CommonR.string.detail_audio),
+                                AudioSelectorRow(
                                     value = formatAudioValueLabel(
                                         resources,
                                         audioTracks,
                                         selectedAudioIndex,
                                         selectedVersion?.effectiveAudioTrackIndex,
                                     ),
-                                    onClick = { showAudioPicker = true },
-                                    interactive = audioTracks.size > 1,
+                                    tracks = audioTracks,
+                                    selectedIndex = selectedAudioIndex,
+                                    onSelect = onAudioSelected,
                                 )
                             }
                             if (subtitleTracks.isNotEmpty()) {
                                 PlaybackSelectorDivider()
-                                TrackSelectorRow(
-                                    icon = Icons.Outlined.ClosedCaption,
-                                    label = stringResource(CommonR.string.detail_subtitles),
+                                SubtitleSelectorRow(
                                     value = formatSubtitleValueLabel(
                                         resources,
                                         subtitleTracks,
@@ -239,8 +229,9 @@ fun MovieDetailContent(
                                         seriesOff = detail.effectiveSubtitleTrackSignature == null &&
                                             detail.effectiveSubtitleMode.equals("off", ignoreCase = true),
                                     ),
-                                    onClick = { showSubtitlePicker = true },
-                                    interactive = subtitleTracks.size > 1,
+                                    tracks = subtitleTracks,
+                                    selectedIndex = selectedSubtitleIndex,
+                                    onSelect = onSubtitleSelected,
                                 )
                             }
                         }
@@ -265,7 +256,6 @@ fun MovieDetailContent(
                                 MediaActionRow(
                                     text = stringResource(CommonR.string.detail_goToSeries),
                                     icon = Icons.Outlined.Tv,
-                                    accent = SiloAccent.Blue,
                                     navigates = true,
                                     onClick = {
                                         dismiss()
@@ -409,30 +399,6 @@ fun MovieDetailContent(
             Spacer(modifier = Modifier.height(40.dp))
         }
     }
-    }
-
-    if (showAudioPicker && audioTracks.isNotEmpty()) {
-        AudioPickerSheet(
-            tracks = audioTracks,
-            selectedIndex = selectedAudioIndex,
-            onSelect = { index ->
-                onAudioSelected(index)
-                showAudioPicker = false
-            },
-            onDismiss = { showAudioPicker = false },
-        )
-    }
-
-    if (showSubtitlePicker) {
-        SubtitlePickerSheet(
-            tracks = subtitleTracks,
-            selectedIndex = selectedSubtitleIndex,
-            onSelect = { index ->
-                onSubtitleSelected(index)
-                showSubtitlePicker = false
-            },
-            onDismiss = { showSubtitlePicker = false },
-        )
     }
     }
 

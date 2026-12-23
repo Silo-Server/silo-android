@@ -3716,18 +3716,18 @@ private fun TvPlayerIdleOverlay(
                 }
             },
     ) {
-        // Bottom gradient scrim — 270dp tall, darkest at the bottom edge where
-        // the controls sit, clear above so the paused picture stays visible.
+        // A light shade behind the controls, so a paused picture stays visible.
+        // Taller than tvOS's: the text here is larger and reaches higher.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(270.dp)
+                .height(240.dp)
                 .align(Alignment.BottomCenter)
                 .background(
                     Brush.verticalGradient(
                         0.00f to Color.Transparent,
-                        0.56f to Color.Black.copy(alpha = 0.55f),
-                        1.00f to Color.Black.copy(alpha = 0.86f),
+                        0.45f to Color.Black.copy(alpha = 0.42f),
+                        1.00f to Color.Black.copy(alpha = 0.66f),
                     ),
                 ),
         )
@@ -3755,13 +3755,13 @@ private fun TvPlayerIdleOverlay(
                     if (!eyebrow.isNullOrBlank()) {
                         androidx.tv.material3.Text(
                             text = eyebrow.uppercase(),
-                            style = TvPlayerType.Eyebrow,
+                            style = TvPlayerType.Eyebrow.copy(shadow = TvPlayerChrome.TextShadow),
                             maxLines = 1,
                         )
                     }
                     androidx.tv.material3.Text(
                         text = title,
-                        style = TvPlayerType.Title,
+                        style = TvPlayerType.Title.copy(shadow = TvPlayerChrome.TextShadow),
                         maxLines = 1,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 4.dp, bottom = 16.dp),
@@ -4974,7 +4974,7 @@ private fun TvPlayerOverlays(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(percent = 50))
-                        .background(Color.Black.copy(alpha = 0.55f))
+                        .background(TvPlayerChrome.PillGlass)
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,

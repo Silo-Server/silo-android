@@ -474,8 +474,8 @@ fun TvPlayerScrubber(
                         }
                         .shadow(9.dp, cardShape, clip = false)
                         .clip(cardShape)
-                        .background(TvPlayerChrome.Smoke)
-                        .border(1.dp, TvPlayerChrome.PanelStroke, cardShape)
+                        .background(TvPlayerChrome.PanelGlass)
+                        .border(1.dp, TvPlayerChrome.GlassStroke, cardShape)
                         .padding(5.dp),
                 ) {
                     Image(
@@ -514,6 +514,7 @@ fun TvPlayerScrubber(
         }
         }
 
+        val timeStyle = TvPlayerType.Time.copy(shadow = TvPlayerChrome.TextShadow)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -522,7 +523,7 @@ fun TvPlayerScrubber(
         ) {
             Text(
                 text = formatScrubberTime(labelPositionSec),
-                style = TvPlayerType.Time,
+                style = timeStyle,
                 modifier = Modifier.weight(1f),
             )
             val remainingSec = (durationSec - labelPositionSec).coerceAtLeast(0.0)
@@ -536,7 +537,7 @@ fun TvPlayerScrubber(
                     remaining,
                     endTimeLabel,
                 ).joinToString(" · "),
-                style = TvPlayerType.Time.copy(color = TvPlayerChrome.Graphite),
+                style = timeStyle,
             )
         }
     }
