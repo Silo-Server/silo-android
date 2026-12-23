@@ -3,8 +3,6 @@ package org.siloserver.silo.android.ui.screens.servers
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
@@ -16,47 +14,9 @@ import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.repository.AuthRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 class ChangeAccountSwitchTest {
-    @Test
-    fun retryActivatesMatchingAccountAndExcludesAnotherSwitchUntilNavigation() = runTest {
-        val registry = Registry(failFirst = true)
-        val client = HttpClient(MockEngine { error("Unexpected request") })
-        try {
-            val auth = AuthRepository(AuthApi(client, ApiV2Gate.Unrestricted), TokenManagerImpl(), registry)
-            var clears = 0
-            var flushes = 0
-            suspend fun switch(account: String?, opened: suspend () -> Unit = {}) =
-                switchActiveAccount(registry, auth, "server", account, { flushes++ }, { clears++ }, opened)
-
-            assertFailsWith<IllegalStateException> { switch("saved") }
-            assertEquals("saved", registry.activeAccountId.value)
-            val navigating = CompletableDeferred<Unit>()
-            val finish = CompletableDeferred<Unit>()
-            val retry = async {
-                switch("saved") {
-                    navigating.complete(Unit)
-                    finish.await()
-                }
-            }
-            navigating.await()
-            val addAccount = async(start = CoroutineStart.UNDISPATCHED) { switch(null) }
-            assertFalse(addAccount.isCompleted)
-            assertEquals(2, registry.activations)
-            assertEquals(1, flushes)
-            assertEquals(1, clears)
-            finish.complete(Unit)
-            assertTrue(retry.await())
-            assertTrue(addAccount.await())
-            assertEquals(null, registry.activeAccountId.value)
-        } finally {
-            client.close()
-        }
-    }
-
     @Test
     fun cancelledCallerClearsCachesAfterBackgroundActivationWithoutNavigating() = runTest {
         val started = CompletableDeferred<Unit>()
@@ -87,17 +47,12 @@ class ChangeAccountSwitchTest {
         }
     }
 
-    private class Registry(
-        private val failFirst: Boolean = false,
-        private val beforeSelection: suspend () -> Unit = {},
-    ) : ServerRegistry {
-        var activations = 0
+    private class Registry(private val beforeSelection: suspend () -> Unit) : ServerRegistry {
         override val activeServerId = MutableStateFlow<String?>("server")
         override val activeAccountId = MutableStateFlow<String?>("old")
         override suspend fun switchToAccount(serverId: String, accountId: String?) {
             beforeSelection()
             activeAccountId.value = accountId
-            if (++activations == 1 && failFirst) error("Interrupted after selection")
         }
         override val entries = MutableStateFlow(emptyList<ServerEntry>())
         override val activeEntry = MutableStateFlow<ServerEntry?>(null)

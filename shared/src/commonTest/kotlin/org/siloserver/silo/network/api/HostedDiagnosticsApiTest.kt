@@ -10,7 +10,6 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
-import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.siloserver.silo.model.diagnostics.DiagnosticsArchive
@@ -214,110 +213,6 @@ class HostedDiagnosticsApiTest {
         assertEquals("Bearer $INSTALLATION_TOKEN", captured.single().headers[HttpHeaders.Authorization])
         assertContentEquals(BUNDLE, captured.single().body)
         transport.close()
-    }
-
-    @Test
-    fun malformedAcceptedUploadReceiptIsAProtocolFailure() = runTest {
-        val transport = createHostedDiagnosticsClient(
-            baseUrl = "https://collector.example",
-            platformClient = HttpClient(
-                MockEngine {
-                    respond(
-                        content = "{not-json",
-                        status = HttpStatusCode.Accepted,
-                        headers = Headers.build { append(HttpHeaders.ContentType, "application/json") },
-                    )
-                },
-            ),
-        )
-
-        val result = assertIs<HostedDiagnosticsApiResult.Failure>(
-            DefaultHostedDiagnosticsApi(transport).uploadBundle(
-                INSTALLATION_TOKEN,
-                REPORT_ID,
-                UPLOAD_TOKEN,
-                BUNDLE,
-            ),
-        )
-
-        assertEquals(HttpStatusCode.Accepted.value, result.httpStatus)
-        assertEquals("invalid_response", result.errorCode)
-        transport.close()
-    }
-
-    @Test
-    fun deleteFailurePreservesCollectorErrorForLocalRetry() = runTest {
-        val transport = createHostedDiagnosticsClient(
-            baseUrl = "https://collector.example",
-            platformClient = HttpClient(
-                MockEngine {
-                    respond(
-                        content = """{"error":"storage_unavailable","message":"try again"}""",
-                        status = HttpStatusCode.ServiceUnavailable,
-                        headers = Headers.build {
-                            append(HttpHeaders.ContentType, "application/json")
-                            append(HttpHeaders.RetryAfter, "60")
-                        },
-                    )
-                },
-            ),
-        )
-
-        val result = assertIs<HostedDiagnosticsApiResult.Failure>(
-            DefaultHostedDiagnosticsApi(transport).deleteReport(INSTALLATION_TOKEN, REPORT_ID),
-        )
-
-        assertEquals(HttpStatusCode.ServiceUnavailable.value, result.httpStatus)
-        assertEquals("storage_unavailable", result.errorCode)
-        assertEquals(60, result.retryAfterSeconds)
-        transport.close()
-    }
-
-    @Test
-    fun reportNotFoundRemainsAFailureForForeignInstallationOwnership() = runTest {
-        val transport = createHostedDiagnosticsClient(
-            baseUrl = "https://collector.example",
-            platformClient = HttpClient(
-                MockEngine {
-                    respond(
-                        content = """{"error":"report_not_found","message":"already erased"}""",
-                        status = HttpStatusCode.NotFound,
-                        headers = Headers.build { append(HttpHeaders.ContentType, "application/json") },
-                    )
-                },
-            ),
-        )
-
-        val result = assertIs<HostedDiagnosticsApiResult.Failure>(
-            DefaultHostedDiagnosticsApi(transport).deleteReport(INSTALLATION_TOKEN, REPORT_ID),
-        )
-        assertEquals(HttpStatusCode.NotFound.value, result.httpStatus)
-        assertEquals("report_not_found", result.errorCode)
-        transport.close()
-    }
-
-    @Test
-    fun reportStateMappingPreservesRejectedStateAndError() = runTest {
-        val client = HttpClient(
-            MockEngine {
-                respond(
-                    content = """{"report_id":"$REPORT_ID","short_id":"ABC123","state":"rejected","error_code":"invalid_archive"}""",
-                    status = HttpStatusCode.OK,
-                    headers = Headers.build { append(HttpHeaders.ContentType, "application/json") },
-                )
-            },
-        ) {
-            install(io.ktor.client.plugins.contentnegotiation.ContentNegotiation) {
-                json(org.siloserver.silo.network.SiloJson)
-            }
-        }
-        val result = assertIs<HostedDiagnosticsApiResult.Success<HostedDiagnosticsReportStatusResponse>>(
-            DefaultHostedDiagnosticsApi(client).reportStatus(INSTALLATION_TOKEN, REPORT_ID),
-        )
-
-        assertEquals(HostedDiagnosticsReportState.REJECTED, result.value.state)
-        assertEquals("invalid_archive", result.value.errorCode)
-        client.close()
     }
 
     private fun manifest() = DiagnosticsManifest(

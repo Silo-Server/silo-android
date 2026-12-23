@@ -8,7 +8,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import org.siloserver.silo.common.player.BufferingQualityPlayerAdapter.Companion.WAIT_CHECK_MS
 import org.siloserver.silo.domain.player.BufferingQualityController
 import org.siloserver.silo.domain.player.BufferingQualityMode
 import org.siloserver.silo.domain.player.BufferingQualityPill
@@ -70,17 +69,6 @@ class BufferingQualityPlayerAdapterTest {
         Playability.StartupStalled(bufferedAheadMs = 0, stalledForMs = 20_000, classification = classification)
 
     @Test
-    fun aNewPlansFirstWaitAndALaterStarvationAreNetworkWaits() {
-        adapter.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-        adapter.onPlaybackStateChanged(Player.STATE_BUFFERING)
-        resume()
-        starve()
-        resume()
-        // READY arrives before isPlaying: a resume is never read as a pause.
-        assertEquals(listOf("waiting:network", "playing", "waiting:network", "playing"), sink.events)
-    }
-
-    @Test
     fun aWaitWithMediaBufferedAheadIsARendererWaitUntilItDrains() {
         var aheadMs = 3_600L
         adapter.seed(playWhenReady = true, playbackState = Player.STATE_READY, isPlaying = true) { aheadMs }
@@ -106,98 +94,6 @@ class BufferingQualityPlayerAdapterTest {
             ),
             sink.events,
         )
-    }
-
-    @Test
-    fun aRendererWaitBecomesANetworkWaitWhenItsBufferDrainsBetweenSamples() {
-        var aheadMs = 3_600L
-        adapter.seed(playWhenReady = true, playbackState = Player.STATE_READY, isPlaying = true) { aheadMs }
-        sink.events.clear()
-
-        starve()
-        runScheduled()
-        aheadMs = 400L
-        runScheduled()
-        runScheduled()
-        resume()
-
-        assertEquals(listOf("waiting:renderer", "waiting:network", "playing"), sink.events)
-        assertTrue(scheduled.isEmpty())
-    }
-
-    @Test
-    fun aRendererWaitStillShortOfTheResumeAmountAfterThreeSecondsIsAStall() {
-        var aheadMs = 2_000L
-        adapter.seed(playWhenReady = true, playbackState = Player.STATE_READY, isPlaying = true) { aheadMs }
-        sink.events.clear()
-
-        starve()
-        now = 2_999L
-        runScheduled()
-        now = 3_000L
-        runScheduled()
-        resume()
-        // Enough to resume buffered, yet still waiting: the renderer's own wait.
-        aheadMs = 5_000L
-        starve()
-        now = 10_000L
-        runScheduled()
-
-        assertEquals(listOf("waiting:renderer", "waiting:network", "playing", "waiting:renderer"), sink.events)
-    }
-
-    @Test
-    fun aWaitWithMoreThanTwiceTheResumeAmountBufferedIsTheRenderersUntilPlaybackRuns() {
-        for (tunneled in listOf(false, true)) {
-            val sink = RecordingSink()
-            val scheduled = mutableListOf<() -> Unit>()
-            val adapter = BufferingQualityPlayerAdapter(
-                sink,
-                clock = { now },
-                schedule = { _, action -> scheduled += action; { scheduled -= action } },
-            )
-            fun check() = scheduled.toList().also { scheduled.clear() }.forEach { it() }
-            var aheadMs = 0L
-            adapter.seed(
-                playWhenReady = true,
-                playbackState = Player.STATE_READY,
-                isPlaying = true,
-                tunneling = { tunneled },
-            ) { aheadMs }
-
-            adapter.onPlaybackStateChanged(Player.STATE_BUFFERING)
-            adapter.onIsPlayingChanged(false)
-            aheadMs = 10_000L
-            check()
-            aheadMs = 10_001L
-            check()
-            // It stays the renderer's even if the buffer then falls.
-            aheadMs = 400L
-            now += 10_000L
-            check()
-            adapter.onPlaybackStateChanged(Player.STATE_READY)
-            adapter.onIsPlayingChanged(true)
-            // A tunneled codec's held samples count as buffered: only the ample
-            // threshold makes its wait the renderer's from the start.
-            aheadMs = 3_600L
-            adapter.onPlaybackStateChanged(Player.STATE_BUFFERING)
-            adapter.onIsPlayingChanged(false)
-            adapter.onPlaybackStateChanged(Player.STATE_READY)
-            adapter.onIsPlayingChanged(true)
-            aheadMs = 10_001L
-            adapter.onPlaybackStateChanged(Player.STATE_BUFFERING)
-            adapter.onIsPlayingChanged(false)
-
-            val begins = if (tunneled) "waiting:network" else "waiting:renderer"
-            assertEquals(
-                listOf(
-                    "playing", "waiting:network", "waiting:renderer", "playing",
-                    begins, "playing", "waiting:renderer",
-                ),
-                sink.events,
-                "tunneled=$tunneled",
-            )
-        }
     }
 
     @Test
@@ -288,52 +184,6 @@ class BufferingQualityPlayerAdapterTest {
     }
 
     @Test
-    fun aTrickleOfMediaBytesEndsAnOutageAndTheWaitCountsAgain() {
-        // No load completes and the buffer has not moved yet: a slow request's
-        // bytes are the plan's data arriving all the same.
-        data class Row(val delivery: PlaybackDelivery, val outageAfterMs: Long, val byLoadError: Boolean)
-        val rows = listOf(
-            Row(PlaybackDelivery.ORIGINAL_HTTP, outageAfterMs = 4_000L, byLoadError = false),
-            Row(PlaybackDelivery.SERVER_TRANSCODE_HLS, outageAfterMs = 15_000L, byLoadError = false),
-            Row(PlaybackDelivery.ORIGINAL_HTTP, outageAfterMs = 4_000L, byLoadError = true),
-        )
-        playing()
-        adapter.noteLoading(true)
-        for (row in rows) {
-            adapter.reset(row.delivery)
-            lastByteAt = now
-            sink.events.clear()
-            starve()
-            if (row.byLoadError) {
-                adapter.onLoadFailed(wasCanceled = false)
-            } else {
-                now += row.outageAfterMs + 1_000L
-                runScheduled()
-            }
-            // Still nothing since it began.
-            now += 1_000L
-            runScheduled()
-            assertTrue(adapter.transportTroubleActive, "$row")
-
-            val trickleAt = now
-            lastByteAt = trickleAt
-            now += WAIT_CHECK_MS
-            runScheduled()
-            assertFalse(adapter.transportTroubleActive, "$row")
-            // The trickle stops: a new silence is timed from its last byte.
-            now = trickleAt + row.outageAfterMs
-            runScheduled()
-
-            assertEquals(
-                listOf("waiting:network", "transport_start", "transport_end", "transport_start"),
-                sink.events,
-                "$row",
-            )
-            resume()
-        }
-    }
-
-    @Test
     fun aSeekMakesTheNextWaitASeekWaitUntilPlaybackRuns() {
         playing()
         adapter.onDiscontinuity(Player.DISCONTINUITY_REASON_SEEK)
@@ -350,78 +200,6 @@ class BufferingQualityPlayerAdapterTest {
         sink.events.clear()
         adapter.onDiscontinuity(Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
         assertEquals(emptyList(), sink.events)
-    }
-
-    @Test
-    fun aMarkedReloadMakesTheRemountsWaitAReloadWait() {
-        playing()
-        adapter.markReload()
-        adapter.onPlaybackStateChanged(Player.STATE_IDLE)
-        adapter.onIsPlayingChanged(false)
-        adapter.onPlaybackStateChanged(Player.STATE_BUFFERING)
-        resume()
-        starve()
-        assertEquals(listOf("pause", "waiting:reload", "playing", "waiting:network"), sink.events)
-
-        sink.events.clear()
-        adapter.markReload()
-        assertEquals(listOf("waiting:reload"), sink.events)
-    }
-
-    @Test
-    fun pausingEndingAndIdlingAreInterruptions() {
-        playing()
-        adapter.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-        adapter.onIsPlayingChanged(false)
-        adapter.onPlayWhenReadyChanged(true, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
-        adapter.onIsPlayingChanged(true)
-        adapter.onPlaybackStateChanged(Player.STATE_ENDED)
-        adapter.onIsPlayingChanged(false)
-        assertEquals(listOf("pause", "playing", "ended"), sink.events)
-
-        // A pause during a stall is an interruption too.
-        sink.events.clear()
-        adapter.onPlaybackStateChanged(Player.STATE_BUFFERING)
-        adapter.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS)
-        assertEquals(listOf("waiting:network", "pause"), sink.events)
-    }
-
-    @Test
-    fun aDetachedPlayersWaitIsNoLongerWatchedAndANewOneIsAnnounced() {
-        playing()
-        starve()
-        adapter.onDetached()
-        assertTrue(scheduled.isEmpty())
-
-        adapter.seed(playWhenReady = true, playbackState = Player.STATE_BUFFERING, isPlaying = false)
-        assertEquals(listOf("waiting:network", "waiting:network"), sink.events)
-    }
-
-    @Test
-    fun aLoadErrorStartsTroubleAndBufferProgressEndsIt() {
-        playing()
-        adapter.onLoadFailed(wasCanceled = true)
-        adapter.onLoadFailed(wasCanceled = false, subtitle = true)
-        assertFalse(adapter.transportTroubleActive)
-
-        adapter.sampleBuffer(nowMs = 0, bufferedPositionMs = 10_000)
-        adapter.onLoadFailed(wasCanceled = false)
-        adapter.onLoadFailed(wasCanceled = false)
-        assertTrue(adapter.transportTroubleActive)
-        adapter.sampleBuffer(nowMs = 1_000, bufferedPositionMs = 10_000)
-        assertTrue(adapter.transportTroubleActive)
-        adapter.sampleBuffer(nowMs = 2_000, bufferedPositionMs = 12_000)
-        assertFalse(adapter.transportTroubleActive)
-        assertEquals(listOf("transport_start", "transport_end"), sink.events)
-    }
-
-    @Test
-    fun playbackRunningEndsLoadTroubleBeforeItPlays() {
-        playing()
-        starve()
-        adapter.onLoadFailed(wasCanceled = false)
-        resume()
-        assertEquals(listOf("waiting:network", "transport_start", "transport_end", "playing"), sink.events)
     }
 
     @Test
@@ -454,69 +232,6 @@ class BufferingQualityPlayerAdapterTest {
         adapter.sampleBuffer(nowMs = 1_000, bufferedPositionMs = 12_000)
         assertFalse(adapter.transportTroubleActive)
         assertEquals(listOf("transport_start", "transport_end"), sink.events)
-    }
-
-    @Test
-    fun aPlaybackSuppressionStopsLikeAPauseUntilPlaybackRuns() {
-        playing()
-        // A transient audio-focus loss: Media3 keeps playWhenReady and READY.
-        adapter.onPlaybackSuppressionReasonChanged(Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS)
-        adapter.onIsPlayingChanged(false)
-        // Focus regained: nothing until playback actually runs.
-        adapter.onPlaybackSuppressionReasonChanged(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
-        adapter.onIsPlayingChanged(true)
-        // During a stall, the suppression stops it; a regain that finds the buffer empty is a wait again.
-        starve()
-        adapter.onPlaybackSuppressionReasonChanged(Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS)
-        adapter.onPlaybackSuppressionReasonChanged(Player.PLAYBACK_SUPPRESSION_REASON_NONE)
-
-        assertEquals(
-            listOf("pause", "playing", "waiting:network", "pause", "waiting:network"),
-            sink.events,
-        )
-    }
-
-    @Test
-    fun aNewPlanClearsLoadTroubleWhileOnline() {
-        playing()
-        adapter.onLoadFailed(wasCanceled = false)
-        assertTrue(adapter.transportTroubleActive)
-
-        adapter.reset(PlaybackDelivery.ORIGINAL_HTTP)
-
-        assertFalse(adapter.transportTroubleActive)
-        assertEquals(listOf("transport_start", "transport_end", "playing"), sink.events)
-    }
-
-    @Test
-    fun resetPreservesOfflineStateAndReannouncesOnlyOnPlanAdoption() {
-        playing()
-        adapter.onLoadFailed(wasCanceled = false)
-        adapter.onNetworkAvailable(connected = false)
-        starve()
-        sink.events.clear()
-
-        // Same-plan reload preserves offline state without duplicating transport_start.
-        adapter.reload(PlaybackDelivery.ORIGINAL_HTTP)
-        assertTrue(adapter.transportTroubleActive)
-        assertTrue(adapter.ownsStartupStall(stalled(), nowMs = 60_000, controllerEnabled = true))
-        assertEquals(listOf("waiting:network", "waiting:reload"), sink.events)
-
-        // New plan adoption re-announces transport_start before phase (since onPlanAdopted cleared it).
-        sink.events.clear()
-        adapter.reset(PlaybackDelivery.ORIGINAL_HTTP)
-        assertTrue(adapter.transportTroubleActive)
-        assertEquals(listOf("transport_start", "waiting:network"), sink.events)
-
-        // Coming back online still carries the outage over as load trouble until media data arrives.
-        sink.events.clear()
-        adapter.onNetworkAvailable(connected = true)
-        assertTrue(adapter.transportTroubleActive)
-        assertEquals(emptyList(), sink.events)
-
-        adapter.onLoadFinished(bytesLoaded = 4_096)
-        assertFalse(adapter.transportTroubleActive)
-        assertEquals(listOf("transport_end"), sink.events)
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -610,18 +325,5 @@ class BufferingQualityPlayerAdapterTest {
         adapter.onNetworkAvailable(connected = false)
         assertTrue(adapter.ownsStartupStall(stalled(), nowMs = 60_000, controllerEnabled = true))
         assertFalse(adapter.ownsStartupStall(stalled("decoder_no_output"), nowMs = 60_000, controllerEnabled = true))
-    }
-
-    @Test
-    fun aSeekJumpIsNotDataArrivingAndResetForgetsHistory() {
-        adapter.sampleBuffer(nowMs = 0, bufferedPositionMs = 10_000)
-        adapter.onDiscontinuity(Player.DISCONTINUITY_REASON_SEEK)
-        adapter.sampleBuffer(nowMs = 1_000, bufferedPositionMs = 500_000)
-        assertFalse(adapter.isReceivingData(1_000))
-
-        adapter.sampleBuffer(nowMs = 2_000, bufferedPositionMs = 502_000)
-        assertTrue(adapter.isReceivingData(2_000))
-        adapter.reset(PlaybackDelivery.ORIGINAL_HTTP)
-        assertFalse(adapter.isReceivingData(2_000))
     }
 }

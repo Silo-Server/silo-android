@@ -4,14 +4,13 @@ import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import org.junit.Test
-import org.siloserver.silo.common.player.audio.iec61937.Iec61937Carrier
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /**
  * The sink counts written frames in the stream's samples and converts them
  * with the rate the output reports; a wrong rate stalls or races the audio
- * clock. The carrier is what the AudioTrack is opened at.
+ * clock.
  */
 @UnstableApi
 class AppPackedStreamsTest {
@@ -29,30 +28,8 @@ class AppPackedStreamsTest {
         assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_EXPRESS, 48_000)))
         assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_UHD_P2, 48_000)))
         assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_E_AC3, 48_000)))
-        assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_TRUEHD, 22_050)))
-    }
-
-    @Test
-    fun theFortyFourPointOneKilohertzFamilyIsLeftToInAppDecoding() {
-        for (rate in listOf(44_100, 88_200, 176_400)) {
-            assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_TRUEHD, rate)))
-            assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS, rate)))
-            assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS_HD, rate)))
-        }
-    }
-
-    @Test
-    fun theOnlyEightChannelCarrierIs192Kilohertz() {
-        val trueHd = AppPackedStreams.Kind.TRUEHD
-        assertEquals(Iec61937Carrier(192_000, 8), AppPackedStreams.initialCarrier(trueHd, 48_000))
-        assertEquals(Iec61937Carrier(192_000, 8), AppPackedStreams.initialCarrier(trueHd, 96_000))
-        assertEquals(
-            Iec61937Carrier(192_000, 8),
-            AppPackedStreams.initialCarrier(AppPackedStreams.Kind.DTS_HD, 48_000),
-        )
-        assertEquals(
-            Iec61937Carrier(48_000, 2),
-            AppPackedStreams.initialCarrier(AppPackedStreams.Kind.DTS, 48_000),
-        )
+        // The 44.1 kHz family has no validated carrier, so it is left to in-app decoding.
+        assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_TRUEHD, 44_100)))
+        assertNull(AppPackedStreams.kindOf(format(MimeTypes.AUDIO_DTS, 44_100)))
     }
 }

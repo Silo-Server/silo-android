@@ -83,7 +83,7 @@ class PushMessageHandlerTest {
     }
 
     private fun push(vararg routing: Pair<String, String>) =
-        mapOf(PushMessageHandler.SILO_DELIVERY_ID_KEY to "delivery-${++deliveries}") + routing
+        mapOf("silo_delivery_id" to "delivery-${++deliveries}") + routing
 
     private fun posted(): List<Notification> =
         shadowOf(context.getSystemService(NotificationManager::class.java)).allNotifications

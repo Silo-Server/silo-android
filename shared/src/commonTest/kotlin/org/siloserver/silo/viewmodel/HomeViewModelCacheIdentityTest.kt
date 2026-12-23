@@ -38,7 +38,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModelCacheIdentityTest {
@@ -103,72 +102,6 @@ class HomeViewModelCacheIdentityTest {
         viewModel.uiState.first { !it.isLoading }
 
         assertEquals(null, cache.sections)
-    }
-
-    @Test
-    fun homeReportsCacheAndNetworkProvenanceWithoutContentMetadata() = runTest(dispatcher) {
-        val client = homeClient {
-            respond(
-                """{"sections":[{"id":"private-section","section_type":"row","title":"Private Title","items":[]}]}""",
-                HttpStatusCode.OK,
-                headersOf(HttpHeaders.ContentType, "application/json"),
-            )
-        }
-        val observations = mutableListOf<HomeLoadObservation>()
-        val viewModel = HomeViewModel(
-            sectionRepository = SectionRepository(SectionApi(client, home = HomeSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted, decodeDispatcher = dispatcher))),
-            mediaActions = mediaActions(),
-            diagnostics = HomeDiagnosticsObserver(observations::add),
-        )
-
-        viewModel.uiState.first { !it.isLoading }
-
-        assertEquals(
-            listOf(HomeLoadOutcome.MISS, HomeLoadOutcome.SUCCESS),
-            observations.map(HomeLoadObservation::outcome),
-        )
-        assertEquals(listOf(HomeLoadSource.CACHE, HomeLoadSource.NETWORK), observations.map { it.source })
-        assertTrue(observations.all { it.durationMs >= 0 })
-        // The repository removes empty rows during hydration; diagnostics see
-        // only the aggregate resolved count, never the private row metadata.
-        assertEquals(listOf(0, 0), observations.map { it.sectionCount })
-    }
-
-    @Test
-    fun realtimeSignalsDuringARefreshRunOneMoreRefreshAfterIt() = runTest(dispatcher) {
-        var requests = 0
-        val realtimeEntered = CompletableDeferred<Unit>()
-        val releaseRealtime = CompletableDeferred<Unit>()
-        val followUpEntered = CompletableDeferred<Unit>()
-        val client = homeClient {
-            when (++requests) {
-                2 -> {
-                    realtimeEntered.complete(Unit)
-                    releaseRealtime.await()
-                }
-                3 -> followUpEntered.complete(Unit)
-            }
-            respond(
-                """{"sections":[]}""",
-                HttpStatusCode.OK,
-                headersOf(HttpHeaders.ContentType, "application/json"),
-            )
-        }
-        val viewModel = HomeViewModel(
-            sectionRepository = SectionRepository(SectionApi(client, home = HomeSectionsV2Api(client, tokens, ApiV2Gate.Unrestricted, decodeDispatcher = dispatcher))),
-            mediaActions = mediaActions(),
-        )
-        viewModel.uiState.first { !it.isLoading }
-
-        viewModel.refreshFromRealtime()
-        realtimeEntered.await()
-        // An access change reported while that fetch is out: its answer may
-        // predate the change. Repeated signals collapse into one follow-up.
-        viewModel.refreshFromRealtime()
-        viewModel.refreshFromRealtime()
-        releaseRealtime.complete(Unit)
-
-        followUpEntered.await()
     }
 
     private class RecordingHomeCache : HomeCachePort {

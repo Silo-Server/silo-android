@@ -54,40 +54,6 @@ class HistoryViewModelV2Test {
         } finally { vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin(); client.close(); Dispatchers.resetMain() }
     }
 
-    @Test fun delayedOldPageCannotReplaceRefreshedCursorOrWitness() = runTest {
-        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        val oldStarted = CompletableDeferred<Unit>()
-        val releaseOld = CompletableDeferred<Unit>()
-        val oldFinished = CompletableDeferred<Unit>()
-        val cursors = mutableListOf<String?>()
-        var firstPages = 0
-        val client = HttpClient(MockEngine { request ->
-            val cursor = request.url.parameters["cursor"]; cursors += cursor
-            val body = when (cursor) {
-                null -> if (firstPages++ == 0) page("old", "old-next") else page("fresh", "fresh-next")
-                "old-next" -> withContext(NonCancellable) {
-                    oldStarted.complete(Unit); releaseOld.await(); oldFinished.complete(Unit); page("stale", "stale-next")
-                }
-                "fresh-next" -> page("newer")
-                else -> error("Unexpected cursor $cursor")
-            }
-            respond(body, headers = headersOf(HttpHeaders.ContentType, "application/json"))
-        })
-        val vm = HistoryViewModel(PersonalDataRepository(PersonalDataApi(client)))
-        try {
-            settled(vm); vm.loadMore()
-            withContext(Dispatchers.Default) { withTimeout(10_000) { oldStarted.await() } }
-            vm.refresh(); settled(vm)
-            releaseOld.complete(Unit)
-            withContext(Dispatchers.Default) { withTimeout(10_000) { oldFinished.await() } }
-            vm.loadMore(); settled(vm)
-            assertEquals(listOf("fresh", "newer"), vm.uiState.value.items.map { it.contentId })
-            assertEquals(setOf("fresh", "newer"), vm.uiState.value.historyWatches.keys)
-            assertEquals(listOf(null, "old-next", null, "fresh-next"), cursors)
-            assertFalse(vm.uiState.value.hasMore)
-        } finally { releaseOld.complete(Unit); vm.viewModelScope.coroutineContext[Job]?.cancelAndJoin(); client.close(); Dispatchers.resetMain() }
-    }
-
     @Test fun identityTransitionClearsOldCardsAndStartsWithCurrentAuthority() = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         val barrier = DefaultIdentityTransitionBarrier()

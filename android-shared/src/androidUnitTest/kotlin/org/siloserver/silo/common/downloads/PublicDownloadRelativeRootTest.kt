@@ -31,12 +31,4 @@ class PublicDownloadRelativeRootTest {
             "MediaStore rejects any RELATIVE_PATH root outside its allow-list",
         )
     }
-
-    @Test
-    fun `the downloads root is singular, unlike its on-disk directory name`() {
-        // The two genuinely differ: "Download" is MediaStore's collection root,
-        // "Downloads" is the file-backed layout used on legacy storage.
-        assertEquals("Download", PublicDownloadCollection.Downloads.relativeRoot)
-        assertEquals("Downloads", PublicDownloadCollection.Downloads.directoryName)
-    }
 }

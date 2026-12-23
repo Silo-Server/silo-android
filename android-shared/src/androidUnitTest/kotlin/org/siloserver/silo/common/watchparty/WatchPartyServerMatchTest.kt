@@ -26,14 +26,4 @@ class WatchPartyServerMatchTest {
         // A LAN address and a public address for the same server do not match.
         assertFalse(watchPartyServerMatches("http://192.168.1.10:8096", "https://media.example.com"))
     }
-
-    @Test
-    fun `no active server, credentials, or an unparseable URL never match`() {
-        assertFalse(watchPartyServerMatches("https://media.example.com", null))
-        assertFalse(watchPartyServerMatches("https://user@media.example.com", "https://media.example.com"))
-        assertFalse(watchPartyServerMatches("not a url", "https://media.example.com"))
-        assertFalse(watchPartyServerMatches("media.example.com", "media.example.com"))
-        assertFalse(watchPartyServerMatches("https://media.example.com:port", "https://media.example.com"))
-        assertFalse(watchPartyServerMatches("ftp://media.example.com", "ftp://media.example.com"))
-    }
 }

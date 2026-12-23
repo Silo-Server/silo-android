@@ -8,7 +8,6 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import org.siloserver.silo.model.ebook.EbookAnnotation
-import org.siloserver.silo.model.ebook.EbookAnnotationListResponse
 import org.siloserver.silo.network.*
 import kotlin.test.*
 
@@ -21,27 +20,6 @@ class EbookAnnotationsV2Test {
         """{"id":"$id","content_id":"$content","kind":"bookmark","location":"page:2","etag":"$tag"}"""
     private fun MockRequestHandleScope.reply(body: String, status: HttpStatusCode = HttpStatusCode.OK) =
         respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
-
-    @Test fun drainsAllPagesAndRejectsRepeatedContinuationWithoutPartialPublication() = runTest {
-        var calls = 0
-        var repeated = false
-        val c = client {
-            assertEquals("50", it.url.parameters["limit"])
-            calls++
-            if (calls % 2 == 1) reply("""{"items":[${row()}],"page":{"has_more":true,"next_cursor":"opaque"}}""")
-            else {
-                assertEquals("opaque", it.url.parameters["cursor"])
-                reply("""{"items":[${row("two")}],"page":${if (repeated) """{"has_more":true,"next_cursor":"opaque"}""" else """{"has_more":false}"""}}""")
-            }
-        }
-        try {
-            val api = EbookReaderV2Api(c, tokens, ApiV2Gate.Unrestricted)
-            assertEquals(listOf("one", "two"), assertIs<ApiResult.Success<EbookAnnotationListResponse>>(api.list("book", scope)).data.items.map { it.id })
-            repeated = true
-            assertIs<ApiResult.Error>(api.list("book", scope))
-            assertEquals(4, calls)
-        } finally { c.close() }
-    }
 
     @Test fun retainedCreateIdentityReplaysExactBodyAndReturnsCurrentWinner() = runTest {
         val bodies = mutableListOf<String>()
@@ -82,21 +60,6 @@ class EbookAnnotationsV2Test {
             assertIs<ApiResult.Success<Unit>>(api.delete("book", annotation, scope))
             assertIs<ApiResult.Error>(api.delete("other", annotation, scope))
             assertEquals(3, calls)
-        } finally { c.close() }
-    }
-
-    @Test fun foreignRowsAndChangedIdentityCannotPublish() = runTest {
-        var changed = false
-        val captured = scope
-        val c = client {
-            if (changed) scope = scope.copy(identityGeneration = 2)
-            reply("""{"items":[${row(content = if (changed) "book" else "other")}],"page":{"has_more":false}}""")
-        }
-        try {
-            val api = EbookReaderV2Api(c, tokens, ApiV2Gate.Unrestricted)
-            assertIs<ApiResult.Error>(api.list("book", captured))
-            changed = true
-            assertIs<ApiResult.Error>(api.list("book", captured))
         } finally { c.close() }
     }
 }

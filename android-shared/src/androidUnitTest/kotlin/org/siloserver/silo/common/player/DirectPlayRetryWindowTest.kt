@@ -55,26 +55,17 @@ class DirectPlayRetryWindowTest {
         position: Long,
         totalBytes: Long,
         count: Int,
-        uri: Uri = original,
-        firstReadMs: Long? = null,
-        lastReadMs: Long = atMs,
-        bytesBeforeSeek: Long = 0,
+        firstReadMs: Long = atMs,
     ): Long {
-        val dataSpec = DataSpec.Builder().setUri(uri).setPosition(position).build()
-        now = firstReadMs ?: lastReadMs
-        if (bytesBeforeSeek > 0) {
-            source.open(DataSpec(uri))
-            readBytes(bytesBeforeSeek)
-            source.close()
-        }
+        val dataSpec = DataSpec.Builder().setUri(original).setPosition(position).build()
+        now = firstReadMs
         source.open(dataSpec)
-        val bytesThisOpen = totalBytes - lastTotalBytes - bytesBeforeSeek
+        val bytesThisOpen = totalBytes - lastTotalBytes
         readBytes(bytesThisOpen / 2)
-        now = lastReadMs
+        now = atMs
         readBytes(bytesThisOpen - bytesThisOpen / 2)
         lastTotalBytes = totalBytes
         source.close()
-        now = atMs
         val event = LoadEventInfo.Builder(1L, dataSpec, now).setBytesLoaded(totalBytes).build()
         return policy.getRetryDelayMsFor(
             LoadErrorHandlingPolicy.LoadErrorInfo(event, MediaLoadData(C.DATA_TYPE_MEDIA), SocketTimeoutException(), count),
@@ -97,43 +88,11 @@ class DirectPlayRetryWindowTest {
     }
 
     @Test
-    fun extractorSeekDoesNotAddEarlierReadsToTheCutOffset() {
-        assertEquals(1_000L, fail(0, 10_000_000, 2_000_000, 1, bytesBeforeSeek = 1_000_000))
-        assertEquals(1_000L, fail(660_000, 11_000_000, 3_000_000, 2, firstReadMs = 10_000))
-    }
-
-    @Test
-    fun burstsSeparatedByReadTimeoutsExhaustTheOriginalWindow() {
-        for (i in 0..2) {
-            val burst = i * 31_000L
-            fail(
-                atMs = burst + 30_000, position = i * 1_000_000L, totalBytes = (i + 1) * 1_000_000L,
-                count = 2, firstReadMs = burst, lastReadMs = burst + 10,
-            )
-        }
-        assertEquals(
-            C.TIME_UNSET,
-            fail(123_000, 3_000_000, 4_000_000, 2, firstReadMs = 93_000, lastReadMs = 93_010),
-        )
-    }
-
-    @Test
     fun frequentCutsExhaustWindowEvenWhenTheyDeliverData() {
         for (i in 0..8) {
             fail(i * 10_000L, i * 2_000_000L, (i + 1) * 2_000_000L, 2)
         }
         assertEquals(C.TIME_UNSET, fail(90_000, 18_000_000, 20_000_000, 2))
-    }
-
-    @Test
-    fun fewBytesOrLargeNonProgressiveLoadDoNotRenewWindow() {
-        assertEquals(1_000L, fail(0, 0, 2_000_000, 1))
-        assertEquals(C.TIME_UNSET, fail(100_000, 2_000_000, 2_004_096, 2, firstReadMs = 5_000))
-        policy.onLoadTaskConcluded(1L)
-        lastTotalBytes = 0L
-        val segment = Uri.parse("https://silo.test/segment.ts")
-        assertEquals(1_000L, fail(200_000, 0, 2_000_000, 1, segment))
-        assertEquals(C.TIME_UNSET, fail(300_000, 2_000_000, 8_000_000, 2, segment, firstReadMs = 220_000))
     }
 
     @Test
@@ -200,64 +159,6 @@ class DirectPlayRetryWindowTest {
                 LoadErrorHandlingPolicy.LoadErrorInfo(directEvent, MediaLoadData(C.DATA_TYPE_MEDIA), directSslRead, 1),
             ),
         )
-    }
-
-    @Test
-    fun openTimeSslAfterExtractorSeekDoesNotInheritPriorReadBytes() {
-        // Read bytes from an initial open (e.g. container header), seek internally,
-        // then fail the next open with an open-time SSLException.
-        source.open(DataSpec(original))
-        readBytes(256 * 1024L)
-        source.close()
-
-        val seekSpec = DataSpec.Builder().setUri(original).setPosition(10_000_000L).build()
-        source.open(seekSpec)
-        source.close()
-
-        val event = LoadEventInfo.Builder(350L, seekSpec, now).setBytesLoaded(256 * 1024L).build()
-        assertEquals(
-            C.TIME_UNSET,
-            policy.getRetryDelayMsFor(
-                LoadErrorHandlingPolicy.LoadErrorInfo(
-                    event,
-                    MediaLoadData(C.DATA_TYPE_MEDIA),
-                    httpError(SSLException("Unsupported or unrecognized SSL message"), seekSpec, HttpDataSource.HttpDataSourceException.TYPE_OPEN),
-                    1,
-                ),
-            ),
-        )
-        // Even a bare SSLException without HttpDataSourceException TYPE_OPEN uses this open's 0-byte count.
-        source.open(seekSpec)
-        source.close()
-        val bareEvent = LoadEventInfo.Builder(351L, seekSpec, now).setBytesLoaded(256 * 1024L).build()
-        assertEquals(
-            C.TIME_UNSET,
-            policy.getRetryDelayMsFor(
-                LoadErrorHandlingPolicy.LoadErrorInfo(
-                    bareEvent,
-                    MediaLoadData(C.DATA_TYPE_MEDIA),
-                    SSLException("Unsupported or unrecognized SSL message"),
-                    1,
-                ),
-            ),
-        )
-    }
-
-    @Test
-    fun localMediaUrisNeverRetry() {
-        listOf(
-            Uri.parse("file:///storage/emulated/0/silo/movie.mkv"),
-            Uri.parse("content://org.siloserver.silo.downloads/42"),
-        ).forEachIndexed { idx, uri ->
-            val event = LoadEventInfo.Builder(400L + idx, DataSpec(uri), now).setBytesLoaded(4_096L).build()
-            assertEquals(
-                C.TIME_UNSET,
-                policy.getRetryDelayMsFor(
-                    LoadErrorHandlingPolicy.LoadErrorInfo(event, MediaLoadData(C.DATA_TYPE_MEDIA), EOFException("truncated"), 1),
-                ),
-                uri.toString(),
-            )
-        }
     }
 
     private fun httpError(

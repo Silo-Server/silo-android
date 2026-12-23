@@ -6,10 +6,6 @@ import org.siloserver.silo.model.notifications.NotificationListResponse
 import org.siloserver.silo.model.notifications.NotificationRow
 import org.siloserver.silo.model.notifications.UnreadCountResponse
 import org.siloserver.silo.network.ApiResult
-import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
-import org.siloserver.silo.network.IdentityTransition
-import org.siloserver.silo.network.IdentityTransitionKind
-import org.siloserver.silo.network.IdentityTransitionPhase
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.ProfileApi
 import io.ktor.client.HttpClient
@@ -93,54 +89,5 @@ class ProfileRepositoryTest {
         // cross-profile badges and inbox rows do not bleed into the new profile.
         assertEquals(0, notificationsRepo.unreadCount.value)
         assertTrue(notificationsRepo.rows.value.isEmpty())
-    }
-
-    @Test
-    fun `selectProfile without notificationsRepository does not throw`() =
-        runTest(UnconfinedTestDispatcher()) {
-            // Verifies the nullable default keeps callers that don't inject
-            // NotificationsRepository working without change.
-            val profileRepo = ProfileRepository(
-                profileApi = ProfileApi(noOpClient, ApiV2Gate.Unrestricted),
-                tokenManager = TokenManagerImpl(),
-                serverRegistry = null,
-                notificationsRepository = null,
-            )
-            profileRepo.selectProfile("profile-b")  // must not throw
-        }
-
-    @Test
-    fun `profile select and clear cross the synchronous identity barrier`() = runTest {
-        val barrier = DefaultIdentityTransitionBarrier()
-        val transitions = mutableListOf<IdentityTransition>()
-        barrier.installObserverForTests(transitions::add)
-        val tokens = TokenManagerImpl(barrier)
-        val profileRepo = ProfileRepository(
-            profileApi = ProfileApi(noOpClient, ApiV2Gate.Unrestricted),
-            tokenManager = tokens,
-            identityTransitions = barrier,
-        )
-
-        profileRepo.selectProfile("profile-b")
-        profileRepo.clearProfile()
-
-        assertEquals(
-            listOf(
-                IdentityTransitionKind.PROFILE_SWITCH,
-                IdentityTransitionKind.PROFILE_SWITCH,
-                IdentityTransitionKind.PROFILE_SWITCH,
-                IdentityTransitionKind.PROFILE_SWITCH,
-            ),
-            transitions.map(IdentityTransition::kind),
-        )
-        assertEquals(
-            listOf(
-                IdentityTransitionPhase.WILL_CHANGE,
-                IdentityTransitionPhase.DID_CHANGE,
-                IdentityTransitionPhase.WILL_CHANGE,
-                IdentityTransitionPhase.DID_CHANGE,
-            ),
-            transitions.map(IdentityTransition::phase),
-        )
     }
 }

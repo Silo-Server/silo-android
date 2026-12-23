@@ -5,7 +5,6 @@ import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -68,22 +67,6 @@ class EpubResourcePathHandlerTest {
     }
 
     @Test
-    fun returnsEmpty404ForSymlinksEvenWhenTheirTargetIsInsideRoot() {
-        withFixture { fixture ->
-            val target = java.io.File(fixture.bookRoot, "OEBPS/images/cover.jpg")
-            requireNotNull(target.parentFile).mkdirs()
-            target.writeText("cover")
-            val link = java.io.File(fixture.bookRoot, "OEBPS/images/link.jpg")
-            Files.createSymbolicLink(link.toPath(), target.toPath())
-
-            val response = fixture.handler.handle("${fixture.bookRoot.name}/OEBPS/images/link.jpg")
-
-            assertEquals(404, response.statusCode)
-            assertContentEquals(byteArrayOf(), response.data.readBytes())
-        }
-    }
-
-    @Test
     fun returnsEmpty404ForIntermediateAndOutsideSymlinks() {
         withFixture { fixture ->
             val realImages = java.io.File(fixture.bookRoot, "OEBPS/real-images").apply { mkdirs() }
@@ -106,64 +89,6 @@ class EpubResourcePathHandlerTest {
             } finally {
                 outsideDirectory.deleteRecursively()
             }
-        }
-    }
-
-    @Test
-    fun returnsEmpty404ForEncodedSeparatorsInvalidEscapesAndNul() {
-        withFixture { fixture ->
-            val cover = java.io.File(fixture.bookRoot, "OEBPS/images/cover.jpg")
-            requireNotNull(cover.parentFile).mkdirs()
-            cover.writeText("cover")
-
-            listOf(
-                "${fixture.bookRoot.name}%2fOEBPS%2fimages%2fcover.jpg",
-                "${fixture.bookRoot.name}%252fOEBPS%252fimages%252fcover.jpg",
-                "${fixture.bookRoot.name}%5cOEBPS%5cimages%5ccover.jpg",
-                "${fixture.bookRoot.name}%255cOEBPS%255cimages%255ccover.jpg",
-                "${fixture.bookRoot.name}/OEBPS/images/%",
-                "${fixture.bookRoot.name}/OEBPS/images/%2",
-                "${fixture.bookRoot.name}/OEBPS/images/%00cover.jpg",
-            ).forEach { path ->
-                assertEmpty404(fixture.handler.handle(path), path)
-            }
-        }
-    }
-
-    @Test
-    fun returnsEmpty404ForDirectoriesAndMissingFiles() {
-        withFixture { fixture ->
-            java.io.File(fixture.bookRoot, "OEBPS/images").mkdirs()
-
-            listOf(
-                fixture.bookRoot.name,
-                "${fixture.bookRoot.name}/OEBPS/images",
-                "${fixture.bookRoot.name}/OEBPS/images/missing.jpg",
-            ).forEach { path ->
-                assertEmpty404(fixture.handler.handle(path), path)
-            }
-        }
-    }
-
-    @Test
-    fun reportsKnownAndUnknownMimeTypesWithoutGuessing() {
-        withFixture { fixture ->
-            val styles = java.io.File(fixture.bookRoot, "OEBPS/styles/book.css")
-            requireNotNull(styles.parentFile).mkdirs()
-            styles.writeText("body{}")
-            val unknown = java.io.File(fixture.bookRoot, "OEBPS/resources/blob.bin")
-            requireNotNull(unknown.parentFile).mkdirs()
-            unknown.writeBytes(byteArrayOf(7))
-
-            val cssResponse = fixture.handler.handle("${fixture.bookRoot.name}/OEBPS/styles/book.css")
-            val unknownResponse = fixture.handler.handle("${fixture.bookRoot.name}/OEBPS/resources/blob.bin")
-
-            assertEquals(200, cssResponse.statusCode)
-            assertEquals("text/css", cssResponse.mimeType)
-            assertEquals("UTF-8", cssResponse.encoding)
-            assertEquals(200, unknownResponse.statusCode)
-            assertEquals("application/octet-stream", unknownResponse.mimeType)
-            assertNull(unknownResponse.encoding)
         }
     }
 

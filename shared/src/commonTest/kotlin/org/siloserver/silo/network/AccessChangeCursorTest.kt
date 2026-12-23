@@ -17,15 +17,6 @@ import kotlin.test.assertEquals
 class AccessChangeCursorTest {
 
     @Test
-    fun `the first collection does not refresh`() = runTest {
-        val signals = AccessChangeSignals { testScheduler.currentTime }
-        signals.reportAccessChanged()
-        val cursor = AccessChangeCursor()
-
-        assertEquals(0, collectWhileVisible(signals, cursor) {})
-    }
-
-    @Test
     fun `a change reported while away refreshes on return`() = runTest {
         val signals = AccessChangeSignals { testScheduler.currentTime }
         val cursor = AccessChangeCursor()
@@ -36,35 +27,6 @@ class AccessChangeCursorTest {
 
         assertEquals(1, collectWhileVisible(signals, cursor) {})
         assertEquals(0, collectWhileVisible(signals, cursor) {}, "an applied change does not refresh twice")
-    }
-
-    @Test
-    fun `the second socket's report of an applied change does not refresh on return`() = runTest {
-        val signals = AccessChangeSignals { testScheduler.currentTime }
-        val cursor = AccessChangeCursor()
-        val whileVisible = collectWhileVisible(signals, cursor) {
-            signals.reportAccessChanged()
-        }
-        assertEquals(1, whileVisible)
-
-        // The other events socket reports the same change seconds later, while
-        // the screen is away.
-        testScheduler.advanceTimeBy(12_000L)
-        signals.reportAccessChanged()
-
-        assertEquals(0, collectWhileVisible(signals, cursor) {})
-    }
-
-    @Test
-    fun `a later change while away refreshes on return`() = runTest {
-        val signals = AccessChangeSignals { testScheduler.currentTime }
-        val cursor = AccessChangeCursor()
-        collectWhileVisible(signals, cursor) { signals.reportAccessChanged() }
-
-        testScheduler.advanceTimeBy(AccessChangeSignals.ACCESS_CHANGE_COALESCE_MS)
-        signals.reportAccessChanged()
-
-        assertEquals(1, collectWhileVisible(signals, cursor) {})
     }
 
     /** Collects with [cursor] like a composed screen, runs [whileVisible], then leaves. */

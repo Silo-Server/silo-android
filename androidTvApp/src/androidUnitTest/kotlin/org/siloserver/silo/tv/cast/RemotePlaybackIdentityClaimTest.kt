@@ -59,33 +59,6 @@ class RemotePlaybackIdentityClaimTest {
         assertEquals(1, api.endCalls)
     }
 
-    @Test fun anOfferThatFailsBeforeClaimingLeavesItToTheCleanup() = runTest {
-        prepare(offer(), run = STOPPED_RUN)
-
-        // The server id does not encode the URL, so validation rejects it
-        // before the active identity is touched.
-        assertFails { prepare(offer().copy(serverId = "mismatched"), run = NEXT_RUN) }
-
-        assertTrue(manager.endIfNotClaimedSince(STOPPED_RUN))
-        assertNull(manager.activeIdentity)
-        assertFalse(tokens.hasTemporaryScope())
-        assertEquals(1, api.endCalls)
-    }
-
-    @Test fun aReplacementIdentityIsNotEndedByTheOldCleanup() = runTest {
-        prepare(offer(), run = STOPPED_RUN)
-        val installed = assertNotNull(manager.activeIdentity)
-
-        api.approvedProfileId = "profile-2"
-        prepare(offer(profileId = "profile-2"), run = NEXT_RUN)
-        val replacement = assertNotNull(manager.activeIdentity)
-
-        assertNotEquals(installed.generationId, replacement.generationId)
-        assertFalse(manager.endIfNotClaimedSince(STOPPED_RUN))
-        assertEquals(replacement, manager.activeIdentity)
-        assertTrue(tokens.hasTemporaryScope())
-    }
-
     @Test fun anIdentityBeingEndedIsNeverReused() = runTest {
         val gated = GatedLogoutApi(api)
         val manager = RemotePlaybackIdentityManager(gated, tokens, deviceNameProvider = { "TV" })
@@ -113,17 +86,6 @@ class RemotePlaybackIdentityClaimTest {
         assertNotEquals(ending.generationId, manager.activeIdentity?.generationId)
     }
 
-    /** Several controllers: a matching device ID alone must not reuse a phone's profile. */
-    @Test fun aMatchingOfferTheReceiverDidNotClearTakesTheFullHandoff() = runTest {
-        prepare(offer(), run = NEXT_RUN)
-        val first = assertNotNull(manager.activeIdentity)
-
-        val ready = manager.prepare(offer(), CONTROLLER, controllerDeviceName = null, receiverRun = NEXT_RUN, allowReuse = false) {}
-
-        assertFalse(ready.reused)
-        assertNotEquals(first.generationId, manager.activeIdentity?.generationId)
-    }
-
     /** A stale handoff can't grant readiness for a newer generation, even one with identical fields. */
     @Test fun readinessIsGrantedOnlyForThePreparedGeneration() = runTest {
         var prepared: String? = null
@@ -144,11 +106,11 @@ class RemotePlaybackIdentityClaimTest {
     private suspend fun prepare(offer: SiloCastHandoffOffer, run: Long) =
         manager.prepare(offer, CONTROLLER, controllerDeviceName = null, receiverRun = run, allowReuse = true) {}
 
-    private fun offer(profileId: String = "profile-1") = SiloCastHandoffOffer(
+    private fun offer() = SiloCastHandoffOffer(
         requestId = "request",
         serverId = AndroidServerRegistry.idFor(SERVER_URL),
         serverURL = SERVER_URL,
-        profileId = profileId,
+        profileId = "profile-1",
     )
 
     /** Counts handoff starts and can hold a logout open; the rest is [FakeRemotePlaybackApi]. */

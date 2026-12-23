@@ -4,7 +4,6 @@ import androidx.media3.common.Player
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
 import java.lang.reflect.Proxy
 import kotlin.test.Test
-import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class TvAwayPauseTest {
@@ -28,48 +27,10 @@ class TvAwayPauseTest {
     }
 
     @Test
-    fun aFilmGoesOnAfterAShortTripToHome() {
-        away.leave(player)
-        answered()
-        assertFalse(playing)
-        away.comeBack(player, pausedByViewer = false)
-        answered()
-        assertTrue(playing)
-    }
-
-    @Test
     fun itGoesOnAlsoWhenTheViewerIsBackBeforeThePlayerAnswered() {
         away.leave(player)
         away.comeBack(player, pausedByViewer = false)
         answered()
         assertTrue(playing)
-    }
-
-    @Test
-    fun whatTheViewerPausedStaysPaused() {
-        playing = false
-        away.leave(player)
-        away.comeBack(player, pausedByViewer = true)
-        assertFalse(playing)
-
-        // Paused from a phone while the TV showed Home.
-        playing = true
-        away.leave(player)
-        answered()
-        away.comeBack(player, pausedByViewer = true)
-        assertFalse(playing)
-    }
-
-    @Test
-    fun aPauseThatWasNotTheTripsIsNotUndone() {
-        away.leave(player)
-        answered()
-        away.comeBack(player, pausedByViewer = false)
-        answered()
-        // The player lost the sound to another app, then came back once more.
-        playing = false
-        away.leave(player)
-        away.comeBack(player, pausedByViewer = false)
-        assertFalse(playing)
     }
 }

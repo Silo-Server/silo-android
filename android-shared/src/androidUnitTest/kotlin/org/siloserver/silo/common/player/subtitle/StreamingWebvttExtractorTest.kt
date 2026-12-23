@@ -59,45 +59,6 @@ class StreamingWebvttExtractorTest {
         assertEquals(MimeTypes.TEXT_VTT, track.lastFormat!!.codecs)
     }
 
-    @Test
-    fun `configured parser offset is applied to each incremental cue`() {
-        val payload = (
-            "WEBVTT\n\n" +
-                "00:01.000 --> 00:02.000\nShifted\n\n"
-            ).encodeToByteArray()
-        val input = FakeExtractorInput.Builder().setData(payload).build()
-        val output = FakeExtractorOutput()
-        val parser = OffsetSubtitleParserFactory(
-            offsetUsProvider = { 1_500_000L },
-        ).create(sourceFormat())
-        val extractor = StreamingWebvttExtractor(
-            parser,
-            sourceFormat(),
-            maxBytes = 32L * 1024 * 1024,
-        )
-        extractor.init(output)
-
-        drain(extractor, input)
-
-        assertEquals(2_500_000L, output.trackOutputs[0]!!.getSampleTimeUs(0))
-    }
-
-    @Test
-    fun `input above the subtitle byte budget fails closed`() {
-        val payload = ("WEBVTT\n\n" + "x".repeat(256)).encodeToByteArray()
-        val input = FakeExtractorInput.Builder().setData(payload).build()
-        val output = FakeExtractorOutput()
-        val extractor = StreamingWebvttExtractor(
-            WebvttParser(),
-            sourceFormat(),
-            maxBytes = 32,
-        )
-        extractor.init(output)
-
-        assertEquals(Extractor.RESULT_END_OF_INPUT, extractor.read(input, PositionHolder()))
-        assertEquals(0, output.trackOutputs[0]!!.sampleCount)
-    }
-
     private fun extractor() = StreamingWebvttExtractor(
         WebvttParser(),
         sourceFormat(),

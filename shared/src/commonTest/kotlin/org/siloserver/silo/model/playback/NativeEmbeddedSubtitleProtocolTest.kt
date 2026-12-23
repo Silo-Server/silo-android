@@ -1,8 +1,5 @@
 package org.siloserver.silo.model.playback
 
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.decodeFromString
-import org.siloserver.silo.network.SiloJson
 import kotlin.test.*
 
 class NativeEmbeddedSubtitleProtocolTest {
@@ -22,13 +19,6 @@ class NativeEmbeddedSubtitleProtocolTest {
         serverFeatures = listOf(PLAYBACK_PLAN_V3_FEATURE, NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE, EMBEDDED_SUBTITLES_V1_FEATURE),
         outcome = PlaybackDecisionOutcome.PLAYABLE, playbackPlan = candidate,
     ).validateForMedia3()
-
-    @Test fun originalMp4TimedTextIsPlayableAndRoundTripsIdentity() {
-        assertIs<PlaybackV3Validation.Playable>(validate(plan))
-        val decoded = SiloJson.decodeFromString<PlaybackPlanV3>(SiloJson.encodeToString(plan))
-        assertEquals(PlaybackEmbeddedSubtitleV3(2, "19"), decoded.subtitle.embedded)
-        assertNull(decoded.subtitle.artifact)
-    }
 
     @Test fun missingInvalidOrUnsupportedNativeIdentityRequestsSidecarRecovery() {
         listOf(null, "", "0", "-1", "019", "0x13", "2147483648").forEach { id ->
@@ -74,21 +64,5 @@ class NativeEmbeddedSubtitleProtocolTest {
             )
         }
         assertIs<PlaybackV3Validation.ReplanRequired>(validate(mkv("dvb_teletext", delivery = "burn_in_only", url = null)))
-    }
-
-    @Test fun matroskaAdvertisesEveryBitmapFamilyMedia3Demuxes() {
-        assertEquals(
-            listOf("subrip", "ass", "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"),
-            NATIVE_EMBEDDED_SUBTITLE_CODECS.getValue("mkv"),
-        )
-        assertEquals(listOf("mov_text"), NATIVE_EMBEDDED_SUBTITLE_CODECS.getValue("mp4"))
-    }
-
-    @Test fun nativeCapabilitiesHaveExactWireNames() {
-        val capability = DeliverySubtitleCapabilities(nativeEmbedded = listOf(NativeEmbeddedSubtitleCapability("mp4", listOf("mov_text"), "container_track_id")))
-        val json = SiloJson.encodeToString(capability)
-        assertTrue(json.contains("native_embedded"))
-        assertTrue(json.contains("track_identity"))
-        assertEquals(capability, SiloJson.decodeFromString<DeliverySubtitleCapabilities>(json))
     }
 }

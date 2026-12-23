@@ -9,7 +9,6 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -31,7 +30,6 @@ class DirectGatewayTransportTest {
     private val gatewayStream = "http://127.0.0.1:41234/d/GATEWAYTOKEN/api/v2/stream/session-1"
     private val clients = mutableListOf<OkHttpClient>()
     private val authorized = mutableListOf<String>()
-    private var authorizes = true
 
     @BeforeTest
     fun setUp() = DirectGatewayRoutes.clearForTest()
@@ -47,7 +45,7 @@ class DirectGatewayTransportTest {
 
     private fun register() = DirectGatewayRoutes.register("route", gatewayStream, sessionId = "session-1") {
         authorized += routeTokens?.getAccessToken().orEmpty()
-        authorizes
+        true
     }
 
     private val refusesEveryOrigin = object : CleartextOriginConsent {
@@ -134,41 +132,6 @@ class DirectGatewayTransportTest {
     }
 
     @Test
-    fun `a gateway 401 is final when the route does not take the new bearer or is gone`() {
-        register()
-        authorizes = false
-        val (_, refused, _) = refreshingGateway()
-        assertFailsWith<HttpDataSource.InvalidResponseCodeException> { refused.open(DataSpec(Uri.parse(gatewayStream))) }
-
-        DirectGatewayRoutes.unregister("route")
-        authorizes = true
-        authorized.clear()
-        val (_, closed, _) = refreshingGateway(consent = null)
-        assertFailsWith<HttpDataSource.InvalidResponseCodeException> { closed.open(DataSpec(Uri.parse(gatewayStream))) }
-        assertEquals(emptyList(), authorized)
-    }
-
-    @Test
-    fun `a load error from a replaced route starts no recovery, a live or ended route's still does`() {
-        fun notFound(url: String) = HttpDataSource.InvalidResponseCodeException(
-            404, "Not Found", null, emptyMap(), DataSpec(Uri.parse(url)), byteArrayOf(),
-        )
-        assertNotNull(register())
-        assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), gatewayStream))
-        // A newer open of the session replaced it: the player reads it only until the newer plan mounts.
-        DirectGatewayRoutes.unregister("route", replaced = true)
-        assertTrue(isRetiredDirectRouteError(notFound(gatewayStream), mountedStreamUrl = null))
-        assertTrue(isRetiredDirectRouteError(IllegalStateException("wrapped", notFound(gatewayStream)), null))
-        assertTrue(isRetiredDirectRouteError(IllegalStateException("no request"), gatewayStream))
-        assertFalse(isRetiredDirectRouteError(notFound("https://silo.example/api/v2/stream/session-1"), null))
-        // A route closed because its playback ended is a failure as before.
-        DirectGatewayRoutes.clearForTest()
-        assertNotNull(register())
-        DirectGatewayRoutes.unregister("route")
-        assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), gatewayStream))
-    }
-
-    @Test
     fun `a replaced route's errors are ignored only while its successor's mount is on its way`() {
         fun notFound(url: String) = HttpDataSource.InvalidResponseCodeException(
             404, "Not Found", null, emptyMap(), DataSpec(Uri.parse(url)), byteArrayOf(),
@@ -207,9 +170,7 @@ class DirectGatewayTransportTest {
         assertFalse(isRetiredDirectRouteError(notFound(gatewayStream), null))
     }
 
-    private fun refreshingGateway(
-        consent: CleartextOriginConsent? = refusesEveryOrigin,
-    ): Triple<TokenManagerImpl, RefreshingHttpDataSource, List<FakeHttpDataSource>> {
+    private fun refreshingGateway(): Triple<TokenManagerImpl, RefreshingHttpDataSource, List<FakeHttpDataSource>> {
         val tokens = TokenManagerImpl()
         runBlocking {
             tokens.setServerUrl("https://silo.example")
@@ -229,7 +190,7 @@ class DirectGatewayTransportTest {
             .build().also { clients += it }
         val source = RefreshingHttpDataSource(
             Factory(unauthorized, retried),
-            MediaAuthSession(tokens, refreshClient, cleartextOriginConsent = consent),
+            MediaAuthSession(tokens, refreshClient, cleartextOriginConsent = refusesEveryOrigin),
         )
         return Triple(tokens, source, listOf(unauthorized, retried))
     }

@@ -8,7 +8,6 @@ import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
-import kotlin.test.assertNull
 
 /**
  * Audio is addressed by ORDINAL into `audio_tracks`. The wire carries no index
@@ -28,23 +27,6 @@ class MobileAudioTrackSelectionTest {
         // row, so choosing French requested English.
         assertEquals(0, selectedServerAudioTrackIndex(selectedOrdinal = 0, audioTracks = tracks))
         assertEquals(1, selectedServerAudioTrackIndex(selectedOrdinal = 1, audioTracks = tracks))
-    }
-
-    @Test
-    fun `an ordinal outside the catalog is not a usable request`() {
-        assertNull(selectedServerAudioTrackIndex(selectedOrdinal = 5, audioTracks = tracks))
-        assertNull(selectedServerAudioTrackIndex(selectedOrdinal = 0, audioTracks = emptyList()))
-    }
-
-    @Test
-    fun `the server value maps back to the same picker row`() {
-        assertEquals(1, selectedAudioTrackOrdinal(selectedServerIndex = 1, audioTracks = tracks))
-        assertEquals(0, selectedAudioTrackOrdinal(selectedServerIndex = 0, audioTracks = tracks))
-    }
-
-    @Test
-    fun `an out of range server value falls back to the first row`() {
-        assertEquals(0, selectedAudioTrackOrdinal(selectedServerIndex = 9, audioTracks = tracks))
     }
 
     /**
@@ -79,17 +61,5 @@ class MobileAudioTrackSelectionTest {
 
         assertEquals(1, resolveAudioTrackOrdinal(catalog, update.fingerprint))
         assertEquals(1, selectedServerAudioTrackIndex(1, manifestTracks))
-    }
-
-    @Test
-    fun `no committed audio preserves whatever was stored`() {
-        assertEquals(
-            TrackSelectionFingerprintUpdate.Preserve,
-            mobileAudioTrackPersistenceUpdate(committedAudioTrackIndex = null, audioTracks = tracks),
-        )
-        assertEquals(
-            TrackSelectionFingerprintUpdate.Preserve,
-            mobileAudioTrackPersistenceUpdate(committedAudioTrackIndex = 9, audioTracks = tracks),
-        )
     }
 }

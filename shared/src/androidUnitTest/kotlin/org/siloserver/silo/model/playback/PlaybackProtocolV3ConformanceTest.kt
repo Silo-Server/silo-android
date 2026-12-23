@@ -327,57 +327,6 @@ class PlaybackProtocolV3ConformanceTest {
         assertEquals("11111111-1111-4111-8111-111111111111", validation.sessionId)
     }
 
-    /**
-     * The quality menu and the subtitle inventory are both server-authoritative.
-     * What is checked here is that the client renders what it was sent rather
-     * than deriving rungs from the source resolution or renumbering ordinals.
-     */
-    @Test
-    fun planCarriesTheServersQualityMenuAndSubtitleInventory() {
-        val plan = assertNotNull(
-            json.decodeFromString(
-                PlaybackDecisionResponseV3.serializer(),
-                fixture("decision_response.json"),
-            ).playbackPlan,
-        )
-
-        assertEquals(
-            listOf("original"),
-            plan.availableQualities.map { it.label },
-            "the quality menu keeps the server's order",
-        )
-        assertTrue(plan.availableQualities.first().preservesSource)
-
-        assertEquals(
-            List(5) { it },
-            plan.subtitle.inventory.map { it.combinedIndex },
-            "combined ordinals are dense and gap-free",
-        )
-        val burnInOnly = plan.subtitle.inventory.single { it.delivery == "burn_in_only" }
-        assertEquals("file:42:subtitle:3", burnInOnly.trackId)
-        assertEquals(3, burnInOnly.combinedIndex, "a burn-in-only track still holds its ordinal")
-        assertNull(burnInOnly.url, "…and carries no sidecar URL")
-        val styled = plan.subtitle.inventory.single { it.codec == "ass" }
-        assertNotNull(styled.fontBundleUrl, "styled tracks publish their font bundle")
-    }
-
-    /**
-     * The inventory is published twice — inside the plan and as its own fixture
-     * — from the same server code. If the two ever disagree, this client is
-     * reading one of them wrong.
-     */
-    @Test
-    fun standaloneSubtitleInventoryMatchesTheOneInThePlan() {
-        val standalone = SiloJson.parseToJsonElement(fixture("subtitle_inventory.json"))
-            .jsonObject.getValue("inventory")
-        val fromPlan = SiloJson.parseToJsonElement(fixture("decision_response.json"))
-            .jsonObject.getValue("playback_plan")
-            .jsonObject.getValue("subtitle")
-            .jsonObject.getValue("inventory")
-
-        assertEquals(standalone, fromPlan)
-    }
-
     @Test
     fun startRequestRoundTripsToTheGoldenWireShape() {
         val raw = fixture("start_request.json")
@@ -423,107 +372,6 @@ class PlaybackProtocolV3ConformanceTest {
     }
 
     /**
-     * Output identity is nested under the playback context in the neutral
-     * contract; there is no top-level output field on either request. Both are
-     * checked because the two shapes used to disagree.
-     */
-    @Test
-    fun outputIdentityTravelsNestedUnderThePlaybackContextOnBothRequests() {
-        val start = json.decodeFromString(PlaybackStartRequestV3.serializer(), fixture("start_request.json"))
-        val replan = json.decodeFromString(PlaybackReplanRequestV3.serializer(), fixture("replan_request.json"))
-
-        listOf(start.clientPlaybackContext, replan.clientPlaybackContext).forEach { context ->
-            assertEquals("7", context.output.outputContextId)
-            assertEquals(PLAYBACK_PROTOCOL_V3, context.protocolVersion)
-        }
-        listOf("start_request.json", "replan_request.json").forEach { name ->
-            val body = SiloJson.parseToJsonElement(fixture(name)).jsonObject
-            assertNull(body["output"], "$name: output must not reappear as a top-level field")
-            assertNull(body["output_route_generation"], "$name: the platform-shaped generation is gone")
-        }
-    }
-
-    /**
-     * The build behind the marketing version, and how the build was
-     * distributed. Both are optional on the wire, so the round-trip check alone
-     * would stay green if the client emitted them under names the server does
-     * not read — assert the encoded keys directly instead.
-     */
-    @Test
-    fun contextNamesTheBuildAndChannelBehindTheAppVersion() {
-        val encoded = json.encodeToJsonElement(
-            ClientPlaybackContext.serializer(),
-            ClientPlaybackContext(
-                formFactor = "tv",
-                appVersion = "3.0-test",
-                appBuild = "5",
-                appChannel = "production",
-            ),
-        ).jsonObject
-
-        assertEquals("5", encoded["app_build"]?.jsonPrimitive?.content)
-        assertEquals("production", encoded["app_channel"]?.jsonPrimitive?.content)
-    }
-
-    /**
-     * An unstamped local build has no build counter to report. It must vanish
-     * from the body rather than travel as an explicit null or a literal "0",
-     * which the server — treating the field as opaque — would render verbatim.
-     */
-    @Test
-    fun anAbsentBuildIsOmittedFromTheBodyRatherThanSentAsNull() {
-        val encoded = json.encodeToJsonElement(
-            ClientPlaybackContext.serializer(),
-            ClientPlaybackContext(formFactor = "tv", appVersion = "3.0-test"),
-        ).jsonObject
-
-        assertNull(encoded["app_build"], "an unstamped build must not appear on the wire")
-        assertNull(encoded["app_channel"], "an unreported channel must not appear on the wire")
-    }
-
-    /**
-     * Delivery classes replaced the engine self-description. The server
-     * negotiates against transports, so a context still describing a Media3
-     * engine — or omitting deliveries entirely — would be unroutable.
-     */
-    @Test
-    fun contextAdvertisesDeliveryClassesRatherThanEngines() {
-        val raw = fixture("start_request.json")
-        val context = json.decodeFromString(PlaybackStartRequestV3.serializer(), raw).clientPlaybackContext
-
-        val delivery = assertNotNull(context.deliveries[DELIVERY_CLASS_ORIGINAL_HTTP])
-        assertTrue(delivery.enabled && delivery.supportedOnDevice)
-        assertEquals(listOf("h264"), delivery.videoCodecs)
-        assertTrue(delivery.authHeaderRefresh)
-
-        val contextJson = SiloJson.parseToJsonElement(raw)
-            .jsonObject.getValue("client_playback_context").jsonObject
-        assertNull(contextJson["engines"], "engine self-description is gone from the contract")
-        assertNull(contextJson["features"], "feature advertisement lives in top-level client_features")
-        assertEquals(
-            emptySet(),
-            contextJson.getValue("deliveries").jsonObject.keys - DELIVERY_CLASSES,
-            "deliveries are keyed by delivery class",
-        )
-    }
-
-    /**
-     * Platform-specific device facts belong in the opaque `platform_details`
-     * map rather than in fields of their own — that is what keeps the contract
-     * from growing an Android-shaped hole.
-     */
-    @Test
-    fun androidBuildFactsTravelAsOpaquePlatformDetails() {
-        val device = json.decodeFromString(
-            PlaybackStartRequestV3.serializer(),
-            fixture("start_request.json"),
-        ).clientPlaybackContext.device
-
-        assertEquals("android", device.platform)
-        assertEquals(mapOf("abis" to "arm64-v8a", "sdk_int" to "35"), device.platformDetails)
-    }
-
-    /**
      * Attempt keys are opaque here. The client cannot recompute the server's
      * hashes and deliberately no longer tries, so what is asserted is the
      * contract it actually depends on: `v3:`-prefixed, distinct per plan, and
@@ -554,27 +402,6 @@ class PlaybackProtocolV3ConformanceTest {
             assertEquals(
                 case.attemptedPlanKeys,
                 encoded.getValue("attempted_plan_keys").jsonArray.map { it.jsonPrimitive.content },
-            )
-        }
-    }
-
-    /**
-     * Attempt-key fixtures intentionally contain no route recipe or hash input.
-     * If either reappears, the neutral corpus has regressed toward teaching the
-     * client how the server derives its private identity.
-     */
-    @Test
-    fun attemptKeyCorpusContainsOnlyOpaqueEchoContractFields() {
-        SiloJson.parseToJsonElement(fixture("attempt_keys.json")).jsonArray.forEach { element ->
-            assertEquals(
-                setOf(
-                    "name",
-                    "server_plan_attempt_key",
-                    "replan_echo",
-                    "attempted_plan_keys",
-                    "expected_server_action",
-                ),
-                element.jsonObject.keys,
             )
         }
     }

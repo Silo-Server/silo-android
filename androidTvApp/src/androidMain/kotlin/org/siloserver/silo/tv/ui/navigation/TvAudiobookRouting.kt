@@ -8,8 +8,7 @@ import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
  *
  * Audiobook-type items ([isAudiobookItemType]) open the dedicated
  * [TvRoute.AudiobookPlayer]; everything else opens the video [TvRoute.Player].
- * Pure (returns the route string, no Android/Nav types) so the decision is
- * unit-tested independently of navigation — see `TvAudiobookRoutingTest`.
+ * Pure: returns the route string, with no Android or Nav types.
  */
 fun tvPlayDestinationFor(
     itemType: String?,
