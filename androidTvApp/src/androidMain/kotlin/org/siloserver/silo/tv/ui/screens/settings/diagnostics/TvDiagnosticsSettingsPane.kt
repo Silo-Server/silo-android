@@ -466,7 +466,8 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
         ) {
             Column(
                 modifier = Modifier
-                    .width(660.dp)
+                    // Fits the 80-character lines most license texts use.
+                    .width(740.dp)
                     .heightIn(max = 460.dp)
                     .tvDialogSurface()
                     .padding(horizontal = 24.dp, vertical = 20.dp),
@@ -549,8 +550,8 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
                                 .focusable(),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp,
+                                fontSize = 14.sp,
+                                lineHeight = 18.sp,
                                 textDirection = TextDirection.Ltr,
                             ),
                             color = Color.White,
