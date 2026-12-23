@@ -2,6 +2,8 @@
 
 Silo Android is licensed under `AGPL-3.0-or-later`. Third-party dependencies keep their original licenses.
 
+Both apps show the license texts under Settings > Support & About > Acknowledgements. The texts are `android-shared/src/androidMain/res/raw/*_license.txt`, listed in `OpenSourceLicenses.kt`, with source revisions in `open_source_overview.txt`. When you add, update or remove a component, update those as well as this file.
+
 ## Media3 FFmpeg Decoder AAR
 
 This repository includes `android-shared/libs/media3-decoder-ffmpeg-1.11.0.aar`, built from AndroidX Media3 1.11.0 and FFmpeg n6.0 using `scripts/build-ffmpeg-aar.sh`.
@@ -39,6 +41,10 @@ The library also links the Go runtime and the other Go modules it builds on. The
 ## Lucide Icons
 
 The card-overlay glyphs in `android-shared/src/androidMain/kotlin/org/siloserver/silo/common/overlays/OverlayIconMapping.kt` and the watched check in `CardWatchStatusBadge.kt` are drawn from [Lucide](https://lucide.dev) icon data (lucide-react 0.576.0), distributed under the ISC license; portions derived from Feather are under the MIT license. Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026.
+
+## ThumbHash
+
+`android-shared/src/androidMain/kotlin/org/siloserver/silo/common/ui/components/ThumbHash.kt` is a Kotlin port of the reference decoder of [ThumbHash](https://github.com/evanw/thumbhash), Copyright (c) 2023 Evan Wallace, distributed under the MIT license.
 
 ## Fonts
 

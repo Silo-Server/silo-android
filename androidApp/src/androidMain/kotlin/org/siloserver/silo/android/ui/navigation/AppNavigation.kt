@@ -150,6 +150,7 @@ import org.siloserver.silo.android.ui.screens.servers.AccountsScreen
 import org.siloserver.silo.android.ui.screens.servers.ChangeAccountScreen
 import org.siloserver.silo.android.ui.screens.servers.ServerSwitchDestination
 import org.siloserver.silo.android.ui.screens.settings.SettingsAccountServerScreen
+import org.siloserver.silo.android.ui.screens.settings.OpenSourceLicensesScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsAcknowledgementsScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsDownloadsScreen
 import org.siloserver.silo.android.ui.screens.settings.SettingsExternalSignInScreen
@@ -1741,7 +1742,11 @@ fun AppNavigation(
         composable(Route.SettingsAcknowledgements.route) {
             SettingsAcknowledgementsScreen(
                 onBackClick = { navController.popBackStack() },
+                onOpenLicenses = { navController.navigate(Route.SettingsOpenSourceLicenses.route) },
             )
+        }
+        composable(Route.SettingsOpenSourceLicenses.route) {
+            OpenSourceLicensesScreen(onBackClick = { navController.popBackStack() })
         }
         composable(Route.SettingsNotifications.route) { entry ->
             SettingsNotificationsScreen(

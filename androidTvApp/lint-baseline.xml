@@ -3602,13 +3602,6 @@
 
     <issue
         id="UnusedResources"
-        message="The resource `R.raw.inter_license` appears to be unused">
-        <location
-            file="src/androidMain/res/raw/inter_license.txt"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
         message="The resource `R.string.nav_home` appears to be unused"
         errorLine1="    &lt;string name=&quot;nav_home&quot;>Home&lt;/string>"
         errorLine2="            ~~~~~~~~~~~~~~~">

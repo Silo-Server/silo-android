@@ -74,6 +74,40 @@ android {
     }
 }
 
+/**
+ * Copies Silo's own license texts from the repository root into the resources,
+ * so Open Source Licenses can't show an older copy.
+ */
+abstract class CopySiloLicense : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val license: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val platformException: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun copy() {
+        val raw = outputDir.get().dir("raw").asFile.apply { mkdirs() }
+        license.get().asFile.copyTo(raw.resolve("silo_license.txt"), overwrite = true)
+        platformException.get().asFile.copyTo(raw.resolve("silo_platform_exception.txt"), overwrite = true)
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        val copyLicense = tasks.register<CopySiloLicense>("copy${variant.name.replaceFirstChar(Char::uppercase)}SiloLicense") {
+            license.set(rootProject.layout.projectDirectory.file("LICENSE"))
+            platformException.set(rootProject.layout.projectDirectory.file("PLATFORM-EXCEPTION.md"))
+        }
+        variant.sources.res?.addGeneratedSourceDirectory(copyLicense, CopySiloLicense::outputDir)
+    }
+}
+
 // Room schema export — the generated JSON schemas are committed under
 // android-shared/schemas/ and are the source of truth for migration tests.
 room {

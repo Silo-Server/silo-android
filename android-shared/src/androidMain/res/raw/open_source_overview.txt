@@ -1,0 +1,91 @@
+Silo for Android and Android TV includes the components below. Their license
+texts follow this overview.
+
+FFmpeg n6.0
+  The audio decoders in the Media3 FFmpeg extension, built without GPL or
+  nonfree parts.
+  License: GNU Lesser General Public License, version 2.1 or later
+  Source: https://github.com/FFmpeg/FFmpeg/tree/ea3d24bbe3c58b171e55fe2151fc7ffaca3ab3d2
+  Rebuild: scripts/build-ffmpeg-aar.sh in Silo's source code
+
+FFmpeg IEC 61937 muxer
+  Silo's audio passthrough packers are Kotlin ports of FFmpeg's
+  libavformat/spdifenc.c and spdif.h and of tables in libavcodec, from
+  revision dba2c91b68b4.
+  Copyright (c) 2009 Bartlomiej Wolowiec
+  Copyright (c) 2010, 2020 Anssi Hannula
+  Copyright (c) 2010 Carl Eugen Hoyos
+  License: GNU Lesser General Public License, version 2.1 or later
+  Source: https://github.com/FFmpeg/FFmpeg/tree/dba2c91b68b4
+
+ass-media 0.5.1 and the libraries in its libass package
+  ass-media 0.5.1: MIT
+    https://github.com/peerless2012/libass-android/tree/v0.5.1
+  libass 0.17.4: ISC
+    https://github.com/libass/libass/tree/bbb3c7f1570a4a021e52683f3fbdf74fe492ae84
+  Fontconfig: permissive notices in its text below
+    https://gitlab.freedesktop.org/fontconfig/fontconfig/-/tree/daa175d234b8a362eedd4c18c33537cc2d19cd98
+  FreeType 2.13.3, with its copy of zlib: FreeType License; zlib License
+    https://gitlab.freedesktop.org/freetype/freetype/-/tree/42608f77f20749dd6ddc9e0536788eaad70ea4b5
+  FriBidi 1.0.16: GNU Lesser General Public License, version 2.1 or later
+    https://github.com/fribidi/fribidi/tree/68162babff4f39c4e2dc164a5e825af93bda9983
+  HarfBuzz 11.3.3: Old MIT
+    https://github.com/harfbuzz/harfbuzz/tree/c3fcbffa651cea70400552f2a8bd695ad11023c1
+  Expat 2.7.1: MIT
+    https://github.com/libexpat/libexpat/tree/f9a3eeb3e09fbea04b1c451ffc422ab2f1e45744
+  libunibreak 6.1: zlib License
+    https://github.com/adah1972/libunibreak/tree/304585d8e2d63187507368d612c3d5fff1486368
+  Rebuild: the CMake project ass-media pins
+    https://github.com/peerless2012/libass-cmake/tree/d3f00a43ca66e42a2c34de964b1a7dbbfa9dbc8b
+
+libdovi (dolby_vision 3.3.2 from dovi_tool 2.3.1)
+  License: MIT. The Rust crates it uses are listed with their license below.
+  Source: https://github.com/quietvoid/dovi_tool/tree/b25558062e4a56973482ec70133bd7b891320e48/dolby_vision
+  Rebuild: scripts/build-dovi-aar.sh in Silo's source code
+
+Silo Direct 0.1.1
+  License: BSD 3-Clause
+  Source: https://github.com/Silo-Server/silo-direct/tree/5d324f2349749bdbd74f729422d87ef2487554ad
+  Its library links the Go runtime and Go modules whose licenses are below.
+
+LLVM libc++
+  The C++ runtime the native libraries share, from the Android NDK.
+  License: Apache License 2.0 with LLVM Exceptions
+  Source: https://github.com/llvm/llvm-project
+
+Libraries under the Apache License 2.0
+  AndroidX, with Jetpack Compose, Room, DataStore and WorkManager
+  AndroidX Media3 1.11.0, with the FFmpeg extension's Java classes
+  Kotlin, kotlinx.coroutines, kotlinx.serialization and Compose Multiplatform
+    Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
+  Ktor, Koin, Coil, Stately, OkHttp and Okio
+  Accompanist, Guava and its annotation libraries, Gson, Tink and ZXing
+  AndroidSVG and JSpecify
+  In the phone app only: Firebase Cloud Messaging, javax.inject and Haze
+  OkHttp includes the Public Suffix List, which is under the Mozilla Public
+  License 2.0:
+    https://publicsuffix.org/list/public_suffix_list.dat
+    https://mozilla.org/MPL/2.0/
+
+Other libraries
+  Bouncy Castle 1.87: MIT
+  Protocol Buffers, in DataStore and Tink: BSD 3-Clause
+  SLF4J 2.0.16: MIT
+  jsoup 1.24.1, in the phone app: MIT
+  ThumbHash: MIT. Silo's decoder is a Kotlin port of the reference decoder.
+    https://github.com/evanw/thumbhash
+  Lucide icons 0.576.0: ISC, with parts of Feather under the MIT license
+    https://github.com/lucide-icons/lucide/tree/0.576.0
+
+Fonts, under the SIL Open Font License 1.1
+  Inter and Inter Tight: https://github.com/rsms/inter
+  Outfit: https://github.com/Outfitio/Outfit-Fonts
+  Noto Sans Arabic UI 2.011 and Noto Naskh Arabic UI 2.017, reduced to the
+  characters subtitles use: https://github.com/notofonts/arabic
+
+The phone app also includes Google Play services libraries, with Google Cast.
+They are not open source. Google licenses them under the Android Software
+Development Kit License: https://developer.android.com/studio/terms.html
+
+Silo's own source code, with the exact version of every library, is at
+https://github.com/Silo-Server/silo-android
