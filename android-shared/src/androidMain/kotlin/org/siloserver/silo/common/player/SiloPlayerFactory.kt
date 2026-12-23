@@ -396,9 +396,7 @@ class SiloPlayerFactory(
                 val decodeWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)
                 decodeWithFfmpeg ||
-                    // PCM is what the decoder hands back, so it always passes.
-                    surroundPassthrough.mode == SurroundPassthroughMode.Off &&
-                    format.sampleMimeType != MimeTypes.AUDIO_RAW && canDecodeAudioLocally(format) ||
+                    limitForcesDecode(format.sampleMimeType) && canDecodeAudioLocally(format) ||
                     PlaybackSpeedAudioPolicy.shouldDecode(format, decodedAudioForSpeed, ::canDecodeAudioLocally)
             },
         )
@@ -496,7 +494,13 @@ class SiloPlayerFactory(
                     // MIME, so on such a sink it is left without a local
                     // decoder and goes back to the server, which beats silence.
                     preferFfmpegAudio && !requiresSecureDecoder &&
-                        HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, mimeType) -> emptyList()
+                        (HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, mimeType) ||
+                            // The viewer says the sink's report is wrong, so it
+                            // can't vouch for these decoders either.
+                            limitForcesDecode(mimeType) &&
+                            HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(
+                                mimeType, FfmpegAudioSupport::supportsMimeType, keepPlatform = { false },
+                            )) -> emptyList()
                     else -> infos
                 }
             }
@@ -719,6 +723,15 @@ class SiloPlayerFactory(
                 inputFormat = playbackAnalytics.audioInputFormat,
                 canDecodeLocally = ::canDecodeAudioLocally,
             )
+
+    /** Whether the viewer's Surround Passthrough choice keeps [mimeType] from going out undecoded. */
+    private fun limitForcesDecode(mimeType: String?): Boolean = when (surroundPassthrough.mode) {
+        SurroundPassthroughMode.Automatic -> false
+        // DTS Express has no core, and Media3 sends it as DTS-HD.
+        SurroundPassthroughMode.DtsCore -> mimeType == MimeTypes.AUDIO_DTS_EXPRESS
+        // PCM is what the decoder hands back, so it always passes.
+        SurroundPassthroughMode.Off -> mimeType != MimeTypes.AUDIO_RAW
+    }
 
     /**
      * Whether a platform decoder or the FFmpeg renderer can turn [format] into
