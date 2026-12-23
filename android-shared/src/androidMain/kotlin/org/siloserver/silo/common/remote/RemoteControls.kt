@@ -250,7 +250,11 @@ data class ActiveRooms(
     val contentId: String?,
     /** In the order of the roster. Null for this device. */
     val rooms: List<String?>,
+    /** Those a phone can control itself, the one that leads first. */
+    val tvs: List<ActiveTv> = emptyList(),
 )
+
+data class ActiveTv(val name: String, val isRoku: Boolean)
 
 /** What the rooms picker can open: the playback on [session], or all of them. Empty where there is no other screen. */
 internal fun RemoteState.activeRooms(session: String?): List<ActiveRooms> {
@@ -258,7 +262,10 @@ internal fun RemoteState.activeRooms(session: String?): List<ActiveRooms> {
     if (!move && !group || roster.devices.size < 2) return emptyList()
     return roster.controlSources(session).map { source ->
         val rooms = roster.devices.filter { it.id == source.id || source.groupId != null && it.groupId == source.groupId }
-        ActiveRooms(source.sessionId, source.contentId, rooms.map { room -> room.name.takeIf { room.id != roster.selfId } })
+        ActiveRooms(
+            source.sessionId, source.contentId, rooms.map { room -> room.name.takeIf { room.id != roster.selfId } },
+            tvs = rooms.filter { it.isTv }.sortedBy { it.id != source.id }.map { ActiveTv(it.name, it.platform == "roku") },
+        )
     }
 }
 

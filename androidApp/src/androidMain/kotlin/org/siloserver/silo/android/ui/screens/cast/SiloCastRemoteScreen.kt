@@ -775,7 +775,7 @@ private fun RemoteStatusChip(status: String, transitioning: Boolean, switching: 
 /** Says where playback is, and opens the rooms picker to change that. Mirrors silo-apple's `SiloRemoteRoomsButton`. */
 @Composable
 private fun RoomsButton(label: String, onClick: () -> Unit) {
-    RemoteGlassButton(onClick, onClickLabel = stringResource(CommonR.string.remote_devices_title)) {
+    RemoteGlassButton(onClick, onClickLabel = stringResource(CommonR.string.remote_devices_chooseHint)) {
         Icon(RoomsIcon, contentDescription = null, tint = RemoteOnSurface, modifier = Modifier.size(20.dp))
         RemoteButtonLabel(label, Modifier.weight(1f, fill = false))
         Icon(
