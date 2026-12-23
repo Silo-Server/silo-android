@@ -204,7 +204,7 @@ fun DownloadsScreen(
                     item(contentType = "downloads-total") {
                         DownloadsTotalCard(
                             totalBytesUsed = state.totalBytesUsed,
-                            sectionCount = state.sections.size,
+                            mediaTypeCount = state.sections.count { it.mediaType != null },
                         )
                     }
 
@@ -269,6 +269,7 @@ fun DownloadsScreen(
                             onDeleteSingle = { item -> viewModel.removeDownload(item.id) },
                             onDeleteEntry = { entry -> viewModel.removeEntry(entry) },
                             onDeleteSection = { sec -> viewModel.removeSection(sec) },
+                            bytesPerSecond = viewModel::bytesPerSecond,
                             selecting = isSelecting,
                             selectedIds = selectedEntryIds,
                             onToggleSelect = { entry ->
@@ -365,7 +366,7 @@ fun DownloadsScreen(
 @Composable
 private fun DownloadsTotalCard(
     totalBytesUsed: Long,
-    sectionCount: Int,
+    mediaTypeCount: Int,
 ) {
     Row(
         modifier = Modifier
@@ -383,9 +384,9 @@ private fun DownloadsTotalCard(
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 16.sp,
             )
-            if (sectionCount > 0) {
+            if (mediaTypeCount > 0) {
                 Text(
-                    text = pluralStringResource(CommonR.plurals.downloads_total_mediaTypes, sectionCount, sectionCount),
+                    text = pluralStringResource(CommonR.plurals.downloads_total_mediaTypes, mediaTypeCount, mediaTypeCount),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                 )

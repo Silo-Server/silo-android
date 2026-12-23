@@ -37,6 +37,7 @@ import androidx.compose.runtime.getValue
 import org.siloserver.silo.common.downloads.DownloadWaitReason
 import org.siloserver.silo.common.downloads.DownloadWaitReasons
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -67,6 +68,8 @@ import org.siloserver.silo.model.ebook.ebookFormatKey
 import org.siloserver.silo.model.ebook.isInAppReadableEbookFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.koin.compose.koinInject
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 internal enum class DownloadRowAction {
     None,
@@ -152,12 +155,14 @@ internal fun LazyListScope.renderSection(
     onDeleteSingle: (DownloadItem) -> Unit,
     onDeleteEntry: (DownloadEntry) -> Unit,
     onDeleteSection: (DownloadTypeSection) -> Unit,
+    bytesPerSecond: (String) -> Long,
     selecting: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onToggleSelect: (DownloadEntry) -> Unit = {},
 ) {
+    val sectionKey = section.mediaType?.wire ?: "downloading"
     item(
-        key = "section_header_${section.mediaType.wire}",
+        key = "section_header_$sectionKey",
         contentType = "download-section-header",
     ) {
         SectionHeaderRow(
@@ -168,7 +173,7 @@ internal fun LazyListScope.renderSection(
     }
     section.entries.forEach { entry ->
         item(
-            key = "section_${section.mediaType.wire}_entry_${entry.id}",
+            key = "section_${sectionKey}_entry_${entry.id}",
             contentType = "download-entry",
         ) {
             val content: @Composable () -> Unit = {
@@ -180,6 +185,7 @@ internal fun LazyListScope.renderSection(
                     onOpenExternalDownload = onOpenExternalDownload,
                     onDeleteSingle = onDeleteSingle,
                     onDeleteEntry = onDeleteEntry,
+                    bytesPerSecond = bytesPerSecond,
                 )
             }
             if (selecting) {
@@ -297,6 +303,8 @@ private fun renderEntry(
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
     onDeleteEntry: (DownloadEntry) -> Unit,
+    /** Only a top-level row can be running. */
+    bytesPerSecond: (String) -> Long = { 0 },
 ) {
     val leftInset = (depth * 12).dp
     when (entry) {
@@ -307,6 +315,7 @@ private fun renderEntry(
             onReadEbook = { onReadEbook(entry.item) },
             onOpenExternalDownload = { onOpenExternalDownload(entry.item) },
             onDeleteClick = { onDeleteSingle(entry.item) },
+            bytesPerSecond = bytesPerSecond,
         )
 
         is DownloadEntry.Series -> ExpandableAggregateRow(
@@ -356,6 +365,7 @@ private fun SectionHeaderRow(
     onDeleteSection: () -> Unit,
     deleteEnabled: Boolean = true,
 ) {
+    val title = section.mediaType?.displayName ?: stringResource(CommonR.string.downloads_manager_sectionDownloading)
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -364,7 +374,7 @@ private fun SectionHeaderRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = section.displayName.uppercase(),
+                text = title.uppercase(),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -385,7 +395,7 @@ private fun SectionHeaderRow(
         IconButton(onClick = onDeleteSection, enabled = deleteEnabled) {
             Icon(
                 imageVector = Icons.Default.Delete,
-                contentDescription = stringResource(CommonR.string.downloads_section_deleteAll, section.displayName),
+                contentDescription = stringResource(CommonR.string.downloads_section_deleteAll, title),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -402,6 +412,7 @@ private fun SingleRow(
     onDeleteClick: () -> Unit,
     onRetryClick: (() -> Unit)? = null,
     retrying: Boolean = false,
+    bytesPerSecond: (String) -> Long = { 0 },
 ) {
     val ebookDetail = if (item.mediaType == DownloadMediaType.Ebook) {
         listOfNotNull(item.displayName, item.container?.uppercase()).joinToString(" · ")
@@ -457,6 +468,8 @@ private fun SingleRow(
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
+            val waits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
+            val wait = waits[item.id]?.takeIf { downloadShowsWait(item, it) }
             // A reason needs the row's width, and a failed download has no size to show.
             item.failure?.let { failure ->
                 Text(
@@ -466,15 +479,19 @@ private fun SingleRow(
                     color = SiloAccent.Red,
                     fontWeight = FontWeight.SemiBold,
                 )
-            } ?: Row(verticalAlignment = Alignment.CenterVertically) {
+            } ?: if (item.status == DownloadStatus.Downloading && item.fileSizeBytes > 0 && wait == null) {
+                Text(
+                    text = downloadTransferLine(item, bytesPerSecond),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = formatBytes(item.fileSizeBytes, currentFormatLocale()),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                val waits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
-                val wait = waits[item.id]?.takeIf { downloadShowsWait(item, it) }
                 val isProblemStatus = wait == DownloadWaitReason.StorageLimit || item.status.isProblemStatus(item.isMissingLocal)
                 Text(
                     text = wait?.let { downloadWaitLabel(stringResource(it.message), item.progress) } ?: downloadStatusLabel(
@@ -749,6 +766,39 @@ private fun AggregateRow(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+/** "42% · 1.2 GB of 3 GB · 12 MB/s · 3 min left". The speed and the time left go away while nothing arrives. */
+@Composable
+private fun downloadTransferLine(item: DownloadItem, bytesPerSecond: (String) -> Long): String {
+    // Read each second: a stalled transfer reports nothing that would redraw the row and clear its last speed.
+    val speed by produceState(0L, item.id) {
+        while (true) {
+            value = bytesPerSecond(item.id)
+            delay(1_000)
+        }
+    }
+    val locale = currentFormatLocale()
+    val saved = formatBytes(item.fileSizeBytes, locale)
+    val sizeKnown = item.expectedBytes > 0
+    return listOfNotNull(
+        if (sizeKnown) LocaleFormat.percent((item.progress * 100).toInt()) else null,
+        if (sizeKnown) stringResource(CommonR.string.downloads_activity_bytes, saved, formatBytes(item.expectedBytes, locale)) else saved,
+        if (speed > 0) stringResource(CommonR.string.downloads_activeRow_speed, formatBytes(speed, locale)) else null,
+        if (speed > 0 && item.expectedBytes > item.fileSizeBytes) {
+            downloadTimeLeft((item.expectedBytes - item.fileSizeBytes) / speed)
+        } else null,
+    ).joinToString(" · ")
+}
+
+@Composable
+private fun downloadTimeLeft(seconds: Long): String {
+    val minutes = (seconds / 60.0).roundToInt()
+    return when {
+        minutes < 1 -> stringResource(CommonR.string.downloads_activeRow_underMinuteLeft)
+        minutes < 60 -> stringResource(CommonR.string.downloads_activeRow_minutesLeft, minutes)
+        else -> stringResource(CommonR.string.downloads_activeRow_hoursMinutesLeft, minutes / 60, minutes % 60)
     }
 }
 

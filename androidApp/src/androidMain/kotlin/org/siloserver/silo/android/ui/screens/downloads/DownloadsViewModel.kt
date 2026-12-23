@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.downloads
 
 import android.content.res.Resources
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
@@ -14,6 +15,7 @@ import org.siloserver.silo.common.downloads.DownloadReclaimPlanner
 import org.siloserver.silo.common.downloads.DownloadSlotLocks
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.downloads.DownloadSubscriptionEvaluatorFactory
+import org.siloserver.silo.common.downloads.DownloadTransferRates
 import org.siloserver.silo.common.downloads.tileArtwork
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.download.DownloadMediaType
@@ -76,6 +78,8 @@ data class DownloadItem(
     val posterIsEpisodeStill: Boolean? = null,
     val episodeUserData: LeafItemUserData? = null,
     val fileSizeBytes: Long = 0,
+    /** Bytes of the whole file, or 0 while nobody knows. */
+    val expectedBytes: Long = 0,
     val progress: Float = 0f,
     val isComplete: Boolean = false,
     val status: DownloadStatus = DownloadStatus.Unknown,
@@ -95,7 +99,14 @@ data class DownloadItem(
     /** What the server actually delivered after any compatibility fallback;
      *  preferred over [quality] for display. Null on older/plain rows. */
     val effectiveQuality: String? = null,
-)
+) {
+    /** On its way to this device: transferring, or waiting for its turn or for the server. */
+    val isRunning: Boolean
+        get() = when (status) {
+            DownloadStatus.Queued, DownloadStatus.Preparing, DownloadStatus.Ready, DownloadStatus.Downloading -> true
+            else -> false
+        }
+}
 
 data class DownloadSubscriptionUiItem(
     val id: String,
@@ -287,12 +298,12 @@ sealed class DownloadEntry {
  * roots, everything else is flat [Single]s.
  */
 data class DownloadTypeSection(
-    val mediaType: DownloadMediaType,
+    /** Null for the downloads still on their way, of every media type. */
+    val mediaType: DownloadMediaType?,
     val entries: List<DownloadEntry>,
     val totalBytesUsed: Long,
     val recordIds: List<String>,
 ) {
-    val displayName: String get() = mediaType.displayName
     val itemCount: Int get() = entries.sumOf { it.recordIds.size }
 }
 
@@ -417,6 +428,7 @@ class DownloadsViewModel(
         val scope: DownloadScope, val snapshots: Map<String, EpisodeWatchSnapshot>,
     )
     @Volatile private var serverEpisodeWatchState: ServerEpisodeWatchState? = null
+    private val transferRates = DownloadTransferRates()
 
     init {
         playerSettingsStore.keepWatchedDownloadsFlow.onEach { keepWatched ->
@@ -474,7 +486,12 @@ class DownloadsViewModel(
                 if (result is ApiResult.Success) publishSections(repository.records.value, forceReload = true)
             }
 
-            repository.records.collect { records -> publishSections(records) }
+            repository.records.collect { records ->
+                val now = SystemClock.elapsedRealtime()
+                records.filter { it.statusEnum() == DownloadStatus.Downloading }
+                    .forEach { transferRates.record(it.id, it.bytesSent, now) }
+                publishSections(records)
+            }
         }
     }
 
@@ -522,6 +539,9 @@ class DownloadsViewModel(
             it.with(content).copy(isLoading = false)
         }
     }
+
+    /** How fast a running download moves right now; 0 while it is unknown or stalled. */
+    fun bytesPerSecond(id: String): Long = transferRates.bytesPerSecond(id, SystemClock.elapsedRealtime())
 
     fun refreshLocalUserState() {
         viewModelScope.launch {
@@ -962,16 +982,8 @@ class DownloadsViewModel(
             storage.locateLocalMedia(serverId, accountId, profileId, record.mediaFileId)
         }
         val knownSize = if (rec.fileSize > 0) rec.fileSize else record.fileSize
-        val progress = if (knownSize > 0) {
-            (rec.bytesSent.toFloat() / knownSize.toFloat()).coerceIn(0f, 1f)
-        } else 0f
         val status = downloadItemDisplayStatus(record.statusEnum(), live?.statusEnum())
         val fileState = downloadItemFileState(status = status, hasLocalMedia = located != null)
-        val displayProgress = downloadItemDisplayProgress(
-            status = status,
-            rawProgress = progress,
-            hasLocalMedia = located != null,
-        )
         // Shown size = REAL on-disk bytes via fd-stat (MediaStore SIZE is stale/0
         // while the item is pending, so don't trust located.sizeBytes mid-download),
         // falling back to the live record's bytesSent. Never the sidecar's claimed
@@ -981,6 +993,12 @@ class DownloadsViewModel(
         // No real bytes on disk: a completed-but-missing row is 0 (don't show a
         // stale size or inflate the header); an in-flight row uses live bytesSent.
             ?: if (status == DownloadStatus.Completed) 0L else rec.bytesSent
+        // From the bytes shown: after a restart the live record counts from 0 again until the transfer resumes.
+        val displayProgress = downloadItemDisplayProgress(
+            status = status,
+            rawProgress = if (knownSize > 0) (shownBytes.toFloat() / knownSize).coerceIn(0f, 1f) else 0f,
+            hasLocalMedia = located != null,
+        )
         // Saved artwork is checked on disk here, like the media file above;
         // callers build items on Dispatchers.IO.
         val artwork = tileArtwork()
@@ -994,6 +1012,7 @@ class DownloadsViewModel(
             posterIsEpisodeStill = artwork.isEpisodeStill,
             episodeUserData = episodeUserData,
             fileSizeBytes = shownBytes,
+            expectedBytes = knownSize,
             progress = displayProgress,
             isComplete = fileState.isComplete,
             status = status,
@@ -1060,9 +1079,30 @@ class DownloadsViewModel(
         // Built once per download: each one stats its files on disk.
         val items = sidecars.associate { it.record.id to it.toDownloadItem(liveById[it.record.id]) }
         val (attention, rest) = sidecars.partition { items.getValue(it.record.id).isFailed }
+        val (running, finished) = rest.partition { items.getValue(it.record.id).isRunning }
         return DownloadsContent(
-            sections = buildSections(rest, items),
+            sections = listOfNotNull(runningSection(running, items)) + buildSections(finished, items),
             needsAttention = attention.sortedByDescending { it.updatedAtMs }.map { items.getValue(it.record.id) },
+        )
+    }
+
+    /** The downloads on their way, whatever they are: transferring ones first, then in the order they were asked for. */
+    private fun runningSection(sidecars: List<DownloadSidecar>, items: Map<String, DownloadItem>): DownloadTypeSection? {
+        if (sidecars.isEmpty()) return null
+        val entries = sidecars
+            .sortedWith(
+                compareBy(
+                    { items.getValue(it.record.id).status != DownloadStatus.Downloading },
+                    { it.record.createdAt },
+                    { it.record.id },
+                ),
+            )
+            .map { DownloadEntry.Single(items.getValue(it.record.id)) }
+        return DownloadTypeSection(
+            mediaType = null,
+            entries = entries,
+            totalBytesUsed = entries.sumOf { it.totalBytesUsed },
+            recordIds = entries.flatMap { it.recordIds },
         )
     }
 
