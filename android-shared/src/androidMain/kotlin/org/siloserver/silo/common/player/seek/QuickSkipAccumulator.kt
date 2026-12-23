@@ -22,11 +22,15 @@ data class SeekBoundsMs(
  * The latest quick-skip preview and the monotonic deadline at which it may be
  * committed. Callers own the timer/coroutine and should pass [generation] back
  * to [QuickSkipAccumulator.commitIfDue], making stale scheduled callbacks safe.
+ *
+ * [committedPositionMs] is where [QuickSkipAccumulator.commitNow] has already
+ * sent the engine during this burst.
  */
 data class PendingQuickSkip(
     val generation: Long,
     val targetPositionMs: Long,
     val commitAtElapsedRealtimeMs: Long,
+    val committedPositionMs: Long? = null,
 )
 
 /** A quick-skip target that is ready to be sent to the playback engine. */
@@ -36,13 +40,16 @@ data class QuickSkipCommit(
 )
 
 /**
- * Pure trailing-edge state for rapid quick-skip input.
+ * Pure state for rapid quick-skip input: presses that follow each other within
+ * [debounceMs] are one burst.
  *
  * Every added delta is based on the pending preview when one exists, never on
  * a potentially stale engine position. The caller renders [pending] as the
  * optimistic position, schedules its own wake-up for
  * [PendingQuickSkip.commitAtElapsedRealtimeMs], and sends the single value
- * returned by [commitIfDue] or [flush] to the engine.
+ * returned by [commitIfDue] or [flush] to the engine. When the engine can jump
+ * at once, the caller also sends it the first press of a burst right away with
+ * [commitNow], so that a single skip never waits for presses that do not come.
  *
  * This type deliberately owns no clock, coroutine, or platform object so the
  * same deterministic state machine can drive phone and TV input surfaces.
@@ -74,15 +81,24 @@ class QuickSkipAccumulator(
             generation = nextGeneration(),
             targetPositionMs = targetPositionMs,
             commitAtElapsedRealtimeMs = saturatedAdd(nowElapsedRealtimeMs, debounceMs),
+            committedPositionMs = pending?.committedPositionMs,
         )
         pending = next
         return next
     }
 
+    /** Returns the latest target, if any, and keeps the burst open for presses that follow it. */
+    fun commitNow(): QuickSkipCommit? {
+        val active = pending ?: return null
+        pending = active.copy(committedPositionMs = active.targetPositionMs)
+        return active.toCommit()
+    }
+
     /**
      * Returns and clears the latest target only when both its generation and
      * trailing-edge deadline still match. An older scheduled callback cannot
-     * commit or clear a newer burst.
+     * commit or clear a newer burst. A target [commitNow] has already returned
+     * only ends the burst.
      */
     fun commitIfDue(
         expectedGeneration: Long,
@@ -94,7 +110,7 @@ class QuickSkipAccumulator(
             return null
         }
         pending = null
-        return active.toCommit()
+        return active.toCommit().takeIf { active.targetPositionMs != active.committedPositionMs }
     }
 
     /** Immediately returns and clears the latest pending target, if any. */
