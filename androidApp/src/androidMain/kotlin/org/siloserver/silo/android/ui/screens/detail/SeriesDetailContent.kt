@@ -91,6 +91,8 @@ fun SeriesDetailContent(
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
+    /** Says what Play does, where that is not to play or resume here. */
+    playLabel: String? = null,
     primaryProgress: Float?,
     onEpisodePlayClick: (String, Double?) -> Unit,
     onEpisodeDetailClick: (String) -> Unit,
@@ -389,7 +391,7 @@ fun SeriesDetailContent(
                 val markedRow = foldedAnchor ?: selectedEpisode
                 val episodeWatched = markedRow?.userData?.played == true
                 HeroActionStack(
-                    primaryLabel = computePlayLabel(
+                    primaryLabel = playLabel ?: computePlayLabel(
                         resources,
                         detail,
                         nextEpisodeLabel = selectedEpisode?.let {

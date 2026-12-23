@@ -86,6 +86,8 @@ fun MovieDetailContent(
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
+    /** Says what Play does, where that is not to play or resume here. */
+    playLabel: String? = null,
     primaryProgress: Float?,
     onFavoriteClick: () -> Unit,
     onWatchlistClick: () -> Unit,
@@ -239,7 +241,7 @@ fun MovieDetailContent(
                 },
             ) {
                 HeroActionStack(
-                    primaryLabel = computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null),
+                    primaryLabel = playLabel ?: computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null),
                     onPlay = onPlayClick,
                     onPlayFromBeginning = onPlayFromBeginning,
                     resumeStoppedAtLabel = resumeStoppedAtLabel,

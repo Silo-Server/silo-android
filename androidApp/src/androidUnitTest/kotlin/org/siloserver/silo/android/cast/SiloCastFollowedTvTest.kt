@@ -214,6 +214,16 @@ class SiloCastFollowedTvTest {
         assertNull(phone.controller.state.value.error)
     }
 
+    @Test fun thePageOfWhatTheTvPlaysKnowsIt() {
+        val phone = Phone()
+        assertNull(phone.controller.state.value.playing("film"), "no TV is connected")
+        phone.controller.connect(office.target)
+        phone.eventually("the TV says what it plays") { phone.controller.state.value.playbackState?.contentId == "film" }
+        assertEquals(office.id, phone.controller.state.value.playing("film")?.deviceId)
+        assertNull(phone.controller.state.value.playing("another film"))
+        assertNull(phone.controller.state.value.playing(null))
+    }
+
     @Test fun aPickedTvIsPickedAgainAtItsNewAddress() {
         val phone = Phone()
         phone.controller.connect(bedroom.target)

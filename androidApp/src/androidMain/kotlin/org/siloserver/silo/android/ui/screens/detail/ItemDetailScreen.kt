@@ -8,6 +8,11 @@ import dev.chrisbanes.haze.hazeSource
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.ui.detailResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
+import org.siloserver.silo.common.remote.names
+import org.siloserver.silo.common.remote.activeRooms
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.common.ui.savedPositionMatchesEdition
 import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
@@ -223,6 +228,12 @@ fun ItemDetailScreen(
     }
     var remoteMenuExpanded by remember { mutableStateOf(false) }
     val remoteStatus = siloCastState.engagedStatus()
+
+    @Composable
+    fun playingOn(tv: SiloCastTarget): String {
+        val rooms = siloCastState.playbackState?.sessionId?.let { koinInject<RemoteDevices>().activeRooms(it).firstOrNull() }
+        return stringResourceWithNames(CommonR.string.cast_playingOn, rooms?.names() ?: tv.pickerTitle)
+    }
 
     LaunchedEffect(state.selectedEpisodeContentId) {
         if (state.selectedEpisodeContentId != null) viewModel.ensureSelectedEpisodeDetailLoaded()
@@ -802,6 +813,7 @@ fun ItemDetailScreen(
                         } else {
                             seriesResume
                         }
+                        val seriesTv = siloCastState.playing((selectedEpisode ?: nextEpisode)?.contentId)
                         SeriesDetailContent(
                             trailerFetch = state.trailerFetch,
                             onFindTrailers = viewModel::findTrailers,
@@ -849,7 +861,8 @@ fun ItemDetailScreen(
                                     viewModel.selectSubtitle(index, selectedEpisodeVersion)
                                 }
                             },
-                            onPlayClick = {
+                            playLabel = seriesTv?.let { playingOn(it) },
+                            onPlayClick = if (seriesTv != null) onOpenCastRemote else ({
                                 selectedEpisode?.let {
                                     guardedPlay(
                                         it.contentId,
@@ -869,8 +882,8 @@ fun ItemDetailScreen(
                                     null,
                                     playbackResumePosition(detail.userData),
                                 )
-                            },
-                            primaryProgress = resumeFraction(
+                            }),
+                            primaryProgress = if (seriesTv != null) null else resumeFraction(
                                 activeSeriesResume,
                                 when {
                                     selectedEpisode != null -> selectedEpisode.userData?.durationSeconds
@@ -878,7 +891,7 @@ fun ItemDetailScreen(
                                     else -> detail.userData?.durationSeconds
                                 },
                             ),
-                            onPlayFromBeginning = activeSeriesResume?.let {
+                            onPlayFromBeginning = activeSeriesResume?.takeIf { seriesTv == null }?.let {
                                 {
                                     selectedEpisode?.let { ep ->
                                         guardedPlay(
@@ -1105,6 +1118,7 @@ fun ItemDetailScreen(
                                 },
                             )
                         }
+                        val movieTv = siloCastState.playing(detail.contentId)
                         MovieDetailContent(
                             onDownloadOptions = if (canChooseDownload) ({ choosingDownload = true }) else null,
                             trailerFetch = state.trailerFetch,
@@ -1127,7 +1141,8 @@ fun ItemDetailScreen(
                             preferredQuality = preferredQuality,
                             selectedAudioIndex = explicitAudioIndex,
                             selectedSubtitleIndex = explicitSubtitleIndex,
-                            onPlayClick = {
+                            playLabel = movieTv?.let { playingOn(it) },
+                            onPlayClick = if (movieTv != null) onOpenCastRemote else ({
                                 guardedPlay(
                                     detail.contentId,
                                     playbackFileId,
@@ -1136,9 +1151,9 @@ fun ItemDetailScreen(
                                     explicitSubtitleIndex,
                                     if (savedPositionMatchesEdition(detail.userData, selectedVersion, detail.versions)) movieResume else 0.0,
                                 )
-                            },
-                            primaryProgress = resumeFraction(movieResume, detail.userData?.durationSeconds),
-                            onPlayFromBeginning = movieResume?.let {
+                            }),
+                            primaryProgress = if (movieTv != null) null else resumeFraction(movieResume, detail.userData?.durationSeconds),
+                            onPlayFromBeginning = movieResume?.takeIf { movieTv == null }?.let {
                                 {
                                     guardedPlay(
                                         detail.contentId,

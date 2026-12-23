@@ -118,6 +118,10 @@ data class SiloCastControllerState(
     val destination: SiloCastTarget? get() = connectedTarget?.takeUnless { isAutoResuming }
     val isConnected: Boolean get() = destination != null && !isReconnecting
     val hasActiveSession: Boolean get() = destination != null
+
+    /** The TV that plays [contentId] now. Its page leads to the Remote then, and does not offer to resume it. */
+    fun playing(contentId: String?): SiloCastTarget? =
+        destination?.takeIf { contentId != null && launch == null && playbackState?.contentId == contentId }
 }
 
 data class SiloCastPendingLaunch(
