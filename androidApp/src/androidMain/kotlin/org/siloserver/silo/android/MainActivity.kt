@@ -567,7 +567,7 @@ class MainActivity : ComponentActivity() {
             if (tile != null &&
                 (tile.serverId != registry.activeServerId.value || tile.accountId != registry.activeAccountId.value)
             ) {
-                authRepository.switchToAccount(tile.serverId, tile.accountId)
+                authRepository.switchToAccount(tile.serverId, tile.accountId, keepsProfile = true)
             }
         }
 

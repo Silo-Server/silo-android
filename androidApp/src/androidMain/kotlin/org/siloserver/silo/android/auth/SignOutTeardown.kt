@@ -1,5 +1,8 @@
 package org.siloserver.silo.android.auth
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.siloserver.silo.android.push.AndroidPushRegistrar
 import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.android.push.tolerateFailure
@@ -61,6 +64,11 @@ class SignOutTeardown(
     private val directSignOut: suspend (String, String?, SignOutTarget, suspend () -> Boolean) -> Boolean =
         SiloDirect::signingOut,
 ) {
+    private val _removingServer = MutableStateFlow(false)
+
+    /** True while [signOutAndRemoveServer] runs; its caller then chooses the next screen. */
+    val removingServer: StateFlow<Boolean> = _removingServer.asStateFlow()
+
     /**
      * Push settings still waiting to sync. Call before switching servers so
      * they reach the server they were made on.
@@ -138,6 +146,15 @@ class SignOutTeardown(
      * the server gained another account meanwhile (it then stays saved).
      */
     suspend fun signOutAndRemoveServer(): Boolean {
+        _removingServer.value = true
+        try {
+            return signOutThenRemoveServer()
+        } finally {
+            _removingServer.value = false
+        }
+    }
+
+    private suspend fun signOutThenRemoveServer(): Boolean {
         val serverId = serverRegistry.activeServerId.value ?: return false
         val accountId = serverRegistry.activeAccountId.value
         fun hasOtherAccount() = serverRegistry.accounts.value.any { it.serverId == serverId && it.localAccountId != accountId }

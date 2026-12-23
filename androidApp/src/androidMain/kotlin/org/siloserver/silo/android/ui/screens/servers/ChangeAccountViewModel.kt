@@ -24,7 +24,6 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.repository.AccountProfilesRefresher
 import org.siloserver.silo.repository.AuthRepository
-import org.siloserver.silo.repository.ProfileRepository
 
 /** Where Change Account sends the person once a choice has been applied. */
 enum class ChangeAccountDestination {
@@ -64,7 +63,6 @@ class ChangeAccountViewModel(
     private val registry: ServerRegistry,
     private val authRepository: AuthRepository,
     private val tokenManager: TokenManager,
-    private val profileRepository: ProfileRepository,
     private val profilesRefresher: AccountProfilesRefresher,
     /** Pushes settings still waiting to sync while the account they were made on is active. */
     private val flushPendingSettings: suspend () -> Unit,
@@ -143,8 +141,6 @@ class ChangeAccountViewModel(
                     if (!signedIn) {
                         _uiState.update { it.copy(destination = ChangeAccountDestination.SignIn) }
                     } else {
-                        // Ask for a PIN again when opening a remembered protected profile.
-                        profileRepository.clearProfile()
                         SignInHandoff.skipsSingleProfilePicker = true
                         _uiState.update { it.copy(destination = ChangeAccountDestination.Picker) }
                     }
@@ -152,21 +148,13 @@ class ChangeAccountViewModel(
                 if (!switched) _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } catch (cancel: CancellationException) {
                 // The screen closed, but the switch itself finishes.
-                closeProfileOf(serverId, accountId)
                 throw cancel
             } catch (_: Exception) {
-                closeProfileOf(serverId, accountId)
                 _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } finally {
                 _uiState.update { it.copy(isWorking = false) }
             }
         }
-    }
-
-    /** A switch that did not end normally may still have made the account active, with its remembered profile open. */
-    private suspend fun closeProfileOf(serverId: String, accountId: String?) {
-        if (accountId == null || registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return
-        withContext(NonCancellable) { profileRepository.clearProfile() }
     }
 
     fun onDestinationConsumed() {
@@ -181,7 +169,8 @@ private val accountSwitch = Mutex()
  * Makes [serverId]'s [accountId] (null: no account, so sign-in adds one)
  * active, as Change Account and Settings › Accounts do. Settings still
  * waiting to sync are pushed first, within [ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS],
- * and the previous identity's per-profile caches are dropped after. Returns
+ * and the previous identity's per-profile caches are dropped after. The
+ * account opens with no profile, so its picker asks. Returns
  * false when the switch did not take (another switch won meanwhile).
  * Even matching registry IDs can represent a previously interrupted activation.
  */

@@ -168,7 +168,7 @@ class RegistryPairingAuthPort(
                 throw changed
             } catch (error: Throwable) {
                 if (previousServerId != null && serverRegistry.activeServerId.value != previousServerId) {
-                    serverRegistry.switchTo(previousServerId)
+                    serverRegistry.switchTo(previousServerId, keepsProfile = true)
                     tokenManager.switchActiveServer(previousServerId)
                     // Restoring is a server switch too; re-establish its contract
                     // verdict like every other switch path, under the same bound

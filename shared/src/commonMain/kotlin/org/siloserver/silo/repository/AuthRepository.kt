@@ -440,7 +440,7 @@ class AuthRepository(
      *
      * When a [ServerRegistry] is wired in, this upserts the URL into the
      * registry and switches to it (creating a new entry the first time, or
-     * reactivating an existing one). The auth/profile/token state for that
+     * reactivating an existing one). The auth/token state, but no profile, for that
      * server (if any) is restored automatically.
      */
     suspend fun setServerUrl(url: String, contract: ServerContract? = null) {
@@ -489,15 +489,18 @@ class AuthRepository(
      * background scope torn down mid-activation releases the caller too.
      * Without a scope everything runs inline in the caller and is cancelled
      * with it.
+     *
+     * [keepsProfile] as in [ServerRegistry.switchToAccount].
      */
-    suspend fun switchToServer(serverId: String) = activateServer(serverId) { it.switchTo(serverId) }
+    suspend fun switchToServer(serverId: String, keepsProfile: Boolean = false) =
+        activateServer(serverId) { it.switchTo(serverId, keepsProfile) }
 
     /**
      * [switchToServer] for one saved account on [serverId] (a picker tile), or
      * for no account when [accountId] is null (a sign-in for a new account).
      */
-    suspend fun switchToAccount(serverId: String, accountId: String?) =
-        activateServer(serverId) { it.switchToAccount(serverId, accountId) }
+    suspend fun switchToAccount(serverId: String, accountId: String?, keepsProfile: Boolean = false) =
+        activateServer(serverId) { it.switchToAccount(serverId, accountId, keepsProfile) }
 
     private suspend fun activateServer(serverId: String, select: suspend (ServerRegistry) -> Unit) {
         val registry = serverRegistry ?: return

@@ -3,6 +3,7 @@ package org.siloserver.silo.android.push
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.android.auth.ActiveProfileReset
 import org.siloserver.silo.android.ui.navigation.Route
+import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
@@ -19,7 +20,10 @@ import org.siloserver.silo.repository.ProfileRepository
  * the deepest screen that account's stored credentials can reach. A profile
  * that needs no PIN is selected directly; a protected one, or one this device
  * has not seen, goes through Who's Watching, where the route waits until the
- * notification's profile is chosen (or is dropped when another one is).
+ * notification's profile is chosen (or is dropped when another one is). That
+ * holds for the profile last open on that account too, as on Change Account.
+ * Without a PIN, that one still goes through Who's Watching when Profile
+ * Selection asks.
  */
 class NotificationTileSwitch(
     private val authRepository: AuthRepository,
@@ -28,6 +32,7 @@ class NotificationTileSwitch(
     private val profileRepository: ProfileRepository,
     private val activeProfileReset: ActiveProfileReset,
     private val playerSettingsStore: PlayerSettingsStore,
+    private val profileLaunchPreferences: ProfileLaunchPreferences,
 ) {
     /**
      * Switches to [serverId]'s [accountId] acting as [profileId]. Returns the
@@ -44,13 +49,16 @@ class NotificationTileSwitch(
 
         // Settings still waiting to sync go to the profile they were made on.
         withTimeoutOrNull(FLUSH_TIMEOUT_MS) { playerSettingsStore.flushPendingDeviceSettings() }
+        // Decided first: the switch closes the profile last open there.
+        val selectionAsks = !sameAccount && account.profileId == profileId &&
+            profileLaunchPreferences.requiresSelectionAtLaunch()
         if (!sameAccount) authRepository.switchToAccount(serverId, accountId)
         if (registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return null
         if (tokenManager.getAccessToken().isNullOrBlank()) return Route.Login.route
 
         if (tokenManager.getProfileId() != profileId) {
             val cached = account.cachedProfiles.firstOrNull { it.id == profileId }
-            if (cached == null || cached.hasPin) {
+            if (selectionAsks || cached == null || cached.hasPin) {
                 activeProfileReset.clearActiveProfile()
                 return Route.ProfileSelection.route
             }
@@ -58,9 +66,6 @@ class NotificationTileSwitch(
             if (profileRepository.selectProfile(profileId, expectedScope = scope) != ProfileCommitResult.Committed) {
                 return Route.ProfileSelection.route
             }
-        } else if (!sameAccount && activeProfileReset.clearIfSelectionRequired()) {
-            // Who's Watching covers an account switch as it does a server switch.
-            return Route.ProfileSelection.route
         }
         // Through the tour gate, as the server list's switch goes.
         return Route.OnboardingTour.route

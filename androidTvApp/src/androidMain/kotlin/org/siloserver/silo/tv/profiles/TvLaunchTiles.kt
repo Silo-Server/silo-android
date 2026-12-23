@@ -62,7 +62,7 @@ internal suspend fun restoreLastTile(
     if (!remembered && cached?.hasPin != false) return
     val switching = registry.activeServerId.value != tile.serverId || registry.activeAccountId.value != tile.accountId
     if (switching) {
-        authRepository.switchToAccount(tile.serverId, tile.accountId)
+        authRepository.switchToAccount(tile.serverId, tile.accountId, keepsProfile = true)
         if (registry.activeAccountId.value != tile.accountId) return
     }
     if (tokenManager.getProfileId() != tile.profileId) profileRepository.selectProfile(tile.profileId)

@@ -113,6 +113,7 @@ import org.siloserver.silo.common.profiles.ProfileAwayTracker
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.tv.ui.screens.cast.TvSiloCastStandbyView
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -574,6 +575,7 @@ fun TvAppNavigation(
     val authRepository: org.siloserver.silo.repository.AuthRepository = koinInject()
     val remotePlaybackIdentityManager: RemotePlaybackIdentityManager = koinInject()
     val tvSignOut: TvSignOut = koinInject()
+    val profileVerificationRecovery: ProfileVerificationRecovery = koinInject()
     val playbackLifecycle: PlaybackSessionLifecycle = koinInject()
     /** The profile menu's Add Profile in progress; a second press waits for it. */
     val addProfileJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -584,6 +586,13 @@ fun TvAppNavigation(
     // Selection has already cleared the profile, that brings back Home with
     // no profile behind it, so go to Who's Watching instead, or to Change
     // Account when that is the start route MainTvActivity chose.
+    //
+    // Then keep looking. A move to another account closes its profile in the
+    // same save, and the step that would have opened the picker can be
+    // cancelled while the server is still being checked. Ask who's watching
+    // instead of leaving Home up with no profile open. Leave the screen to
+    // Profile Selection, a sign-out or the PIN prompt below while one of them
+    // chooses it.
     LaunchedEffect(navController) {
         navController.currentBackStackEntryFlow.first()
         val restoredMain = runCatching { navController.getBackStackEntry(TvRoute.Main.route) }.isSuccess
@@ -597,6 +606,31 @@ fun TvAppNavigation(
                 popUpTo(0) { inclusive = true }
                 launchSingleTop = true
             }
+        }
+        merge(
+            navController.currentBackStackEntryFlow,
+            serverRegistry.activeAccount,
+            profileAwayTracker.selectionRequired,
+            tvSignOut.running,
+            // Also looks again when a cast ends: until then its profile is the open one.
+            profileVerificationRecovery.promptChecks,
+        ).collect {
+            if (tokenManager.getAccessToken().isNullOrBlank() || !tokenManager.getProfileId().isNullOrBlank()) {
+                return@collect
+            }
+            val chosenElsewhere = profileAwayTracker.selectionRequired.value ||
+                tvSignOut.running.value || profileVerificationRecovery.pending.value != null
+            val signedIn = serverRegistry.activeAccount.value?.needsSignIn == false
+            if (chosenElsewhere || !signedIn ||
+                navController.currentBackStackEntry?.destination?.route != TvRoute.Main.route
+            ) {
+                return@collect
+            }
+            navController.navigate(TvRoute.ProfileSelection.route) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+            activeProfileReset.clearProfileCaches()
         }
     }
 
@@ -916,7 +950,6 @@ fun TvAppNavigation(
     // the sign-in screens are not interrupted: the prompt waits until the
     // viewer leaves them (or a remote-playback overlay ends), and is dropped
     // after a sign-out, a server switch, or a profile pick.
-    val profileVerificationRecovery: ProfileVerificationRecovery = koinInject()
     LaunchedEffect(Unit) {
         // promptChecks re-emits when a remote-playback overlay ends, so a
         // prompt deferred behind it does not wait for the next navigation.
@@ -1208,7 +1241,7 @@ fun TvAppNavigation(
                                         serverRegistry.activeAccountId.value != first.accountId
                                     ) {
                                         activeProfileReset.clearProfileCaches()
-                                        authRepository.switchToAccount(first.serverId, first.accountId)
+                                        authRepository.switchToAccount(first.serverId, first.accountId, keepsProfile = true)
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
