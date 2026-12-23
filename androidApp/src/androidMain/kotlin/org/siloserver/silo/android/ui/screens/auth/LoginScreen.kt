@@ -41,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -74,6 +75,8 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeServerChip
 import org.siloserver.silo.android.ui.components.marquee.MarqueeStage
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTextField
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTopBarSpacer
+import org.siloserver.silo.android.ui.components.marquee.discardingAutofill
+import org.siloserver.silo.android.ui.components.marquee.settlingAutofill
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
@@ -122,6 +125,8 @@ fun LoginScreen(
         loader = brandingLoader,
     )
     val focusManager = LocalFocusManager.current
+    val changeServer = discardingAutofill(onChangeServer)
+    val settleAutofill = settlingAutofill()
     val usernameFocus = remember { FocusRequester() }
     var expandsPasswordForm by remember { mutableStateOf(false) }
     var passwordFailures by remember { mutableIntStateOf(0) }
@@ -144,6 +149,7 @@ fun LoginScreen(
         if (state.loginSuccess) {
             viewModel.onLoginSuccessConsumed()
             SignInHandoff.skipsSingleProfilePicker = true
+            settleAutofill(true)
             onNavigateToProfiles()
         }
     }
@@ -219,13 +225,13 @@ fun LoginScreen(
     MarqueeStage(
         scrim = MarqueeScrimStyle.BottomDeep,
         frostStart = 0.40f,
-        onBack = onChangeServer,
+        onBack = changeServer,
         blockBack = state.signInBusy,
         topBar = {
             MarqueeIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(CommonR.string.common_changeServer),
-                onClick = onChangeServer,
+                onClick = changeServer,
                 enabled = !state.signInBusy,
             )
             MarqueeTopBarSpacer()
@@ -234,7 +240,7 @@ fun LoginScreen(
                 hostLabel = server.hostLabel,
                 markUrl = server.branding?.markUrl,
                 actionLabel = stringResource(CommonR.string.signIn_useDifferentServer),
-                onAction = onChangeServer,
+                onAction = changeServer,
                 enabled = !state.signInBusy,
             )
         },
@@ -254,7 +260,7 @@ fun LoginScreen(
                 val signingIn = stringResource(CommonR.string.tvSignIn_form_submitting)
                 val continueAs = continueAsLabel(provider).text()
                 MarqueeButton(
-                    onClick = viewModel::onNetworkSignIn,
+                    onClick = discardingAutofill(viewModel::onNetworkSignIn),
                     isLoading = state.networkSignInBusy,
                     enabled = !state.signInBusy,
                     modifier = Modifier.semantics {
@@ -277,7 +283,7 @@ fun LoginScreen(
                 // The first provider leads unless a network sign-in already does.
                 val primary = index == 0 && state.networkProvider == null
                 MarqueeButton(
-                    onClick = { viewModel.onProviderClick(provider) },
+                    onClick = discardingAutofill { viewModel.onProviderClick(provider) },
                     kind = if (primary) MarqueeButtonKind.Primary else MarqueeButtonKind.Glass,
                     isLoading = busy,
                     enabled = !state.signInBusy,
@@ -294,7 +300,7 @@ fun LoginScreen(
             if (state.offersAccountChoice) {
                 MarqueeButton(
                     text = differentAccountLabel(state.providers).text(),
-                    onClick = viewModel::onUseDifferentAccount,
+                    onClick = discardingAutofill(viewModel::onUseDifferentAccount),
                     kind = MarqueeButtonKind.Plain,
                     enabled = !state.signInBusy,
                     modifier = Modifier.padding(top = 6.dp),
@@ -313,7 +319,7 @@ fun LoginScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     MarqueeErrorText(stringResource(CommonR.string.signIn_error_optionsUnavailable), Modifier.weight(1f).then(announced))
-                    TextButton(onClick = viewModel::loadOptions, enabled = !state.signInBusy) {
+                    TextButton(onClick = discardingAutofill(viewModel::loadOptions), enabled = !state.signInBusy) {
                         Text(stringResource(CommonR.string.common_retry), color = MarqueeColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -343,6 +349,7 @@ fun LoginScreen(
                             onValueChange = viewModel::onUsernameChanged,
                             icon = Icons.Outlined.Person,
                             placeholder = stringResource(CommonR.string.tvSignIn_form_usernamePlaceholder),
+                            contentType = ContentType.Username,
                             imeAction = ImeAction.Next,
                             focusRequester = usernameFocus,
                             enabled = !state.signInBusy,
@@ -353,6 +360,7 @@ fun LoginScreen(
                             onValueChange = viewModel::onPasswordChanged,
                             icon = Icons.Outlined.Lock,
                             placeholder = stringResource(CommonR.string.tvSignIn_form_passwordPlaceholder),
+                            contentType = ContentType.Password,
                             isSecure = true,
                             isError = state.error != null,
                             enabled = !state.signInBusy,
@@ -393,7 +401,7 @@ fun LoginScreen(
             if (state.signupEnabled) {
                 MarqueeButton(
                     text = stringResource(CommonR.string.signIn_createAccount),
-                    onClick = onNavigateToSignup,
+                    onClick = discardingAutofill(onNavigateToSignup),
                     kind = MarqueeButtonKind.Plain,
                     enabled = !state.signInBusy,
                     modifier = Modifier.padding(top = 4.dp),

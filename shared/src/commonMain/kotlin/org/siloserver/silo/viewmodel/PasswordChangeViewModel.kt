@@ -102,8 +102,9 @@ class PasswordChangeViewModel(
     fun onConfirmationChanged(value: String) = _uiState.update { it.copy(confirmation = value) }
     fun onFinishedConsumed() = _uiState.update { it.copy(finished = false) }
 
-    fun save() {
-        viewModelScope.launch { submit() }
+    /** [onClosing] runs just before the form closes, still filled: whether the server is known to have accepted it. */
+    fun save(onClosing: (accepted: Boolean) -> Unit = {}) {
+        viewModelScope.launch { submit(onClosing) }
     }
 
     fun confirmChange() {
@@ -132,7 +133,7 @@ class PasswordChangeViewModel(
         continueSignIn()
     }
 
-    internal suspend fun submit() {
+    internal suspend fun submit(onClosing: (accepted: Boolean) -> Unit = {}) {
         val state = _uiState.value
         if (state.phase != PasswordChangePhase.Editing) return
         val invalid = if (state.currentPassword.isEmpty()) {
@@ -168,12 +169,14 @@ class PasswordChangeViewModel(
                     return
                 }
                 null -> {
+                    onClosing(false)
                     _uiState.update { it.copy(phase = PasswordChangePhase.Unconfirmed(checking = false)) }
                     return
                 }
                 false -> Unit
             }
         }
+        onClosing(true)
         finishChange()
     }
 

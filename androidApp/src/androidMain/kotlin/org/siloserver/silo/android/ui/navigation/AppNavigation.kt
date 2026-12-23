@@ -5,6 +5,7 @@ import org.siloserver.silo.common.remote.whileRemoteAppVisible
 import org.siloserver.silo.common.remote.IncomingRemotePlayback
 import org.siloserver.silo.common.remote.RemotePlaybackStatus
 
+import android.app.Activity
 import androidx.compose.animation.AnimatedContentTransitionScope
 import android.widget.Toast
 import dev.chrisbanes.haze.hazeSource
@@ -58,6 +59,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import org.siloserver.silo.android.ui.components.LoadingIndicator
@@ -79,6 +81,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavHostController
 import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
 import androidx.lifecycle.DEFAULT_ARGS_KEY
@@ -402,6 +405,20 @@ fun AppNavigation(
         onDispose { siloCastController.stopBrowsing() }
     }
     SiloCastLaunchHaptics(siloCastController)
+
+    // Compose offers a form's marked fields for saving once they leave the
+    // screen, and an invitation link or an expired session can close a form the
+    // server hasn't accepted. Drop what was typed on every navigation: a form
+    // whose password was accepted has made its offer before it navigates.
+    val autofill = LocalAutofillManager.current
+    DisposableEffect(navController, autofill) {
+        // Adding a listener reports the screen already showing, which isn't a navigation.
+        var listening = false
+        val listener = NavController.OnDestinationChangedListener { _, _, _ -> if (listening) autofill?.cancel() }
+        navController.addOnDestinationChangedListener(listener)
+        listening = true
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
 
     // Graceful handling of server-side session invalidation (refresh 401'd).
     // The TokenManager has already wiped the active account's tokens (the
@@ -1010,7 +1027,9 @@ fun AppNavigation(
             )
         }
         composable(Route.Setup.route) {
+            val activity = androidx.activity.compose.LocalActivity.current
             SetupScreen(
+                onLeave = { navController.leaveForm(activity) },
                 onNavigateToProfiles = {
                     navController.navigate(Route.ProfileSelection.route) {
                         popUpTo(Route.Setup.route) { inclusive = true }
@@ -1042,9 +1061,11 @@ fun AppNavigation(
         ) { backStackEntry ->
             val server = backStackEntry.arguments?.getString("server").orEmpty()
             val claimToken = backStackEntry.arguments?.getString("token").orEmpty()
+            val activity = androidx.activity.compose.LocalActivity.current
             InviteClaimScreen(
                 serverUrl = server,
                 token = claimToken,
+                onLeave = { navController.leaveForm(activity) },
                 onNavigateToLogin = {
                     navController.navigate(Route.Login.route) {
                         popUpTo(0) { inclusive = true }
@@ -1538,7 +1559,9 @@ fun AppNavigation(
             )
         }
         composable(Route.PasswordChange.route) {
+            val activity = androidx.activity.compose.LocalActivity.current
             PasswordChangeScreen(
+                onLeave = { navController.leaveForm(activity) },
                 onFinished = {
                     navController.navigate(Route.ProfileSelection.route) {
                         popUpTo(0) { inclusive = true }
@@ -2752,6 +2775,18 @@ private fun NavHostController.isDisplayingExactPlayerRoute(
     if (arguments.getString("libraryId") != null) return false
     val requestedTarget = playerRouteIntentOrNull(route) ?: return false
     return currentPlayerTarget?.let(requestedTarget::matches) == true
+}
+
+/**
+ * Back from an account form: to the screen below it, or out of Silo the way
+ * Android leaves an app's first screen.
+ */
+private fun NavHostController.leaveForm(activity: Activity?) {
+    when {
+        previousBackStackEntry != null -> popBackStack()
+        activity?.isTaskRoot == true -> activity.moveTaskToBack(true)
+        else -> activity?.finish()
+    }
 }
 
 /**

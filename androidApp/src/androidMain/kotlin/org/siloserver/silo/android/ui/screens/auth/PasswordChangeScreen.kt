@@ -13,6 +13,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -32,6 +33,8 @@ import org.siloserver.silo.android.ui.components.marquee.MarqueeHeadline
 import org.siloserver.silo.android.ui.components.marquee.MarqueeSeparator
 import org.siloserver.silo.android.ui.components.marquee.MarqueeStage
 import org.siloserver.silo.android.ui.components.marquee.MarqueeTextField
+import org.siloserver.silo.android.ui.components.marquee.discardingAutofill
+import org.siloserver.silo.android.ui.components.marquee.settlingAutofill
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
@@ -48,15 +51,18 @@ import org.siloserver.silo.viewmodel.PasswordChangeViewModel
  *
  * @param onFinished The session no longer carries the restriction; continue to profile selection.
  * @param onSignOut "Sign out".
+ * @param onLeave System Back.
  */
 @Composable
 fun PasswordChangeScreen(
     onFinished: () -> Unit,
     onSignOut: () -> Unit,
+    onLeave: () -> Unit,
     viewModel: PasswordChangeViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
     val focusManager = LocalFocusManager.current
+    val settleAutofill = settlingAutofill()
 
     LaunchedEffect(Unit) {
         MarqueeScene.focus = MarqueeScene.Focus.Account
@@ -72,11 +78,16 @@ fun PasswordChangeScreen(
 
     val save = {
         focusManager.clearFocus()
-        viewModel.save()
+        viewModel.save(onClosing = settleAutofill)
     }
     val announced = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
 
-    MarqueeStage(scrim = MarqueeScrimStyle.BottomDeep, frostStart = 0.40f) {
+    MarqueeStage(
+        scrim = MarqueeScrimStyle.BottomDeep,
+        frostStart = 0.40f,
+        onBack = discardingAutofill(onLeave),
+        blockBack = state.phase == PasswordChangePhase.Saving,
+    ) {
         when (val phase = state.phase) {
             is PasswordChangePhase.RefreshFailed -> Outcome(
                 title = stringResource(CommonR.string.signIn_passwordChange_changedTitle),
@@ -103,6 +114,7 @@ fun PasswordChangeScreen(
                             onValueChange = viewModel::onCurrentPasswordChanged,
                             icon = Icons.Outlined.Key,
                             placeholder = stringResource(CommonR.string.signIn_passwordChange_temporary),
+                            contentType = ContentType.Password,
                             keyboardType = KeyboardType.Password,
                             isSecure = true,
                             enabled = !state.isBusy,
@@ -113,6 +125,7 @@ fun PasswordChangeScreen(
                             onValueChange = viewModel::onNewPasswordChanged,
                             icon = Icons.Outlined.Lock,
                             placeholder = stringResource(CommonR.string.signIn_passwordChange_new),
+                            contentType = ContentType.NewPassword,
                             keyboardType = KeyboardType.Password,
                             isSecure = true,
                             enabled = !state.isBusy,
@@ -123,6 +136,7 @@ fun PasswordChangeScreen(
                             onValueChange = viewModel::onConfirmationChanged,
                             icon = Icons.Outlined.Lock,
                             placeholder = stringResource(CommonR.string.signIn_passwordChange_confirm),
+                            contentType = ContentType.NewPassword,
                             keyboardType = KeyboardType.Password,
                             isSecure = true,
                             enabled = !state.isBusy,
@@ -144,7 +158,7 @@ fun PasswordChangeScreen(
                         enabled = !state.isBusy,
                         modifier = Modifier.padding(top = 14.dp),
                     )
-                    SignOutButton(enabled = !state.isBusy, onSignOut = onSignOut)
+                    SignOutButton(enabled = !state.isBusy, onSignOut = discardingAutofill(onSignOut))
                 }
             }
         }
