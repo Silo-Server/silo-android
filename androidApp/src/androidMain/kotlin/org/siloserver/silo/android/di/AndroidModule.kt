@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.android.di
 
+import org.siloserver.silo.android.ui.metadata.ManagementViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.launchIn
@@ -239,14 +240,14 @@ val androidModule = module {
     // every collaborator that reports client identity (headers, playback
     // context, diagnostics) resolves this rather than deriving its own answer.
     single { SiloClientBuildIdentity(BuildConfig.BUILD_NUMBER, BuildConfig.RELEASE_CHANNEL) }
-    // Settings → Experimental → Watch Party: on by default only in debug builds.
+    // Settings → General → Features → Watch Party: on by default across builds.
     single {
         org.siloserver.silo.common.watchparty.WatchPartyExperiment(
             prefs = androidContext().getSharedPreferences(
                 org.siloserver.silo.common.watchparty.WatchPartyExperiment.PREFS_NAME,
                 android.content.Context.MODE_PRIVATE,
             ),
-            defaultEnabled = BuildConfig.DEBUG,
+            defaultEnabled = true,
             onDisabled = { get<org.siloserver.silo.watchtogether.RoomSession>().depart() },
         )
     }
@@ -325,6 +326,10 @@ val androidModule = module {
             deviceIdProvider = { PairingDeviceId.stable(androidContext()) },
             authorities = get(),
             store = org.siloserver.silo.android.push.FilePushInstallationStore(androidContext()),
+            deploymentIdentityOf = { serverId ->
+                get<org.siloserver.silo.network.ServerRegistry>().entries.value.firstOrNull { it.id == serverId }
+                    ?.let { get<org.siloserver.silo.repository.ServerIdentityRepository>().identityOf(it) }
+            },
         )
     }
     single {
@@ -395,6 +400,8 @@ val androidModule = module {
             userItemStatePort = get(),
             networkEvidenceProvider = get(),
             seriesTrackChoiceWriter = get(),
+            activeProfileStore = get(),
+            mediaTransportClient = get(org.siloserver.silo.common.di.PLAYER_TRANSPORT_OKHTTP_QUALIFIER),
         )
     }
     factory {
@@ -487,6 +494,8 @@ val androidModule = module {
             serverReachabilityMonitor = get(),
             playerSettingsStore = get(),
             introAutoSkipController = get(),
+            // A factory binding: this is a second, independent instance.
+            segmentSkipController = get(),
             sessionLifecycle = get(),
             sleepTimer = get(),
             subtitlesRepository = get(),
@@ -500,11 +509,14 @@ val androidModule = module {
             networkEvidenceProvider = get(),
             throughputMeter = get(),
             seriesTrackChoiceWriter = get(),
+            seriesPlaybackReturns = get(),
             trickplayManifests = get(),
         )
     }
-    viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false) }
+    single { org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns(get()) }
+    viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get()) }
     viewModel { MainHeaderViewModel(get()) }
+    viewModel { ManagementViewModel(get(), get(), get(), get(), get(), get()) }
     viewModel {
         LibrariesViewModel(
             get(), get(), get(),
@@ -514,7 +526,12 @@ val androidModule = module {
             catalogLanguage = get(),
         )
     }
-    viewModel { RecommendationsViewModel(get(), catalogLanguage = get()) }
+    viewModel {
+        RecommendationsViewModel(
+            get(), catalogLanguage = get(),
+            memberships = get<org.siloserver.silo.repository.PersonalDataRepository>().memberships,
+        )
+    }
     viewModel { SearchViewModel(get()) }
     single {
         org.siloserver.silo.common.settings.BrowsePrefsStore(
@@ -522,12 +539,10 @@ val androidModule = module {
             serverRegistry = get(),
         )
     }
-    single {
-        org.siloserver.silo.android.ui.screens.home.HomeSectionPreferencesStore(
-            context = get(),
-            serverRegistry = get(),
-        )
+    single<org.siloserver.silo.repository.LegacyHomeLayoutStore> {
+        org.siloserver.silo.android.ui.screens.home.LegacyPhoneHomeLayout(androidContext())
     }
+    viewModel { org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel(get(), get(), homeCache = get()) }
     viewModel { params ->
         BrowseViewModel(
             get(),
@@ -541,6 +556,7 @@ val androidModule = module {
             get(), get(), get(), get(), get(), get(), get(), params.get(),
             getOrNull<org.siloserver.silo.repository.port.UserItemStatePort>() ?: org.siloserver.silo.repository.port.NoOpUserItemStatePort,
             seriesTrackChoiceWriter = get(),
+            seriesPlaybackReturns = get(),
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
@@ -589,10 +605,11 @@ val androidModule = module {
             get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(),
             unregisterPush = { serverId, accountId -> get<AndroidPushRegistrar>().unregisterDevice(serverId, accountId) },
             restorePush = { get<AndroidPushRegistrar>().restoreRegistration(it) },
+            advisoryAgeStore = get(),
         )
     }
     single {
-        org.siloserver.silo.android.auth.ProfileSwitchTeardown(get(), get(), get(), get(), get(), get(), get())
+        org.siloserver.silo.android.auth.ProfileSwitchTeardown(get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get())
     }
     // Profile Selection (Apple Settings → General → Profile Selection): the
     // choice kept on this device, the tracker MainActivity drives from
@@ -625,8 +642,8 @@ val androidModule = module {
                 )
         }
     }
-    single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { DiagnosticsViewModel(get()) }
     viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }
@@ -755,6 +772,8 @@ val androidModule = module {
             profileRepository = get(),
             offlineMediaResolver = get(),
             audiobookSettings = get(),
+            playerSettings = get(),
+            activePlayer = get(),
             seekIntervalStore = get(),
             audiobookSeekRouter = get(),
             savedStateHandle = params.get(),
@@ -802,6 +821,7 @@ val androidModule = module {
     viewModel {
         val catalog = get<org.siloserver.silo.repository.CatalogRepository>()
         org.siloserver.silo.viewmodel.WatchPartyPickerViewModel(
+            catalog = catalog,
             repository = get(),
             availability = get(),
             search = { query ->
@@ -826,7 +846,7 @@ val androidModule = module {
  * The account signed in on [scope]'s server, read with that server's own
  * credentials (renewing its access token first when it is expiring). Null
  * when it can't be read; throws when the provider couldn't re-check the
- * session, so a card that can say so does.
+ * session or the server refused it, so a card that can say so does.
  */
 private suspend fun accountNameOn(
     authRepository: org.siloserver.silo.repository.AuthRepository,
@@ -834,12 +854,15 @@ private suspend fun accountNameOn(
 ): String? = when (val me = authRepository.getCurrentUser(scope)) {
     is org.siloserver.silo.network.ApiResult.Success -> me.data.username
     is org.siloserver.silo.network.ApiResult.NetworkError ->
-        if (org.siloserver.silo.network.SiloAuthUnavailableException.isProviderUnavailable(me.exception)) {
-            throw me.exception
+        if (me.exception is org.siloserver.silo.network.SiloAuthUnavailableException) throw me.exception else null
+    is org.siloserver.silo.network.ApiResult.Error ->
+        if (me.code == 401) {
+            throw org.siloserver.silo.network.SiloAuthUnavailableException(
+                org.siloserver.silo.network.SiloAuthUnavailableException.CREDENTIALS_REPUDIATED,
+            )
         } else {
             null
         }
-    is org.siloserver.silo.network.ApiResult.Error -> null
 }
 
 /**

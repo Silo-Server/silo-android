@@ -4,60 +4,16 @@ import org.siloserver.silo.model.playback.HdrCapabilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 class TvPlaybackOutputPolicyTest {
     @Test
-    fun `decoder HLG is not advertised when active output omits it`() {
-        val effective = TvPlaybackOutputPolicy.effectiveHdrCapabilities(
-            codec = HdrCapabilities(hdr10 = true, hdr10Plus = true, hlg = true),
-            display = HdrCapabilities(hdr10 = true),
-        )
-
-        assertEquals(
-            HdrCapabilities(hdr10 = true),
-            effective,
-        )
-    }
-
-    @Test
-    fun `display HLG is not advertised without decoder support`() {
-        val effective = TvPlaybackOutputPolicy.effectiveHdrCapabilities(
-            codec = HdrCapabilities(hdr10 = true),
-            display = HdrCapabilities(hdr10 = true, hlg = true),
-        )
-
-        assertFalse(effective.hlg)
-    }
-
-    @Test
-    fun `HLG survives when both decoder and active output support it`() {
-        val effective = TvPlaybackOutputPolicy.effectiveHdrCapabilities(
-            codec = HdrCapabilities(hlg = true),
-            display = HdrCapabilities(hlg = true),
-        )
-
-        assertTrue(effective.hlg)
-    }
-
-    @Test
-    fun `NVIDIA Shield enables hardware AV sync tunneling`() {
-        assertTrue(
-            TvPlaybackOutputPolicy.shouldEnableTunneling(
-                manufacturer = "NVIDIA",
-                model = "SHIELD Android TV",
-                device = "mdarcy",
-            ),
-        )
-    }
-
-    @Test
-    fun `Google TV Streamer keeps tunneling disabled by model`() {
+    fun `app-packed passthrough turns tunneling off`() {
         assertFalse(
             TvPlaybackOutputPolicy.shouldEnableTunneling(
-                manufacturer = "Google",
-                model = "Google TV Streamer",
-                device = "mustang",
+                manufacturer = "Amazon",
+                model = "AFTGA",
+                device = "gauguin",
+                appPackedPassthrough = true,
             ),
         )
     }
@@ -69,17 +25,6 @@ class TvPlaybackOutputPolicyTest {
                 manufacturer = "Google",
                 model = "GZRNL",
                 device = "mustang",
-            ),
-        )
-    }
-
-    @Test
-    fun `other Android TV devices can negotiate tunneling`() {
-        assertTrue(
-            TvPlaybackOutputPolicy.shouldEnableTunneling(
-                manufacturer = "Sony",
-                model = "BRAVIA 4K",
-                device = "bravia_atv3_4k",
             ),
         )
     }

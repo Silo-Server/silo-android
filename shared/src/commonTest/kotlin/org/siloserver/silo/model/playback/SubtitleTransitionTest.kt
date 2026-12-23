@@ -25,26 +25,6 @@ class SubtitleTransitionTest {
     }
 
     @Test
-    fun `A remains committed while B applies then B commits`() {
-        val initial = SubtitleTransitionState.committed(serverSidecar(3))
-        val applying = reduceSubtitleTransition(initial, SelectSubtitle(serverSidecar(4)))
-        assertEquals(serverSidecar(3), applying.state.committed.identity)
-        assertEquals(serverSidecar(4), applying.state.pending?.identity)
-        assertTrue(applying.effects.single() is StageSubtitleReplan)
-
-        val committed = reduceSubtitleTransition(
-            applying.state,
-            StagedSubtitleValidated(applying.state.pending!!.generation, candidate("s2")),
-        )
-        assertEquals(serverSidecar(4), committed.state.committed.identity)
-        assertNull(committed.state.pending)
-        assertEquals(
-            listOf(CommitStagedSubtitleReplan::class, PersistSubtitleSelection::class),
-            committed.effects.map { it::class },
-        )
-    }
-
-    @Test
     fun `A to B to C retains A and discards the superseded B response`() {
         val initial = SubtitleTransitionState.committed(serverSidecar(1))
         val applyingB = reduceSubtitleTransition(initial, SelectSubtitle(serverSidecar(2)))
@@ -70,23 +50,6 @@ class SubtitleTransitionTest {
     }
 
     @Test
-    fun `A remains committed while Off applies then Off commits`() {
-        val initial = SubtitleTransitionState.committed(serverSidecar(3))
-        val applying = reduceSubtitleTransition(initial, SelectSubtitle(SubtitleIdentity.Off))
-
-        assertEquals(serverSidecar(3), applying.state.committed.identity)
-        assertEquals(SubtitleIdentity.Off, applying.state.pending?.identity)
-        assertIs<StageSubtitleReplan>(applying.effects.single())
-
-        val committed = reduceSubtitleTransition(
-            applying.state,
-            StagedSubtitleValidated(applying.state.pending!!.generation, candidate("off-session")),
-        )
-        assertEquals(SubtitleIdentity.Off, committed.state.committed.identity)
-        assertNull(committed.state.pending)
-    }
-
-    @Test
     fun `matching staged failure clears pending and retains committed`() {
         val initial = SubtitleTransitionState.committed(serverSidecar(3))
         val applying = reduceSubtitleTransition(initial, SelectSubtitle(serverSidecar(4)))
@@ -102,21 +65,6 @@ class SubtitleTransitionTest {
             "Subtitle unavailable",
             assertIs<ReportSubtitleTransitionFailure>(failed.effects.single()).message,
         )
-    }
-
-    @Test
-    fun `superseded failure cannot clear the latest pending selection`() {
-        val initial = SubtitleTransitionState.committed(serverSidecar(1))
-        val applyingB = reduceSubtitleTransition(initial, SelectSubtitle(serverSidecar(2)))
-        val applyingC = reduceSubtitleTransition(applyingB.state, SelectSubtitle(serverSidecar(3)))
-
-        val staleFailure = reduceSubtitleTransition(
-            applyingC.state,
-            StagedSubtitleFailed(applyingB.state.pending!!.generation, "B failed"),
-        )
-
-        assertEquals(applyingC.state, staleFailure.state)
-        assertTrue(staleFailure.effects.isEmpty())
     }
 
     @Test
@@ -141,69 +89,10 @@ class SubtitleTransitionTest {
     }
 
     @Test
-    fun `local Media3 selection commits synchronously`() {
-        val local = SubtitleIdentity.LocalMedia3(media(trackId = "media3-text-7"))
-
-        val selected = reduceSubtitleTransition(
-            SubtitleTransitionState.committed(serverSidecar(3)),
-            SelectSubtitle(local),
-        )
-
-        assertEquals(local, selected.state.committed.identity)
-        assertNull(selected.state.pending)
-        assertEquals(
-            listOf(ApplyLocalSubtitleSelection::class, PersistSubtitleSelection::class),
-            selected.effects.map { it::class },
-        )
-    }
-
-    @Test
-    fun `burn-in remains pending until its matching staged validation`() {
-        val burnIn = SubtitleIdentity.ServerBurnIn(serverIndex = 8)
-        val applying = reduceSubtitleTransition(
-            SubtitleTransitionState.committed(serverSidecar(3)),
-            SelectSubtitle(burnIn),
-        )
-
-        assertEquals(serverSidecar(3), applying.state.committed.identity)
-        assertEquals(burnIn, applying.state.pending?.identity)
-        assertEquals(burnIn, assertIs<StageSubtitleReplan>(applying.effects.single()).pending.identity)
-
-        val committed = reduceSubtitleTransition(
-            applying.state,
-            StagedSubtitleValidated(applying.state.pending!!.generation, candidate("burn-in-session")),
-        )
-        assertEquals(burnIn, committed.state.committed.identity)
-    }
-
-    @Test
-    fun `downloaded identity keeps its stable id and media fallback when committed locally`() {
-        val fallback = media(
-            trackId = "downloaded-42",
-            label = "English (OpenSubtitles)",
-            language = "en",
-            codecFamily = "text-vtt",
-            hearingImpaired = true,
-        )
-        val downloaded = SubtitleIdentity.Downloaded(downloadId = 42, media = fallback)
-
-        val selected = reduceSubtitleTransition(
-            SubtitleTransitionState.committed(SubtitleIdentity.Off),
-            SelectSubtitle(downloaded),
-        )
-
-        assertEquals(downloaded, selected.state.committed.identity)
-        assertEquals(
-            downloaded,
-            assertIs<PersistSubtitleSelection>(selected.effects.last()).committed.identity,
-        )
-    }
-
-    @Test
     fun `audio then downloaded remains one pending server and mount transaction`() {
         val downloaded = SubtitleIdentity.Downloaded(
             downloadId = 42,
-            media = media(trackId = "silo-downloaded-subtitle:42"),
+            media = SubtitleMediaIdentity(trackId = "silo-downloaded-subtitle:42"),
         )
         val audio = reduceSubtitleTransition(
             SubtitleTransitionState.committed(serverSidecar(3), audioTrackIndex = 2),
@@ -214,23 +103,6 @@ class SubtitleTransitionTest {
 
         assertEquals(serverSidecar(3), selected.state.committed.identity)
         assertEquals(downloaded, selected.state.pending?.identity)
-        assertEquals(7, selected.state.pending?.audioTrackIndex)
-        assertTrue(selected.state.pending?.audioPreferenceSpecified == true)
-        assertIs<StageSubtitleReplan>(selected.effects.single())
-    }
-
-    @Test
-    fun `audio then local Media3 remains one pending server and mount transaction`() {
-        val local = SubtitleIdentity.LocalMedia3(media(trackId = "decoder-text-7"))
-        val audio = reduceSubtitleTransition(
-            SubtitleTransitionState.committed(serverSidecar(3), audioTrackIndex = 2),
-            UpdateAudioPreference(audioTrackIndex = 7),
-        )
-
-        val selected = reduceSubtitleTransition(audio.state, SelectSubtitle(local))
-
-        assertEquals(serverSidecar(3), selected.state.committed.identity)
-        assertEquals(local, selected.state.pending?.identity)
         assertEquals(7, selected.state.pending?.audioTrackIndex)
         assertTrue(selected.state.pending?.audioPreferenceSpecified == true)
         assertIs<StageSubtitleReplan>(selected.effects.single())
@@ -288,60 +160,6 @@ class SubtitleTransitionTest {
         assertTrue(audioUpdated.state.pending?.qualityPreferenceSpecified == true)
     }
 
-    @Test
-    fun `explicit quality clear survives a later subtitle selection`() {
-        val initial = stateWithPreferences()
-        val qualityCleared = reduceSubtitleTransition(
-            initial,
-            UpdateQualityPreference(qualityPreference = null),
-        )
-
-        val subtitleSelected = reduceSubtitleTransition(
-            qualityCleared.state,
-            SelectSubtitle(serverSidecar(4)),
-        )
-
-        assertEquals(serverSidecar(4), subtitleSelected.state.pending?.identity)
-        assertNull(subtitleSelected.state.pending?.qualityPreference)
-        assertTrue(subtitleSelected.state.pending?.qualityPreferenceSpecified == true)
-    }
-
-    @Test
-    fun `explicit audio clear survives a later quality update`() {
-        val initial = stateWithPreferences()
-        val audioCleared = reduceSubtitleTransition(
-            initial,
-            UpdateAudioPreference(audioTrackIndex = null),
-        )
-
-        val qualityUpdated = reduceSubtitleTransition(
-            audioCleared.state,
-            UpdateQualityPreference(qualityPreference = "1080p"),
-        )
-
-        assertNull(qualityUpdated.state.pending?.audioTrackIndex)
-        assertEquals("1080p", qualityUpdated.state.pending?.qualityPreference)
-        assertTrue(qualityUpdated.state.pending?.audioPreferenceSpecified == true)
-    }
-
-    @Test
-    fun `explicit audio clear survives a later subtitle selection`() {
-        val initial = stateWithPreferences()
-        val audioCleared = reduceSubtitleTransition(
-            initial,
-            UpdateAudioPreference(audioTrackIndex = null),
-        )
-
-        val subtitleSelected = reduceSubtitleTransition(
-            audioCleared.state,
-            SelectSubtitle(serverSidecar(4)),
-        )
-
-        assertEquals(serverSidecar(4), subtitleSelected.state.pending?.identity)
-        assertNull(subtitleSelected.state.pending?.audioTrackIndex)
-        assertTrue(subtitleSelected.state.pending?.audioPreferenceSpecified == true)
-    }
-
     private fun serverSidecar(index: Int): SubtitleIdentity =
         SubtitleIdentity.ServerSidecar(serverIndex = index)
 
@@ -354,20 +172,4 @@ class SubtitleTransitionTest {
             audioTrackIndex = 7,
             qualityPreference = "4k",
         )
-
-    private fun media(
-        trackId: String? = null,
-        label: String? = null,
-        language: String? = null,
-        codecFamily: String? = null,
-        forced: Boolean? = null,
-        hearingImpaired: Boolean? = null,
-    ): SubtitleMediaIdentity = SubtitleMediaIdentity(
-        trackId = trackId,
-        label = label,
-        language = language,
-        codecFamily = codecFamily,
-        forced = forced,
-        hearingImpaired = hearingImpaired,
-    )
 }

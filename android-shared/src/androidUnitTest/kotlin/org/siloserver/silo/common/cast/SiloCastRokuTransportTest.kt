@@ -18,8 +18,8 @@ import org.siloserver.silo.common.lan.SiloCastSealed
 
 /**
  * The phone's side of the Roku receiver (silo-roku `docs/silocontrol.md`):
- * discovery records, the pairing link, and plain and `sealed` dialing against
- * a loopback stand-in that speaks the Roku's side.
+ * discovery records, the pairing link, and `sealed` dialing against a loopback
+ * stand-in that speaks the Roku's side.
  */
 class SiloCastRokuTransportTest {
     private val key = hex("000102030405060708090a0b0c0d0e0f")
@@ -65,21 +65,6 @@ class SiloCastRokuTransportTest {
         assertNull(SiloCastPairingLink.parse("silo://cast?v=2&host=roku.local&port=52818&id=roku-2"))
         assertNull(SiloCastPairingLink.parse("silo://cast?v=2&host=10.0.0.5&port=52818&id=roku-2&security=sealed"))
         assertNull(SiloCastPairingLink.parse("silo://play?v=2&host=10.0.0.5&port=52818&id=roku-2"))
-    }
-
-    @Test
-    fun dialsAPlainRoku() = withRoku({ socket ->
-        frame(socket, tvHello.encodeToByteArray())
-        read(socket).decodeToString()
-    }) { port, result ->
-        val connection = SiloCastDialer.dial(roku(port, SiloCastTransport.Plain), pairingKey = null, connectTimeoutMs = 5_000)
-        try {
-            assertEquals(tvHello, connection.readFrame()?.decodeToString())
-            connection.writeFrame("""{"type":"pong","v":2}""".encodeToByteArray())
-            assertEquals("""{"type":"pong","v":2}""", result.get(5, TimeUnit.SECONDS))
-        } finally {
-            connection.close()
-        }
     }
 
     @Test

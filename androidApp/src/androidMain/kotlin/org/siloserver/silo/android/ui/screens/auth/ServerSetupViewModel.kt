@@ -15,6 +15,7 @@ import org.siloserver.silo.common.network.cleartextOrigin
 import org.siloserver.silo.model.auth.SetupStatusResponse
 import org.siloserver.silo.model.auth.SignupStatusResponse
 import org.siloserver.silo.model.server.ServerContract
+import org.siloserver.silo.network.apiv2.ApiV2Probe
 import org.siloserver.silo.network.apiv2.ApiV2ProbeResult
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.AuthRepository
@@ -166,8 +167,14 @@ class ServerSetupViewModel(
             var lastError: String? = null
             for (candidate in candidates) {
                 // One contract probe per established connection: a v1-only
-                // server is reported as update-server, never retried on v1.
+                // server is reported as update-server, never retried on v1,
+                // and Silo's Jellyfin compatibility listener tells the viewer
+                // to use the main Silo server address instead.
                 val probe = probeContract(candidate)
+                if (probe is ApiV2ProbeResult.JellyfinCompatEndpoint) {
+                    fail(uiText(CommonR.string.setup_error_jellyfinCompat), found)
+                    return@launch
+                }
                 if (probe is ApiV2ProbeResult.UpdateServer) {
                     fail(ServerContract.UPDATE_REQUIRED_TEXT, found)
                     return@launch
@@ -186,6 +193,10 @@ class ServerSetupViewModel(
                     }
 
                     is ApiResult.Error -> {
+                        if (setupResult.error == ApiV2Probe.JELLYFIN_COMPAT_ENDPOINT_PROBLEM) {
+                            fail(uiText(CommonR.string.setup_error_jellyfinCompat), found)
+                            return@launch
+                        }
                         lastError = setupResult.message
                         continue
                     }

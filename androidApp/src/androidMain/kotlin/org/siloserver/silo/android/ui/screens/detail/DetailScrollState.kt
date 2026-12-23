@@ -34,7 +34,7 @@ class DetailScrollState {
 
     fun update(rawDp: Float) {
         val forParallax = rawDp.coerceIn(0f, ParallaxRangeDp)
-        if (kotlin.math.abs(forParallax - parallaxDp) >= 0.5f) parallaxDp = forParallax
+        if (forParallax == 0f || kotlin.math.abs(forParallax - parallaxDp) >= 0.5f) parallaxDp = forParallax
 
         val clamped = rawDp.coerceIn(0f, HeaderSettledDp)
         val normalized = if (clamped <= HeaderIdleDp) 0f else clamped

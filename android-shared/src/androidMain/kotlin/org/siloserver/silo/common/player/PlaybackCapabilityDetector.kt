@@ -174,6 +174,26 @@ class PlaybackCapabilityDetector(
         }
 
     /**
+     * Pre-warms process-static codec/native probes (`MediaCodecList`, FFmpeg
+     * audio, Dolby Vision RPU native library, libass JNI) off the main thread
+     * so the first playback start never pays their cold initialization cost.
+     */
+    fun warmStaticProbes() {
+        runCatching { MediaCodecCapabilitiesProbe.probe() }
+        runCatching { detectPlatformSoftwareAudioCodecs() }
+        runCatching {
+            if (FfmpegAudioSupport.isAvailable()) {
+                FfmpegAudioSupport.supportedCodecShortCodes()
+            }
+        }
+        runCatching { NativeDolbyVisionRpuConverter.isAvailable }
+        runCatching {
+            libassBridge.isRenderingSupported
+            libassBridge.isEmbeddedFontsSupported
+        }
+    }
+
+    /**
      * Inspect the resolved [Tracks] object (emitted by `Player.Listener.onTracksChanged`)
      * and declare whether direct play can proceed. Looks at the selected video
      * format's `codecs` string for the DV profile number, and the selected

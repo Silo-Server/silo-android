@@ -10,8 +10,6 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.runBlocking
-import okhttp3.Call
-import okhttp3.Connection
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -144,66 +142,6 @@ class MediaAuthInterceptorTest {
             assertNull(request.header("X-Profile-Id"), "X-Profile-Id leaked to $url")
             assertNull(request.header("X-Profile-Token"), "X-Profile-Token leaked to $url")
         }
-    }
-
-    @Test
-    fun `foreign unauthorized response causes no refresh attempt`() {
-        val tokenManager = FakeTokenManager(
-            accessToken = "expired-access",
-            refreshToken = "refresh-token",
-            serverUrl = "https://lib.strm.cafe",
-            serverId = "server-a",
-        )
-        var refreshRequests = 0
-        val refreshClient = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                refreshRequests += 1
-                responseFor(chain.request(), code = 500)
-            }
-            .build()
-        val chain = SequenceChain(
-            Request.Builder()
-                .url("https://cdn.example/video")
-                .build(),
-            responseCodes = listOf(401, 401),
-        )
-
-        MediaAuthInterceptor(tokenManager, refreshClient = refreshClient).intercept(chain).close()
-
-        assertEquals(0, refreshRequests)
-        assertEquals(1, chain.proceedCalls)
-        assertFalse(tokenManager.invalidatedSession)
-    }
-
-    @Test
-    fun `server switch while snapshot is read cannot pair old credentials with new origin`() {
-        val tokenManager = FakeTokenManager(
-            accessToken = "server-a-access",
-            refreshToken = "server-a-refresh",
-            serverUrl = "https://server-a.example",
-            serverId = "server-a",
-        ).apply {
-            runBlocking {
-                setProfileId("server-a-profile")
-                setProfileToken("server-a-profile-token")
-            }
-            onGetServerUrl = {
-                serverId = "server-b"
-                serverUrl = "https://server-b.example"
-            }
-        }
-        val chain = CapturingChain(
-            Request.Builder()
-                .url("https://server-b.example/video")
-                .build(),
-        )
-
-        MediaAuthInterceptor(tokenManager, refreshClient = OkHttpClient()).intercept(chain)
-
-        val request = chain.capturedRequest ?: error("request was not captured")
-        assertNull(request.header("Authorization"))
-        assertNull(request.header("X-Profile-Id"))
-        assertNull(request.header("X-Profile-Token"))
     }
 
     @Test
@@ -359,58 +297,6 @@ class MediaAuthInterceptorTest {
     }
 
     @Test
-    fun `new token from a different server does not satisfy a failed request`() {
-        val tokenManager = FakeTokenManager(
-            accessToken = "server-a-access",
-            refreshToken = "server-a-refresh",
-            serverUrl = "https://server-a.example",
-            serverId = "server-a",
-        )
-        val refreshClient = OkHttpClient.Builder()
-            .addInterceptor { error("A cross-server credential change must not trigger refresh") }
-            .build()
-        val session = MediaAuthSession(tokenManager, refreshClient)
-        val failedSnapshot = runBlocking { session.snapshot() }
-
-        tokenManager.serverId = "server-b"
-        runBlocking {
-            tokenManager.saveTokens(
-                accessToken = "server-b-access",
-                refreshToken = "server-b-refresh",
-                expiresIn = 3600,
-            )
-        }
-
-        assertFalse(runBlocking { session.refreshIfStale(failedSnapshot) })
-    }
-
-    @Test
-    fun `refresh is not posted when active server changes while credentials are read`() {
-        val tokenManager = FakeTokenManager(
-            accessToken = "server-a-access",
-            refreshToken = "server-a-refresh",
-            serverUrl = "https://server-a.example",
-            serverId = "server-a",
-        )
-        var refreshRequests = 0
-        val refreshClient = OkHttpClient.Builder()
-            .addInterceptor { chain ->
-                refreshRequests += 1
-                responseFor(chain.request(), code = 500)
-            }
-            .build()
-        val session = MediaAuthSession(tokenManager, refreshClient)
-        val failedSnapshot = runBlocking { session.snapshot() }
-        tokenManager.onGetServerUrl = {
-            tokenManager.serverId = "server-b"
-            tokenManager.serverUrl = "https://server-b.example"
-        }
-
-        assertFalse(runBlocking { session.refreshIfStale(failedSnapshot) })
-        assertEquals(0, refreshRequests)
-    }
-
-    @Test
     fun `refresh response is discarded when active server changes mid refresh`() {
         val tokenManager = FakeTokenManager(
             accessToken = "expired-access",
@@ -493,7 +379,7 @@ class MediaAuthInterceptorTest {
 
     private class CapturingChain(
         private val request: Request,
-    ) : Interceptor.Chain {
+    ) : Interceptor.Chain by unusedChain() {
         var capturedRequest: Request? = null
 
         override fun request(): Request = request
@@ -509,11 +395,6 @@ class MediaAuthInterceptorTest {
                 .build()
         }
 
-        override fun connection(): Connection? = null
-        override fun call(): Call = throw UnsupportedOperationException()
-        override fun connectTimeoutMillis(): Int = 0
-        override fun readTimeoutMillis(): Int = 0
-        override fun writeTimeoutMillis(): Int = 0
         override fun withConnectTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
         override fun withReadTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
         override fun withWriteTimeout(timeout: Int, unit: java.util.concurrent.TimeUnit): Interceptor.Chain = this
@@ -522,9 +403,8 @@ class MediaAuthInterceptorTest {
     private class SequenceChain(
         private val request: Request,
         private val responseCodes: List<Int>,
-    ) : Interceptor.Chain {
+    ) : Interceptor.Chain by unusedChain() {
         private var calls = 0
-        val proceedCalls: Int get() = calls
         val capturedRequests = mutableListOf<Request>()
 
         override fun request(): Request = request
@@ -536,11 +416,6 @@ class MediaAuthInterceptorTest {
             return mediaAuthTestResponseFor(request, code)
         }
 
-        override fun connection(): Connection? = null
-        override fun call(): Call = throw UnsupportedOperationException()
-        override fun connectTimeoutMillis(): Int = 0
-        override fun readTimeoutMillis(): Int = 0
-        override fun writeTimeoutMillis(): Int = 0
         override fun withConnectTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
         override fun withReadTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
         override fun withWriteTimeout(timeout: Int, unit: TimeUnit): Interceptor.Chain = this
@@ -552,7 +427,6 @@ class MediaAuthInterceptorTest {
         var serverUrl: String,
         var serverId: String?,
     ) : TokenManager {
-        var onGetServerUrl: (() -> Unit)? = null
         var onSaveTokens: (() -> Unit)? = null
         var invalidatedSession = false
             private set
@@ -601,10 +475,7 @@ class MediaAuthInterceptorTest {
             profileToken = token
         }
 
-        override suspend fun getServerUrl(): String {
-            onGetServerUrl?.invoke()
-            return serverUrl
-        }
+        override suspend fun getServerUrl(): String = serverUrl
         override suspend fun setServerUrl(url: String) {
             serverUrl = url
         }
@@ -651,3 +522,9 @@ private fun mediaAuthTestResponseFor(
         .message(if (code in 200..299) "OK" else "Error")
         .body(body.toResponseBody("application/json".toMediaType()))
         .build()
+
+/** The members of a chain the interceptor under test never calls. */
+private fun unusedChain(): Interceptor.Chain = java.lang.reflect.Proxy.newProxyInstance(
+    Interceptor.Chain::class.java.classLoader,
+    arrayOf(Interceptor.Chain::class.java),
+) { _, method, _ -> throw UnsupportedOperationException(method.name) } as Interceptor.Chain

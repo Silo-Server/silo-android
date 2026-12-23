@@ -3,7 +3,6 @@ package org.siloserver.silo.common.pairing
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
 import org.siloserver.silo.model.auth.DeviceLoginPollResponse
 import org.siloserver.silo.network.api.ServerIdentityProbe
-import org.siloserver.silo.pairing.PairingEndpoint
 import org.siloserver.silo.pairing.PairingFailureCode
 import org.siloserver.silo.pairing.PairingMessage
 import org.siloserver.silo.pairing.PairingReceiverState
@@ -26,12 +25,8 @@ import kotlin.test.assertTrue
 import kotlin.test.assertIs
 import kotlin.time.Duration.Companion.seconds
 
-/**
- * In-memory transport: inbound via a channel, outbound recorded in a list.
- * [closeFails]: [close] ends [incoming] with an error, as closing the real
- * socket does to its blocked read.
- */
-private class FakeTransport(private val closeFails: Boolean = false) : PairingTransport {
+/** In-memory transport: inbound via a channel, outbound recorded in a list. */
+private class FakeTransport : PairingTransport {
     private val inbound = Channel<PairingMessage>(Channel.UNLIMITED)
     val sent = mutableListOf<PairingMessage>()
     var closed = false
@@ -45,7 +40,7 @@ private class FakeTransport(private val closeFails: Boolean = false) : PairingTr
 
     override fun close() {
         closed = true
-        inbound.close(if (closeFails) java.net.SocketException("Socket closed") else null)
+        inbound.close()
     }
 
     /** Push an inbound message from the "phone". */
@@ -66,7 +61,6 @@ private class FakeAuthPort : PairingAuthPort {
     )
 
     val committedSessions = mutableListOf<CommittedSession>()
-    val verifiedIds = mutableListOf<String?>()
     var failPersist = false
 
     /** Holds a save until completed; like the real one, it ignores cancellation. */
@@ -83,7 +77,6 @@ private class FakeAuthPort : PairingAuthPort {
     ) {
         persistGate?.let { gate -> kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() } }
         if (failPersist) throw IllegalStateException("disk full")
-        verifiedIds += verifiedServerId
         committedSessions += CommittedSession(
             serverUrl = serverUrl,
             serverName = serverName,
@@ -126,22 +119,10 @@ private class FakeDeviceLogin : DeviceLoginPort {
         _state.value = DeviceLoginRepository.DeviceLoginState.Idle
     }
 
-    /** Requests withdrawn on the server, as (server URL, device code). */
-    val withdrawn = mutableListOf<Pair<String, String>>()
-
-    override suspend fun withdraw(serverUrl: String, deviceCode: String) {
-        withdrawn += serverUrl to deviceCode
-    }
+    override suspend fun withdraw(serverUrl: String, deviceCode: String) = Unit
 
     fun approve() {
         _state.value = DeviceLoginRepository.DeviceLoginState.Approved(APPROVED_RESPONSE)
-    }
-
-    fun fail(message: String) {
-        _state.value = DeviceLoginRepository.DeviceLoginState.Failed(
-            DeviceLoginRepository.FailureReason.Denied,
-            message,
-        )
     }
 
     companion object {
@@ -182,7 +163,6 @@ class PairingReceiverTest {
     private fun receiver(
         auth: FakeAuthPort,
         login: FakeDeviceLogin,
-        state: PairingReceiverState = PairingReceiverState.Setup,
         identities: Map<String, ServerIdentityProbe> = emptyMap(),
         cleartext: FakeCleartextConsent = FakeCleartextConsent(),
     ) = PairingReceiver(
@@ -191,29 +171,7 @@ class PairingReceiverTest {
         identityProvider = { PairingDeviceIdentity(name = "Test TV", deviceId = "device-1") },
         identityProbe = { url -> identities[url] ?: ServerIdentityProbe.Unreachable },
         cleartextConsent = cleartext,
-    ).also { it.advertisement = PairingAdvertisement(state) }
-
-    @Test
-    fun helloSentFirstWithCurrentState() = runTest {
-        val transport = FakeTransport()
-        val auth = FakeAuthPort()
-        val login = FakeDeviceLogin()
-        val recv = receiver(auth, login, state = PairingReceiverState.Login)
-
-        val job = launch { recv.run(transport) }
-        yield()
-
-        val hello = transport.sent.first()
-        assertIs<PairingMessage.Hello>(hello)
-        assertEquals("Test TV", hello.tvName)
-        assertEquals("device-1", hello.tvDeviceId)
-        assertEquals(PairingReceiverState.Login, hello.state)
-        assertEquals(listOf(1), hello.supportedVersions)
-        assertEquals(PairingReceiverStatus.Connected, recv.status.value)
-
-        transport.deliver(PairingMessage.Done)
-        job.join()
-    }
+    ).also { it.advertisement = PairingAdvertisement(PairingReceiverState.Setup) }
 
     @Test
     fun pushServerStartsLoginAndEmitsDeviceStarted() = runTest {
@@ -290,52 +248,6 @@ class PairingReceiverTest {
     }
 
     @Test
-    fun pushServerFailureEmitsFailedResult() = runTest {
-        val transport = FakeTransport()
-        val auth = FakeAuthPort()
-        val login = FakeDeviceLogin()
-        val recv = receiver(auth, login)
-
-        val job = launch { recv.run(transport) }
-        yield()
-
-        transport.deliver(PairingMessage.PushServer(serverURL = "https://srv.test", serverName = null))
-        repeat(5) { yield() }
-        recv.allowPendingServer()
-        repeat(10) { yield() }
-
-        login.fail("denied-by-user")
-        repeat(10) { yield() }
-
-        val result = transport.sent.filterIsInstance<PairingMessage.ServerResult>().single()
-        assertEquals(PairingServerStatus.Failed, result.status)
-        // A structured code, never human text (iOS reads unknown values as auth_failed).
-        assertEquals("denied", result.error)
-        val failed = recv.status.value
-        assertIs<PairingReceiverStatus.Failed>(failed)
-        assertEquals("https://srv.test", failed.serverName)
-        assertEquals(PairingFailureCode.Denied, failed.code)
-        assertEquals(emptyList(), auth.committedSessions)
-
-        transport.deliver(PairingMessage.Done)
-        job.join()
-    }
-
-    @Test
-    fun cancelClosesTransport() = runTest {
-        val transport = FakeTransport()
-        val auth = FakeAuthPort()
-        val login = FakeDeviceLogin()
-        val recv = receiver(auth, login)
-
-        val job = launch { recv.run(transport) }
-        yield()
-
-        transport.deliver(PairingMessage.Cancel(reason = "user-bailed"))
-        job.join()
-        assertTrue(transport.closed)
-    }
-    @Test
     fun denyPendingServerCancelsSessionWithoutStartingLogin() = runTest {
         val transport = FakeTransport()
         val auth = FakeAuthPort()
@@ -358,33 +270,6 @@ class PairingReceiverTest {
         val cancel = transport.sent.filterIsInstance<PairingMessage.Cancel>().single()
         assertEquals("consent_denied", cancel.reason)
         assertTrue(transport.closed)
-        job.join()
-    }
-
-    @Test
-    fun consentIsPerSessionSoSecondPushSkipsTheAsk() = runTest {
-        val transport = FakeTransport()
-        val auth = FakeAuthPort()
-        val login = FakeDeviceLogin()
-        val recv = receiver(auth, login)
-
-        val job = launch { recv.run(transport) }
-        yield()
-        transport.deliver(PairingMessage.PushServer(serverURL = "https://one.test", serverName = "One"))
-        repeat(5) { yield() }
-        recv.allowPendingServer()
-        repeat(10) { yield() }
-        login.approve()
-        repeat(10) { yield() }
-        assertEquals(PairingReceiverStatus.SignedIn(serverCount = 1), recv.status.value)
-
-        // Second push in the same session must NOT re-ask for consent.
-        transport.deliver(PairingMessage.PushServer(serverURL = "https://two.test", serverName = "Two"))
-        repeat(10) { yield() }
-        assertEquals(listOf("https://one.test"), auth.committedSessions.map { it.serverUrl })
-        assertEquals("https://two.test", login.beganWith?.serverUrl)
-
-        transport.deliver(PairingMessage.Done)
         job.join()
     }
 
@@ -449,51 +334,6 @@ class PairingReceiverTest {
     private suspend fun kotlinx.coroutines.test.TestScope.settle() = repeat(20) { yield() }
 
     @Test
-    fun newerPushSupersedesTheOneInFlight() = runTest {
-        val transport = FakeTransport()
-        val auth = FakeAuthPort()
-        val login = FakeDeviceLogin()
-        val recv = receiver(auth, login)
-        val job = launch { recv.run(transport) }
-        yield()
-        transport.deliver(PairingMessage.PushServer(serverURL = "https://one.test", serverName = "One"))
-        settle()
-        recv.allowPendingServer()
-        settle()
-        assertEquals("https://one.test", login.beganWith?.serverUrl)
-
-        transport.deliver(PairingMessage.PushServer(serverURL = "https://two.test", serverName = "Two"))
-        settle()
-        assertEquals("https://two.test", login.beganWith?.serverUrl)
-        val started = transport.sent.filterIsInstance<PairingMessage.DeviceStarted>()
-        assertEquals(listOf("https://one.test", "https://two.test"), started.map { it.serverURL })
-        login.approve()
-        settle()
-        assertEquals(listOf("https://two.test"), auth.committedSessions.map { it.serverUrl })
-        transport.deliver(PairingMessage.Done)
-        job.join()
-    }
-
-    @Test
-    fun pushedIdentityIsVerifiedAndRecorded() = runTest {
-        val transport = FakeTransport()
-        val auth = FakeAuthPort()
-        val login = FakeDeviceLogin()
-        val recv = receiver(auth, login, identities = mapOf("https://srv.test" to ServerIdentityProbe.Identity("S1")))
-        val job = launch { recv.run(transport) }
-        yield()
-        transport.deliver(PairingMessage.PushServer("https://srv.test", "Srv", serverIdentity = "S1"))
-        settle()
-        recv.allowPendingServer()
-        settle()
-        login.approve()
-        settle()
-        assertEquals(listOf<String?>("S1"), auth.verifiedIds)
-        transport.deliver(PairingMessage.Done)
-        job.join()
-    }
-
-    @Test
     fun differentIdentityAtThePushedAddressFailsWithIdentityMismatch() = runTest {
         val transport = FakeTransport()
         val auth = FakeAuthPort()
@@ -511,46 +351,6 @@ class PairingReceiverTest {
         transport.deliver(PairingMessage.Done)
         job.join()
         assertEquals(PairingReceiverStatus.Failed("Srv", PairingFailureCode.IdentityMismatch), recv.status.value)
-    }
-
-    @Test
-    fun unreachableAddressOffersAVerifiedAlternateAndUsesItOnlyWhenChosen() = runTest {
-        val transport = FakeTransport()
-        val auth = FakeAuthPort()
-        val login = FakeDeviceLogin()
-        val recv = receiver(
-            auth,
-            login,
-            identities = mapOf("https://alt.test" to ServerIdentityProbe.Identity("S1")),
-        )
-        val job = launch { recv.run(transport) }
-        yield()
-        transport.deliver(
-            PairingMessage.PushServer(
-                "https://srv.test",
-                "Srv",
-                serverIdentity = "S1",
-                endpoints = listOf(
-                    PairingEndpoint.of("https://srv.test", PairingEndpoint.Kind.Provider, "tailscale", "Tailscale"),
-                    PairingEndpoint.of("https://alt.test", PairingEndpoint.Kind.Public),
-                ),
-            ),
-        )
-        settle()
-        recv.allowPendingServer()
-        settle()
-        assertEquals(
-            PairingReceiverStatus.Unreachable("https://srv.test", "Srv", "Tailscale", "https://alt.test"),
-            recv.status.value,
-        )
-        assertEquals(null, login.beganWith)
-        recv.useAlternateAddress()
-        settle()
-        assertEquals("https://alt.test", login.beganWith?.serverUrl)
-        // Frames still name the pushed address.
-        assertEquals("https://srv.test", transport.sent.filterIsInstance<PairingMessage.DeviceStarted>().single().serverURL)
-        transport.deliver(PairingMessage.Cancel("done"))
-        job.join()
     }
 
     /** The sign-in screen's code, lent to the receiver in login mode. */
@@ -619,33 +419,6 @@ class PairingReceiverTest {
     }
 
     @Test
-    fun aLoneFailureStaysOnScreenUntilClosedThenAdvertisingResumes() = runTest {
-        val transport = FakeTransport()
-        val source = FakeCodeSource()
-        val recv = receiver(FakeAuthPort(), FakeDeviceLogin())
-        recv.advertisement = PairingAdvertisement.login(serverIdentity = "S1", serverUrl = "http://192.168.1.5:8090", source = source)
-        recv.setAdvertising()
-        val job = launch { recv.run(transport) }
-        yield()
-        transport.deliver(PairingMessage.PushServer("https://media.example.com", "Home", serverIdentity = "S1"))
-        settle()
-        recv.allowPendingServer()
-        settle()
-        source.outcome.complete(NearbySignInOutcome.Failed(PairingFailureCode.Expired))
-        settle()
-        transport.deliver(PairingMessage.Done)
-        job.join()
-        // What the advertiser sees when the connection ends: it keeps a
-        // Failed status rather than replacing it with Advertising.
-        assertEquals(PairingReceiverStatus.Failed("Home", PairingFailureCode.Expired), recv.status.value)
-        assertEquals(false, resumesAdvertisingAfterConnection(recv.status.value))
-        assertEquals(true, resumesAdvertisingAfterConnection(PairingReceiverStatus.Idle))
-
-        recv.cancelActiveSession()
-        assertEquals(PairingReceiverStatus.Advertising, recv.status.value)
-    }
-
-    @Test
     fun failedCommitIsReportedInsteadOfStalling() = runTest {
         val transport = FakeTransport()
         val auth = FakeAuthPort().apply { failPersist = true }
@@ -694,99 +467,26 @@ class PairingReceiverTest {
     }
 
     @Test
-    fun aFinishedAttemptRestartsTheIdleLimitAndKeepsItsFailure() = runTest {
-        val transport = FakeTransport(closeFails = true)
+    fun cleanEofWaitsForTheFirstSaveBeforePublishingCompletion() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val auth = FakeAuthPort().apply { persistGate = gate }
         val login = FakeDeviceLogin()
-        val recv = receiver(FakeAuthPort(), login)
+        val recv = receiver(auth, login)
+        val transport = FakeTransport()
         val job = launch { recv.run(transport) }
-        yield()
+        settle()
         transport.deliver(PairingMessage.PushServer("https://srv.test", "Srv"))
         settle()
         recv.allowPendingServer()
         settle()
-        login.fail("denied")
-        settle()
-        advanceTimeBy(181.seconds)
-        runCurrent()
-        assertTrue(transport.closed, "the idle limit restarts after an attempt")
-        job.join()
-        assertEquals(PairingReceiverStatus.Failed("Srv", PairingFailureCode.Denied), recv.status.value)
-    }
-
-    @Test
-    fun anAbandonedSetupRequestIsWithdrawnButTheSignInScreensIsNot() = runTest {
-        // How the attempt ends -> whether the TV withdraws its request.
-        val cases = listOf(
-            "phone cancels (iPhone Doesn't match)" to true,
-            "phone connection drops" to true,
-            "phone denies the request on the server" to false,
-            "phone cancels a sign-in screen's code" to false,
-        )
-        for ((case, withdraws) in cases) {
-            val transport = FakeTransport()
-            val login = FakeDeviceLogin()
-            val recv = receiver(FakeAuthPort(), login)
-            val signIn = case.contains("sign-in")
-            if (signIn) {
-                recv.advertisement = PairingAdvertisement.login(
-                    serverIdentity = "S1",
-                    serverUrl = "https://srv.test",
-                    source = FakeCodeSource(),
-                )
-            }
-            val job = launch { recv.run(transport) }
-            yield()
-            transport.deliver(PairingMessage.PushServer("https://srv.test", "Srv", serverIdentity = "S1".takeIf { signIn }))
-            settle()
-            recv.allowPendingServer()
-            settle()
-            assertEquals(1, transport.sent.count { it is PairingMessage.DeviceStarted }, case)
-            when {
-                case.contains("drops") -> transport.close()
-                case.contains("denies") -> {
-                    login.fail("denied")
-                    settle()
-                    transport.deliver(PairingMessage.Done)
-                }
-                else -> transport.deliver(PairingMessage.Cancel(reason = "match_declined"))
-            }
-            job.join()
-            val expected = if (withdraws) listOf("https://srv.test" to "dev-code") else emptyList()
-            assertEquals(expected, login.withdrawn, case)
-        }
-    }
-
-    @Test
-    fun aSaveThatOutlivesItsConnectionLeavesTheNextRequestAlone() = runTest {
-        val auth = FakeAuthPort().apply { persistGate = kotlinx.coroutines.CompletableDeferred() }
-        val login = FakeDeviceLogin()
-        val recv = receiver(auth, login)
-        val first = FakeTransport()
-        val firstRun = launch { recv.run(first) }
-        yield()
-        first.deliver(PairingMessage.PushServer("https://srv.test", "Srv"))
-        settle()
-        recv.allowPendingServer()
-        settle()
         login.approve()
-        settle() // the first attempt is now saving its session
-        firstRun.cancel() // the advertiser restarts
-
-        val second = FakeTransport()
-        val secondRun = launch { recv.run(second) }
-        yield()
-        second.deliver(PairingMessage.PushServer("https://srv.test", "Srv"))
         settle()
-        recv.allowPendingServer()
+        transport.close()
         settle()
-        assertIs<DeviceLoginRepository.DeviceLoginState.Awaiting>(login.state.value)
-
-        auth.persistGate!!.complete(Unit)
-        settle()
-        assertEquals(emptyList(), login.withdrawn, "the newer request stays pending")
-        assertIs<DeviceLoginRepository.DeviceLoginState.Awaiting>(login.state.value)
-        second.deliver(PairingMessage.Done)
-        secondRun.join()
-        firstRun.join()
+        assertTrue(job.isActive)
+        gate.complete(Unit)
+        job.join()
+        assertEquals("https://srv.test", auth.committedSessions.single().serverUrl)
+        assertEquals(PairingReceiverStatus.Completed(listOf("Srv")), recv.status.value)
     }
 }

@@ -150,6 +150,105 @@ Subtitle artifact delivery is independent of video delivery. For example,
 `original_http` may include a server-converted sidecar subtitle without remuxing
 otherwise compatible video/audio.
 
+For remote `original_http` video, Android reads 4 MiB ranges over up to
+four HTTP/1.1 connections to the issued stream URL. It streams the first
+range immediately and starts reading ahead after 512 KiB. Playback starts
+with one second buffered to cover the first handoff. The player reserves
+20 MiB from the playback budget for the current piece and four queued pieces.
+Devices without room for this reserve alongside the minimum player buffer
+keep a single connection. Local routes, loopback gateways, bounded reads,
+remuxes, HLS and subtitles use the ordinary transport.
+
+Every piece must match the file’s strong ETag, total size and requested
+offsets. If a later request fails, Android cancels the queued reads and
+reopens one authenticated stream at the first byte the extractor still needs.
+A changed file stops the read. Closing the source cancels pending ranges,
+including on a seek. Parallel reads signal playback activity without raising
+the single connection estimate used by Auto. Automatic speed tests still use one
+connection. Manual tests can also measure four connections.
+
+A skip gives up the reads it interrupts, and their connections close with them.
+So that the next skip does not wait for a new one, a short request opens a spare
+whenever a film read or the read-ahead leaves none free. These connections have
+a pool of their own, apart from the ordinary transport's.
+
+A Matroska file usually keeps its seek index (Cues) at the end, and Media3 reads
+it before the first picture. `EarlyStartMatroskaExtractor` lets the film start
+without it and reads the index beside the film. For a remote original file it
+also asks for the last 128 KiB together with the first request, which holds the
+index of most films. A seek waits only for the part of the index that says where
+it goes. Files on the device and on a server with a local address skip that extra
+request.
+
+An MP4 file lists every sample of every track in one index (`moov`), often more
+than 10 MB for a film, and Media3 reads all of it before the first picture.
+`EarlyStartMp4Extractor` reads only the parts that describe the place being
+played. It makes a small index of them for Media3's own extractor, and the next
+one as playback goes on. It finds its way with reads of 10 KiB, because a new
+connection needs a second round trip for more, or 128 KiB where short tracks
+such as subtitles follow each other. A part of 64 KiB or more from a remote
+server takes an HTTP/1.1 connection of its own, so the short ones do not wait
+behind it on a shared HTTP/2 one. The player's sockets send each short request at
+once instead of holding it back until the server confirms the one before
+(`PromptSockets`). Media3 reads the whole index itself when that
+is under 2 MiB or has something in it that this extractor does not know.
+
+A range request copies the headers of the request that opened the stream. When
+that request carried the session's own `Authorization` header, each later range
+takes the session's current one instead, so an access token refreshed during a
+long read does not fail the next range. A credential the plan supplied is copied
+unchanged.
+
+#### Media request authorization
+
+Phone and TV video starts list `header_authenticated_media_v1` and
+`authorized_media_origins_v1` in `client_features`. `SequencedPlayback` sends
+the first only to a server whose playback capabilities advertise it, and the
+second only when the server advertises both. The plan's media URLs then carry
+no credential:
+
+| Served by | Progressive | HLS |
+| --- | --- | --- |
+| The server | `/api/v2/stream/{session_id}` | `/api/v2/playback/transcode/{session_id}/master.m3u8` |
+| A proxy origin the plan names, under `authorized_media_origins_v1` | `{proxy}/stream/v3/{session_id}` | `{proxy}/stream/v3/{session_id}/master.m3u8`, with `segment/{name}` children |
+
+The start's choice holds for the attempt. Every replan lists each of the two
+features exactly when the journaled start did, whatever the replan request
+itself lists. A server that advertises neither is not asked, and the attempt
+plays signed URLs.
+
+Cast and audiobook starts list neither feature and stay on signed URLs. A Cast
+receiver gets a URL and can send no header. The audiobook player builds its own
+media items, without the per-stream scope described below.
+
+The video data source decides the session headers of each request by its origin:
+
+- **The server's origin:** `Authorization`, `X-Profile-Id` and
+  `X-Profile-Token` from the current session, on every open, HLS playlists and
+  segments included.
+- **The proxy origin of the stream on screen:** `Authorization` alone. This
+  applies when the attempt negotiated `authorized_media_origins_v1`, the
+  request is on the issued origin, and its path is `/stream/v3/{session_id}`,
+  `/stream/v3/{session_id}/master.m3u8` or
+  `/stream/v3/{session_id}/segment/{name}` for the plan's own session
+  (`AuthorizedMediaOrigin`). The origin must be `https` unless the server
+  itself is `http`. The scope is replaced or cleared by the next mounted
+  stream. It stops applying when the signed-in server changes, and when the
+  identity changes from the one that first read the stream: another account or
+  profile, or the TV's own login once a phone's borrowed identity ends.
+- **Any other origin:** no session header.
+
+A `401` from the first two refreshes the access token once and retries with the
+new one. A proxy that answers `401` to the token the server just issued is not
+refreshed for again while its stream is mounted, so a proxy that rejects valid
+tokens costs one refresh, not one per request. A proxy's `403`, `404`, `410` and
+`503` answers are load errors like any other. Plan-supplied request headers keep
+precedence over session headers. Per-origin cleartext consent and the removal of
+credentials on a cross-origin redirect apply to proxy requests as to every
+other. A redirect from a `/stream/v3/` route also drops them when it stays on
+the proxy, because no plan issued the URL it names. Sidecar subtitle requests
+do not use the proxy scope.
+
 ### 3.4 Direct eligibility
 
 Original HTTP is allowed only when all of these pass:
@@ -317,7 +416,7 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   (`bandwidth_probe_target_kbps`), whether automatic tests are on
   (`bandwidth_probe_automatic`) and the reading lifetime
   (`bandwidth_probe_max_age_seconds`, 7 days when absent).
-- **Measurement.** One download over one connection, timed in 500 ms windows
+- **Single connection.** One download timed in 500 ms windows
   from the first byte. Window 0 is TCP ramp-up and never counts. A ticker
   closes each window on the clock, so a window with no bytes counts as 0. The
   quick test asks for 100 MB and stops at the end of the first window after
@@ -330,6 +429,23 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   reaches it. A rate above 1 Gbps is reported as 1,000,000 kbps, a lower
   bound. A result under 100 kbps, a target under 100 included, measured
   nothing. A probe with no byte in 10 s is abandoned.
+- **Manual comparison.** When the server advertises `parallel_bandwidth_probe_v1`,
+  **Test speed** first measures one connection for up to 3 seconds. If the
+  serving API or proxy returns `Silo-Probe-Group: supported`, Android closes
+  that transfer and repeats the same download on four HTTP/1.1 connections.
+  All four send one fresh group UUID and must receive it back. A proxy gets
+  the original signed URL without API credentials. The five downloads each
+  request 200 MB, keeping the maximum at 1 GB. The parallel phase counts all
+  arrivals together for up to 7 seconds, with one clock and one set of 500 ms
+  windows. The baseline report starts as soon as its download ends. A failed
+  member, playback start or background transition cancels the comparison
+  while the report finishes. Settings falls back to the baseline and shows
+  any remaining retry delay after a 429. A server, profile or network change
+  cancels the whole run. Older servers keep the original accurate test.
+  An older proxy returns just the baseline.
+  Diagnostics log both rates. Settings shows the combined rate until another
+  measurement or a change of profile, server or network. Only the baseline
+  goes to the server and Auto.
 - **When.** A check runs on sign-in, a return to the foreground, a switch to
   another profile (its target follows the profile's libraries), a network
   change or the network being validated again, and at no other time. None
@@ -345,8 +461,28 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   the link; a lower bound proves
   it only while it is at least the current target, so a raised target makes the
   test due again; without a target any current reading proves it. A check that
-  fails or is refused waits for the next one. **Test speed** always runs the
-  accurate test. Leaving the foreground stops it.
+  fails or is refused waits for the next one. **Test speed** runs even with a
+  current reading. Leaving the foreground stops it.
+- **Regular against Silo Direct.** A start takes Direct when there is a path,
+  except where Direct measured under 100 Mbps, in a result that is not a lower
+  bound, and the regular path at least twice as fast. Then a
+  start, or a replan the viewer asked for, names regular at once, without
+  asking the Direct client or waiting for a path. **Test speed** measures both
+  paths. So does an automatic test where the account has a direct path up, is
+  off the Local route and holds no current comparison for the network, even
+  with a reading that proves the link: the regular path and then the direct
+  one, each a quick test with no target, where a leg whose bytes run out
+  before its time is a lower bound. A path still coming up is waited for only
+  after the ordinary test had its turn. The server's `retest_after` holds a
+  comparison as it does any automatic test. One that ran to its end, whatever
+  it measured, is not repeated on that network for an hour. One that
+  playback held off or cut short runs after the playback and its quiet
+  period. `DirectRouteComparisonStore` keeps the result on the device, per
+  saved account and network, for the 16 newest networks: 24 hours when regular
+  won, 7 days otherwise. A network is named by its transport, interface and
+  router addresses, which stay the same after a reconnect. Two networks whose
+  routers share an address read as one. Whether the connection changed under a
+  test is told by Android's network handle instead, which is new each time.
 - **When not.** Never on a metered or cellular network, by the rule that picks
   the phone's cellular pair (`usesCellularQuality`, which ignores a VPN's own
   metered flag), and never while local media plays or loads. The process's one Media3 player
@@ -360,11 +496,12 @@ runs it, and `SpeedTestMeter` (`shared/`) holds its arithmetic, which
   is never kept, the server's or this device's, and one dated ahead of the
   device's clock counts as now. A start sends the highest current one only to
   that server, and only when its media takes that route (a Watch Party start
-  stays on the saved address). A network change (lost, or another network
+  stays on the saved address, except on a Direct-only device, whose regular
+  plan plays only on its Local route). A network change (lost, or another network
   handle, transport, metering, VPN state, or this server's local route coming
   or going) or a server change discards the readings in hand, and the next
   check looks for the new connection's.
-- **Reporting.** Each result goes to
+- **Reporting.** Each single connection result goes to
   `POST /api/v2/playback/bandwidth-probe/results` with its transport
   (`wifi`, `ethernet`, `cellular` or `other`) and `lower_bound: true` when it
   is one. It is kept for starts only once the server stored it, or when the
@@ -386,12 +523,13 @@ request held open while the buffer is full reads low, which keeps the figure a
 lower bound.
 
 Settings → Playback → Connection, shown only while the server advertises
-`connection_speed_v1`, displays the latest probe from
+`connection_speed_v1`, shows the local parallel result when available.
+Otherwise it displays the latest probe from
 `GET /api/v2/playback/connection` or this device's own stored one when newer,
 “Faster than 115 Mbps” for a lower bound, and without a probe the playback
 sample (“Faster than 51 Mbps · seen during playback”). **Test speed** runs the
-accurate test in the foreground under the same gates, up to 10 s; when its
-report fails, the row says so and keeps the server's reading. It also shows the
+manual test in the foreground under the same gates, up to 10 s. The row
+reports a failed upload. It also shows the
 server's `auto_budget_kbps`, which the client displays and never computes. On
 cellular and metered networks the note that speed tests are skipped replaces
 the speed, and **Test speed** and the budget hide. Settings reads the

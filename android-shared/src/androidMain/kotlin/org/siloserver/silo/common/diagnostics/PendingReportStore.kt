@@ -23,11 +23,12 @@ data class PendingReportBinding(
 ) {
     val binding: DiagnosticsBinding get() = DiagnosticsBinding(serverInstanceId, accountUserId)
 
-    // ownershipGeneration and profileId describe capture-time attribution. Persisted ownership
-    // is deliberately account-scoped so another eligible adult profile on the same account can
-    // review and send a retained report using its captured X-Profile-Id.
+    // Preserve the run's destination across profile switches. Adults can review reports
+    // across this account, while children can only see reports from their own profile.
     fun matches(context: DiagnosticsCaptureContext): Boolean =
-        serverInstanceId == context.binding.serverInstanceId &&
+        destinationKind == context.destinationKind &&
+            (!context.isChild || profileId == context.profileId) &&
+            serverInstanceId == context.binding.serverInstanceId &&
             accountUserId == context.binding.accountUserId
 }
 

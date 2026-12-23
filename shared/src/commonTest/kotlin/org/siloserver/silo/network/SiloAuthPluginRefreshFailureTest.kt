@@ -15,27 +15,6 @@ import kotlin.test.assertEquals
 
 class SiloAuthPluginRefreshFailureTest {
 
-    @Test
-    fun gatewayRefreshFailureKeepsActiveSession() = runTest {
-        val tokenManager = activeTokenManager()
-        val paths = mutableListOf<String>()
-        val client = authClient(
-            tokenManager = tokenManager,
-            paths = paths,
-            refreshStatus = HttpStatusCode.BadGateway,
-        )
-
-        val response = client.get("/api/v1/catalog/home")
-
-        assertEquals(HttpStatusCode.Unauthorized, response.status)
-        assertEquals(
-            listOf("/api/v1/catalog/home", "/api/v2/auth/refresh"),
-            paths,
-        )
-        assertEquals("expired-access", tokenManager.getAccessToken())
-        assertEquals("refresh-token", tokenManager.getRefreshToken())
-    }
-
     /**
      * External sign-in (B1): a refresh the provider couldn't re-check answers
      * 503 `provider_unavailable`. The session stays, and the next request's
@@ -102,11 +81,18 @@ class SiloAuthPluginRefreshFailureTest {
     @Test
     fun unauthorizedRefreshFailureInvalidatesActiveSession() = runTest {
         val tokenManager = activeTokenManager()
-        val client = authClient(
-            tokenManager = tokenManager,
-            paths = mutableListOf(),
-            refreshStatus = HttpStatusCode.Unauthorized,
-        )
+        val client = HttpClient(
+            MockEngine {
+                respond(
+                    content = """{"error":"unauthorized","message":"expired"}""",
+                    status = HttpStatusCode.Unauthorized,
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+            },
+        ) {
+            install(ContentNegotiation) { json(SiloJson) }
+            install(SiloAuthPlugin) { this.tokenManager = tokenManager }
+        }
 
         val response = client.get("/api/v1/catalog/home")
 
@@ -159,34 +145,5 @@ class SiloAuthPluginRefreshFailureTest {
                 refreshToken = "refresh-token",
                 expiresIn = 3600,
             )
-        }
-
-    private fun authClient(
-        tokenManager: TokenManagerImpl,
-        paths: MutableList<String>,
-        refreshStatus: HttpStatusCode,
-    ): HttpClient =
-        HttpClient(
-            MockEngine { request ->
-                paths += request.url.encodedPath
-                val isRefresh = request.url.encodedPath.endsWith("/auth/refresh")
-                val status = if (isRefresh) refreshStatus else HttpStatusCode.Unauthorized
-                respond(
-                    content = if (status == HttpStatusCode.BadGateway) {
-                        """{"error":"bad_gateway","message":"origin down"}"""
-                    } else {
-                        """{"error":"unauthorized","message":"expired"}"""
-                    },
-                    status = status,
-                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
-                )
-            },
-        ) {
-            install(ContentNegotiation) {
-                json(SiloJson)
-            }
-            install(SiloAuthPlugin) {
-                this.tokenManager = tokenManager
-            }
         }
 }

@@ -16,7 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
@@ -25,22 +24,16 @@ import dev.chrisbanes.haze.HazeState
 import org.siloserver.silo.android.R
 import org.siloserver.silo.model.profile.Profile
 
-// Height of the floating top bar's body, excluding the status-bar inset: the
-// header row plus the gap above the pill row. Tab content placed at this
-// offset puts its pill row on the same line as Libraries' subtabs.
-val MainAppHeaderBodyHeight = TabHeaderRowHeight + TabHeaderPillGap
-
 /**
- * Shared floating header for the tabs that do not paint their own chrome
- * (For You, Downloads). It matches Libraries: no fill at rest, and progressive
- * glass over the tab content (registered on [hazeState]) that fades in by
- * [scrimProgress] as content scrolls beneath it.
+ * Shared floating header for Home, For You and Downloads, led by the Silo
+ * wordmark unless a tab has its own title. It matches Libraries: no fill at
+ * rest, and progressive glass over the tab content (registered on [hazeState])
+ * that fades in by [scrimProgress] as content scrolls beneath it.
  */
 @Composable
 fun MainAppTopBar(
     activeProfile: Profile?,
     remoteControl: TopBarRemoteControl,
-    isProfileLoading: Boolean,
     hazeState: HazeState,
     scrimProgress: Float,
     onSearchClick: () -> Unit,
@@ -50,6 +43,7 @@ fun MainAppTopBar(
     onSwitchProfileClick: () -> Unit,
     onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
+    sectionMenu: (@Composable () -> Unit)? = null,
     leadingContent: @Composable () -> Unit = {
         SiloWordmark()
     },
@@ -59,22 +53,19 @@ fun MainAppTopBar(
         targetValue = scrimProgress,
         label = "mainAppTopBarFill",
     )
+    val collapse = LocalTabHeaderCollapse.current
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .graphicsLayer { alpha = animatedFill }
-                .topBarGlass(hazeState, progressive = true),
-        )
+        TabHeaderGlass(hazeState, collapse) { animatedFill }
         Row(
             modifier = Modifier
                 .padding(
                     top = statusBarPadding.calculateTopPadding() + TopBarRowTopInset,
                     start = TopBarEdgeMargin,
                     end = TopBarEdgeMargin,
-                    bottom = TabHeaderPillGap,
+                    bottom = TabContentGap,
                 )
+                .slidesAwayWith(collapse)
                 .fillMaxWidth()
                 .height(TabHeaderRowHeight),
             verticalAlignment = Alignment.CenterVertically,
@@ -87,6 +78,8 @@ fun MainAppTopBar(
             }
 
             TabTopBarActions(
+                glass = hazeState,
+                pageAction = sectionMenu,
                 activeProfile = activeProfile,
                 remoteControl = remoteControl,
                 onSearchClick = onSearchClick,

@@ -51,7 +51,6 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.overlays.CardOverlayVariant
 import org.siloserver.silo.common.overlays.CardOverlays
-import org.siloserver.silo.common.overlays.CardWatchStatusBadge
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.overlays.CardWatchStatus
@@ -109,12 +108,13 @@ fun TvMediaCard(
     cornerLabel: String? = null,
     /** Replaces the year line under the title. */
     caption: String? = null,
+    /** Line cap for [caption]. */
+    captionMaxLines: Int = Int.MAX_VALUE,
     /** Draws a box set's sleeves above the artwork; see [boxSetSleeves]. */
     sleeves: BoxSetSleeveColors? = null,
     /** Outlines the artwork at rest, such as the movie being viewed in its box set row. */
     highlighted: Boolean = false,
 ) {
-    val overlayState = LocalCardOverlayUiState.current
     val effectiveAspectRatio = artworkAspectRatio
         ?: tvArtworkAspectRatioForMediaType(mediaType)
         ?: (2f / 3f)
@@ -196,33 +196,23 @@ fun TvMediaCard(
                         hidden = hideArtwork,
                         url = posterUrl,
                         thumbhash = posterThumbhash,
-                        contentDescription = title,
+                        // The caption sits outside the focusable card, so name it here
+                        // too: two episodes of one series share a title.
+                        contentDescription = caption?.let { "$title, $it" } ?: title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                         defaultArtwork = DefaultArtworkKind.forItemType(mediaType),
                     )
 
-                    // Card-overlay badge layer. Over the poster, under the
-                    // watch status + progress bar. Never intercepts focus.
                     val hasProgressBar = progress != null && progress > 0f
-                    if (overlayState.enabled && overlay != null) {
-                        CardOverlays(
-                            data = overlay,
-                            prefs = overlayState.prefs,
-                            variant = CardOverlayVariant.Poster,
-                            hasProgressBar = hasProgressBar,
-                            modifier = Modifier.fillMaxSize(),
-                            // The card is sized width x height unless it fills its cell.
-                            cardWidth = if (fillWidth) null else width,
-                        )
-                    }
-
-                    // Watched check or episodes left, top-right, on
-                    // poster-shaped artwork whether or not badges are on
-                    // (web CardWatchStatus); landscape artwork never shows it.
-                    if (effectiveAspectRatio <= 1f) {
-                        CardWatchStatusBadge(CardWatchStatus.of(userState), Modifier.fillMaxSize())
-                    }
+                    TvCardOverlays(
+                        overlay = overlay,
+                        userState = userState,
+                        wide = effectiveAspectRatio > 1f,
+                        hasProgressBar = hasProgressBar,
+                        // A grid cell sets the final width. A poster row already knows it.
+                        cardWidth = if (fillWidth) null else width,
+                    )
 
                     if (badge != null) {
                         Text(
@@ -296,6 +286,8 @@ fun TvMediaCard(
                     lineHeight = 18.sp,
                 ),
                 color = Color.White.copy(alpha = 0.70f),
+                maxLines = if (caption != null) captionMaxLines else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Start,
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -314,8 +306,36 @@ val TvCardWidth: Dp = RowDimens.PosterWidth
 @Composable
 fun tvCardWidth(): Dp = TvCardWidth.cardScaled()
 
-/** Optical scale for wide TV thumbnails; poster cards scale from their actual width. */
-const val TvCardOverlayScale: Float = 0.7f
+/** Wide stills on Home and On Deck share the same metadata scale and progress clearance. */
+private const val WideOverlayScale = 0.7f
+
+@Composable
+internal fun TvCardOverlays(
+    overlay: OverlayData?,
+    userState: MediaItemUserState?,
+    wide: Boolean,
+    hasProgressBar: Boolean,
+    cardWidth: Dp? = null,
+) {
+    val state = LocalCardOverlayUiState.current
+    CardOverlays(
+        data = overlay.takeIf { state.enabled },
+        prefs = state.prefs,
+        watchStatus = CardWatchStatus.of(userState),
+        isTv = true,
+        variant = if (wide) CardOverlayVariant.Wide else CardOverlayVariant.Poster,
+        cardWidth = cardWidth,
+        scale = if (wide) WideOverlayScale else 1f,
+        // Wide cards reserve the bar's fixed height here, before the metadata scales.
+        // Posters use the renderer's built-in progress clearance.
+        bottomInset = when {
+            !wide -> null
+            hasProgressBar -> WatchProgressBarDefaults.BadgeClearance / WideOverlayScale
+            else -> 12.dp
+        },
+        hasProgressBar = !wide && hasProgressBar,
+    )
+}
 
 /** tv-material's focus scale easing (SurfaceScaleTokens.enterEasing). */
 private val SleeveScaleEasing = CubicBezierEasing(0f, 0f, 0.2f, 1f)

@@ -191,7 +191,11 @@ class TvPairingAdvertiser(
     private fun registerService(port: Int, identity: PairingDeviceIdentity) {
         val sid = UUID.randomUUID().toString()
         val serviceInfo = NsdServiceInfo().apply {
-            serviceName = identity.name
+            // Android 14's initial Java mDNS backend checks names across service types and
+            // silently drops a second service sharing the TV's device name with Google's
+            // _androidtvremote2._tcp or with _silocast._tcp. Phones read the display name
+            // from TXT `name`.
+            serviceName = "SiloPair-${identity.deviceId.take(8)}"
             serviceType = PairingProtocol.SERVICE_TYPE
             this.port = port
             setAttribute("v", PairingProtocol.VERSION.toString())

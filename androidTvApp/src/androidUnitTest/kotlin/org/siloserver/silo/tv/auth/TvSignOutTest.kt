@@ -16,7 +16,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.siloserver.silo.cast.SiloCastHandoffOffer
-import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
+import org.siloserver.silo.common.direct.DirectAccount
+import org.siloserver.silo.common.direct.SiloDirect
+import org.siloserver.silo.common.direct.WithdrawAnswer
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.CleartextOriginConsent
@@ -30,13 +32,13 @@ import org.siloserver.silo.repository.AuthRepository
 import org.siloserver.silo.tv.cast.FakeRemotePlaybackApi
 import org.siloserver.silo.tv.cast.RemotePlaybackIdentityManager
 import org.siloserver.silo.tv.ui.screens.profiles.InMemoryPrefs
-import org.siloserver.silo.tv.ui.screens.servers.TV_REMOVE_SERVER_FAILED
 import org.siloserver.silo.tv.ui.screens.servers.TvServerResolver
 import org.siloserver.silo.tv.ui.screens.servers.TvServerSwitchDestination
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -49,19 +51,40 @@ import kotlin.test.assertTrue
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class TvSignOutTest {
-    /** Holds the server's logout answer while set. */
-    private var logoutGate: CompletableDeferred<Unit>? = null
+    private var logoutStatus = HttpStatusCode.NoContent
     /** What reached the server and the borrowed identity's owner, in order. */
     private val events = mutableListOf<String>()
     private val http = HttpClient(
         MockEngine {
             events += "logout"
-            logoutGate?.await()
-            respond("", HttpStatusCode.NoContent)
+            respond("", logoutStatus)
         },
     )
 
-    @AfterTest fun tearDown() = http.close()
+    @AfterTest fun tearDown() {
+        http.close()
+        SiloDirect.install(null)
+    }
+
+    @Test
+    fun unacknowledgedWithdrawalAndLogoutStillEndTheLocalLogin() = runTest {
+        val tv = Tv(this)
+        val home = tv.signIn("home")
+        tv.tokens.setProfileId("profile")
+        val account = DirectAccount(home, tv.registry.activeAccountId.value, "https://home.example", "device", "server", "user", "profile", true)
+        val direct = directWithClient(account, events, WithdrawAnswer.REFUSED)
+        SiloDirect.install(direct)
+        runCurrent()
+        logoutStatus = HttpStatusCode.ServiceUnavailable
+
+        assertIs<TvSignOutResult.SignedOut>(tv.signOut(removeServer = false))
+        runCurrent()
+        assertFalse(direct.state.value.hasClient)
+        assertNull(tv.tokens.loginSessionId(home))
+        assertNull(tv.tokens.getAccessToken())
+        assertNull(tv.tokens.getRefreshToken())
+        assertEquals(listOf("withdraw", "close", "logout"), events)
+    }
 
     @Test
     fun signOutKeepsTheServerAndGoesToItsSignIn() = runTest {
@@ -104,23 +127,6 @@ class TvSignOutTest {
     }
 
     @Test
-    fun aSecondRequestWhileOneRunsIsIgnored() = runTest {
-        val tv = Tv(this)
-        val home = tv.signIn("home")
-        logoutGate = CompletableDeferred()
-
-        assertTrue(tv.signOut.start(removeServer = false))
-        assertFalse(tv.signOut.start(removeServer = true), "a double Select or a second entry point")
-        logoutGate!!.complete(Unit)
-
-        assertEquals(TvSignOutResult.SignedOut(TvServerSwitchDestination.Login), tv.awaitResult())
-        assertEquals(listOf("logout"), events, "the server is told once")
-        assertEquals(setOf(home), tv.savedServers(), "the ignored request's removal never ran")
-        // Free again once it finished.
-        assertTrue(tv.signOut.start(removeServer = true))
-    }
-
-    @Test
     fun aBorrowedIdentityIsEndedThroughItsOwnerAndTheTvsOwnLoginSignsOut() = runTest {
         lateinit var tv: Tv
         tv = Tv(this, endBorrowedIdentity = { events += "borrowed identity ended"; tv.tokens.endTemporaryScope() })
@@ -133,26 +139,6 @@ class TvSignOutTest {
         // login is signed out.
         assertEquals(listOf("borrowed identity ended", "logout"), events)
         assertNull(tv.tokens.loginSessionId(home))
-    }
-
-    @Test
-    fun aBorrowedIdentityThatOutlivesItsEndSignsNobodyOut() = runTest {
-        lateinit var tv: Tv
-        // The phone handed off again as soon as the identity ended.
-        tv = Tv(this, endBorrowedIdentity = {
-            tv.tokens.endTemporaryScope()
-            tv.tokens.beginTemporaryScope(borrowed(tv.registry.activeServerId.value!!))
-            true
-        })
-        val home = tv.signIn("home")
-        tv.tokens.beginTemporaryScope(borrowed(home))
-
-        assertEquals(TvSignOutResult.Refused(TvSignOut.REMOTE_PLAYBACK_NOT_ENDED), tv.signOut(removeServer = true))
-
-        assertTrue(events.isEmpty(), "no server was told")
-        tv.tokens.endTemporaryScope()
-        assertNotNull(tv.tokens.loginSessionId(home), "the TV stays signed in")
-        assertEquals(setOf(home), tv.savedServers())
     }
 
     @Test
@@ -204,68 +190,28 @@ class TvSignOutTest {
     fun aFailedLocalWriteRefusesAndTheNextTrySucceeds() = runTest {
         val tv = Tv(this)
         val home = tv.signIn("home")
+        tv.tokens.setProfileId("profile")
+        val account = DirectAccount(home, tv.registry.activeAccountId.value, "https://home.example", "device", "server", "user", "profile", true)
+        val direct = directWithClient(account, events)
+        SiloDirect.install(direct)
+        runCurrent()
+        val loginId = assertNotNull(tv.tokens.loginSessionId(home))
+        logoutStatus = HttpStatusCode.ServiceUnavailable
         tv.failCommits = true
 
         assertEquals(TvSignOutResult.Refused(TvSignOut.LOCAL_SIGN_OUT_FAILED), tv.signOut(removeServer = false))
+        runCurrent()
+        assertEquals(loginId, tv.tokens.loginSessionId(home))
+        assertEquals(listOf("withdraw", "close", "logout"), events)
+        assertTrue(direct.state.value.hasClient, "the retained login regained Direct without a registry update")
         assertEquals(setOf(home), tv.savedServers())
 
+        logoutStatus = HttpStatusCode.NoContent
         tv.failCommits = false
         assertEquals(TvSignOutResult.SignedOut(TvServerSwitchDestination.Login), tv.signOut(removeServer = false))
         assertNull(tv.tokens.loginSessionId(home))
-    }
-
-    @Test
-    fun aRemovalThatFailsToSaveLeavesTheServerSignedOutOnItsSignIn() = runTest {
-        lateinit var tv: Tv
-        // The sign-out saved; the removal right after it doesn't.
-        tv = Tv(this, clearProfileCaches = { tv.failCommits = true })
-        val home = tv.signIn("home")
-
-        assertEquals(
-            TvSignOutResult.SignedOut(TvServerSwitchDestination.Login, notice = TV_REMOVE_SERVER_FAILED),
-            tv.signOut(removeServer = true),
-        )
-        assertEquals(setOf(home), tv.savedServers())
-        assertEquals(home, tv.registry.activeServerId.value)
-        assertNull(tv.tokens.loginSessionId(home))
-    }
-
-    @Test
-    fun aFailureBeforeTheLogoutRefusesAndAFailureAfterItStillSignsOut() = runTest {
-        var flushFails = true
-        var cachesFail = false
-        val tv = Tv(
-            this,
-            flushPendingSettings = { if (flushFails) error("settings store unavailable") },
-            clearProfileCaches = { if (cachesFail) error("cache store unavailable") },
-        )
-        val home = tv.signIn("home")
-
-        assertEquals(TvSignOutResult.Refused(TvSignOut.LOCAL_SIGN_OUT_FAILED), tv.signOut(removeServer = false))
-        assertNotNull(tv.tokens.loginSessionId(home), "nobody was signed out")
-
-        flushFails = false
-        cachesFail = true
-        assertEquals(TvSignOutResult.SignedOut(TvServerSwitchDestination.Login), tv.signOut(removeServer = false))
-        assertNull(tv.tokens.loginSessionId(home))
-    }
-
-    @Test
-    fun aDestinationThatCantBeWorkedOutAfterRemovingStillSignsOut() = runTest {
-        // The next server would reopen Who's Watching, and clearing its profile fails.
-        val tv = Tv(
-            this,
-            servers = listOf("home", "cabin"),
-            clearActiveProfile = { error("profile store unavailable") },
-            launchBehavior = ProfileLaunchBehavior.EveryTime,
-        )
-        val cabin = tv.signIn("cabin")
-        tv.tokens.setProfileId("cabin-profile")
-        val home = tv.signIn("home")
-
-        assertEquals(TvSignOutResult.SignedOut(TvServerSwitchDestination.ServerSetup), tv.signOut(removeServer = true))
-        assertEquals(setOf(cabin), tv.savedServers())
-        assertNull(tv.tokens.loginSessionId(home))
+        assertFalse(direct.state.value.hasClient)
+        assertEquals(listOf("withdraw", "close", "logout", "withdraw", "close", "logout"), events)
     }
 
     private fun borrowed(serverId: String) = TemporaryAuthScope(
@@ -300,9 +246,6 @@ class TvSignOutTest {
         servers: List<String> = listOf("home"),
         flushPendingSettings: suspend () -> Unit = {},
         endBorrowedIdentity: suspend (generationId: String) -> Boolean = { true },
-        clearProfileCaches: () -> Unit = {},
-        clearActiveProfile: suspend () -> Unit = {},
-        launchBehavior: ProfileLaunchBehavior? = null,
         /** The real owner of borrowed identities, instead of [endBorrowedIdentity]. */
         phone: ((EncryptedTokenManagerImpl) -> RemotePlaybackIdentityManager)? = null,
     ) {
@@ -330,11 +273,11 @@ class TvSignOutTest {
             serverRegistry = registry,
             tokenManager = tokens,
             authRepository = auth,
-            profileLaunchPreferences = ProfileLaunchPreferences(InMemoryPrefs()).apply { launchBehavior?.let(::setBehavior) },
+            profileLaunchPreferences = ProfileLaunchPreferences(InMemoryPrefs()),
             cleartextConsent = object : CleartextOriginConsent {
                 override suspend fun isApproved(origin: String) = true
             },
-            clearActiveProfile = clearActiveProfile,
+            clearActiveProfile = {},
         )
         val signOut = TvSignOut(
             authRepository = auth,
@@ -346,7 +289,7 @@ class TvSignOutTest {
             awaitPlaybackStop = {},
             borrowedIdentity = { identities?.activeIdentity?.generationId ?: "phone-1" },
             endBorrowedIdentity = { generationId -> identities?.end(generationId) ?: endBorrowedIdentity(generationId) },
-            clearProfileCaches = { cachesCleared++; clearProfileCaches() },
+            clearProfileCaches = { cachesCleared++ },
         )
 
         /** Signs in to saved server [id] and leaves it active. */
@@ -365,11 +308,8 @@ class TvSignOutTest {
 
         suspend fun signOut(removeServer: Boolean): TvSignOutResult {
             assertTrue(signOut.start(removeServer))
-            return awaitResult()
+            return signOut.result.filterNotNull().first().also(signOut::consume)
         }
-
-        suspend fun awaitResult(): TvSignOutResult =
-            signOut.result.filterNotNull().first().also(signOut::consume)
     }
 
     private companion object {

@@ -11,6 +11,7 @@ import org.siloserver.silo.network.api.DeviceLoginApi
 /** Remote-playback device-login API that approves every handoff unless told otherwise. */
 internal class FakeRemotePlaybackApi : DeviceLoginApi {
     var endCalls = 0
+    var pollCalls = 0
     var approvedProfileId = "profile-1"
     var pollStatus = "approved"
 
@@ -57,7 +58,7 @@ internal class FakeRemotePlaybackApi : DeviceLoginApi {
             profileToken = "profile-token",
             temporary = true,
         ),
-    )
+    ).also { pollCalls += 1 }
 
     override suspend fun endRemotePlayback(scope: AuthScopeSnapshot): ApiResult<Unit> {
         endCalls += 1

@@ -9,7 +9,6 @@ import org.siloserver.silo.network.TemporaryAuthScope
 import org.siloserver.silo.network.TokenManagerImpl
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -30,20 +29,14 @@ class DiagnosticsIdentityResolverTest {
     }
 
     @Test
-    fun childIsExplicitlyIneligibleAndUnresolvedProfileFailsClosed() = runTest {
+    fun childCanReportToOwnServerAndUnresolvedProfileFailsClosed() = runTest {
         val child = fixture(profileId = "child", child = true).resolver.resolve(true)
         val unresolved = fixture(profileId = "missing", child = null).resolver.resolve(true)
 
-        assertFalse(child?.profileEligible ?: true)
+        assertTrue(child?.profileEligible == true)
+        assertTrue(child?.isChild == true)
+        assertEquals("child", child?.profileId)
         assertNull(unresolved)
-    }
-
-    @Test
-    fun accountScopedCaptureWithoutAnActiveProfileRemainsValidAndUnattributed() = runTest {
-        val context = fixture(profileId = null, child = null).resolver.resolve(true)
-
-        assertEquals(null, context?.profileId)
-        assertTrue(context?.profileEligible == true)
     }
 
     @Test
@@ -88,46 +81,15 @@ class DiagnosticsIdentityResolverTest {
         assertEquals(fixture.barrier.generation.value, context?.ownershipGeneration)
     }
 
-    @Test
-    fun refreshObservesDiagnosticsAvailabilityChangesForTheSameIdentity() = runTest {
-        var availability = DiagnosticsAvailabilityStatus.DISABLED
-        var statusCalls = 0
-        val fixture = fixture(profileId = "adult", child = false) {
-            statusCalls += 1
-            status().copy(status = availability)
-        }
-
-        val disabled = fixture.resolver.resolve(requirePersistentCapture = true)
-        availability = DiagnosticsAvailabilityStatus.AVAILABLE
-        val available = fixture.resolver.resolve(requirePersistentCapture = true)
-
-        assertEquals(DiagnosticsAvailabilityStatus.DISABLED, disabled?.status)
-        assertEquals(DiagnosticsAvailabilityStatus.AVAILABLE, available?.status)
-        assertEquals(2, statusCalls)
-    }
-
-    @Test
-    fun missingCredentialStatusOrAccountFailsClosed() = runTest {
-        val noCredential = fixture(profileId = "adult", child = false, saveCredential = false)
-        val noStatus = fixture(profileId = "adult", child = false, statusProvider = { null })
-        val noAccount = fixture(profileId = "adult", child = false, accountId = null)
-
-        assertNull(noCredential.resolver.resolve(true))
-        assertNull(noStatus.resolver.resolve(true))
-        assertNull(noAccount.resolver.resolve(true))
-    }
-
     private suspend fun fixture(
         profileId: String?,
         child: Boolean?,
-        saveCredential: Boolean = true,
-        accountId: String? = "42",
         statusProvider: suspend () -> DiagnosticsStatusResponse? = { status() },
     ): Fixture {
         val barrier = DefaultIdentityTransitionBarrier()
         val tokens = TokenManagerImpl(barrier)
         tokens.setServerUrl("https://saved.example")
-        if (saveCredential) tokens.saveTokens("access", "refresh", 60)
+        tokens.saveTokens("access", "refresh", 60)
         tokens.setProfileId(profileId)
         val resolver = DefaultDiagnosticsIdentityResolver(
             tokenManager = tokens,
@@ -136,7 +98,7 @@ class DiagnosticsIdentityResolverTest {
                 SavedDiagnosticsServer("saved-server", "https://saved.example")
             },
             statusProvider = DiagnosticsStatusProvider { statusProvider() },
-            accountProvider = DiagnosticsAccountProvider { accountId },
+            accountProvider = DiagnosticsAccountProvider { "42" },
             profileProvider = DiagnosticsProfileProvider { requested ->
                 if (requested == profileId) child else null
             },

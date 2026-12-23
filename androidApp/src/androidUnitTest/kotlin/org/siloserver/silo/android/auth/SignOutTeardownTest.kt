@@ -9,13 +9,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.siloserver.silo.common.direct.DirectAccount
+import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.model.feature.MetadataAiFeatureStore
 import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.AuthApi
 import org.siloserver.silo.network.api.ProfileApi
@@ -34,25 +39,24 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SignOutTeardownTest {
-    private val http = HttpClient(MockEngine { respond("", HttpStatusCode.NoContent) })
+    private val events = mutableListOf<String>()
+    private val http = HttpClient(MockEngine { events += "logout"; respond("", HttpStatusCode.NoContent) })
 
-    @AfterTest fun tearDown() = http.close()
+    @AfterTest fun tearDown() {
+        http.close()
+        SiloDirect.install(null)
+    }
 
-    /**
-     * An explicit sign-out asks the server's next provider sign-in to offer
-     * another account (`prompt=select_account`): the provider's browser session
-     * outlives the Silo one, and would otherwise sign the same person straight
-     * back in.
-     */
     @Test
-    fun signingOutAsksTheSignedOutServerForAnAccountChoice() = runTest {
-        val coordinator = nativeSignIn()
-        assertFalse(coordinator.accountChoiceRequested("home"))
+    fun theSiloDirectEnrollmentIsWithdrawnAndClosedBeforeTheLogout() = runTest {
+        val tokens = TokenManagerImpl().apply { saveTokens("access", "refresh", 3600) }
+        val account = DirectAccount("home", null, "https://home.example", "device", "server", "user", "profile", signedIn = true)
+        SiloDirect.install(directWithClient(account, events))
+        runCurrent()
 
-        teardown(TokenManagerImpl(), coordinator).signOut()
+        assertTrue(teardown(tokens, nativeSignIn()).signOut())
 
-        assertTrue(coordinator.accountChoiceRequested("home"))
-        assertFalse(coordinator.accountChoiceRequested("cabin"), "only the server signed out of")
+        assertEquals(listOf("withdraw", "close", "logout"), events)
     }
 
     @Test
@@ -93,6 +97,30 @@ class SignOutTeardownTest {
     }
 
     @Test
+    fun aLoginThatTakesOverDuringTheDirectWithdrawalKeepsItsPushes() = runTest {
+        var login = "first"
+        val tokens = object : TokenManager by TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = AuthScopeSnapshot("home", "profile", "https://home.example", null)
+            override suspend fun loginSessionId(serverId: String) = login
+        }
+        val account = DirectAccount("home", null, "https://home.example", "device", "server", "user", "profile", signedIn = true)
+        SiloDirect.install(directWithClient(account, events, onWithdraw = { login = "second" }))
+        runCurrent()
+        val restored = mutableListOf<String>()
+
+        assertFalse(
+            teardown(
+                tokens, nativeSignIn(),
+                unregisterPush = { PushRemoval(it, Any(), ApiResult.Success(Unit)) },
+                restorePush = { restored += it.serverId },
+            ).signOut(),
+        )
+
+        assertFalse("logout" in events, "the new login keeps its session")
+        assertEquals<List<String>>(listOf("home"), restored)
+    }
+
+    @Test
     fun aPushRemovalThatFailsStillSignsOutButCancellationSignsNobodyOut() = runTest {
         val tokens = TokenManagerImpl().apply { saveTokens("access", "refresh", 3600) }
 
@@ -113,7 +141,7 @@ class SignOutTeardownTest {
     )
 
     private fun teardown(
-        tokens: TokenManagerImpl,
+        tokens: TokenManager,
         coordinator: NativeSignInCoordinator,
         activeServerId: MutableStateFlow<String?> = MutableStateFlow("home"),
         onFlush: () -> Unit = {},

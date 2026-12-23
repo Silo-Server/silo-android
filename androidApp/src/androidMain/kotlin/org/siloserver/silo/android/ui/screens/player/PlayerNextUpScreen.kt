@@ -29,7 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.Button
@@ -55,6 +55,8 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.common.player.videoViewportBounds
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
@@ -116,7 +118,7 @@ fun PlayerNextUpScreen(
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
-                            text = stringResourceWithNames(CommonR.string.upNext_shuffling, scope),
+                            text = stringResourceWithNames(CommonR.string.upNext_shuffling, scope.text(localizedResources()::seasonLabel)),
                             color = Color.White.copy(alpha = 0.75f),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -344,12 +346,13 @@ private fun NextUpActionButtons(
         modifier = modifier,
     ) {
         Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+            imageVector = Icons.Filled.Close,
             contentDescription = null,
             tint = Color.White,
             modifier = Modifier.size(18.dp),
         )
-        Text(stringResource(CommonR.string.common_back), color = Color.White)
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(stringResource(CommonR.string.upNext_close), color = Color.White)
     }
 }
 

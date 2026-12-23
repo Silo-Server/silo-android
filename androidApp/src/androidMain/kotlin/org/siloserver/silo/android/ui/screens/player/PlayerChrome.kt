@@ -13,9 +13,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -53,7 +53,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -61,6 +63,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -83,9 +86,9 @@ import org.siloserver.silo.android.ui.theme.SiloInterFamily
  * The video player's visual language, shared by the controls and every player
  * menu. Monochrome like the Apple clients: smoked panels over the picture,
  * Paper for whatever is selected or focused, Inter with tabular figures for
- * anything that counts time. There is no live blur on Android, so "glass" is a
- * dark wash at a fixed opacity — the same fallback iOS uses over video on
- * devices that cannot afford to re-blur every frame.
+ * anything that counts time. The video is on a surface of its own that nothing
+ * in the app can sample, so "glass" here is iOS's without the blur: a grey wash
+ * that lifts dark video and holds bright video back by as much.
  */
 internal object PlayerChrome {
     val Paper = Color(0xFFEDEDED)
@@ -93,12 +96,25 @@ internal object PlayerChrome {
     val Graphite = Paper.copy(alpha = 0.60f)
     val Faint = Paper.copy(alpha = 0.38f)
 
-    /** Docked panels and sheets over the picture. */
+    /** Sheets over the picture. */
     val Smoke = Color(0xFF131417).copy(alpha = 0.955f)
 
-    /** Resting fill of a disc or pill floating directly on the video. */
-    val Disc = Color(0xFF16171A).copy(alpha = 0.55f)
-    val DiscStroke = Color.White.copy(alpha = 0.13f)
+    /** The panel docked beside the picture in landscape. Denser than iOS's, whose blur keeps text readable. */
+    val PanelGlass = Color(0xFF1C1C1C).copy(alpha = 0.90f)
+
+    /** Resting and selected fill of a disc or pill floating directly on the video. */
+    val Disc = Color(0xFF808080).copy(alpha = 0.24f)
+    val DiscActive = Color(0xFFB4B4B4).copy(alpha = 0.40f)
+
+    /** The resting fill where the picture isn't dimmed: dark enough for Paper to read over a white frame. */
+    val DiscUndimmed = Color(0xFF2C2C2C).copy(alpha = 0.72f)
+
+    /** The edge of the glass, lit from above and below as in the rest of the app. */
+    val DiscRim = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = 0.34f),
+        0.5f to Color.White.copy(alpha = 0.07f),
+        1f to Color.White.copy(alpha = 0.26f),
+    )
     val PanelStroke = Color.White.copy(alpha = 0.09f)
 
     /** Wash behind a selected row, and the resting fill of in-panel controls. */
@@ -110,10 +126,10 @@ internal object PlayerChrome {
     /** The one destructive tint, shared with the rest of the app. */
     val Stop = SiloDestructive
 
-    val DiscSize = 40.dp
+    val DiscSize = 44.dp
     val TouchSize = 48.dp
-    val PanelRadius = 24.dp
-    val PanelWidth = 372.dp
+    val PanelRadius = 26.dp
+    val PanelWidth = 336.dp
 }
 
 /** Type for the player chrome. Inter throughout; timecodes use tabular figures. */
@@ -126,10 +142,9 @@ internal object PlayerType {
         letterSpacing = 0.09.em,
         color = PlayerChrome.Graphite,
     )
-    val HudTitle = base.copy(fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.01).em)
-    val Time = base.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
-    val PillLabel = base.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-    val PillValue = base.copy(fontSize = 13.sp, fontWeight = FontWeight.Medium, color = PlayerChrome.Graphite)
+    val HudTitle = base.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.01).em)
+    val Time = base.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum")
+    val PillLabel = base.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     val PanelTitle = base.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.01).em)
     val RowTitle = base.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium, lineHeight = 19.sp)
     val RowDetail = base.copy(fontSize = 11.5.sp, color = PlayerChrome.Graphite, lineHeight = 15.sp)
@@ -140,7 +155,6 @@ internal object PlayerType {
         letterSpacing = 0.1.em,
         color = PlayerChrome.Graphite,
     )
-    val Segment = base.copy(fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
     val SmallButton = base.copy(fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
     val Chip = base.copy(
         fontSize = 9.sp,
@@ -169,9 +183,26 @@ internal object PlayerType {
 // ---------------------------------------------------------------------------
 
 /**
- * A smoked disc on the video. The visual disc is [size]; the touch target is
- * never smaller than 48dp, so a row of discs keeps Android's minimum target
- * without the discs themselves growing.
+ * The glass of a control on the video, outlined in Paper while it is on. Pass
+ * [dimmed] false for anything shown without the controls, which dim the picture.
+ */
+internal fun Modifier.playerGlass(shape: Shape, active: Boolean = false, dimmed: Boolean = true): Modifier = this
+    .clip(shape)
+    .background(
+        when {
+            active -> PlayerChrome.DiscActive
+            dimmed -> PlayerChrome.Disc
+            else -> PlayerChrome.DiscUndimmed
+        },
+    )
+    .then(
+        if (active) Modifier.border(1.5.dp, PlayerChrome.Paper, shape) else Modifier.border(1.dp, PlayerChrome.DiscRim, shape),
+    )
+
+/**
+ * A disc of glass on the video, or of [fill] when set. The visual disc is
+ * [size]; the touch target is never smaller than 48dp, so a row of discs keeps
+ * Android's minimum target without the discs themselves growing.
  */
 @Composable
 internal fun PlayerDisc(
@@ -180,9 +211,9 @@ internal fun PlayerDisc(
     modifier: Modifier = Modifier,
     size: Dp = PlayerChrome.DiscSize,
     enabled: Boolean = true,
-    fill: Color = PlayerChrome.Disc,
+    fill: Color? = null,
     contentColor: Color = PlayerChrome.Paper,
-    stroke: Color = PlayerChrome.DiscStroke,
+    active: Boolean = false,
     // Read after the name, e.g. "Loading" while the spinner fills the play disc.
     stateDescription: String? = null,
     content: @Composable () -> Unit,
@@ -191,9 +222,13 @@ internal fun PlayerDisc(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .size(size)
-            .clip(CircleShape)
-            .background(fill)
-            .border(1.dp, stroke, CircleShape)
+            .then(
+                if (fill == null) {
+                    Modifier.playerGlass(CircleShape, active)
+                } else {
+                    Modifier.clip(CircleShape).background(fill)
+                },
+            )
             // The disc is the control a screen reader names; its glyph says nothing.
             .semantics {
                 this.contentDescription = contentDescription
@@ -240,14 +275,14 @@ internal fun PlayerIconDisc(
     modifier: Modifier = Modifier,
     size: Dp = PlayerChrome.DiscSize,
     iconSize: Dp = 22.dp,
-    enabled: Boolean = true,
+    active: Boolean = false,
 ) {
     PlayerDisc(
         contentDescription = contentDescription,
         onClick = onClick,
         modifier = modifier,
         size = size,
-        enabled = enabled,
+        active = active,
     ) {
         Icon(
             imageVector = icon,
@@ -258,56 +293,43 @@ internal fun PlayerIconDisc(
     }
 }
 
-/**
- * A labeled control on the bottom row: icon, what it opens, and what it is set
- * to now ("Chapters · Scene 10"). Compact mode keeps only the icon for narrow
- * windows, the way iOS falls back through `ViewThatFits`.
- */
+/** A pill on the video surface. Retain the spoken name even when only the icon fits. */
 @Composable
 internal fun PlayerActionPill(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    value: String? = null,
-    compact: Boolean = false,
-    enabled: Boolean = true,
+    showIcon: Boolean = true,
+    showLabel: Boolean = true,
+    active: Boolean = false,
+    dimmed: Boolean = true,
+    stateDescription: String? = null,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(percent = 50)
     Row(
         modifier = modifier
-            .minimumInteractiveComponentSize()
-            .height(36.dp)
-            .clip(shape)
-            .background(PlayerChrome.Disc)
-            .border(1.dp, PlayerChrome.DiscStroke, shape)
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.32f)
-            .padding(start = if (compact) 8.5.dp else 11.dp, end = if (compact) 8.5.dp else 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = if (compact) label else null,
-            tint = PlayerChrome.Paper,
-            modifier = Modifier.size(19.dp),
-        )
-        if (!compact) {
-            Text(text = label, style = PlayerType.PillLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (!value.isNullOrBlank()) {
-                // The value gives way first when the pill is squeezed.
-                Text(
-                    text = value,
-                    style = PlayerType.PillValue,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .widthIn(max = 160.dp),
-                )
+            .heightIn(min = PlayerChrome.TouchSize)
+            .widthIn(min = PlayerChrome.TouchSize)
+            .playerGlass(shape, active, dimmed)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics {
+                if (active) selected = true
+                stateDescription?.let { this.stateDescription = it }
             }
+            .padding(horizontal = if (showLabel) 14.dp else 0.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+    ) {
+        if (showIcon) {
+            Icon(
+                imageVector = icon,
+                contentDescription = if (showLabel) null else label,
+                tint = PlayerChrome.Paper,
+                modifier = Modifier.size(20.dp),
+            )
         }
+        if (showLabel) Text(text = label, style = PlayerType.PillLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -357,7 +379,6 @@ internal fun PlayerPanelHeader(
             onClick = onClose,
             size = 32.dp,
             fill = Color.White.copy(alpha = 0.08f),
-            stroke = Color.Transparent,
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
@@ -365,56 +386,6 @@ internal fun PlayerPanelHeader(
                 tint = PlayerChrome.Paper,
                 modifier = Modifier.size(20.dp),
             )
-        }
-    }
-}
-
-internal data class PlayerSegment(val label: String, val count: Int? = null)
-
-/**
- * Pill segmented control. The selected segment inverts to Paper, the same
- * rule the TV uses for focus.
- */
-@Composable
-internal fun PlayerSegmentedControl(
-    segments: List<PlayerSegment>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(19.dp))
-            .background(PlayerChrome.Raised)
-            .padding(3.dp),
-    ) {
-        segments.forEachIndexed { index, segment ->
-            val selected = index == selectedIndex
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(if (selected) PlayerChrome.Paper else Color.Transparent)
-                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(index) }),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val color = if (selected) PlayerChrome.Ink else PlayerChrome.Graphite
-                Text(text = segment.label, style = PlayerType.Segment.copy(color = color), maxLines = 1)
-                segment.count?.let { count ->
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = count.toString(),
-                        style = PlayerType.Segment.copy(
-                            color = color.copy(alpha = color.alpha * 0.55f),
-                            fontWeight = FontWeight.Medium,
-                            fontSize = 12.sp,
-                        ),
-                    )
-                }
-            }
         }
     }
 }
@@ -479,7 +450,7 @@ internal fun PlayerChip(text: String, modifier: Modifier = Modifier) {
             .background(PlayerChrome.Chip)
             .padding(horizontal = 5.dp, vertical = 1.5.dp),
     ) {
-        Text(text = text.uppercase(), style = PlayerType.Chip, maxLines = 1)
+        Text(text = text.uppercase(), style = PlayerType.Chip)
     }
 }
 
@@ -496,6 +467,7 @@ internal fun PlayerTrackRow(
     modifier: Modifier = Modifier,
     detail: String? = null,
     chips: List<String> = emptyList(),
+    maxLines: Int = 2,
     enabled: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
@@ -528,26 +500,26 @@ internal fun PlayerTrackRow(
     ) {
         leading?.invoke()
         Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = title,
                     style = PlayerType.RowTitle.copy(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
-                    maxLines = 2,
+                    maxLines = maxLines,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
                 )
-                chips.forEach { chip ->
-                    Spacer(Modifier.width(6.dp))
-                    PlayerChip(chip)
-                }
+                chips.forEach { chip -> PlayerChip(chip) }
             }
             if (!detail.isNullOrBlank()) {
                 Text(
                     text = detail,
                     style = PlayerType.RowDetail,
-                    maxLines = 2,
+                    maxLines = maxLines,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
@@ -877,7 +849,6 @@ private fun StepperButton(symbol: String, description: String, enabled: Boolean,
         size = 34.dp,
         enabled = enabled,
         fill = Color.White.copy(alpha = 0.09f),
-        stroke = Color.Transparent,
     ) {
         Text(text = symbol, style = PlayerType.PanelTitle.copy(fontWeight = FontWeight.Medium))
     }

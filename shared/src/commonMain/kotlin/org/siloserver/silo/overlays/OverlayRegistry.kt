@@ -126,6 +126,20 @@ object OverlayRegistry {
     private fun joinedKey(vararg parts: String?): String? =
         parts.filter { !it.isNullOrEmpty() }.joinToString(" ").ifEmpty { null }
 
+    /** Legal line breaks for a combined format. An audio name can itself contain spaces. */
+    fun formatLines(id: OverlayId, data: OverlayData): List<String> {
+        if (id != OverlayId.ResolutionHdr && id != OverlayId.ResolutionHdrAudio) return emptyList()
+        val resolution = prettyResolution(data.resolution)
+        if (id == OverlayId.ResolutionHdr && resolution == null) return emptyList()
+        val hdr = compactHdrSuffix(data.hdr)
+        val audio = data.audio.key()
+        return if (id == OverlayId.ResolutionHdrAudio && audio != null) {
+            listOfNotNull(joinedKey(resolution, hdr), audio)
+        } else {
+            listOfNotNull(resolution, hdr)
+        }
+    }
+
     // Mirrors web's `hdrIcon`: only exact wordmark matches get a brand
     // mark; anything else (HLG, combined strings like "HDR10+") renders
     // as plain text with no icon rather than a wrong generic mark.
@@ -192,11 +206,7 @@ object OverlayRegistry {
             defaultPosition = OverlayPosition.TopLeft,
             defaultEnabled = false,
             iconCapable = true,
-            getValue = { data ->
-                val res = prettyResolution(data.resolution) ?: return@OverlayDef null
-                val hdr = compactHdrSuffix(data.hdr)
-                (if (hdr != null) "$res $hdr" else res).raw()
-            },
+            getValue = { formatLines(OverlayId.ResolutionHdr, it).joinToString(" ").ifEmpty { null }.raw() },
             // The resolution and dynamic range as the API returns them,
             // joined by a space: "2160p DV HDR10", or "1080p" without HDR.
             getValueKey = { data -> data.resolution.key()?.let { joinedKey(it, data.hdr) } },
@@ -214,13 +224,7 @@ object OverlayRegistry {
             // The parts the file has, so a file without a known resolution
             // still shows its audio codec while the standalone audio badge
             // is hidden. Mirrors web's `resolution_hdr_audio.getValue`.
-            getValue = { data ->
-                listOfNotNull(
-                    prettyResolution(data.resolution),
-                    compactHdrSuffix(data.hdr),
-                    data.audio?.takeIf { it.isNotEmpty() },
-                ).joinToString(" ").ifEmpty { null }.raw()
-            },
+            getValue = { formatLines(OverlayId.ResolutionHdrAudio, it).joinToString(" ").ifEmpty { null }.raw() },
             // "2160p DV HDR10 Atmos", or only the parts the file has.
             getValueKey = { joinedKey(it.resolution, it.hdr, it.audio) },
             getIcon = { resolutionHdrIcon(it.hdr) },

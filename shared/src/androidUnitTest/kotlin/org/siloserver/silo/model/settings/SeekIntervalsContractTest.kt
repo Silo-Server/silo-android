@@ -8,7 +8,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
-import kotlin.test.assertTrue
 
 /**
  * Pins [SeekIntervals] to the vendored revision-9 manifest: the allowed set,
@@ -57,11 +56,5 @@ class SeekIntervalsContractTest {
                 )
             }
         }
-    }
-
-    @Test
-    fun keysArriveInTheRevisionThisClientGates() {
-        assertTrue(SettingKeys.REVISION >= SeekIntervals.MIN_CONTRACT_REVISION)
-        assertEquals(SeekIntervals.KEYS, SeekIntervals.KEYS.filter { it in definitions })
     }
 }

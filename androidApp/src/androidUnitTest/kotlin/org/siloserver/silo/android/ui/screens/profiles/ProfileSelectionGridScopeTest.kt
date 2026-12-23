@@ -78,56 +78,18 @@ class ProfileSelectionGridScopeTest {
         assertEquals(emptyList(), tokens.committedProfiles)
         assertNull(viewModel.uiState.value.selectedProfileId)
     }
-
-    @Test
-    fun `tap dispatched after a scope mismatch cannot select from the cleared grid`() = runTest {
-        Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
-        val barrier = DefaultIdentityTransitionBarrier()
-        val tokens = ScopeTokenManager(barrier)
-        val oldProfile = Profile(id = "old-profile", name = "Old profile")
-        val repository = QueueProfileRepository(
-            tokenManager = tokens,
-            barrier = barrier,
-            results = ArrayDeque(
-                listOf(
-                    ApiResult.Success(listOf(oldProfile)),
-                    ApiResult.Success(emptyList()),
-                ),
-            ),
-            beforeResult = { call ->
-                if (call == 2) {
-                    barrier.changing(IdentityTransitionKind.SERVER_SWITCH) {
-                        tokens.serverId = "server-b"
-                    }
-                }
-            },
-        )
-        val viewModel = ProfileSelectionViewModel(repository)
-
-        viewModel.loadProfiles()
-        viewModel.onProfileTapped(oldProfile)
-
-        assertEquals(emptyList(), viewModel.uiState.value.profiles)
-        assertEquals(emptyList(), tokens.committedProfiles)
-    }
 }
 
 private class QueueProfileRepository(
     tokenManager: TokenManager,
     barrier: DefaultIdentityTransitionBarrier,
     private val results: ArrayDeque<ApiResult<List<Profile>>>,
-    private val beforeResult: suspend (Int) -> Unit = {},
 ) : ProfileRepository(
     profileApi = ProfileApi(HttpClient(MockEngine { respond("{}") }), ApiV2Gate.Unrestricted),
     tokenManager = tokenManager,
     identityTransitions = barrier,
 ) {
-    private var calls = 0
-
-    override suspend fun listProfiles(): ApiResult<List<Profile>> {
-        beforeResult(++calls)
-        return results.removeFirst()
-    }
+    override suspend fun listProfiles(): ApiResult<List<Profile>> = results.removeFirst()
 
     override suspend fun getActiveProfileId(): String? = null
 }

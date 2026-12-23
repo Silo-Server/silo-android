@@ -10,12 +10,15 @@ import org.siloserver.silo.common.di.playerInfraModule
 import org.siloserver.silo.common.ui.marquee.marqueeModule
 import org.siloserver.silo.common.di.watchPartyModule
 import org.siloserver.silo.common.di.playerModule
+import org.siloserver.silo.common.direct.SiloDirectStarter
 import org.siloserver.silo.common.diagnostics.DiagnosticsCoordinator
 import org.siloserver.silo.common.diagnostics.DiagnosticsStartup
 import org.siloserver.silo.common.diagnostics.diagnosticsModule
 import org.siloserver.silo.di.sharedModules
 import org.siloserver.silo.tv.di.androidTvModule
 import org.siloserver.silo.tv.watchnext.TvWorkerFactory
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.launch
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
@@ -35,6 +38,13 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
     override fun onCreate() {
         super.onCreate()
         DiagnosticsStartup.installCrashCapture(this)
+        // Before any request: every HTTP client sends this as its User-Agent.
+        org.siloserver.silo.network.SiloUserAgent.install(
+            product = "Silo-Android-TV",
+            version = BuildConfig.VERSION_NAME,
+            build = org.siloserver.silo.common.network.normalizedClientBuildNumber(BuildConfig.BUILD_NUMBER),
+            channel = BuildConfig.RELEASE_CHANNEL,
+        )
         // Before any request: v2 problem details show in the app's language.
         org.siloserver.silo.common.i18n.ServerText.install(this)
         org.siloserver.silo.common.i18n.LocaleFormat.refresh(this)
@@ -101,6 +111,27 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Local route starter init failed", it)
         }
+        // Read the saved login's path even if Direct cannot start. Only
+        // Automatic may fall back to the saved address.
+        runCatching {
+            val registry = koinApp.koin.get<org.siloserver.silo.network.ServerRegistry>()
+            SiloDirectStarter.watchConnectionPath(registry, koinApp.koin.get())
+            SiloDirectStarter.create(
+                context = this@SiloTvApplication,
+                registry = registry,
+                tokenManager = koinApp.koin.get(),
+                deviceMetadata = koinApp.koin.getOrNull(),
+                identities = koinApp.koin.get(),
+                authorities = koinApp.koin.get(),
+                api = koinApp.koin.get(),
+                accessChanges = koinApp.koin.get(),
+                identityTransitions = koinApp.koin.get(),
+                network = koinApp.koin.get(),
+                routeComparisons = koinApp.koin.get(),
+            ).start(androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle)
+        }.onFailure {
+            android.util.Log.w("SiloTvApplication", "Silo Direct starter init failed: ${it::class.simpleName}")
+        }
         // Measure the connection in the background after sign-in and each
         // return to the foreground, for Auto quality and Settings. Guarded —
         // without it playback sends no estimate.
@@ -109,6 +140,43 @@ class SiloTvApplication : Application(), Configuration.Provider, SingletonImageL
                 .start(androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle)
         }.onFailure {
             android.util.Log.w("SiloTvApplication", "Bandwidth probe scheduler init failed: ${it::class.simpleName}")
+        }
+        // Direct HD Audio Passthrough (#823): the player's audio output and
+        // the capability manager read one switch; the profile's setting drives
+        // it. Guarded: without it the switch stays off, as before.
+        runCatching {
+            val appPackedPassthrough =
+                koinApp.koin.get<org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch>()
+            val playerSettings = koinApp.koin.get<org.siloserver.silo.common.settings.PlayerSettingsStore>()
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default,
+            ).launch {
+                playerSettings.appPackedAudioPassthroughFlow
+                    .retryWhen { e, attempt ->
+                        // An unreadable profile store must not crash launch:
+                        // keep the switch off, as before the setting existed,
+                        // and read again after a capped backoff so later
+                        // changes still apply.
+                        android.util.Log.w(
+                            org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG,
+                            "Direct HD Audio Passthrough setting unreadable: ${e::class.simpleName}",
+                        )
+                        appPackedPassthrough.set(false)
+                        delay(minOf(60_000L, 1_000L shl attempt.toInt().coerceAtMost(6)))
+                        true
+                    }
+                    .collect { enabled ->
+                    if (enabled != appPackedPassthrough.enabled) {
+                        android.util.Log.i(
+                            org.siloserver.silo.common.player.audio.APP_PACKED_PASSTHROUGH_LOG_TAG,
+                            "Direct HD Audio Passthrough ${if (enabled) "on" else "off"}",
+                        )
+                    }
+                    appPackedPassthrough.set(enabled)
+                }
+            }
+        }.onFailure {
+            android.util.Log.w("SiloTvApplication", "App-packed passthrough binding failed: ${it::class.simpleName}")
         }
         // Send the playback telemetry an earlier launch left unsent: route
         // events whose send failed on the network. Off the main thread.

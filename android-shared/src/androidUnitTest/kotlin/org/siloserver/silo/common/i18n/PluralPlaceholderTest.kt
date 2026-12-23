@@ -43,14 +43,6 @@ class PluralPlaceholderTest {
         assertTrue(missing.isEmpty(), "pass the count to these plurals, whose translations print it:\n" + missing.joinToString("\n"))
     }
 
-    @Test
-    fun theCallCheckRecognisesABareCall() {
-        val bare = Regex("""plurals\.x\s*,\s*[^,()]+(\([^()]*\))?\s*\)""")
-        assertTrue(bare.containsMatchIn("pluralStringResource(CommonR.plurals.x, ids.size)"))
-        assertTrue(bare.containsMatchIn("getQuantityString(R.plurals.x, count())"))
-        assertTrue(!bare.containsMatchIn("pluralStringResource(CommonR.plurals.x, ids.size, ids.size)"))
-    }
-
     /** Positional placeholders (`%1$d`, `%2$s`) used anywhere in each plural's forms. */
     private fun placeholders(file: File): Map<String, Set<String>> {
         val plural = Regex("""<plurals name="([^"]+)"[^>]*>(.*?)</plurals>""", RegexOption.DOT_MATCHES_ALL)

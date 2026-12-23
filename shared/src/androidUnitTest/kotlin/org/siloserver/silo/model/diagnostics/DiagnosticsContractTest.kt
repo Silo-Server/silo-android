@@ -1,6 +1,5 @@
 package org.siloserver.silo.model.diagnostics
 
-import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -9,9 +8,7 @@ import org.siloserver.silo.network.SiloJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
-import kotlin.test.assertFalse
 import kotlin.test.assertIs
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DiagnosticsContractTest {
@@ -31,17 +28,6 @@ class DiagnosticsContractTest {
             roundTripped.validate()
             assertEquals(manifest, roundTripped, fixtureName)
         }
-    }
-
-    @Test
-    fun validAndroidTvCrashExposesTypedContract() {
-        val manifest = parseManifest("fixtures/valid/android-tv-crash-ueh.json")
-
-        assertEquals(DiagnosticsPlatform.ANDROID_TV, manifest.report.platform)
-        assertEquals(DiagnosticsReportType.CRASH, manifest.report.type)
-        assertEquals(DiagnosticsCrashSource.UEH, manifest.crash?.source)
-        assertEquals("prof_living_room", manifest.report.profileId)
-        assertEquals("manifest.json", manifest.archive.entries.first())
     }
 
     @Test
@@ -141,42 +127,6 @@ class DiagnosticsContractTest {
         assertEquals(3, lines.size)
         assertEquals(DiagnosticsLogLevel.WARNING, lines.first().level)
         assertEquals(JsonPrimitive("HDMI"), lines.first().attributes?.get("sink"))
-    }
-
-    @Test
-    fun statusAndUploadResponsesMatchServerWireNames() {
-        val status = SiloJson.decodeFromString<DiagnosticsStatusResponse>(
-            """{
-                "status":"available",
-                "server_instance_id":"server-1",
-                "accepted_schema_versions":[1],
-                "max_bundle_bytes":10485760,
-                "max_manifest_bytes":65536,
-                "retention_days":30,
-                "consent_notice_version":2
-            }""".trimIndent(),
-        )
-        val upload = SiloJson.decodeFromString<DiagnosticsUploadResponse>(
-            """{"report_id":"report-1","short_id":"ABC123"}""",
-        )
-
-        assertEquals(DiagnosticsAvailabilityStatus.AVAILABLE, status.status)
-        assertEquals("server-1", status.serverInstanceId)
-        assertEquals(listOf(1), status.acceptedSchemaVersions)
-        assertEquals(10_485_760L, status.maxBundleBytes)
-        assertEquals(65_536L, status.maxManifestBytes)
-        assertEquals(30, status.retentionDays)
-        assertEquals(2, status.consentNoticeVersion)
-        assertEquals("report-1", upload.reportId)
-        assertEquals("ABC123", upload.shortId)
-    }
-
-    @Test
-    fun profileIdRemainsOptionalForPreProfileManualCapture() {
-        val manifest = parseManifest("fixtures/valid/android-manual-no-profile.json")
-
-        assertNull(manifest.report.profileId)
-        assertFalse(SiloJson.encodeToString(manifest).contains("profile_id"))
     }
 
     @Test

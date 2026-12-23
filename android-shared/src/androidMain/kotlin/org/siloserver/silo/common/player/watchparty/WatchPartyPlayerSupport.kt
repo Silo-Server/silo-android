@@ -60,7 +60,7 @@ class IssuedSeekTracker(
  */
 fun watchPartyNoticeText(notice: RoomPlaybackNotice): String = when (notice) {
     is RoomPlaybackNotice.Denied -> when (notice.intent) {
-        RoomTransportIntent.Seek -> "Only the host can seek."
+        RoomTransportIntent.Seek, RoomTransportIntent.SkipIntro, RoomTransportIntent.SkipRecap -> "Only the host can seek."
         RoomTransportIntent.PlayPause -> "Only the host can play or pause."
     }
     RoomPlaybackNotice.Reconnecting -> "Reconnecting to the party…"
@@ -72,7 +72,7 @@ fun watchPartyNoticeText(notice: RoomPlaybackNotice): String = when (notice) {
 @StringRes
 fun watchPartyNoticeRes(notice: RoomPlaybackNotice): Int = when (notice) {
     is RoomPlaybackNotice.Denied -> when (notice.intent) {
-        RoomTransportIntent.Seek -> R.string.watchParty_player_hostOnlySeek
+        RoomTransportIntent.Seek, RoomTransportIntent.SkipIntro, RoomTransportIntent.SkipRecap -> R.string.watchParty_player_hostOnlySeek
         RoomTransportIntent.PlayPause -> R.string.watchParty_player_hostOnlyPlayPause
     }
     RoomPlaybackNotice.Reconnecting -> R.string.watchParty_player_reconnecting

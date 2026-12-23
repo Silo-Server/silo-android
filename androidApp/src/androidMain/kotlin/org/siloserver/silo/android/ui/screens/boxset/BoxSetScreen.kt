@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.boxset
 
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
 import org.siloserver.silo.viewmodel.DetailSeeds
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.MaterialTheme
@@ -29,10 +30,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import org.koin.compose.koinInject
+import org.siloserver.silo.android.ui.navigation.rememberDetailListState
+import org.siloserver.silo.android.ui.navigation.DetailLifecycleEffect
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.MediaCard
@@ -90,45 +92,47 @@ fun BoxSetScreen(
     // A box set the viewer may no longer see shows as unavailable.
     OnViewerAccessChanged(koinInject<AccessChangeSignals>(), viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
     // Coming back from a movie re-reads watched state and the play target.
-    LifecycleResumeEffect(viewModel) {
-        viewModel.onScreenResumed()
-        onPauseOrDispose {}
-    }
+    DetailLifecycleEffect(onResume = viewModel::onScreenResumed)
     val detailScroll = remember { DetailScrollState() }
     val detail = state.detail
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
-        when {
-            detail != null -> BoxSetContent(
-                detail = detail,
-                detailScroll = detailScroll,
-                onPlayMovie = guardedPlayMovie,
-                onMovieClick = onMovieClick,
-                onMovieWatchedChanged = viewModel::onMovieWatchedChanged,
-                onMovieWatchedWriteFailed = viewModel::onMovieWatchedWriteFailed,
-                onMovieWatchedWriteSucceeded = viewModel::onMovieWatchedWriteSucceeded,
-                watchedWriteScope = viewModel.viewModelScope,
-            )
-            state.unavailable -> EmptyStateView(
-                title = stringResource(CommonR.string.boxSets_unavailable),
-                subtitle = stringResource(CommonR.string.boxSets_unavailableBody),
-                icon = Icons.Outlined.VideoLibrary,
-                modifier = Modifier.fillMaxSize(),
-            )
-            state.error != null -> ErrorView(
-                message = state.error?.text().orEmpty(),
-                onRetry = viewModel::retry,
-                modifier = Modifier.fillMaxSize(),
-            )
-            else -> DetailLoadingSkeleton(
-                modifier = Modifier.fillMaxSize(),
-                compactArtworkHeightFactor = BoxSetArtworkHeightFactor,
-            )
+    val chromeGlass = rememberHazeState()
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(chromeGlass)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            when {
+                detail != null -> BoxSetContent(
+                    detail = detail,
+                    detailScroll = detailScroll,
+                    onPlayMovie = guardedPlayMovie,
+                    onMovieClick = onMovieClick,
+                    onMovieWatchedChanged = viewModel::onMovieWatchedChanged,
+                    onMovieWatchedWriteFailed = viewModel::onMovieWatchedWriteFailed,
+                    onMovieWatchedWriteSucceeded = viewModel::onMovieWatchedWriteSucceeded,
+                    watchedWriteScope = viewModel.viewModelScope,
+                )
+                state.unavailable -> EmptyStateView(
+                    title = stringResource(CommonR.string.boxSets_unavailable),
+                    subtitle = stringResource(CommonR.string.boxSets_unavailableBody),
+                    icon = Icons.Outlined.VideoLibrary,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                state.error != null -> ErrorView(
+                    message = state.error?.text().orEmpty(),
+                    onRetry = viewModel::retry,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                else -> DetailLoadingSkeleton(
+                    modifier = Modifier.fillMaxSize(),
+                    compactArtworkHeightFactor = BoxSetArtworkHeightFactor,
+                )
+            }
         }
         DetailTopChrome(
+            glass = chromeGlass,
             title = detail?.boxSet?.title.orEmpty(),
             scroll = detailScroll,
             onBackClick = onBackClick,
@@ -168,7 +172,7 @@ private fun BoxSetContent(
         fallback = SiloBackground,
         thumbhash = boxSet.backdropThumbhash,
     )
-    val listState = rememberLazyListState()
+    val listState = rememberDetailListState()
     val density = LocalDensity.current
     LaunchedEffect(listState, detailScroll, density) {
         snapshotFlow {

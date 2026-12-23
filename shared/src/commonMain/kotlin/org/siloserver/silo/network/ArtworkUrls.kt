@@ -5,15 +5,20 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.siloserver.silo.model.profile.SIGNED_FARM_AVATAR_PATH
 
-/** Resolve against the supplying response's origin without re-encoding signed paths or queries. */
+/**
+ * Resolve against the supplying response's origin without re-encoding signed paths or queries.
+ * Farm pictures also keep the path a server sits under, taken from its API request [serverUrl].
+ */
 fun resolveArtworkUrl(value: String, serverUrl: String): String {
     if (!value.startsWith("/") || value.startsWith("//")) return value
     val server = Url(serverUrl)
     require(server.protocol.name == "http" || server.protocol.name == "https")
     val host = if (':' in server.host) "[${server.host.removeSurrounding("[", "]")}]" else server.host
     val port = if (server.port == server.protocol.defaultPort) "" else ":${server.port}"
-    return "${server.protocol.name}://$host$port$value"
+    val base = if (value.startsWith(SIGNED_FARM_AVATAR_PATH)) server.encodedPath.substringBeforeLast("/api/v2/", "") else ""
+    return "${server.protocol.name}://$host$port$base$value"
 }
 
 // Resolve wire artwork before caching or projecting it into phone, TV, Cast, or

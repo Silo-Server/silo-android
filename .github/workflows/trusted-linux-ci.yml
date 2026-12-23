@@ -1,14 +1,8 @@
 name: Trusted Linux CI
 
-# Runner-group policy allows this file only at refs/heads/main.
-# The host controller checks live membership and creates a runner for this run.
 on:
   workflow_call:
     inputs:
-      self_hosted:
-        type: boolean
-        required: false
-        default: false
       build_ffmpeg_aar:
         type: boolean
         required: false
@@ -52,7 +46,7 @@ jobs:
 
     steps:
       - name: Check out sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 1
@@ -69,7 +63,7 @@ jobs:
 
       # A local-<commit> pin generates from a clone of the catalog, which needs Node.
       - name: Set up Node for the translation catalog
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -86,17 +80,17 @@ jobs:
     name: Media3 FFmpeg AAR
     needs: changes
     if: needs.changes.outputs.ffmpeg_aar == 'true'
-    runs-on: ${{ inputs.self_hosted && (github.repository == 'Silo-Server/silo-android' && ((github.event_name == 'pull_request' && contains(fromJSON(vars.SILO_CI_MEMBERS || '[]'), github.event.pull_request.user.login)) || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))) && fromJSON(format('["self-hosted","linux","x64","silo-linux","silo-run-{0}-{1}","silo-job-ffmpeg-aar"]', github.run_id, github.run_attempt)) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
       - name: Check out sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
@@ -145,35 +139,41 @@ jobs:
           sha256sum "${aar}"
 
       - name: Upload FFmpeg AAR
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: media3-decoder-ffmpeg-1.11.0
           path: android-shared/libs/media3-decoder-ffmpeg-1.11.0.aar
           if-no-files-found: error
 
   release-readiness:
-    name: Release readiness
+    name: Release readiness (${{ matrix.module }})
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [androidApp, androidTvApp]
     env:
       SILO_CI_PARALLEL_FLAG: --no-parallel
     needs: changes
     if: needs.changes.outputs.release_readiness == 'true'
-    runs-on: ${{ inputs.self_hosted && (github.repository == 'Silo-Server/silo-android' && ((github.event_name == 'pull_request' && contains(fromJSON(vars.SILO_CI_MEMBERS || '[]'), github.event.pull_request.user.login)) || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))) && fromJSON(format('["self-hosted","linux","x64","silo-linux","silo-run-{0}-{1}","silo-job-release-readiness"]', github.run_id, github.run_attempt)) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
 
     steps:
       - name: Check out sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       # Match release.yml: the pinned Ruby and frozen lockfile must work
       # before a release reaches the Google Play job.
       - name: Set up Ruby and install release dependencies
-        uses: ruby/setup-ruby@14594264cd68ce8a2345dd349bc3d138a4ef85c8 # v1
+        if: matrix.module == 'androidApp'
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           bundler-cache: true
 
       - name: Load the release lane and Play client
+        if: matrix.module == 'androidApp'
         run: |
           bundle exec fastlane lanes
           bundle exec ruby -e "require 'supply'"
@@ -182,13 +182,13 @@ jobs:
           FASTLANE_OPT_OUT_USAGE: "true"
 
       - name: Set up JDK 21
-        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           # Writes are scoped to the default branch, manual runs requiring write
           # access, or internal PRs from an explicit trusted association.
@@ -198,18 +198,28 @@ jobs:
       - name: Record build inputs
         run: ./scripts/ci-build-metadata.py
 
-      # Exercise both Play artifacts, including R8 and bundle packaging.
+      # Run R8 on separate runners so the two apps keep their memory limits.
       # Signing and publishing remain in release.yml.
-      - name: Build phone and TV release bundles
+      - name: Build release bundle
+        env:
+          MODULE: ${{ matrix.module }}
         run: |
           ./gradlew \
             -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
             -Pandroid.r8.maxWorkers=1 \
-            :androidApp:bundleRelease :androidTvApp:bundleRelease \
+            ":${MODULE}:bundleRelease" \
             "${SILO_CI_CACHE_FLAG}" "${SILO_CI_PARALLEL_FLAG}" "${SILO_CI_CONFIGURATION_FLAG}" \
             --max-workers=2
-          test -s androidApp/build/outputs/bundle/release/androidApp-release.aab
-          test -s androidTvApp/build/outputs/bundle/release/androidTvApp-release.aab
+          test -s "${MODULE}/build/outputs/bundle/release/${MODULE}-release.aab"
+
+      # Debug-only hooks are kept out of release builds by BuildConfig.DEBUG and
+      # R8; this looks in the bundle that was built.
+      - name: Check the release bundle holds no debug-only switch
+        env:
+          MODULE: ${{ matrix.module }}
+        run: |
+          ./scripts/check-release-debug-switch.sh --self-test
+          ./scripts/check-release-debug-switch.sh "${MODULE}/build/outputs/bundle/release/${MODULE}-release.aab"
 
   unit-tests:
     name: Unit tests
@@ -217,22 +227,22 @@ jobs:
       SILO_CI_PARALLEL_FLAG: --parallel
     needs: changes
     if: needs.changes.outputs.unit_tests == 'true'
-    runs-on: ${{ inputs.self_hosted && (github.repository == 'Silo-Server/silo-android' && ((github.event_name == 'pull_request' && contains(fromJSON(vars.SILO_CI_MEMBERS || '[]'), github.event.pull_request.user.login)) || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))) && fromJSON(format('["self-hosted","linux","x64","silo-linux","silo-run-{0}-{1}","silo-job-unit-tests"]', github.run_id, github.run_attempt)) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Check out sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           # Writes are scoped to the default branch, manual runs requiring write
           # access, or internal PRs from an explicit trusted association.
@@ -262,7 +272,7 @@ jobs:
       # cache is hundreds of MB; a new entry per run would evict the Gradle
       # cache against the repository's 10 GB budget.
       - name: Cache Robolectric Android runtimes
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ runner.os }}-${{ hashFiles('gradle/libs.versions.toml', '**/build.gradle.kts') }}
@@ -274,8 +284,9 @@ jobs:
         run: |
           set -euo pipefail
 
-          # CI exercises debug variants; release.yml runs the release variant's
-          # host tests (release behavior and BuildConfig values) before Play.
+          # The debug variant of every module with unit tests. The release
+          # variant's host tests (release behavior and BuildConfig values) run in
+          # the next step.
           ./gradlew \
             -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
             testDebugUnitTest \
@@ -309,9 +320,54 @@ jobs:
           print('SILO_CI_TEST_TOTALS ' + json.dumps({**totals, 'reports': len(reports)}, sort_keys=True))
           PY
 
+      # release.yml runs every unit-test variant (`./gradlew test`) before it
+      # builds the bundles. The only difference from the step above is the
+      # release variant of the library modules (the apps switch release unit
+      # tests off). A test that passes in debug and fails in release (code under
+      # test that reads BuildConfig.DEBUG) would otherwise stay green here and
+      # on main and first fail at a release. Its own step, so its cost shows in
+      # the job's timings.
+      - name: Run release-variant unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ./gradlew \
+            -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8" \
+            testReleaseUnitTest \
+            "${SILO_CI_CACHE_FLAG}" "${SILO_CI_PARALLEL_FLAG}" "${SILO_CI_CONFIGURATION_FLAG}" \
+            --max-workers=2
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          reports = sorted(Path('.').glob('*/build/test-results/testReleaseUnitTest/TEST-*.xml'))
+          totals = dict.fromkeys(('tests', 'failures', 'errors', 'skipped'), 0)
+          if not reports:
+              raise SystemExit('No JUnit reports were produced')
+          for report in reports:
+              suite = ET.parse(report).getroot()
+              if suite.tag != 'testsuite':
+                  raise SystemExit(f'Invalid JUnit suite: {report}')
+              cases = suite.findall('testcase')
+              actual = {'tests': len(cases), **{
+                  key: sum(case.find(tag) is not None for case in cases)
+                  for key, tag in (('failures', 'failure'), ('errors', 'error'), ('skipped', 'skipped'))
+              }}
+              for key in totals:
+                  count = int(suite.attrib[key])
+                  if count != actual[key]:
+                      raise SystemExit(f'Inconsistent JUnit {key}: {report}')
+                  totals[key] += count
+          if totals['tests'] == 0 or totals['failures'] or totals['errors']:
+              raise SystemExit(f'JUnit validation failed: {totals}')
+          print('SILO_CI_RELEASE_TEST_TOTALS ' + json.dumps({**totals, 'reports': len(reports)}, sort_keys=True))
+          PY
+
       - name: Upload test reports
         if: failure()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-test-reports
           path: |
@@ -322,22 +378,22 @@ jobs:
     name: Lint
     needs: changes
     if: needs.changes.outputs.lint == 'true'
-    runs-on: ${{ inputs.self_hosted && (github.repository == 'Silo-Server/silo-android' && ((github.event_name == 'pull_request' && contains(fromJSON(vars.SILO_CI_MEMBERS || '[]'), github.event.pull_request.user.login)) || (github.event_name != 'pull_request' && github.ref == 'refs/heads/main'))) && fromJSON(format('["self-hosted","linux","x64","silo-linux","silo-run-{0}-{1}","silo-job-lint"]', github.run_id, github.run_attempt)) || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
 
     steps:
       - name: Check out sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92 # v6
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           # Writes are scoped to the default branch, manual runs requiring write
           # access, or internal PRs from an explicit trusted association.
@@ -369,7 +425,7 @@ jobs:
 
       - name: Upload lint reports
         if: failure()
-        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lint-reports
           path: |
@@ -386,7 +442,7 @@ jobs:
 
     steps:
       - name: Check out sources
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 

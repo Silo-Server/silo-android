@@ -25,6 +25,16 @@ class ActivePlayerHolder {
     private val _player = MutableStateFlow<Player?>(null)
     val player: StateFlow<Player?> = _player.asStateFlow()
 
+    /** A paused item can still buffer or be resumed from the lock screen.
+     *  Release it even when the player's activity is in the background. */
+    internal fun clearAudiobook(mediaId: String) {
+        val active = player.value ?: return
+        if (active.currentMediaItem?.mediaId != mediaId) return
+        active.pause()
+        active.stop()
+        active.clearMediaItems()
+    }
+
     fun set(player: Player?) {
         _player.value = player
     }

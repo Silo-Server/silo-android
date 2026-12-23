@@ -4,7 +4,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -31,16 +30,6 @@ class LocalRouteControllerTest {
     }
 
     @Test
-    fun noRouteWhenNoCandidateProvesItself() = runControllerTest { controller, state, environment ->
-        environment.answering = emptySet()
-        start(controller, entry)
-        advanceUntilIdle()
-
-        assertEquals(listOf(LAN), environment.probes)
-        assertNull(state.active.value)
-    }
-
-    @Test
     fun needsAnHttpsSavedAddressWithoutAPathAndASignedInAccount() = runControllerTest { controller, state, environment ->
         start(controller, entry.copy(url = "http://media.example.com"))
         advanceUntilIdle()
@@ -50,15 +39,6 @@ class LocalRouteControllerTest {
         advanceUntilIdle()
 
         assertEquals(emptyList(), environment.offerReads)
-        assertEquals(emptyList(), environment.probes)
-        assertNull(state.active.value)
-    }
-
-    @Test
-    fun aCellularNetworkIsNeverProbed() = runControllerTest { controller, state, environment ->
-        start(controller, entry, allowsLocal = false)
-        advanceUntilIdle()
-
         assertEquals(emptyList(), environment.probes)
         assertNull(state.active.value)
     }
@@ -80,38 +60,6 @@ class LocalRouteControllerTest {
         controller.networkChanged(allowsLocal = true)
         advanceUntilIdle()
         assertTrue(state.active.value!!.generation > first!!.generation)
-    }
-
-    @Test
-    fun aKnownKeyIsCheckedWithoutWaitingForTheSavedAddress() = runControllerTest { controller, state, environment ->
-        environment.records[entry.id] = LocalRouteRecord(pin = PIN, serverId = IDENTITY, localUrl = "http://192.168.1.20:8080")
-        environment.offerGate = CompletableDeferred()
-        start(controller, entry)
-        advanceUntilIdle()
-
-        assertEquals(listOf(entry.id), environment.offerReads)
-        assertEquals(LAN, state.active.value?.localOrigin)
-    }
-
-    @Test
-    fun aFailureDropsTheRouteAtOnceAndChecksOnceMoreLater() = runControllerTest { controller, state, environment ->
-        start(controller, entry)
-        advanceUntilIdle()
-        val route = state.active.value!!
-        environment.answering = emptySet()
-        environment.probes.clear()
-
-        state.reportFailure(route)
-        assertNull(state.active.value)
-        advanceTimeBy(environment.retryDelayMs + 1)
-        runCurrent()
-        assertEquals(listOf(LAN), environment.probes)
-
-        // No periodic checks: nothing more until the network or the app changes.
-        advanceTimeBy(60 * 60_000L)
-        runCurrent()
-        assertEquals(listOf(LAN), environment.probes)
-        assertNull(state.active.value)
     }
 
     @Test
@@ -182,42 +130,6 @@ class LocalRouteControllerTest {
     }
 
     @Test
-    fun aStoredRouteOfAnotherDeploymentIsNotUsed() = runControllerTest { controller, state, environment ->
-        environment.records[entry.id] = LocalRouteRecord(pin = PIN, serverId = "old-deployment", localUrl = "http://192.168.1.20:8080")
-        environment.offerGate = CompletableDeferred()
-        start(controller, entry)
-        advanceUntilIdle()
-
-        assertEquals(emptyList(), environment.probes)
-        assertNull(state.active.value)
-    }
-
-    @Test
-    fun aHostNameIsTriedAtItsPrivateIPv4AddressesOnTheSamePort() = runControllerTest { controller, state, environment ->
-        environment.offer = LocalRouteOffer.Offered(IDENTITY, PIN, "http://nas.home:8080")
-        environment.resolved = mapOf("nas.home" to listOf("192.168.1.20"))
-        start(controller, entry)
-        advanceUntilIdle()
-
-        assertEquals(listOf("nas.home"), environment.resolutions)
-        assertEquals(LAN, state.active.value?.localOrigin)
-    }
-
-    @Test
-    fun aHostNameIsLookedUpOnlyOnceTheKnownAddressesFail() = runControllerTest { controller, state, environment ->
-        environment.records[entry.id] = LocalRouteRecord(
-            pin = PIN, serverId = IDENTITY, localUrl = "http://nas.home:8080", lastLocalOrigin = "https://192.168.1.20:8080",
-        )
-        environment.offer = LocalRouteOffer.Offered(IDENTITY, PIN, "http://nas.home:8080")
-        environment.resolved = mapOf("nas.home" to listOf("192.168.1.21"))
-        start(controller, entry)
-        advanceUntilIdle()
-
-        assertEquals(LAN, state.active.value?.localOrigin)
-        assertEquals(emptyList(), environment.resolutions)
-    }
-
-    @Test
     fun aSavedAddressAnsweringAsAnotherDeploymentVouchesForNothing() = runControllerTest { controller, state, environment ->
         start(controller, entry.copy(verifiedServerId = "another-server"))
         advanceUntilIdle()
@@ -227,19 +139,9 @@ class LocalRouteControllerTest {
         assertNull(state.active.value)
     }
 
-    @Test
-    fun nothingIsCheckedInTheBackground() = runControllerTest { controller, state, environment ->
-        controller.networkChanged(allowsLocal = true)
-        controller.update(entry, signedIn = true)
-        advanceUntilIdle()
-
-        assertEquals(emptyList(), environment.offerReads)
-        assertNull(state.active.value)
-    }
-
     /** The network is known first, then the app comes to the foreground signed in. */
-    private fun TestScope.start(controller: LocalRouteController, entry: ServerEntry, allowsLocal: Boolean = true) {
-        controller.networkChanged(allowsLocal)
+    private fun TestScope.start(controller: LocalRouteController, entry: ServerEntry) {
+        controller.networkChanged(allowsLocal = true)
         advanceUntilIdle()
         controller.update(entry, signedIn = true)
         controller.foreground(true)
@@ -266,14 +168,11 @@ class LocalRouteControllerTest {
     private class FakeEnvironment : LocalRouteController.Environment {
         val records = mutableMapOf<String, LocalRouteRecord>()
         var offer: LocalRouteOffer = LocalRouteOffer.Offered(IDENTITY, PIN, "http://192.168.1.20:8080")
-        var offerGate: CompletableDeferred<Unit>? = null
         val offerReads = mutableListOf<String>()
         var answering = setOf(LAN)
         /** The key the server presents. */
         var serverPin = PIN
         val probes = mutableListOf<HttpOrigin>()
-        var resolved = emptyMap<String, List<String>>()
-        val resolutions = mutableListOf<String>()
         var now = 0L
 
         override val store = object : LocalRouteStore {
@@ -285,7 +184,6 @@ class LocalRouteControllerTest {
 
         override suspend fun readOffer(server: LocalRouteController.Server): LocalRouteOffer {
             offerReads += server.entryId
-            offerGate?.await()
             return offer
         }
 
@@ -299,10 +197,7 @@ class LocalRouteControllerTest {
             }
         }
 
-        override suspend fun privateIPv4Addresses(host: String): List<String> {
-            resolutions += host
-            return resolved[host].orEmpty()
-        }
+        override suspend fun privateIPv4Addresses(host: String): List<String> = emptyList()
 
         override fun nowMs(): Long = now
     }

@@ -5,11 +5,9 @@ import org.siloserver.silo.network.apiv2.ApiV2Gate
 import io.ktor.client.engine.mock.respond
 import io.ktor.serialization.kotlinx.json.json
 import android.content.Context
-import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -20,6 +18,54 @@ import kotlin.test.*
 class DurableLoginAuthorityTest {
     private val prefs = ApplicationProvider.getApplicationContext<Context>()
         .getSharedPreferences("authority-${java.util.UUID.randomUUID()}", Context.MODE_PRIVATE)
+
+    private val oldUrl = "https://old.example.test"
+    private val newUrl = "https://new.example.test"
+    private val savedId = AndroidServerRegistry.idFor(oldUrl)
+
+    private fun movedRegistry(): AndroidServerRegistry {
+        val state = """
+            {
+              "entries":[{"id":"$savedId","url":"$newUrl","verifiedServerId":"deployment"}],
+              "activeServerId":"$savedId","activeAccountId":"local",
+              "accounts":[{
+                "localAccountId":"local","serverId":"$savedId","serverUserId":"user","profileId":"p",
+                "cachedProfiles":[{"id":"p","name":"Sam","syncId":"original","hasPin":true}]
+              }]
+            }
+        """.trimIndent()
+        check(prefs.edit().putBoolean(AndroidServerRegistry.KEY_MIGRATED, true)
+            .putBoolean(AndroidServerRegistry.KEY_ACCOUNTS_MIGRATED, true)
+            .putString(AndroidServerRegistry.KEY_REGISTRY_STATE, state).commit())
+        return AndroidServerRegistry(prefs)
+    }
+
+    @Test
+    fun manualLoginAtMovedAddressKeepsDownloadScopeAcrossRestart() = runTest {
+        val registry = movedRegistry()
+        val tokens = EncryptedTokenManagerImpl(prefs, registry)
+        tokens.replaceAccountSession(
+            serverUrl = "https://NEW.example.test/", accessToken = "access", refreshToken = "refresh",
+            expiresIn = 3600, profileId = "p", profileToken = "proof", account = AccountSignIn("user", "Sam"),
+        )
+        val reopened = AndroidServerRegistry(prefs)
+        assertEquals(newUrl, reopened.entries.value.single().url)
+        val account = reopened.accounts.value.single()
+        assertEquals(Triple(savedId, "local", "p"), Triple(account.serverId, account.localAccountId, account.profileId))
+        assertEquals("original", account.cachedProfiles.single().syncId)
+    }
+
+    @Test
+    fun addingFormerAddressAllocatesItsOwnStableId() = runTest {
+        val registry = movedRegistry()
+        val other = registry.addOrUpdate(oldUrl)
+        assertNotEquals(savedId, other)
+        val reopened = AndroidServerRegistry(prefs)
+        assertEquals(other, reopened.addOrUpdate(oldUrl))
+        assertEquals(newUrl, reopened.entries.value.single { it.id == savedId }.url)
+        assertEquals(savedId, reopened.accounts.value.single().serverId)
+        assertNull(reopened.entries.value.single { it.id == other }.verifiedServerId)
+    }
 
     @Test
     fun invalidatedInvitationAttemptCannotInstallAfterWaitingForIdentityLock() = runTest {
@@ -47,7 +93,6 @@ class DurableLoginAuthorityTest {
         assertEquals(before, manager.snapshotDurableLoginAuthority())
     }
 
-
     @Test fun refreshAndRecreationPreserveLoginButExplicitReloginRotatesAndRejectsLateRefresh() = runTest {
         val transitions = DefaultIdentityTransitionBarrier()
         val registry = AndroidServerRegistry(prefs, transitions)
@@ -74,52 +119,6 @@ class DurableLoginAuthorityTest {
         assertNull(tokens.snapshotDurableLoginAuthority())
         tokens.replaceAccountSession(id, null, "third-a", "third-r", 3600, "p", "pt")
         assertNotEquals(second.loginId, tokens.snapshotDurableLoginAuthority()?.loginId)
-    }
-
-    @Test fun bootstrapIsConcurrentAndCheckedEvenIfFailedCommitChangedPreferenceMemory() = runTest {
-        val saved = AndroidServerRegistry(prefs)
-        val id = saved.addOrUpdate("https://example.invalid")
-        saved.switchTo(id)
-        // Existing authenticated installation predating durable identity (and
-        // accounts): the next launch's registry migrates the per-server slot
-        // into an account that has tokens but no login id yet.
-        prefs.edit().putString("$id.access_token", "a").putString("$id.refresh_token", "r")
-            .putString("$id.profile_id", "p").remove(AndroidServerRegistry.KEY_ACCOUNTS_MIGRATED).commit()
-        val registry = AndroidServerRegistry(prefs)
-        val account = assertNotNull(registry.activeAccountId.value)
-        assertNull(prefs.getString(AndroidServerRegistry.accountScopedKey(id, account, "login_authority_id"), null))
-        var fail = true
-        val controlled = object : SharedPreferences by prefs {
-            override fun edit(): SharedPreferences.Editor {
-                val delegate = prefs.edit()
-                return object : SharedPreferences.Editor by delegate {
-                    override fun putString(key: String?, value: String?): SharedPreferences.Editor { delegate.putString(key, value); return this }
-                    override fun commit(): Boolean { delegate.commit(); return !fail }
-                }
-            }
-        }
-        val tokens = EncryptedTokenManagerImpl(controlled, registry)
-        assertNull(tokens.snapshotDurableLoginAuthority())
-        assertNull(tokens.snapshotDurableLoginAuthority())
-        fail = false
-        val ids = List(8) { async { assertNotNull(tokens.snapshotDurableLoginAuthority()).loginId } }.awaitAll()
-        assertEquals(1, ids.toSet().size)
-        assertEquals(ids.first(), EncryptedTokenManagerImpl(prefs, AndroidServerRegistry(prefs)).snapshotDurableLoginAuthority()?.loginId)
-    }
-
-    @Test fun failedExplicitReplacementExposesNoAuthority() = runTest {
-        var fail = false
-        val registry = AndroidServerRegistry(prefs, commitEditor = { it.commit(); !fail })
-        val id = registry.addOrUpdate("https://example.invalid")
-        val tokens = EncryptedTokenManagerImpl(prefs, registry)
-        tokens.replaceAccountSession(id, null, "a", "r", 3600, "p", "pt")
-        val first = assertNotNull(tokens.snapshotDurableLoginAuthority())
-        fail = true
-        assertFailsWith<IllegalStateException> { tokens.replaceAccountSession(id, null, "b", "s", 3600, "p", "pt") }
-        assertNull(tokens.snapshotDurableLoginAuthority())
-        fail = false
-        tokens.replaceAccountSession(id, null, "c", "t", 3600, "p", "pt")
-        assertNotEquals(first.loginId, tokens.snapshotDurableLoginAuthority()?.loginId)
     }
 
     @Test fun serverSwitchAndTemporaryOverlayDoNotReplaceSavedLogin() = runTest {

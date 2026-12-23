@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.test)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.androidx.baselineprofile)
 }
 
@@ -18,9 +17,17 @@ plugins {
  * The TV app shares the same profileinstaller wiring; it can add its own
  * generator (targetProjectPath = ":androidTvApp") later.
  */
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+    }
+}
+
 android {
     namespace = "org.siloserver.silo.baselineprofile"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         // Baseline Profile generation requires API 28+ (33+ recommended).
@@ -33,17 +40,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
-    kotlinOptions {
-        jvmTarget = "21"
-    }
 
     // The phone app whose journeys we record.
     targetProjectPath = ":androidApp"
 
     // Headless device for reproducible CI/local generation.
     @Suppress("UnstableApiUsage")
-    testOptions.managedDevices.devices {
-        create<com.android.build.api.dsl.ManagedVirtualDevice>("pixel6Api34") {
+    testOptions.managedDevices.localDevices {
+        create("pixel6Api34") {
             device = "Pixel 6"
             apiLevel = 34
             systemImageSource = "aosp"

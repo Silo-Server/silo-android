@@ -1,5 +1,9 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.model.catalog.Season
+import org.siloserver.silo.model.catalog.SeasonPicker
+import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.model.catalog.EpisodeRange
 import java.util.Locale
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.getStringWithNames
@@ -18,7 +22,9 @@ import java.time.ZoneId
 import android.content.res.Resources
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleInteger
+import org.siloserver.silo.common.ui.seasonLabel
 import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.EpisodeCodeStyle
 
 /**
  * Pure functions that build the hero metadata for the cinematic detail
@@ -63,17 +69,22 @@ internal object TvDetailMetadata {
      * ([episodeLabels] `air_date`, sports) leaves its synthetic episode number
      * out: its air date already leads the facts line below.
      */
-    fun seriesEpisodeSourceTokens(resources: Resources, episode: EpisodeListItem, episodeLabels: String? = null): List<String> = listOfNotNull(
-        seasonLabel(resources, episode.seasonNumber),
-        resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber))
-            .takeIf { episode.episodeNumber > 0 && EpisodeLabel.airDate(episodeLabels, episode.airDate) == null },
-    )
+    fun seriesEpisodeSourceTokens(resources: Resources, episode: EpisodeListItem, episodeLabels: String? = null): List<String> =
+        // A video holding several episodes names its range ("S1·E4–E5"), season included.
+        if (EpisodeRange.isMultiEpisode(episode)) {
+            listOf(EpisodeLabel.code(episode, EpisodeCodeStyle.Dotted).text(resources))
+        } else {
+            listOfNotNull(
+                resources.seasonLabel(episode.seasonNumber),
+                resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber))
+                    .takeIf { episode.episodeNumber > 0 && EpisodeLabel.airDate(episodeLabels, episode.airDate) == null },
+            )
+        }
 
     /** Episode editorial facts used by the combined Series page. These mirror
      * tvOS: the episode's air date and runtime replace the Show facts, while
-     * version choices remain directly beneath the episode carousel. The Show's
-     * [ratings] stay, like its content-rating chip, so focusing an episode
-     * never drops the ratings row. */
+     * version choices remain directly beneath the episode carousel. [ratings]
+     * are the episode's own, never the Show's. */
     fun seriesEpisodeFactsLine(
         resources: Resources,
         episode: EpisodeListItem,
@@ -85,6 +96,7 @@ internal object TvDetailMetadata {
             add(TvHeroFactToken.TextToken(it))
         }
         runtimeLabel(resources, runtimeMinutes)?.let { add(TvHeroFactToken.TextToken(it)) }
+        EpisodeRange.countOrNull(episode)?.let { add(TvHeroFactToken.EpisodeCount(it)) }
         ratings.forEach { add(TvHeroFactToken.ExternalRating(it)) }
     }
 
@@ -96,6 +108,8 @@ internal object TvDetailMetadata {
         selectedEditionId: String? = null,
         includePlaybackFormats: Boolean = true,
         zone: ZoneId = ZoneId.systemDefault(),
+        /** The library's seasons once read: only they count, not missing or upcoming ones. */
+        librarySeasons: List<Season> = emptyList(),
     ): List<TvHeroFactToken> {
         val tokens = mutableListOf<TvHeroFactToken>()
         val selectedVersion = selectTvDetailDisplayVersion(detail, selectedFileId, selectedEditionId, preferredQuality)
@@ -108,7 +122,7 @@ internal object TvDetailMetadata {
         }
         when {
             detail.type.equals("series", ignoreCase = true) ->
-                detail.seasonCount?.takeIf { it > 0 }?.let {
+                SeasonPicker.seasonCount(librarySeasons, detail.seasonCount)?.let {
                     tokens += TvHeroFactToken.TextToken(
                         resources.getQuantityString(CommonR.plurals.catalog_seasons, it, it),
                     )
@@ -136,15 +150,8 @@ internal object TvDetailMetadata {
         }
     }
 
-    private fun seasonLabel(resources: Resources, seasonNumber: Int): String =
-        if (seasonNumber == 0) {
-            resources.getString(CommonR.string.detail_specials)
-        } else {
-            resources.getString(CommonR.string.detail_season, LocaleFormat.integer(seasonNumber))
-        }
-
     private fun episodeNumberLabel(resources: Resources, detail: ItemDetail): String? {
-        val seasonPart = detail.seasonNumber?.let { n -> seasonLabel(resources, n) }
+        val seasonPart = detail.seasonNumber?.let { n -> resources.seasonLabel(n) }
         // A date-labeled series' air date already leads the facts line; its episode number is synthetic.
         val episodePart = detail.episodeNumber?.takeIf { it > 0 && EpisodeLabel.airDate(detail.episodeLabels, detail.airDate) == null }?.let {
             resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(it))

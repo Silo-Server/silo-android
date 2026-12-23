@@ -1,7 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
 import org.siloserver.silo.common.R as CommonR
-import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.model.catalog.editionLabel
 import android.graphics.Rect
 import android.widget.Toast
@@ -10,6 +9,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -29,8 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -41,12 +41,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,8 +66,8 @@ import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.domain.player.BufferingQualityNotice
 import org.siloserver.silo.domain.player.BufferingQualityPill
+import org.siloserver.silo.domain.player.IntroAutoSkipState
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
-import org.siloserver.silo.model.playback.PlaybackQualityOption
 import org.siloserver.silo.model.playback.playbackQualityMenu
 import org.siloserver.silo.model.playback.playbackQualityValueLabel
 import org.siloserver.silo.model.watchtogether.MemberRole
@@ -102,11 +106,19 @@ fun PlayerOverlay(
     // This member's unanswered room seek target: skips start from it and the
     // timeline holds on it until the room's command lands.
     roomPendingSeekSeconds: Double? = null,
+    onRoomMarker: (Double, RoomTransportIntent) -> Unit = { _, _ -> },
     // Where a room skip starts from the live position, read at press time:
     // the pending room seek target, else the position itself.
     roomSeekOrigin: (Double) -> Double = { it },
     isFastForwardHoldActive: Boolean = false,
-    orientationLockSupported: Boolean = true,
+    orientationLockSupported: Boolean,
+    isOrientationLocked: Boolean,
+    landscape: Boolean,
+    onToggleOrientationLock: () -> Unit,
+    onRotate: () -> Unit,
+    touchesLocked: Boolean,
+    onLockTouches: () -> Unit,
+    onControlsReachChanged: (Int) -> Unit,
     alwaysShowControls: Boolean = false,
     tabletopMode: Boolean = false,
     tabletopPaneHeight: Dp? = null,
@@ -138,8 +150,7 @@ fun PlayerOverlay(
     // enum, but Compose Material 3 needs each ModalBottomSheet to own its
     // `rememberModalBottomSheetState`, so per-sheet bools are the natural
     // fit (and the sheets can't be nested anyway).
-    var tracksSheetVisible by remember { mutableStateOf(false) }
-    var tracksInitialTab by remember { mutableStateOf(TracksTab.Subtitles) }
+    var trackPicker by remember { mutableStateOf<TrackPicker?>(null) }
     var qualitySheetVisible by remember { mutableStateOf(false) }
     var versionSheetVisible by remember { mutableStateOf(false) }
     var settingsSheetVisible by remember { mutableStateOf(false) }
@@ -149,11 +160,9 @@ fun PlayerOverlay(
     var statsSheetVisible by remember { mutableStateOf(false) }
     var subtitleSearchVisible by remember { mutableStateOf(false) }
     var aiTranslateVisible by remember { mutableStateOf(false) }
+    var showTotal by rememberSaveable { mutableStateOf(false) }
 
-    // Watch Party transport gating. Seek is host-only (the server rejects
-    // guest seeks regardless of policy), so the scrubber, skips, chapters, and
-    // the intro pill are disabled for ALL guests — even one under
-    // guest_play_pause, who keeps play/pause. Solo playback enables both.
+    // All entry points use the effective grant, including marker buttons.
     val seekEnabled = !inRoom || roomTransportAuthorized(roomSnapshot, RoomTransportIntent.Seek)
     val playPauseEnabled = !inRoom ||
         roomSuspended ||
@@ -163,8 +172,7 @@ fun PlayerOverlay(
     // the Skip pill as a room seek, and nobody else sees it (D8).
     val introPillAllowed = !inRoom || seekEnabled
 
-    // The plan's Quality menu, shown whenever there is a plan (a single entry
-    // still lists Auto + Original). A download playing offline has none.
+    // Auto plus at least one selectable resolution. Offline files have no menu.
     val qualityOptions = remember(state.playbackPlan) {
         playbackQualityMenu(state.playbackPlan?.availableQualities.orEmpty())
     }
@@ -207,23 +215,36 @@ fun PlayerOverlay(
     val gatedPlayPause: () -> Unit = { if (playPauseEnabled) onPlayPause() }
     val gatedFastForwardHold: (Boolean) -> Unit = if (!inRoom) onFastForwardHold else { _: Boolean -> }
 
-    // Orientation lock — toggled from the top-bar lock icon (iOS parity).
-    // Persisted via the orientation-mode setting (default landscape-locked,
-    // like iOS's PlayerOrientationCoordinator); PlayerScreen applies the
-    // matching requestedOrientation whenever the setting changes. Android 16
-    // large screens keep the preference but disable this no-op affordance.
-    val isOrientationLocked by viewModel.orientationLocked.collectAsState()
     val context = LocalContext.current
+    val strings = LocalResources.current
 
     val introSkipState by viewModel.introSkipState.collectAsState()
     val trickplayThumbnail by viewModel.trickplayThumbnail.collectAsState()
     val introSkipCountdownRun by viewModel.introSkipCountdownRun.collectAsState()
     val introSkipTimerRunning by viewModel.introSkipTimerRunning.collectAsState()
-    // Back while the pill is up dismisses it and is consumed; a second Back
+    val segmentSkipState by viewModel.segmentSkipState.collectAsState()
+    val segmentSkipCountdownRun by viewModel.segmentSkipCountdownRun.collectAsState()
+    val segmentSkipTimerRunning by viewModel.segmentSkipTimerRunning.collectAsState()
+    // The recap and credits pill, as drawn: it yields to Up Next and to the
+    // intro pill, and its only action is a seek, so members who may not seek
+    // never see it.
+    val visibleSegmentSkipState = if (
+        !state.showUpNext && !(introSkipState.isVisible && introPillAllowed) && seekEnabled && !state.isLoading
+    ) {
+        segmentSkipState
+    } else {
+        IntroAutoSkipState.Hidden
+    }
+    // Back while a timed pill is up dismisses it and is consumed; a second Back
     // behaves normally, because by then no pill is showing and this handler is
-    // disabled. The player has no other BackHandler of its own — sheets live in
-    // their own dialog windows, so an open sheet's Back never reaches here.
-    BackHandler(enabled = introSkipState.isVisible && introPillAllowed) { viewModel.onDismissIntroPrompt() }
+    // disabled. The pill that returns with the controls does not take Back,
+    // and Up Next, which hides the pills, keeps it. The player has no other
+    // BackHandler of its own — sheets live in their own dialog windows, so an
+    // open sheet's Back never reaches here.
+    BackHandler(enabled = !touchesLocked && introSkipState.isTimed && introPillAllowed && !state.showUpNext) {
+        viewModel.onDismissIntroPrompt()
+    }
+    BackHandler(enabled = !touchesLocked && visibleSegmentSkipState.isTimed) { viewModel.onDismissSegmentPrompt() }
     val bufferingPill by viewModel.bufferingPill.collectAsState()
     val bufferingCountdownRun by viewModel.bufferingCountdownRun.collectAsState()
     val bufferingTimerRunning by viewModel.bufferingTimerRunning.collectAsState()
@@ -231,11 +252,28 @@ fun PlayerOverlay(
     // Hidden under Next Up, as the intro pill is.
     val bufferingPillShown = bufferingPill.isVisible && !state.showUpNext
     // Back on a buffering pill is consumed: Keep quality on the prompt, hide
-    // on the undo. The controller holds its pill while the intro pill shows;
-    // should both still be up, the intro pill takes Back.
-    BackHandler(enabled = bufferingPillShown && !(introSkipState.isVisible && introPillAllowed)) {
+    // on the undo. The controller holds its pill while a skip pill shows;
+    // should both still be up, the timed skip pill takes Back.
+    BackHandler(
+        enabled = !touchesLocked && bufferingPillShown &&
+            !(introSkipState.isTimed && introPillAllowed) &&
+            !visibleSegmentSkipState.isTimed,
+    ) {
         viewModel.onBufferingBack()
     }
+    // Keep the confirmation visible without exposing a seek action to touch
+    // or accessibility. The ordinary Undo button returns on unlock.
+    val lockedSkip = touchesLocked && introSkipState is IntroAutoSkipState.Skipped
+    var showSkipNotice by remember(lockedSkip) { mutableStateOf(lockedSkip) }
+    LaunchedEffect(lockedSkip) {
+        if (lockedSkip) {
+            kotlinx.coroutines.delay(5_000)
+            showSkipNotice = false
+        }
+    }
+    val skipNotice = if (showSkipNotice) {
+        PlayerNotice(stringResource(CommonR.string.introSkip_pill_undoCaption), NoticeTone.Info)
+    } else null
     val bufferingNotice = bufferingNoticeKind?.let { kind ->
         PlayerNotice(
             stringResource(
@@ -266,7 +304,7 @@ fun PlayerOverlay(
         }
         if (nextGravity != videoGravity) {
             viewModel.onSetVideoGravity(nextGravity)
-            Toast.makeText(context, context.getString(mobileVideoGravityLabel(nextGravity)), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, strings.getString(mobileVideoGravityLabel(nextGravity)), Toast.LENGTH_SHORT).show()
         }
     }
     // Remote "display_message" from the control socket — show transiently.
@@ -287,7 +325,7 @@ fun PlayerOverlay(
             // An open sheet shows the reason itself.
             if (!aiTranslateVisible) {
                 aiFailureNotice = PlayerNotice(
-                    context.getString(CommonR.string.player_notice_aiSubtitlesFailed, failure.message.text(context)),
+                    strings.getString(CommonR.string.player_notice_aiSubtitlesFailed, failure.message.text(context)),
                     NoticeTone.Warning,
                 )
             }
@@ -308,18 +346,27 @@ fun PlayerOverlay(
     SideEffect { viewModel.onAiFailureNoticeChanged(aiFailureNoticeShown) }
     DisposableEffect(viewModel) { onDispose { viewModel.onAiFailureNoticeChanged(false) } }
 
-    // Lazy one-shot AI status probe on first TracksSheet open (web parity).
-    LaunchedEffect(tracksSheetVisible) {
-        if (tracksSheetVisible) viewModel.onTracksSheetOpened()
-    }
-
-    // Subtitle tooling needs a live server session (media_file_id + session
-    // stream URLs); hidden for offline/local playback.
+    // Without a track there is no picker to open to discover a search or
+    // creation provider. Probe on reveal in that case, and refresh on entry.
     val subtitleToolsAvailable = state.sessionId != null && state.mediaFileId != null
+    val showSearchAction = subtitleToolsAvailable && subtitleTools.providerSearchAvailable == true
+    val showTranslateAction = subtitleToolsAvailable && (
+        subtitleTools.activeJob != null ||
+            (subtitleTools.aiStatus?.enabled == true && state.subtitleTracks.any(::isTranslatableSource)) ||
+            (subtitleTools.aiStatus?.transcribeEnabled == true && state.audioTracks.isNotEmpty())
+        )
+    val hasSubtitles = state.subtitleTracks.isNotEmpty() || showSearchAction || showTranslateAction
+    val needsSubtitleProbe = !touchesLocked && subtitleToolsAvailable && !hasSubtitles && (alwaysShowControls || state.showControls)
+    LaunchedEffect(needsSubtitleProbe, state.mediaFileId) {
+        if (needsSubtitleProbe) viewModel.refreshSubtitleTools()
+    }
+    LaunchedEffect(trackPicker) {
+        if (trackPicker == TrackPicker.Subtitles) viewModel.onTracksSheetOpened()
+    }
 
     val menuHandoff = remember { PlayerMenuHandoff() }
     // A menu that is not drawn (no plan, or Version in a party) must not hide the controls.
-    val anyMenuOpen = tracksSheetVisible || (qualitySheetVisible && hasQualityMenu) ||
+    val anyMenuOpen = trackPicker != null || (qualitySheetVisible && hasQualityMenu) ||
         (versionSheetVisible && hasVersionMenu) || settingsSheetVisible ||
         subtitleStyleVisible || sleepTimerVisible || chaptersSheetVisible || statsSheetVisible ||
         subtitleSearchVisible || aiTranslateVisible
@@ -340,7 +387,9 @@ fun PlayerOverlay(
         // Gesture layer stays out of the tree while controls are visible so
         // full-screen pointer handlers cannot consume taps meant for buttons.
         // Nothing to toggle or skip until the item's first frame.
-        if (!alwaysShowControls && !state.showControls && !state.showUpNext && !state.awaitingFirstFrame) {
+        if (!touchesLocked && !alwaysShowControls && !state.showControls && !state.showUpNext &&
+            !state.awaitingFirstFrame && !anyMenuOpen
+        ) {
             PlayerGestureHandler(
                 onToggleControls = onToggleControls,
                 onSkipForward = gatedSkipForward,
@@ -361,8 +410,11 @@ fun PlayerOverlay(
 
         // The first load shows only the spinner; the controls arrive with the
         // item's first frame.
-        val controlsShown = (alwaysShowControls || state.showControls) && !state.showUpNext && !menuDocked &&
+        val controlsShown = !touchesLocked && (alwaysShowControls || state.showControls) && !state.showUpNext && !menuDocked &&
             !state.awaitingFirstFrame
+        // A skip pill that timed out comes back, untimed, while these controls show.
+        LaunchedEffect(controlsShown) { viewModel.onOverlayControlsShownChanged(controlsShown) }
+        DisposableEffect(viewModel) { onDispose { viewModel.onOverlayControlsShownChanged(false) } }
         // Up Next draws the spinner in its own video frame.
         if (spinnerVisible && !controlsShown && !state.showUpNext) {
             PlayerLoadingSpinner(modifier = Modifier.align(Alignment.Center))
@@ -390,8 +442,7 @@ fun PlayerOverlay(
         // While the buffering pill shows, the anchor rises above the controls so
         // the pill stays tappable, and drops below the top bar so it covers no
         // control (the sleep timer chip's rule).
-        val noticeBelowTopBar = bufferingPillShown &&
-            (alwaysShowControls || state.showControls) && !state.showUpNext && !menuDocked
+        val noticeBelowTopBar = bufferingPillShown && controlsShown
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -403,10 +454,11 @@ fun PlayerOverlay(
             // A session notice (reconnecting, suspended) outranks an AI failure,
             // and both outrank a buffering notice.
             PlayerNoticeOverlay(
-                notice = notice ?: aiFailureNotice ?: bufferingNotice,
+                notice = notice ?: aiFailureNotice ?: skipNotice ?: bufferingNotice,
                 bufferingPill = if (bufferingPillShown) bufferingPill else BufferingQualityPill.Hidden,
                 bufferingCountdownRun = bufferingCountdownRun,
                 bufferingTimerRunning = bufferingTimerRunning,
+                bufferingActionsEnabled = !touchesLocked,
                 onBufferingLower = viewModel::onBufferingLower,
                 onBufferingKeep = viewModel::onBufferingKeep,
                 onBufferingRestore = viewModel::onBufferingRestore,
@@ -423,7 +475,10 @@ fun PlayerOverlay(
                 .zIndex(9f),
             contentAlignment = Alignment.TopEnd,
         ) {
-            SubtitleSyncCard(notice = subtitleSyncNotice, onDismiss = viewModel::dismissSubtitleSyncNotice)
+            SubtitleSyncCard(
+                notice = subtitleSyncNotice,
+                onDismiss = if (touchesLocked) null else viewModel::dismissSubtitleSyncNotice,
+            )
         }
 
         // Remote-control "display_message" toast (top-center), shown for a few
@@ -485,6 +540,37 @@ fun PlayerOverlay(
             }
         }
 
+        // Keep the timer visible when the controls hide, including under touch lock.
+        val sleepTimerTopPadding = if (controlsShown) 72.dp else 16.dp
+        AnimatedVisibility(
+            visible = sleepTimerState is SleepTimerState.Active,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(top = sleepTimerTopPadding, end = 16.dp)
+                .zIndex(2f),
+        ) {
+            val active = sleepTimerState as? SleepTimerState.Active
+            if (active != null) {
+                SleepTimerChip(remainingSeconds = active.remainingSeconds)
+            }
+        }
+
+        // Status messages keep updating. Remove every transport, skip action
+        // and menu from hit testing and accessibility until the viewer unlocks.
+        if (touchesLocked) return@CompositionLocalProvider
+
+        // Lift captions only when the controls and video share the same pane.
+        var bottomReach by remember { mutableStateOf(0.dp) }
+        var captionReach by remember { mutableStateOf(0.dp) }
+        val reachPx = with(LocalDensity.current) {
+            if (controlsShown && !tabletopMode) captionReach.roundToPx() else 0
+        }
+        LaunchedEffect(reachPx) { onControlsReachChanged(reachPx) }
+        DisposableEffect(Unit) { onDispose { onControlsReachChanged(0) } }
+
         // Transport controls (shown/hidden with animation)
         AnimatedVisibility(
             visible = controlsShown,
@@ -492,15 +578,22 @@ fun PlayerOverlay(
             exit = fadeOut(),
             modifier = Modifier
                 .fillMaxSize()
-                .zIndex(1f),
+                .zIndex(1f)
+                .pointerInput(controlsShown, alwaysShowControls) {
+                    if (controlsShown && !alwaysShowControls) detectTapGestures { onToggleControls() }
+                },
         ) {
             PlayerControls(
                 title = state.title,
                 subtitle = state.displaySubtitle(),
                 eyebrow = playerEyebrow(state),
-                tracksValue = playerTracksValue(state),
-                chapterValue = chapterTitleAt(state.chapters, shownPosition),
-                qualityValue = playbackQualityValueLabel(qualityOptions, activeQualityId, state.qualityPreference).text(),
+                audioLabel = if (state.audioTracks.size > 1) {
+                    playerAudioLabel(state.audioTracks, state.selectedAudioIndex)
+                } else null,
+                subtitleLabel = if (hasSubtitles) {
+                    playerSubtitleLabel(state.subtitleTracks, state.selectedSubtitleIndex)
+                } else null,
+                subtitlesActive = state.selectedSubtitleIndex >= 0,
                 pictureInPictureAvailable = pictureInPictureAvailable,
                 onEnterPictureInPicture = onEnterPictureInPicture,
                 isPlaying = state.isPlaying,
@@ -508,12 +601,14 @@ fun PlayerOverlay(
                 isLoading = spinnerVisible,
                 position = shownPosition,
                 duration = state.duration,
+                showTotal = showTotal,
+                onToggleTime = {
+                    showTotal = !showTotal
+                    viewModel.showControls()
+                },
                 bufferedPosition = state.bufferedPosition,
                 chapters = state.chapters,
                 markers = state.markerTimeline,
-                hasChapters = state.chapters.isNotEmpty(),
-                hasTracks = state.subtitleTracks.isNotEmpty() || state.audioTracks.isNotEmpty(),
-                hasQualityMenu = hasQualityMenu,
                 isOrientationLocked = isOrientationLocked,
                 orientationLockSupported = orientationLockSupported,
                 tabletopMode = tabletopMode,
@@ -532,17 +627,8 @@ fun PlayerOverlay(
                 skipForwardSeconds = seekIntervals.forwardSeconds,
                 onSkipForward = gatedSkipForward,
                 onSkipBackward = gatedSkipBackward,
-                onToggleOrientationLock = {
-                    if (orientationLockSupported) {
-                        viewModel.onSetOrientationLocked(!isOrientationLocked)
-                    }
-                },
-                onOpenChapters = { chaptersSheetVisible = true },
-                onOpenTracks = {
-                    tracksInitialTab = TracksTab.Subtitles
-                    tracksSheetVisible = true
-                },
-                onOpenQuality = { qualitySheetVisible = true },
+                onToggleOrientationLock = onToggleOrientationLock,
+                onOpenTracks = { trackPicker = it },
                 onOpenSettings = { settingsSheetVisible = true },
                 onSetPlaybackSpeed = viewModel::onSetPlaybackSpeed,
                 onPlayNextEpisode = viewModel::playUpNextNow,
@@ -551,13 +637,18 @@ fun PlayerOverlay(
                 scrubThumbnail = trickplayThumbnail,
                 onScrubTarget = viewModel::showTrickplay,
                 castSlot = castSlot,
+                onBottomReachChanged = { timeline, captions ->
+                    bottomReach = timeline
+                    captionReach = captions
+                },
             )
         }
 
+        // The measured reach includes the bottom safe inset on tabletop.
         val bottomEndSlotModifier = Modifier
             .align(Alignment.BottomEnd)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .padding(bottom = 120.dp, end = 24.dp)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+            .padding(bottom = maxOf(120.dp, bottomReach + 8.dp), end = 24.dp)
             .zIndex(2f)
 
         // Intro skip pill (Hidden / Asking / Skipped).
@@ -573,7 +664,7 @@ fun PlayerOverlay(
                     onSelect = if (inRoom) {
                         {
                             val target = viewModel.selectIntroPromptTarget()
-                            if (target != null) gatedSeek(target)
+                            if (target != null && seekEnabled) onRoomMarker(target, RoomTransportIntent.SkipIntro)
                         }
                     } else {
                         viewModel::onSelectIntroPrompt
@@ -585,15 +676,31 @@ fun PlayerOverlay(
             }
         }
 
-        if (!state.showUpNext && !introSkipState.isVisible && seekEnabled && !state.isLoading) {
+        // Recap and credits pill: timed like the intro pill, and back without a
+        // timer while the controls show after it timed out.
+        if (visibleSegmentSkipState.isVisible) {
             val target = markerSkipTarget(state.position, state.markerTimeline)
-            if (target != null) {
-                Box(modifier = bottomEndSlotModifier, contentAlignment = Alignment.BottomEnd) {
-                    MarkerSkipPill(
-                        label = stringResource(if (target.kind == ManualMarkerKind.Recap) CommonR.string.marker_skipRecap else CommonR.string.marker_skipCredits),
-                        onClick = { gatedSeek(target.endSeconds) },
-                    )
-                }
+            Box(modifier = bottomEndSlotModifier, contentAlignment = Alignment.BottomEnd) {
+                IntroAutoSkipBanner(
+                    state = visibleSegmentSkipState,
+                    onSelect = {
+                        if (seekEnabled) viewModel.selectSegmentPromptTarget()?.let { seconds ->
+                            if (inRoom && target?.kind == ManualMarkerKind.Recap) {
+                                onRoomMarker(seconds, RoomTransportIntent.SkipRecap)
+                            } else onSeek(seconds)
+                        }
+                    },
+                    totalSeconds = viewModel.introSkipTotalSeconds,
+                    countdownRun = segmentSkipCountdownRun,
+                    timerRunning = segmentSkipTimerRunning,
+                    skipLabel = stringResource(
+                        if (target?.kind == ManualMarkerKind.Recap) {
+                            CommonR.string.marker_skipRecap
+                        } else {
+                            CommonR.string.marker_skipCredits
+                        },
+                    ),
+                )
             }
         }
 
@@ -656,52 +763,26 @@ fun PlayerOverlay(
             )
         }
 
-        // Sleep timer chip — top-right, fades in only while a timer is active.
-        // The chip stays visible regardless of `state.showControls` so users
-        // know a sleep timer is still running even when the controls have
-        // auto-hidden. When the HUD is visible, move it below the 48dp toolbar
-        // controls (16dp edge padding + 48dp target + 8dp gap) so it cannot
-        // cover Cast or playback settings in landscape.
-        val controlsVisible = (alwaysShowControls || state.showControls) && !state.showUpNext
-        val sleepTimerTopPadding = if (controlsVisible) 72.dp else 16.dp
-        AnimatedVisibility(
-            visible = sleepTimerState is SleepTimerState.Active,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(top = sleepTimerTopPadding, end = 16.dp)
-                .zIndex(2f),
-        ) {
-            val active = sleepTimerState as? SleepTimerState.Active
-            if (active != null) {
-                SleepTimerChip(remainingSeconds = active.remainingSeconds)
-            }
-        }
-
         // Player menus. In landscape they dock beside the picture (see
         // PlayerMenu); the controls step aside while one is open.
-        // Audio & Subtitles — opened from its action pill or a settings row.
+        // Audio and Subtitles each open their own picker.
         TracksSheet(
-            isVisible = tracksSheetVisible,
+            picker = trackPicker,
             audioTracks = state.audioTracks,
             selectedAudioIndex = state.selectedAudioIndex,
             subtitles = state.subtitleTracks,
             selectedSubtitleIndex = state.selectedSubtitleIndex,
             onSelectAudio = onSelectAudio,
             onSelectSubtitle = onSelectSubtitle,
-            onDismiss = { tracksSheetVisible = false },
-            initialTab = tracksInitialTab,
-            showSearchAction = subtitleToolsAvailable && subtitleTools.providerSearchAvailable == true,
-            showTranslateAction = subtitleToolsAvailable &&
-                subtitleTools.aiStatus?.let { it.enabled || it.transcribeEnabled } == true,
+            onDismiss = { trackPicker = null },
+            showSearchAction = showSearchAction,
+            showTranslateAction = showTranslateAction,
             onSearchSubtitles = {
-                tracksSheetVisible = false
+                trackPicker = null
                 subtitleSearchVisible = true
             },
             onTranslateWithAi = {
-                tracksSheetVisible = false
+                trackPicker = null
                 aiTranslateVisible = true
             },
             subtitleStatus = subtitleSync::statusLabelFor,
@@ -725,7 +806,7 @@ fun PlayerOverlay(
                 },
                 onBack = {
                     subtitleSearchVisible = false
-                    tracksSheetVisible = true
+                    trackPicker = TrackPicker.Subtitles
                     viewModel.onSearchSheetClosed()
                 },
                 tabletopPaneHeight = tabletopPaneHeight,
@@ -747,7 +828,7 @@ fun PlayerOverlay(
                 },
                 onBack = {
                     aiTranslateVisible = false
-                    tracksSheetVisible = true
+                    trackPicker = TrackPicker.Subtitles
                     viewModel.onTranslateSheetClosed()
                 },
                 tabletopPaneHeight = tabletopPaneHeight,
@@ -764,6 +845,7 @@ fun PlayerOverlay(
                 inRoom = inRoom,
                 onSelect = viewModel::onSelectQuality,
                 onDismiss = { qualitySheetVisible = false },
+                onBack = { settingsSheetVisible = true },
                 tabletopPaneHeight = tabletopPaneHeight,
             )
         }
@@ -774,6 +856,7 @@ fun PlayerOverlay(
                 selectedIndex = state.selectedVersionIndex,
                 onSelect = onSelectVersion,
                 onDismiss = { versionSheetVisible = false },
+                onBack = { settingsSheetVisible = true },
                 tabletopPaneHeight = tabletopPaneHeight,
             )
         }
@@ -810,14 +893,19 @@ fun PlayerOverlay(
                 settingsSheetVisible = false
                 versionSheetVisible = true
             },
-            audioLabel = playerAudioLabel(state.audioTracks, state.selectedAudioIndex),
-            subtitleLabel = playerSubtitleLabel(state.subtitleTracks, state.selectedSubtitleIndex),
+            chapterLabel = if (seekEnabled && state.chapters.isNotEmpty()) {
+                chapterTitleAt(state.chapters, shownPosition).orEmpty()
+            } else null,
+            onOpenChapters = { chaptersSheetVisible = true },
+            rotateLabel = if (orientationLockSupported) {
+                stringResource(
+                    if (landscape) CommonR.string.player_orientation_rotateToPortrait
+                    else CommonR.string.player_orientation_rotateToLandscape,
+                )
+            } else null,
+            onRotate = onRotate,
+            onLockTouches = onLockTouches,
             subtitleStyleLabel = subtitleStyleSummary(viewModel.subtitleAppearance.collectAsState().value),
-            onOpenTracks = { tab ->
-                settingsSheetVisible = false
-                tracksInitialTab = tab
-                tracksSheetVisible = true
-            },
             onOpenSubtitleStyle = {
                 settingsSheetVisible = false
                 subtitleStyleVisible = true
@@ -854,21 +942,17 @@ fun PlayerOverlay(
             tabletopPaneHeight = tabletopPaneHeight,
         )
 
-        // Chapters picker — opened from the HUD chapters button (HUD product
-        // decision: chapters + tracks + quality; no longer reachable from the
-        // gear sheet). Selecting a row seeks the player to the chapter's
-        // startSeconds. The HUD button hides when the active version has no
-        // embedded chapters.
+        // A guest can lose permission while the chapter picker is open.
         ChaptersSheet(
             isVisible = chaptersSheetVisible,
             chapters = state.chapters,
             position = state.position,
             duration = state.duration,
-            // A room seek in a party (a guest is told only the host can seek).
             onSelect = { idx ->
-                viewModel.onSeekToChapter(idx)?.let(onSeek)
+                viewModel.onSeekToChapter(idx)?.let(gatedSeek)
             },
             onDismiss = { chaptersSheetVisible = false },
+            onBack = { settingsSheetVisible = true },
             tabletopPaneHeight = tabletopPaneHeight,
         )
 
@@ -880,6 +964,17 @@ fun PlayerOverlay(
             appearance = viewModel.subtitleAppearance.collectAsState().value,
             showTextOpacity = viewModel.subtitleTextOpacitySupported.collectAsState().value,
             onUpdate = viewModel::onEditSubtitleAppearance,
+            brightness = viewModel.subtitleBrightnessState.let { brightness ->
+                if (!brightness.supported.collectAsState().value) return@let null
+                SubtitleBrightnessControls(
+                    brightness = brightness.brightness.collectAsState().value,
+                    activeRange = brightness.activeDynamicRange.collectAsState().value,
+                    deviceOverride = brightness.deviceOverride.collectAsState().value,
+                    enabled = !brightness.matchesDevice.collectAsState().value,
+                    onChange = brightness::setBrightness,
+                    onDeviceOverrideChanged = brightness::setDeviceOverride,
+                )
+            },
             onDismiss = { subtitleStyleVisible = false },
             onBack = {
                 subtitleStyleVisible = false
@@ -925,14 +1020,14 @@ private fun SleepTimerChip(remainingSeconds: Int) {
     }
 }
 
-/** A small smoked capsule for status that sits on the picture. */
+/** A small capsule for status that sits on the picture. Darker than a button, as it holds only text. */
 @Composable
 private fun PlayerStatusChip(content: @Composable RowScope.() -> Unit) {
     Row(
         modifier = Modifier
             .clip(RoundedCornerShape(20.dp))
             .background(Color.Black.copy(alpha = 0.55f))
-            .border(1.dp, PlayerChrome.DiscStroke, RoundedCornerShape(20.dp))
+            .border(1.dp, PlayerChrome.DiscRim, RoundedCornerShape(20.dp))
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         content = content,
@@ -962,19 +1057,6 @@ internal fun playerEyebrow(state: PlayerViewModel.PlayerUiState): String {
     }
     return listOfNotNull(kind, state.subtitle.takeIf { it.isNotBlank() }).joinToString(" · ")
 }
-
-/** The value on the Audio & Subtitles pill: the subtitle language when one is on. */
-@Composable
-internal fun playerTracksValue(state: PlayerViewModel.PlayerUiState): String? =
-    if (state.selectedSubtitleIndex >= 0) {
-        subtitleTrackShortLabel(
-            state.subtitleTracks.getOrNull(state.selectedSubtitleIndex),
-            state.selectedSubtitleIndex,
-            trackLabelStrings(),
-        )
-    } else {
-        null
-    }
 
 /** "Large · White · Box" for the settings menu's Subtitle style row. */
 @Composable
@@ -1022,9 +1104,7 @@ internal fun mobileVideoGravityLabel(value: String): Int = when (value) {
 }
 
 /**
- * Root-list values for the gear menu. These mirror what the quality, version,
- * and tracks sheets show when opened, so the menu can state the current pick
- * without the user having to open anything.
+ * Current version for the Playback menu.
  */
 @Composable
 internal fun playerVersionLabel(

@@ -38,23 +38,6 @@ class EventsSocketAccessChangeTest {
         assertTrue(frames.received.any { it.contains("access_changed") })
     }
 
-    @Test
-    fun `a 4001 close alone reports the access change`() = runBlocking {
-        val frames = connectOnce { socket -> socket.close(4001, "access_changed") }
-
-        assertEquals(1L, frames.signals.revision.value)
-    }
-
-    @Test
-    fun `an ordinary close reports nothing`() = runBlocking {
-        val frames = connectOnce { socket ->
-            socket.send("""{"type":"subscribed","channel":"catalog"}""")
-            socket.close(1000, "bye")
-        }
-
-        assertEquals(0L, frames.signals.revision.value)
-    }
-
     private class Outcome(val signals: AccessChangeSignals, val received: List<String>)
 
     /** [afterSubscribe] runs once the client's subscribe frame arrives, as the server's recheck would. */

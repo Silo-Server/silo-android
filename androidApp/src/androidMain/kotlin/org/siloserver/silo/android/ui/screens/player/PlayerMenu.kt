@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -42,7 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -257,17 +258,17 @@ private fun PlayerDockedPanel(
                 fadeIn(tween(180)),
             exit = slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { it / 3 } +
                 fadeOut(tween(140)),
-            modifier = Modifier.align(if (compact) Alignment.TopEnd else Alignment.CenterEnd),
+            modifier = Modifier.align(if (compact) AbsoluteAlignment.TopRight else AbsoluteAlignment.CenterRight),
         ) {
             val shape = RoundedCornerShape(PlayerChrome.PanelRadius)
             Column(
                 modifier = Modifier
-                    .padding(top = 10.dp, bottom = 10.dp, end = 10.dp + cutoutEnd)
+                    .absolutePadding(top = 10.dp, bottom = 10.dp, right = 10.dp + cutoutEnd)
                     .width(panelWidth)
                     .then(if (compact) Modifier.heightIn(max = maxHeight - 20.dp) else Modifier.fillMaxHeight())
                     .onGloballyPositioned { reportDockEdge(it.boundsInRoot().left) }
                     .clip(shape)
-                    .background(PlayerChrome.Smoke)
+                    .background(PlayerChrome.PanelGlass)
                     .border(PlayerPanelBorder, shape)
                     // Taps on the panel's own empty space must not fall through
                     // to the dismiss scrim underneath.

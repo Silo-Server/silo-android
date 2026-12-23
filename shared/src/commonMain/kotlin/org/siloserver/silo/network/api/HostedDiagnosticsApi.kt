@@ -25,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import org.siloserver.silo.model.diagnostics.DiagnosticsManifest
+import org.siloserver.silo.network.ANONYMOUS_USER_AGENT
 import org.siloserver.silo.network.ApiErrorBody
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.createPlatformHttpClient
@@ -34,7 +35,8 @@ const val DEFAULT_HOSTED_DIAGNOSTICS_BASE_URL = "https://diagnostics.siloserver.
 
 /**
  * Builds the public collector transport without installing SiloAuthPlugin, cookies,
- * profile headers, or any source-server default request state.
+ * profile headers, or any source-server default request state. It sends only the
+ * product name as its User-Agent: capability lookups run before upload consent.
  */
 fun createHostedDiagnosticsClient(
     baseUrl: String = DEFAULT_HOSTED_DIAGNOSTICS_BASE_URL,
@@ -52,6 +54,7 @@ fun createHostedDiagnosticsClient(
         defaultRequest {
             url(normalizedBaseUrl)
             accept(ContentType.Application.Json)
+            header(HttpHeaders.UserAgent, ANONYMOUS_USER_AGENT)
         }
     }
 }

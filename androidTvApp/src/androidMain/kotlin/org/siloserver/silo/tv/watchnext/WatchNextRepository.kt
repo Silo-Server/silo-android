@@ -10,6 +10,8 @@ import androidx.tvprovider.media.tv.WatchNextProgram
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.siloserver.silo.common.i18n.AppLocales
+import org.siloserver.silo.common.i18n.text
 import kotlin.coroutines.coroutineContext
 
 @SuppressLint("RestrictedApi")
@@ -117,11 +119,19 @@ class WatchNextRepository(private val context: Context) {
         return result
     }
 
-    private fun WatchNextProgramFields.toContentValues(): ContentValues =
-        WatchNextProgram.Builder()
+    private fun WatchNextProgramFields.toContentValues(): ContentValues {
+        val localized = AppLocales.wrap(context)
+        return WatchNextProgram.Builder()
             .setType(programType)
             .setWatchNextType(watchNextType)
-            .setTitle(title)
+            .setTitle(title.text(localized))
+            .apply {
+                episodeTitle?.let { setEpisodeTitle(it.text(localized)) }
+                seasonNumber?.let { setSeasonNumber(it) }
+                episodeNumber?.let { setEpisodeNumber(it) }
+                durationMs?.let { setDurationMillis(it) }
+                lastPlaybackPositionMs?.let { setLastPlaybackPositionMillis(it) }
+            }
             .setPosterArtUri(Uri.parse(posterArtUri))
             .setPosterArtAspectRatio(posterArtAspectRatio)
             // Only stamp when we have a real engagement time; omitting the
@@ -131,6 +141,20 @@ class WatchNextRepository(private val context: Context) {
             .setInternalProviderId(externalId)
             .build()
             .toContentValues()
+            // An update keeps every column it leaves out, so a card whose
+            // progress was cleared would keep its old progress bar.
+            .apply { CLEARED_WHEN_UNSET.filterNot(::containsKey).forEach(::putNull) }
+    }
 
     data class DiffResult(val inserted: Int, val updated: Int, val deleted: Int)
+
+    private companion object {
+        val CLEARED_WHEN_UNSET = listOf(
+            TvContractCompat.WatchNextPrograms.COLUMN_EPISODE_TITLE,
+            TvContractCompat.WatchNextPrograms.COLUMN_SEASON_DISPLAY_NUMBER,
+            TvContractCompat.WatchNextPrograms.COLUMN_EPISODE_DISPLAY_NUMBER,
+            TvContractCompat.WatchNextPrograms.COLUMN_DURATION_MILLIS,
+            TvContractCompat.WatchNextPrograms.COLUMN_LAST_PLAYBACK_POSITION_MILLIS,
+        )
+    }
 }

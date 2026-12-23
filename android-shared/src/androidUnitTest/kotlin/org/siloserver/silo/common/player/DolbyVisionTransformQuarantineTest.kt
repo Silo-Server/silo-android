@@ -1,7 +1,6 @@
 package org.siloserver.silo.common.player
 
 import org.siloserver.silo.model.playback.CLIENT_DV7_TO_DV81
-import org.siloserver.silo.model.playback.CLIENT_DV7_TO_HDR10
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -14,19 +13,6 @@ class DolbyVisionTransformQuarantineTest {
         override fun get(key: String): Long? = values[key]
         override fun put(key: String, value: Long) { values[key] = value }
         override fun remove(key: String) { values.remove(key) }
-    }
-
-    @Test
-    fun deviceFaultWithdrawsTheActiveTransformation() {
-        val store = MemoryStore()
-        val quarantine = DolbyVisionTransformQuarantine(store, fingerprint = "build-a", nowMs = { 1_000L })
-
-        val withdrawn = quarantine.noteFailure("dv7_transform_stall", listOf(CLIENT_DV7_TO_DV81))
-
-        assertEquals(listOf(CLIENT_DV7_TO_DV81), withdrawn)
-        assertTrue(quarantine.isQuarantined(CLIENT_DV7_TO_DV81))
-        assertEquals(setOf(CLIENT_DV7_TO_DV81), quarantine.quarantined())
-        assertFalse(quarantine.isQuarantined(CLIENT_DV7_TO_HDR10))
     }
 
     @Test
@@ -77,22 +63,29 @@ class DolbyVisionTransformQuarantineTest {
     }
 
     @Test
-    fun videoStallClassificationsNeedNoRendererAttribution() {
-        val quarantine = DolbyVisionTransformQuarantine(MemoryStore(), fingerprint = "build-a", nowMs = { 1_000L })
+    fun stuckPlaybackQuarantinesOnlyWithSameMountStartupEvidence() {
+        val store = MemoryStore()
+        val quarantine = DolbyVisionTransformQuarantine(store, fingerprint = "build-a", nowMs = { 1_000L })
+
+        assertTrue(
+            quarantine.noteFailure(
+                DolbyVisionTransformQuarantine.STUCK_PLAYBACK_CLASSIFICATION,
+                listOf(CLIENT_DV7_TO_DV81),
+                allowStuckPlaybackQuarantine = false,
+            ).isEmpty(),
+            "a mid-title clock/audio stall without startup video evidence must not quarantine DV7",
+        )
+        assertFalse(quarantine.isQuarantined(CLIENT_DV7_TO_DV81))
 
         assertEquals(
             listOf(CLIENT_DV7_TO_DV81),
-            quarantine.noteFailure("decoder_no_output", listOf(CLIENT_DV7_TO_DV81)),
-            "the stall detector watches the video decoder counters, so its verdict is already video-scoped",
+            quarantine.noteFailure(
+                DolbyVisionTransformQuarantine.STUCK_PLAYBACK_CLASSIFICATION,
+                listOf(CLIENT_DV7_TO_DV81),
+                allowStuckPlaybackQuarantine = true,
+            ),
         )
-    }
-
-    @Test
-    fun aFailureWithoutAnActiveTransformationIsIgnored() {
-        val quarantine = DolbyVisionTransformQuarantine(MemoryStore(), fingerprint = "build-a", nowMs = { 1_000L })
-
-        assertTrue(quarantine.noteFailure("decoder_no_output", emptyList()).isEmpty())
-        assertFalse(quarantine.isQuarantined(CLIENT_DV7_TO_DV81))
+        assertTrue(quarantine.isQuarantined(CLIENT_DV7_TO_DV81))
     }
 
     @Test

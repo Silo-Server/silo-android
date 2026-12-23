@@ -17,6 +17,7 @@ import org.siloserver.silo.common.di.playerInfraModule
 import org.siloserver.silo.common.ui.marquee.marqueeModule
 import org.siloserver.silo.common.di.watchPartyModule
 import org.siloserver.silo.common.di.playerModule
+import org.siloserver.silo.common.direct.SiloDirectStarter
 import org.siloserver.silo.common.diagnostics.DiagnosticsCoordinator
 import org.siloserver.silo.common.diagnostics.DiagnosticsStartup
 import org.siloserver.silo.common.diagnostics.diagnosticsModule
@@ -40,6 +41,13 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
     override fun onCreate() {
         super.onCreate()
         DiagnosticsStartup.installCrashCapture(this)
+        // Before any request: every HTTP client sends this as its User-Agent.
+        org.siloserver.silo.network.SiloUserAgent.install(
+            product = "Silo-Android",
+            version = BuildConfig.VERSION_NAME,
+            build = org.siloserver.silo.common.network.normalizedClientBuildNumber(BuildConfig.BUILD_NUMBER),
+            channel = BuildConfig.RELEASE_CHANNEL,
+        )
         // Before any request: v2 problem details show in the app's language.
         org.siloserver.silo.common.i18n.ServerText.install(this)
         org.siloserver.silo.common.i18n.LocaleFormat.refresh(this)
@@ -141,6 +149,27 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
             ).start(androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle)
         }.onFailure {
             android.util.Log.w("SiloApplication", "Local route starter init failed", it)
+        }
+        // Read the saved login's path even if Direct cannot start. Only
+        // Automatic may fall back to the saved address.
+        runCatching {
+            val registry = koinApp.koin.get<org.siloserver.silo.network.ServerRegistry>()
+            SiloDirectStarter.watchConnectionPath(registry, koinApp.koin.get())
+            SiloDirectStarter.create(
+                context = this@SiloApplication,
+                registry = registry,
+                tokenManager = koinApp.koin.get(),
+                deviceMetadata = koinApp.koin.getOrNull(),
+                identities = koinApp.koin.get(),
+                authorities = koinApp.koin.get(),
+                api = koinApp.koin.get(),
+                accessChanges = koinApp.koin.get(),
+                identityTransitions = koinApp.koin.get(),
+                network = koinApp.koin.get(),
+                routeComparisons = koinApp.koin.get(),
+            ).start(androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle)
+        }.onFailure {
+            android.util.Log.w("SiloApplication", "Silo Direct starter init failed: ${it::class.simpleName}")
         }
         // Measure the connection in the background after sign-in and each
         // return to the foreground, for Auto quality and Settings. Guarded —

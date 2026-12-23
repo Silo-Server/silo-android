@@ -8,8 +8,8 @@ import org.siloserver.silo.model.settings.CardPosterSize
 import org.siloserver.silo.overlays.POSTER_REFERENCE_WIDTH
 
 /**
- * How large a card's overlay layer draws: every badge length and the
- * watch-status corner are their reference lengths times this.
+ * Metadata lengths follow the card scale. Watch status uses its own sizes
+ * with the same text factor.
  *
  * It is the card's scale times the viewer's text size, so badges grow with
  * the card and with a larger system font the way the card's title does. The
@@ -45,15 +45,6 @@ object OverlayScale {
     fun textFactor(fontScale: Float): Float =
         if (fontScale.isNaN()) 1f else fontScale.coerceIn(1f, MAX_TEXT_FACTOR)
 }
-
-/**
- * The text factor for the system font scale. Read from the configuration
- * rather than [androidx.compose.ui.platform.LocalDensity], which the TV theme
- * recalibrates for its own type scale.
- */
-@Composable
-@ReadOnlyComposable
-internal fun overlayTextFactor(): Float = OverlayScale.textFactor(LocalConfiguration.current.fontScale)
 
 /**
  * A wide card's [OverlayScale]: the poster-size multiplier times the text

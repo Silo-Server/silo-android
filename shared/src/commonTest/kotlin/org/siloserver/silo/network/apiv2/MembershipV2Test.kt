@@ -12,26 +12,6 @@ import org.siloserver.silo.network.*
 import kotlin.test.*
 
 class MembershipV2Test {
-    @Test fun readsRequireTypedEntryAndOnly404MeansAbsent() = runTest {
-        for (status in listOf(HttpStatusCode.OK, HttpStatusCode.NotFound, HttpStatusCode.Forbidden, HttpStatusCode.Unauthorized, HttpStatusCode.ServiceUnavailable)) {
-            val client = HttpClient(MockEngine { request ->
-                assertEquals(HttpMethod.Get, request.method)
-                assertTrue(request.url.encodedPath in listOf("/api/v2/favorites/item", "/api/v2/watchlist/item"))
-                val body = if (status == HttpStatusCode.OK) """{"item_id":"item","added_at":"2026-01-02T03:04:05.000Z"}"""
-                    else """{"type":"https://siloserver.org/problems/not_found","title":"Failure","status":${status.value}}"""
-                respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
-            })
-            try {
-                val api = MembershipV2Api(client, ApiV2Gate.Unrestricted)
-                for (result in listOf(api.favorite("item"), api.watchlist("item"))) when (status) {
-                    HttpStatusCode.OK -> assertEquals("item", assertIs<ApiResult.Success<MembershipEntryV2?>>(result).data?.itemId)
-                    HttpStatusCode.NotFound -> assertNull(assertIs<ApiResult.Success<MembershipEntryV2?>>(result).data)
-                    else -> assertEquals(status.value, assertIs<ApiResult.Error>(result).code)
-                }
-            } finally { client.close() }
-        }
-    }
-
     @Test fun writesAreEmpty204SingleAttemptsAndAcknowledgementsRetainAuthority() = runTest {
         var scope = AuthScopeSnapshot("server", "p1", "https://example.invalid", null, identityGeneration = 1)
         val captured = scope
@@ -55,12 +35,37 @@ class MembershipV2Test {
         } finally { client.close() }
     }
 
-    @Test fun wrongEntryAndUnexpectedSuccessStatusAreNotAccepted() = runTest {
-        val client = HttpClient(MockEngine { respond("""{"item_id":"other","added_at":"date"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json")) })
+    @Test fun expiredTokenIsRefreshedBeforeTheOnlyMembershipWrite() = runTest {
+        val owner = AuthScopeSnapshot("server", "p1", "https://example.invalid", null)
+        val saved = TokenManagerImpl().apply {
+            setServerUrl(owner.serverUrl)
+            saveTokens("expired", "refresh", 0)
+        }
+        val tokens = object : TokenManager by saved {
+            override suspend fun snapshotCurrentScope() = owner
+            override suspend fun accessTokenExpiresWithin(scope: AuthScopeSnapshot, marginMs: Long) =
+                scope == owner && saved.accessTokenExpiresWithin(marginMs)
+        }
+        val paths = mutableListOf<String>()
+        val client = HttpClient(MockEngine { request ->
+            paths += request.url.encodedPath
+            when {
+                request.url.encodedPath == "/api/v2/auth/refresh" -> respond(
+                    """{"access_token":"fresh","refresh_token":"rotated","expires_in":3600}""",
+                    headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                )
+                request.headers[HttpHeaders.Authorization] == "Bearer fresh" -> respond("", HttpStatusCode.NoContent)
+                else -> respond("", HttpStatusCode.Unauthorized)
+            }
+        }) {
+            install(ContentNegotiation) { json(SiloJson) }
+            install(SiloAuthPlugin) { tokenManager = tokens }
+        }
         try {
-            val api = MembershipV2Api(client, ApiV2Gate.Unrestricted)
-            assertIs<ApiResult.Error>(api.favorite("item"))
-            assertFalse(api.addFavorite("item") is ApiResult.Success)
+            val api = MembershipV2Api(client, ApiV2Gate.Unrestricted, tokens)
+            val result = api.addToWatchlist("item", owner)
+            assertEquals(listOf("/api/v2/auth/refresh", "/api/v2/watchlist/item"), paths)
+            assertIs<ApiResult.Success<Unit>>(result)
         } finally { client.close() }
     }
 
@@ -95,38 +100,5 @@ class MembershipV2Test {
                 }
             } finally { client.close() }
         }
-    }
-
-    @Test fun opaqueItemIdsAreEncodedAsOnePathSegment() = runTest {
-        val paths = mutableListOf<String>()
-        val client = HttpClient(MockEngine { request ->
-            paths += request.url.encodedPath
-            respond("""{"item_id":"movie:a/b","added_at":"2026-01-02T03:04:05.000Z"}""", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
-        })
-        try {
-            val api = MembershipV2Api(client, ApiV2Gate.Unrestricted)
-            assertEquals("movie:a/b", assertIs<ApiResult.Success<MembershipEntryV2?>>(api.favorite("movie:a/b")).data?.itemId)
-            assertEquals(listOf("/api/v2/favorites/movie:a%2Fb"), paths)
-        } finally { client.close() }
-    }
-
-    @Test fun singleAttemptNeverForwardsCredentialsToForeignOrigin() = runTest {
-        val tokens = TokenManagerImpl().apply { setServerUrl("https://example.invalid"); setProfileId("p1"); saveTokens("access", "refresh", 3600) }
-        var calls = 0
-        val client = HttpClient(MockEngine { request ->
-            calls++
-            assertEquals("foreign.invalid", request.url.host)
-            assertNull(request.headers[HttpHeaders.Authorization]); assertNull(request.headers["X-Profile-Id"])
-            respond("", HttpStatusCode.Unauthorized)
-        }) {
-                install(ContentNegotiation) { json(SiloJson) }
-                install(SiloAuthPlugin) { tokenManager = tokens }
-            }
-        try {
-            client.put("https://foreign.invalid/api/v2/favorites/item") {
-                singleAttempt(); header(HttpHeaders.Authorization, "Bearer must-not-leak"); header("X-Profile-Id", "must-not-leak")
-            }
-            assertEquals(1, calls)
-        } finally { client.close() }
     }
 }

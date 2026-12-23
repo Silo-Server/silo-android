@@ -33,6 +33,7 @@ import org.siloserver.silo.common.ui.marquee.MarqueeBackdrop
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.tv.profiles.noAccountOpenButAnotherSignedIn
 import org.siloserver.silo.tv.profiles.onlyOpenTileIsActive
@@ -79,6 +80,8 @@ import org.siloserver.silo.repository.WatchTogetherRepository
 import org.siloserver.silo.watchtogether.WatchPartyDestination
 import org.siloserver.silo.common.cards.ProvideCardPresentation
 import org.siloserver.silo.common.cards.ProvideEpisodeSpoilerPrefs
+import org.siloserver.silo.common.settings.AdvisoryAgeStore
+import org.siloserver.silo.common.settings.ProvideAdvisoryAge
 import org.siloserver.silo.common.settings.ProvideTitleArt
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.overlays.ProvideCardOverlays
@@ -123,7 +126,9 @@ private const val RETURN_TO_MANAGE_SERVERS_KEY = "return_to_manage_servers"
 internal fun tvShouldShowDiagnosticsPrompt(
     currentRoute: String?,
     diagnosticsSurfaceVisible: Boolean = false,
-): Boolean = currentRoute != TvRoute.DiagnosticsReport.ROUTE && !diagnosticsSurfaceVisible
+): Boolean = currentRoute != null && currentRoute !in preMainAuthRoutes &&
+    currentRoute !in TvProfilePromptPickerRoutes &&
+    currentRoute != TvRoute.DiagnosticsReport.ROUTE && !diagnosticsSurfaceVisible
 
 /**
  * Upper bound on re-navigations for one queued deep link. Arrival-gated
@@ -534,6 +539,7 @@ fun TvAppNavigation(
     val episodeSpoilerStore: org.siloserver.silo.common.settings.EpisodeSpoilerStore = koinInject()
     val seekIntervalStore: org.siloserver.silo.common.settings.SeekIntervalStore = koinInject()
     val titleArtStore: TitleArtStore = koinInject()
+    val advisoryAgeStore: AdvisoryAgeStore = koinInject()
     val libraryPlaybackPrefsStore: LibraryPlaybackPrefsStore = koinInject()
     val watchNextSeeder: WatchNextSeeder = koinInject()
     val siloCastReceiver: TvSiloCastReceiver = koinInject()
@@ -929,6 +935,7 @@ fun TvAppNavigation(
                         seekIntervalStore.clear()
                         episodeSpoilerStore.clear()
                         titleArtStore.clear()
+                        advisoryAgeStore.clear()
                         watchNextSeeder.clear()
                     }
                 }
@@ -1060,6 +1067,7 @@ fun TvAppNavigation(
     }
 
     ProvideTitleArt(store = titleArtStore, sessionKey = overlaySessionKey) {
+    ProvideAdvisoryAge(store = advisoryAgeStore, sessionKey = overlaySessionKey) {
     Box(modifier = Modifier.fillMaxSize()) {
     // The first-run screens draw over one shared brand-light backdrop that
     // lives outside the destinations, so it keeps moving while they fade.
@@ -1273,6 +1281,7 @@ fun TvAppNavigation(
                         // before the new session's rows show episode stills.
                         episodeSpoilerStore.hydrateIfNeeded()
                         titleArtStore.hydrateIfNeeded()
+                        advisoryAgeStore.hydrateIfNeeded()
                     }
                 },
                 onAddProfile = {
@@ -1417,11 +1426,12 @@ fun TvAppNavigation(
                 onOpenBoxSet = { boxSet ->
                     navController.navigate(TvRoute.BoxSet(boxSet.id, boxSet.libraryId).route) { launchSingleTop = true }
                 },
-                onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId ->
+                onOpenItemDetailSelection = { contentId, seasonNumber, episodeContentId, libraryId ->
                     navController.navigateToTvItemDetail(
                         contentId = contentId,
                         seasonNumber = seasonNumber,
                         episodeContentId = episodeContentId,
+                        libraryId = libraryId,
                     )
                 },
                 onOpenWatchParty = {
@@ -1494,7 +1504,7 @@ fun TvAppNavigation(
                 onPlayShuffle = { shuffle, libraryId ->
                     navController.navigateToTvShufflePlayback(shuffle, libraryId, lastPlaybackNavigation)
                 },
-                onPlayItem = { playContentId, itemType, resumePositionSeconds ->
+                onPlayItem = { playContentId, itemType, resumePositionSeconds, libraryId ->
                     // A fast double Select otherwise stacks a second player,
                     // starting two sessions and leaving Back on a duplicate.
                     watchPartyPlayGuard.requestPlay {
@@ -1503,7 +1513,11 @@ fun TvAppNavigation(
                                 itemType = itemType,
                                 contentId = playContentId,
                                 fileId = null,
-                                resumePositionSeconds = resumePositionSeconds,
+                                // A card's position can predate listening done on this
+                                // TV; the audiobook player picks the newest one itself.
+                                resumePositionSeconds = resumePositionSeconds
+                                    .takeUnless { isAudiobookItemType(itemType) },
+                                libraryId = libraryId,
                             ),
                             contentId = playContentId,
                             lastPlaybackNavigation = lastPlaybackNavigation,
@@ -2304,7 +2318,9 @@ fun TvAppNavigation(
             onAlwaysSend = { diagnosticsViewModel.alwaysSendPrompt(prompt) },
             onDontSend = { diagnosticsViewModel.declinePrompt(prompt) },
             allowAlwaysSend = diagnosticsState.allowsAutomaticUpload,
+            canManageConsent = !diagnosticsState.isChild,
         )
+    }
     }
     }
     }

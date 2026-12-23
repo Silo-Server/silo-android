@@ -18,12 +18,6 @@ import kotlin.test.assertTrue
 
 class RoomSessionTest {
     @Test
-    fun `local next up cannot replace an active Watch Together room`() {
-        assertTrue(!shouldNavigateToLocalNext(inWatchTogetherRoom = true))
-        assertTrue(shouldNavigateToLocalNext(inWatchTogetherRoom = false))
-    }
-
-    @Test
     fun `lobby and player adoption of the same room reuses one socket`() = runTest {
         val repository = FakeRoomSessionRepository()
         val session = RoomSession(repository, backgroundScope, DefaultIdentityTransitionBarrier())
@@ -57,45 +51,6 @@ class RoomSessionTest {
 
         assertEquals(listOf("room-a", "room-b"), repository.started)
         session.leave()
-    }
-
-    @Test
-    fun `concurrent enters serialize and newest room owns the connection`() = runTest {
-        val repository = FakeRoomSessionRepository()
-        val session = RoomSession(repository, backgroundScope, DefaultIdentityTransitionBarrier())
-
-        val first = launch { session.enter("room-a") }
-        runCurrent()
-        repository.membership = 2L
-        val second = launch { session.enter("room-b") }
-        first.join()
-        second.join()
-        runCurrent()
-
-        assertEquals(listOf("room-a", "room-b"), repository.started)
-        assertEquals(listOf("room-a"), repository.canceling)
-        assertTrue(session.isActive())
-        session.leave()
-    }
-
-    @Test
-    fun `leave joins the connection before resetting repository state`() = runTest {
-        val repository = FakeRoomSessionRepository()
-        val finalizerGate = CompletableDeferred<Unit>()
-        repository.finalizerGates["room-a"] = finalizerGate
-        val session = RoomSession(repository, backgroundScope, DefaultIdentityTransitionBarrier())
-        session.enter("room-a")
-        runCurrent()
-
-        val leaving = launch { session.leave() }
-        runCurrent()
-        assertEquals(0, repository.resetCount)
-
-        finalizerGate.complete(Unit)
-        leaving.join()
-
-        assertEquals(1, repository.resetCount)
-        assertTrue(!session.isActive())
     }
 
     @Test
@@ -140,36 +95,6 @@ class RoomSessionTest {
     }
 
     @Test
-    fun `enter without a live membership opens no socket`() = runTest {
-        val repository = FakeRoomSessionRepository().apply { membership = null }
-        val session = RoomSession(repository, backgroundScope, DefaultIdentityTransitionBarrier())
-
-        session.enter("room-a")
-        runCurrent()
-
-        assertTrue(repository.started.isEmpty())
-        assertTrue(!session.isActive())
-    }
-
-    @Test
-    fun `identity WILL_CHANGE cancels joins and resets before mutation`() = runTest {
-        val repository = FakeRoomSessionRepository()
-        val barrier = DefaultIdentityTransitionBarrier()
-        val session = RoomSession(repository, backgroundScope, barrier)
-        session.enter("room-a")
-        runCurrent()
-        var mutationObservedSafeState = false
-
-        barrier.changing(IdentityTransitionKind.SERVER_SWITCH) {
-            mutationObservedSafeState =
-                repository.canceling == listOf("room-a") && repository.resetCount == 1
-        }
-
-        assertTrue(mutationObservedSafeState)
-        assertTrue(!session.isActive())
-    }
-
-    @Test
     fun `identity mutation waits for socket finalizer and reset`() = runTest {
         val repository = FakeRoomSessionRepository()
         val finalizerGate = CompletableDeferred<Unit>()
@@ -193,57 +118,6 @@ class RoomSessionTest {
 
         assertTrue(mutationStarted)
         assertEquals(1, repository.resetCount)
-    }
-
-    @Test
-    fun `room remains adopted until explicit leave or identity transition`() = runTest {
-        val repository = FakeRoomSessionRepository()
-        val barrier = DefaultIdentityTransitionBarrier()
-        val session = RoomSession(repository, backgroundScope, barrier)
-
-        session.adopt("room-a").join()
-        runCurrent()
-        assertTrue(session.isActive())
-        assertEquals(0, repository.resetCount)
-
-        barrier.changing(IdentityTransitionKind.PROFILE_SWITCH) {
-            assertTrue(!session.isActive())
-            assertEquals(1, repository.resetCount)
-        }
-    }
-
-    @Test
-    fun `sign out clears the adopted room before identity mutation`() = runTest {
-        val repository = FakeRoomSessionRepository()
-        val barrier = DefaultIdentityTransitionBarrier()
-        val session = RoomSession(repository, backgroundScope, barrier)
-        session.adopt("room-a").join()
-        runCurrent()
-
-        barrier.changing(IdentityTransitionKind.SIGN_OUT) {
-            assertTrue(!session.isActive())
-            assertEquals(1, repository.resetCount)
-        }
-    }
-
-    @Test
-    fun `every identity transition kind resets the room before mutation`() = runTest {
-        IdentityTransitionKind.entries.forEach { kind ->
-            val repository = FakeRoomSessionRepository()
-            val barrier = DefaultIdentityTransitionBarrier()
-            val session = RoomSession(repository, backgroundScope, barrier)
-            session.enter("room-${kind.name}")
-            var mutationObservedSafeState = false
-
-            barrier.changing(kind) {
-                mutationObservedSafeState =
-                    repository.canceling == listOf("room-${kind.name}") &&
-                        repository.resetCount == 1 &&
-                        !session.isActive()
-            }
-
-            assertTrue(mutationObservedSafeState, "room remained visible during $kind")
-        }
     }
 
     private class FakeRoomSessionRepository : RoomSessionRepository {

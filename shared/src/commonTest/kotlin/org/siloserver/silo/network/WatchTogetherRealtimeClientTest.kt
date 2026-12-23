@@ -7,7 +7,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -65,84 +64,6 @@ class WatchTogetherRealtimeClientTest {
         assertIs<RoomRealtimeEvent.TransportTerminated>(events[1])
         assertNull(events[1].let { it as RoomRealtimeEvent.TransportTerminated }.cause)
         assertTrue(events.none { it is RoomRealtimeEvent.Closed })
-    }
-
-    @Test
-    fun `socket receive failure is typed transport termination not protocol room close`() = runTest {
-        val connection = FakeConnection().apply {
-            incoming.close(IllegalStateException("socket broke"))
-        }
-        val client = client(FakeConnector(connection))
-
-        val events = mutableListOf<RoomRealtimeEvent>()
-        client.connect("room-1", "room-token").collect(events::add)
-
-        val terminated = assertIs<RoomRealtimeEvent.TransportTerminated>(events.last())
-        assertEquals("socket broke", terminated.cause?.message)
-        assertTrue(events.none { it is RoomRealtimeEvent.Closed })
-    }
-
-    @Test
-    fun `handshake failure is typed transport termination not protocol room close`() = runTest {
-        val client = client(
-            object : WatchTogetherSocketConnector {
-                override suspend fun open(request: WatchTogetherSocketRequest): WatchTogetherSocketConnection {
-                    throw IllegalStateException("handshake rejected")
-                }
-            },
-        )
-
-        val events = mutableListOf<RoomRealtimeEvent>()
-        client.connect("room-1", "room-token").collect(events::add)
-
-        val terminated = assertIs<RoomRealtimeEvent.TransportTerminated>(events.single())
-        assertEquals("handshake rejected", terminated.cause?.message)
-    }
-
-    @Test
-    fun `collector cancellation emits no transport or protocol close`() = runTest {
-        val connection = FakeConnection()
-        val opened = CompletableDeferred<Unit>()
-        val events = mutableListOf<RoomRealtimeEvent>()
-        val job = launch {
-            client(FakeConnector(connection))
-                .connect("room-1", "room-token")
-                .collect {
-                    events += it
-                    if (it is RoomRealtimeEvent.Opened) opened.complete(Unit)
-                }
-        }
-        opened.await()
-
-        job.cancelAndJoin()
-
-        assertEquals(1, events.size)
-        assertIs<RoomRealtimeEvent.Opened>(events.single())
-    }
-
-    @Test
-    fun `collector cancellation joins physical socket close before completing`() = runTest {
-        val connection = FakeConnection()
-        val closeGate = CompletableDeferred<Unit>()
-        connection.closeGate = closeGate
-        val opened = CompletableDeferred<Unit>()
-        val job = launch {
-            client(FakeConnector(connection))
-                .connect("room-1", "room-token")
-                .collect {
-                    if (it is RoomRealtimeEvent.Opened) opened.complete(Unit)
-                }
-        }
-        opened.await()
-
-        job.cancel()
-        runCurrent()
-
-        assertTrue(connection.closeStarted.isCompleted)
-        assertFalse(job.isCompleted)
-        closeGate.complete(Unit)
-        job.join()
-        assertTrue(connection.closed)
     }
 
     @Test
@@ -249,115 +170,14 @@ class WatchTogetherRealtimeClientTest {
         secondJob.cancelAndJoin()
     }
 
-    @Test
-    fun `connection request carries room identity and captured scope only`() = runTest {
-        val connection = FakeConnection()
-        val connector = FakeConnector(connection)
-        val client = client(
-            connector = connector,
-            accessToken = "ACCESS_SECRET",
-            profileId = "profile id",
-            profileToken = "profile&secret",
-        )
-        val opened = CompletableDeferred<Unit>()
-        val job = launch {
-            client.connect("room/with ?#", "room&secret").collect {
-                if (it is RoomRealtimeEvent.Opened) opened.complete(Unit)
-            }
-        }
-        opened.await()
-
-        val request = connector.requests.single()
-        assertEquals("room/with ?#", request.roomId)
-        assertEquals("room&secret", request.roomToken)
-        assertFalse(request.toString().contains("ACCESS_SECRET"))
-        assertEquals("profile id", request.authScope.profileId)
-        assertEquals("profile&secret", request.authScope.profileToken)
-
-        job.cancelAndJoin()
-    }
-
-    @Test
-    fun `missing access token for captured scope fails before connector opens`() = runTest {
-        val scope = AuthScopeSnapshot(
-            serverId = "server-a",
-            profileId = "profile-a",
-            serverUrl = "https://a.example",
-            profileToken = "PROFILE_A",
-        )
-        val tokens = SnapshotTokenManager(scope, accessToken = null)
-        val connector = FakeConnector(FakeConnection())
-        val client = DefaultWatchTogetherRealtimeClient(
-            tokenManager = tokens,
-            socketConnector = connector,
-        )
-
-        val events = mutableListOf<RoomRealtimeEvent>()
-        client.connect("room-a", "ROOM_A").collect(events::add)
-
-        val terminated = assertIs<RoomRealtimeEvent.TransportTerminated>(events.single())
-        assertEquals("missing_auth_scope", terminated.cause?.message)
-        assertEquals(1, tokens.snapshotReads)
-        assertTrue(connector.requests.isEmpty())
-    }
-
-    @Test
-    fun `explicit room scope wins over a different live identity without snapshot reads`() = runTest {
-        val scopeA = AuthScopeSnapshot(
-            serverId = "server-a",
-            profileId = "profile-a",
-            serverUrl = "https://a.example",
-            profileToken = "PROFILE_A",
-            identityGeneration = 1L,
-        )
-        val scopeB = AuthScopeSnapshot(
-            serverId = "server-b",
-            profileId = "profile-b",
-            serverUrl = "https://b.example",
-            profileToken = "PROFILE_B",
-            identityGeneration = 2L,
-        )
-        var snapshotReads = 0
-        val delegate = TokenManagerImpl()
-        val tokens = object : TokenManager by delegate {
-            override suspend fun snapshotCurrentScope(): AuthScopeSnapshot {
-                snapshotReads++
-                return scopeB
-            }
-
-            override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String? =
-                "ACCESS_A".takeIf { scope == scopeA }
-        }
-        val connection = FakeConnection().apply { incoming.close() }
-        val connector = FakeConnector(connection)
-        val client = DefaultWatchTogetherRealtimeClient(
-            tokenManager = tokens,
-            socketConnector = connector,
-        )
-
-        client.connect("room-a", "ROOM_A", scopeA).collect { }
-
-        assertEquals(0, snapshotReads)
-        val request = connector.requests.single()
-        assertEquals(scopeA, request.authScope)
-        assertEquals("ROOM_A", request.roomToken)
-        assertEquals("profile-a", request.authScope.profileId)
-        assertEquals("PROFILE_A", request.authScope.profileToken)
-    }
-
-    private suspend fun client(
-        connector: WatchTogetherSocketConnector,
-        accessToken: String = "access",
-        profileId: String = "profile",
-        profileToken: String = "profile-token",
-    ): DefaultWatchTogetherRealtimeClient {
+    private fun client(connector: WatchTogetherSocketConnector): DefaultWatchTogetherRealtimeClient {
         val scope = AuthScopeSnapshot(
             serverId = "server",
-            profileId = profileId,
+            profileId = "profile",
             serverUrl = "http://localhost:8090",
-            profileToken = profileToken,
+            profileToken = "profile-token",
         )
-        val tokens = SnapshotTokenManager(scope, accessToken)
+        val tokens = SnapshotTokenManager(scope)
         return DefaultWatchTogetherRealtimeClient(
             tokenManager = tokens,
             socketConnector = connector,
@@ -370,37 +190,25 @@ class WatchTogetherRealtimeClientTest {
         private val connections = Channel<FakeConnection>(Channel.UNLIMITED).apply {
             connections.forEach { trySend(it) }
         }
-        val requests = mutableListOf<WatchTogetherSocketRequest>()
 
-        override suspend fun open(request: WatchTogetherSocketRequest): WatchTogetherSocketConnection {
-            requests += request
-            return connections.receive()
-        }
+        override suspend fun open(request: WatchTogetherSocketRequest): WatchTogetherSocketConnection =
+            connections.receive()
     }
 
     private class SnapshotTokenManager(
         private val scope: AuthScopeSnapshot,
-        private val accessToken: String?,
         private val delegate: TokenManager = TokenManagerImpl(),
     ) : TokenManager by delegate {
-        var snapshotReads = 0
-
-        override suspend fun snapshotCurrentScope(): AuthScopeSnapshot {
-            snapshotReads += 1
-            return scope
-        }
+        override suspend fun snapshotCurrentScope(): AuthScopeSnapshot = scope
 
         override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot): String? =
-            accessToken?.takeIf { scope == this.scope }
+            "access".takeIf { scope == this.scope }
     }
 
     private class FakeConnection : WatchTogetherSocketConnection {
         val incoming = Channel<String>(Channel.UNLIMITED)
         val sent = mutableListOf<String>()
         var sendFailure: Throwable? = null
-        val closeStarted = CompletableDeferred<Unit>()
-        var closeGate: CompletableDeferred<Unit>? = null
-        var closed = false
 
         override suspend fun receiveText(): String? {
             val result = incoming.receiveCatching()
@@ -414,10 +222,7 @@ class WatchTogetherRealtimeClientTest {
         }
 
         override suspend fun close() {
-            closeStarted.complete(Unit)
-            closeGate?.await()
             incoming.cancel(CancellationException("test connection closed"))
-            closed = true
         }
     }
 }

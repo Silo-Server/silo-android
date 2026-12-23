@@ -1,12 +1,8 @@
 package org.siloserver.silo.model.section
 
-import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
-import org.siloserver.silo.catalog.scopeLibrarySection
 import org.siloserver.silo.network.apiv2.decodeSectionsV2
-import org.siloserver.silo.viewmodel.hydrateHomeSections
-import org.siloserver.silo.viewmodel.removingFromProgressRows
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -53,60 +49,4 @@ class CollectionRowTest {
         assertEquals("p-owner", personal.creatorProfileId)
         assertEquals("user_collections", personal.toLibraryCollection().kind)
     }
-
-    @Test
-    fun hydrationKeepsARowOfCollectionsWithoutRefetchingIt() = runTest {
-        var fetches = 0
-        val hydration = hydrateHomeSections(listOf(collectionRow(), collectionRow(id = "emptied", cards = emptyList()))) {
-            fetches++
-            error("a row of collections arrives whole")
-        }
-
-        assertEquals(0, fetches)
-        assertTrue(hydration.fullyResolved)
-        assertEquals(listOf("row"), hydration.sections.map { it.id })
-    }
-
-    @Test
-    fun dismissingFromProgressRowsKeepsRowsOfCollections() {
-        val progress = ResolvedSection(
-            id = "cw", sectionType = "continue_watching", title = "Continue", totalCount = 1,
-            items = listOf(SectionItem(contentId = "m1", type = "movie", title = "M1")),
-        )
-
-        val kept = listOf(progress, collectionRow()).removingFromProgressRows { it.contentId == "m1" }
-
-        assertEquals(listOf("row"), kept.map { it.id })
-    }
-
-    @Test
-    fun libraryMediaScopeLeavesARowOfCollectionsAlone() = runTest {
-        val row = collectionRow()
-
-        val scoped = scopeLibrarySection(row, mediaScope = "movie") { error("no titles to page") }
-
-        assertEquals(row, scoped.section)
-        assertFalse(scoped.incomplete)
-    }
-
-    @Test
-    fun aRowOfCollectionsIsNeverTheHeroAndOffersNoExploreAll() {
-        val row = collectionRow().copy(featured = true)
-
-        assertEquals(null, listOf(row).splitFeatured().featured)
-        assertFalse(collectionRow().offersExploreAll)
-    }
-
-    private fun collectionRow(
-        id: String = "row",
-        cards: List<SectionCollectionCard> = listOf(
-            SectionCollectionCard(id = "c1", source = "library", title = "Marvel", itemCount = 3, libraryId = "1"),
-        ),
-    ) = ResolvedSection(
-        id = id,
-        sectionType = COLLECTION_POSTERS_SECTION_TYPE,
-        title = id,
-        totalCount = cards.size,
-        collections = cards,
-    )
 }

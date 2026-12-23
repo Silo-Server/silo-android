@@ -2,9 +2,11 @@ package org.siloserver.silo.common.player
 
 import android.app.ActivityManager
 import android.content.Context
+import android.media.AudioManager
 import android.os.Handler
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
@@ -13,10 +15,12 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer
 import androidx.media3.exoplayer.video.VideoRendererEventListener
 import androidx.media3.exoplayer.audio.AudioSink
@@ -39,10 +43,17 @@ import androidx.media3.extractor.text.SubtitleExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
+import kotlinx.coroutines.flow.Flow
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.apiv2.AuthorizedMediaOrigin
 import org.siloserver.silo.network.httpOrigin
+import org.siloserver.silo.network.localroute.LocalRoute
 import org.siloserver.silo.network.localroute.LocalRouteHeaders
 import org.siloserver.silo.network.localroute.LocalRoutes
+import org.siloserver.silo.common.player.audio.AppPackedAudioOutputProvider
+import org.siloserver.silo.common.player.audio.AppPackedPassthroughSwitch
 import org.siloserver.silo.common.player.audio.DelayAudioProcessor
+import org.siloserver.silo.common.player.audio.DirectPassthroughAudioOutputProvider
 import org.siloserver.silo.common.player.audio.HdmiSinkDtsSupport
 import org.siloserver.silo.common.player.audio.PassthroughSuppressingAudioSink
 import org.siloserver.silo.common.player.subtitle.OffsetSubtitleParserFactory
@@ -51,8 +62,10 @@ import org.siloserver.silo.common.player.subtitle.SidecarPlaybackFloor
 import org.siloserver.silo.common.player.subtitle.SidecarSubtitleMediaSource
 import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.common.player.subtitle.StreamingWebvttExtractor
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import org.siloserver.silo.common.player.video.SiloMediaCodecVideoRenderer
-import org.siloserver.silo.common.player.video.PlaybackRuntimeCorrectionState
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.playback.AudioPassthroughCapabilities
 import org.siloserver.silo.model.playback.HdrCapabilities
@@ -61,6 +74,21 @@ import org.siloserver.silo.model.playback.PlaybackDelivery
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.network.TokenManager
 import java.util.ArrayList
+import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Identifies a Dolby Vision Profile 8 base-layer decoder mismatch for one
+ * specific mounted [MediaItem]. Callers verify [mountInstanceId] (and
+ * [mountToken] when set) against the currently mounted stream before
+ * triggering a replan so a stale emission from a replaced mount or another
+ * player instance cannot affect the active stream.
+ */
+data class BaseLayerDecoderMismatch(
+    val mountInstanceId: Long,
+    val mountToken: Long?,
+    val decoderName: String,
+)
 
 /**
  * Factory for ExoPlayer instances. Each factory owns exactly one
@@ -81,7 +109,7 @@ class SiloPlayerFactory(
     private val tokenManager: TokenManager,
     private val subtitleManager: SubtitleManager,
     httpDataSourceFactory: HttpDataSource.Factory,
-    mediaAuthSession: MediaAuthSession,
+    private val mediaAuthSession: MediaAuthSession,
     private val bandwidthMeter: DefaultBandwidthMeter,
     private val delayProcessor: DelayAudioProcessor,
     private val subtitleOffsetHolder: SubtitleOffsetHolder,
@@ -95,6 +123,31 @@ class SiloPlayerFactory(
      * slow to send its first cue.
      */
     sidecarSubtitleHttpDataSourceFactory: HttpDataSource.Factory = httpDataSourceFactory,
+    /** Opt-in app-packed IEC 61937 passthrough for TrueHD and DTS (#823). */
+    private val appPackedPassthrough: AppPackedPassthroughSwitch = AppPackedPassthroughSwitch(),
+    /**
+     * Builds the transport that reads remote original video over parallel
+     * ranges ([parallelRangeFactory]). Each open supplies its own credential binding.
+     */
+    rangeFactory: (() -> RangeDataSourceFactory)? = null,
+    /**
+     * HTTP/1.1-only twins of [httpDataSourceFactory] and
+     * [sidecarSubtitleHttpDataSourceFactory], for a stream [requiresHttp11]
+     * names: Silo Direct moved its session to the regular path with
+     * `require_http11`. Without them every stream keeps the default transport.
+     */
+    http11DataSourceFactory: HttpDataSource.Factory? = null,
+    sidecarSubtitleHttp11DataSourceFactory: HttpDataSource.Factory? = null,
+    private val requiresHttp11: (streamUrl: String) -> Boolean = { false },
+    /**
+     * A stream is being mounted: the session it belongs to ends the grace
+     * of its replaced Silo Direct routes ([PlaybackSessionManager.streamMounted]).
+     */
+    private val streamMounted: (streamUrl: String, localRouteGeneration: Long?) -> Unit = { _, _ -> },
+    /** This device's connection path is `direct_only` ([PlaybackSessionManager.isDirectOnly]). */
+    private val directOnly: () -> Boolean = { false },
+    /** The identity that requested this plan, even if its first media read happens after a switch. */
+    private val mediaOwnerFor: (streamUrl: String, sessionId: String) -> AuthScopeSnapshot? = { _, _ -> null },
 ) {
     val isTv: Boolean = TvModeDetector.isTv(context)
 
@@ -107,50 +160,116 @@ class SiloPlayerFactory(
     @Volatile private var requestHeaderScope: RequestHeaderScope? = null
 
     /**
+     * The proxy origin the stream on screen may send the session's bearer to,
+     * when its attempt negotiated one and the plan put the stream there. Like
+     * [requestHeaderScope], it belongs to one stream and is replaced, or
+     * cleared, by the next.
+     */
+    @Volatile private var authorizedMediaOrigin: AuthorizedMediaOrigin? = null
+
+    /**
+     * The stream on screen, its playlists, segments and sidecar subtitles go
+     * over HTTP/1.1 only. Decided as each stream is mounted, like
+     * [authorizedMediaOrigin].
+     */
+    @Volatile private var http11Only: Boolean = false
+
+    /**
      * Whether the stream on screen travels over the active server's local
      * route, decided when the stream starts and kept for its whole life: a
      * remount of the same stream (a subtitle change, a refresh) keeps the
      * decision, so a stream that started on the saved address never moves onto
-     * a route, and one whose route has gone stays on the saved address.
+     * a route. If the route goes away, only Automatic may use the saved address.
      * [generation] is the route it started on, or null for the saved address.
      */
     private data class MediaRouteScope(
         val streamUri: android.net.Uri,
         val generation: Long?,
         val isPlaylist: Boolean,
+        val gateway: Boolean,
+        /** A gateway video may still have a sidecar on the saved server. */
+        val sidecarRoute: LocalRoute?,
     )
 
     @Volatile private var mediaRouteScope: MediaRouteScope? = null
+
+    private val mountedPath = MutableStateFlow<MountedStreamPath?>(null)
+
+    /** The path the mounted video stream travels, for the stats (contract v1 step 11): see [connectionPathLabels]. */
+    val connectionPath: Flow<ConnectionPathLabel?> = connectionPathLabels(mountedPath, LocalRoutes.state.active)
+
+    /** Set while solo video plays at a speed other than 1x; see [PlaybackSpeedAudioPolicy]. */
+    @Volatile private var decodedAudioForSpeed: Boolean = false
+
+    /** Whether the last player built carries the FFmpeg audio renderer. */
+    @Volatile private var ffmpegAudioEnabled: Boolean = false
+    private val ffmpegAudioMimeTypes: Set<String> by lazy { FfmpegAudioSupport.supportedMimeTypes() }
     @Volatile private var resumableDirectPlayUri: android.net.Uri? = null
-    private val runtimeCorrectionState = PlaybackRuntimeCorrectionState()
+    private val nextMountInstanceId = AtomicLong(0L)
+    private val playerMismatchLock = Any()
+    private val playerBaseLayerMismatches =
+        WeakHashMap<Player, MutableStateFlow<BaseLayerDecoderMismatch?>>()
 
     /**
-     * Name of the decoder the renderer opened for a plan that promised the
-     * Profile 8 base-layer route but which cannot produce it (a native Dolby
-     * Vision decoder, or a non-HEVC decoder). Null while the promise holds.
-     * Observed by the player screens, which turn it into a typed replan.
+     * Per-player mismatch stream emitted when a plan promised the Profile 8
+     * base-layer route and that player's video renderer opened a decoder that
+     * cannot produce it. Scoped to [player] and tagged with the active mount's
+     * identity so concurrent players or prebuilt items never clobber one another.
      */
-    val baseLayerDecoderMismatch = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+    fun baseLayerDecoderMismatch(player: Player): StateFlow<BaseLayerDecoderMismatch?> =
+        synchronized(playerMismatchLock) {
+            playerBaseLayerMismatches[player] ?: NO_BASE_LAYER_MISMATCH
+        }
 
-    /** Sidecar subtitles: always the address their URL names. */
-    private val dataSourceFactory = AuthenticatedDataSourceFactory(
+    private val playerDecodedDynamicRanges =
+        WeakHashMap<Player, MutableStateFlow<DecodedVideoDynamicRangeSample>>()
+
+    /**
+     * The dynamic range [player]'s video decoder last put out, tagged with the
+     * mount it was reading. Starts Unknown and goes back to Unknown whenever
+     * the renderer moves to another mount, so a reading from a previous item
+     * never describes the next one. When the decoder is reused across the
+     * mount change, the renderer reports its reading again for the new mount.
+     */
+    fun decodedDynamicRange(player: Player): StateFlow<DecodedVideoDynamicRangeSample> =
+        synchronized(playerMismatchLock) {
+            playerDecodedDynamicRanges[player] ?: NO_DECODED_DYNAMIC_RANGE
+        }
+
+    /** Sidecar subtitles: the address their URL names, or on a Direct-only device the Local route their stream started on. */
+    internal val sidecarDataSourceFactory = AuthenticatedDataSourceFactory(
         context = context,
-        httpDataSourceFactory = sidecarSubtitleHttpDataSourceFactory,
+        httpDataSourceFactory = Http11SwitchingDataSourceFactory(sidecarSubtitleHttpDataSourceFactory, sidecarSubtitleHttp11DataSourceFactory) { http11Only },
         authSession = mediaAuthSession,
         serverUrlProvider = { serverUrl },
         requestHeadersProvider = ::requestHeadersFor,
+        routeHeadersProvider = ::sidecarRouteHeadersFor,
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
     )
 
+    private val bufferPolicy = PlaybackBufferPolicy.forConditions(playbackBufferDeviceProfile())
+    private val videoRanges = rangeFactory?.takeIf { bufferPolicy.canBufferParallelRanges() }?.invoke()
+
+    private val contentHttpDataSourceFactory =
+        Http11SwitchingDataSourceFactory(httpDataSourceFactory, http11DataSourceFactory) { http11Only }
+
     /** The video itself (manifest, segments, progressive bytes): may take the local route. */
-    private val contentDataSourceFactory = AuthenticatedDataSourceFactory(
+    internal val contentDataSourceFactory = newContentDataSourceFactory(throughputMeter)
+
+    /** Parts of a film, read beside it. They get only some of the link, which says nothing about its speed. */
+    private val filmPartsDataSourceFactory = newContentDataSourceFactory(throughputMeter.activityOnly())
+
+    private fun newContentDataSourceFactory(transferListener: TransferListener) = AuthenticatedDataSourceFactory(
         context = context,
-        httpDataSourceFactory = httpDataSourceFactory,
+        httpDataSourceFactory = contentHttpDataSourceFactory,
         authSession = mediaAuthSession,
         serverUrlProvider = { serverUrl },
-        requestHeadersProvider = { uri -> requestHeadersFor(uri).withLocalRoute(localRouteHeadersFor(uri)) },
+        requestHeadersProvider = ::requestHeadersFor,
+        routeHeadersProvider = ::localRouteHeadersFor,
         isResumableDirectPlayUri = ::isResumableDirectPlayUri,
-        transferListener = throughputMeter,
+        transferListener = transferListener,
+        rangeFactory = videoRanges,
+        authorizedMediaOrigin = { authorizedMediaOrigin },
     )
 
     private val embeddedSubtitleParserFactory = OffsetSubtitleParserFactory(
@@ -223,8 +342,8 @@ class SiloPlayerFactory(
         // extension renderers (FFmpeg audio) follow the platform renderers and
         // fill codec gaps. This keeps native passthrough/MediaCodec paths
         // preferred while retaining a last-resort local decoder for
-        // forced-original and recovery cases. The one exception is DTS on an
-        // HDMI sink without DTS, which goes to FFmpeg (see [HdmiSinkDtsSupport]).
+        // forced-original and recovery cases. On HDMI, DTS and Dolby tracks can require
+        // FFmpeg even when the platform advertises a decoder.
         //
         // When the flag is off (compile-time bisect), we set _MODE_OFF
         // rather than _MODE_ON so extension renderers are *not even
@@ -238,22 +357,46 @@ class SiloPlayerFactory(
             DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF
         }
 
+        ffmpegAudioEnabled = preferFfmpegAudio
+
         // Build a single-processor chain that hosts the per-profile audio
         // delay processor. The chain is owned by the factory and shared
         // across players because Koin gives us a single DelayAudioProcessor
         // instance; in practice SiloPlaybackService creates exactly
         // one ExoPlayer per process so there's no contention.
+        // Seek-safe direct passthrough output (#1132), behind the app-packed
+        // one: with app packing off (the default) every format reaches it
+        // unchanged.
+        val audioOutputProvider = DirectPassthroughAudioOutputProvider(context)
+        val defaultAudioSink = DefaultAudioSink.Builder(context)
+            .setAudioProcessorChain(
+                DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor),
+            )
+            .setAudioOutputProvider(
+                AppPackedAudioOutputProvider(
+                    delegate = audioOutputProvider,
+                    allows = appPackedPassthrough::allowsPacking,
+                    passthroughSwitch = appPackedPassthrough,
+                    generateSessionId = {
+                        (context.getSystemService(Context.AUDIO_SERVICE) as AudioManager).generateAudioSessionId()
+                    },
+                ),
+            )
+            .build()
+
         val audioSink: AudioSink = PassthroughSuppressingAudioSink(
-            DefaultAudioSink.Builder(context)
-                .setAudioProcessorChain(
-                    DefaultAudioSink.DefaultAudioProcessorChain(delayProcessor),
-                )
-                .build(),
+            defaultAudioSink,
+            audioCapabilities = { audioOutputProvider.audioCapabilities },
             forceDecode = { format ->
-                preferFfmpegAudio &&
+                val decodeWithFfmpeg = preferFfmpegAudio &&
                     HdmiSinkDtsSupport.shouldDecodeWithFfmpeg(context, format.sampleMimeType)
+                decodeWithFfmpeg ||
+                    PlaybackSpeedAudioPolicy.shouldDecode(format, decodedAudioForSpeed, ::canDecodeAudioLocally)
             },
         )
+
+        val playerBaseLayerMismatch = MutableStateFlow<BaseLayerDecoderMismatch?>(null)
+        val playerDecodedDynamicRange = MutableStateFlow(DecodedVideoDynamicRangeSample.UNKNOWN)
 
         val media3RenderersFactory = object : DefaultRenderersFactory(context) {
             override fun buildAudioSink(
@@ -294,14 +437,27 @@ class SiloPlayerFactory(
                     enableDecoderFallback = enableDecoderFallback,
                     eventHandler = eventHandler,
                     eventListener = eventListener,
-                    runtimeCorrectionEnabled = runtimeCorrectionState::isEnabled,
                     onVideoOutputFormatChanged = { format, decoderMimeType ->
                         eventHandler.post {
                             playbackAnalytics.onVideoOutputFormatChanged(format, decoderMimeType)
                         }
                     },
-                    onBaseLayerDecoderMismatch = { decoderName ->
-                        baseLayerDecoderMismatch.value = decoderName
+                    onBaseLayerDecoderMismatch = { mismatch ->
+                        playerBaseLayerMismatch.value = mismatch
+                    },
+                    onDecodedDynamicRange = { mountInstanceId, range ->
+                        playerDecodedDynamicRange.value = DecodedVideoDynamicRangeSample(mountInstanceId, range)
+                    },
+                    onActiveMountChanged = { activeMountInstanceId ->
+                        playerDecodedDynamicRange.value =
+                            DecodedVideoDynamicRangeSample(activeMountInstanceId, DecodedVideoDynamicRange.Unknown)
+                        playerBaseLayerMismatch.update { current ->
+                            if (current != null && current.mountInstanceId != activeMountInstanceId) {
+                                null
+                            } else {
+                                current
+                            }
+                        }
                     },
                 )
             }
@@ -325,8 +481,8 @@ class SiloPlayerFactory(
                 when {
                     mimeType == MimeTypes.VIDEO_H265 ->
                         infos.filter { it.hardwareAccelerated }.ifEmpty { infos }
-                    // Amlogic boxes expose a platform DTS decoder that played
-                    // silent on a sink without DTS (LG 2025 TVs). Hiding it
+                    // Amlogic decoders can play DTS or Dolby silently when
+                    // the HDMI output cannot take the bitstream. Hiding them
                     // hands the track to FFmpeg, which outputs multichannel PCM.
                     // A DTS:X track also queries plain DTS as its alternative
                     // MIME, so on such a sink it is left without a local
@@ -362,20 +518,26 @@ class SiloPlayerFactory(
             expectedDynamicRange: String? = null,
             expectedColorRange: String? = null,
             dolbyVisionBaseLayerRoute: Boolean = false,
-        ) =
-            DefaultMediaSourceFactory(
+            originalMatroska: Boolean = false,
+        ): MediaSource.Factory {
+            val earlyStart = EarlyStart(
+                parts = filmPartsDataSourceFactory,
+                indexAtEnd = originalMatroska,
+            )
+            return DefaultMediaSourceFactory(
                 context,
                 DolbyVisionColorInfoExtractorsFactory(
-                    configuredExtractorsFactory(),
+                    earlyStart.extractors(configuredExtractorsFactory()),
                     mode,
                     expectedDynamicRange = expectedDynamicRange,
                     expectedColorRange = expectedColorRange,
                     dolbyVisionBaseLayerRoute = dolbyVisionBaseLayerRoute,
                 ),
             )
-            .setDataSourceFactory(progressiveDataSources)
-            .setSubtitleParserFactory(embeddedSubtitleParserFactory)
-            .setLoadErrorHandlingPolicy(mediaLoadErrorHandlingPolicy)
+                .setDataSourceFactory(earlyStart.dataSources(progressiveDataSources))
+                .setSubtitleParserFactory(embeddedSubtitleParserFactory)
+                .setLoadErrorHandlingPolicy(mediaLoadErrorHandlingPolicy)
+        }
         val hlsMediaSourceFactory = HlsMediaSource.Factory(contentDataSourceFactory)
             .setExtractorFactory(hlsExtractorFactory)
             .setSubtitleParserFactory(embeddedSubtitleParserFactory)
@@ -383,8 +545,9 @@ class SiloPlayerFactory(
         val mediaSourceFactory = SiloMediaSourceFactory(
             defaultFactory = correctedMediaSourceFactory(DolbyVisionTransformMode.DISABLED),
             correctedFactory = ::correctedMediaSourceFactory,
+            isOriginalFile = ::isResumableDirectPlayUri,
             hlsFactory = hlsMediaSourceFactory,
-            dataSourceFactory = dataSourceFactory,
+            dataSourceFactory = sidecarDataSourceFactory,
             subtitleParserFactory = sidecarSubtitleParserFactory,
             subtitleOffsetProvider = subtitleOffsetHolder::getOffsetUs,
             loadErrorHandlingPolicy = mediaLoadErrorHandlingPolicy,
@@ -395,7 +558,6 @@ class SiloPlayerFactory(
         // bounded by the device's memory budget in SiloLoadControl; the gap
         // between min and max is fixed so the connection is never idle long
         // enough for an upstream proxy to close it.
-        val bufferPolicy = PlaybackBufferPolicy.forConditions(playbackBufferDeviceProfile())
         val loadControl = SiloLoadControl(bufferPolicy)
 
         val builder = ExoPlayer.Builder(context, renderersFactory)
@@ -435,22 +597,39 @@ class SiloPlayerFactory(
         )
 
         return builder.build().also { player ->
+            synchronized(playerMismatchLock) {
+                playerBaseLayerMismatches[player] = playerBaseLayerMismatch
+                playerDecodedDynamicRanges[player] = playerDecodedDynamicRange
+            }
             libassBridge.initialize(player)
             player.addListener(loadControl.playingListener)
         }
     }
 
-    /** Releases the player and the libass handler/font graph adopted for it. */
+    /** Releases the player first so render/loader threads stop before native libass teardown. */
     fun releasePlayer(player: Player) {
-        (player as? ExoPlayer)?.let(libassBridge::releasePlayer)
+        // This factory outlives the screen: the next one must not start on this player's path.
+        mountedPath.value = null
+        synchronized(playerMismatchLock) {
+            playerBaseLayerMismatches.remove(player)?.value = null
+            playerDecodedDynamicRanges.remove(player)?.value = DecodedVideoDynamicRangeSample.UNKNOWN
+        }
         player.release()
+        (player as? ExoPlayer)?.let(libassBridge::releasePlayer)
     }
 
     private fun playbackBufferDeviceProfile(): PlaybackBufferDeviceProfile {
         val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        return PlaybackBufferDeviceProfile(
+        val totalRamBytes = activityManager?.let { manager ->
+            runCatching {
+                ActivityManager.MemoryInfo().also(manager::getMemoryInfo).totalMem
+            }.getOrDefault(0L)
+        } ?: 0L
+        return resolvePlaybackBufferDeviceProfile(
+            runtimeMaxMemoryBytes = Runtime.getRuntime().maxMemory(),
             memoryClassMb = activityManager?.memoryClass ?: 0,
             isLowRamDevice = activityManager?.isLowRamDevice == true,
+            totalRamBytes = totalRamBytes,
         )
     }
 
@@ -471,7 +650,11 @@ class SiloPlayerFactory(
         preferredAudioLanguage: String? = null,
         preferredTextLanguage: String? = null,
         hdrEnabled: Boolean = true,
+        decodedAudioForSpeed: Boolean = false,
     ): Boolean {
+        // Set even when the reselection below is skipped: the sink reads it
+        // whenever it is next asked about a format, including the next mount.
+        this.decodedAudioForSpeed = decodedAudioForSpeed
         // ExoPlayer resolves a track reselection by seeking the current media
         // period. With no media period — idle, empty timeline, or torn down
         // while this was in flight — that path dereferences a null holder and
@@ -500,6 +683,8 @@ class SiloPlayerFactory(
                 displayHdr = displayHdr,
                 preferredAudioLanguage = preferredAudioLanguage,
                 allowHdr = hdrEnabled,
+                decodedAudioForSpeed = decodedAudioForSpeed,
+                appPackedPassthrough = appPackedPassthrough.enabled,
             )
         } else {
             TrackSelectionPresets.buildPhoneParameters(
@@ -513,6 +698,37 @@ class SiloPlayerFactory(
         }
         player.trackSelectionParameters = next
         return true
+    }
+
+    /**
+     * Whether the mounted stream has to mount again before the speed set with
+     * `decodedAudioForSpeed` can apply; see [PlaybackSpeedAudioPolicy.needsRemount].
+     */
+    fun needsRemountForDecodedAudio(): Boolean =
+        decodedAudioForSpeed &&
+            PlaybackSpeedAudioPolicy.needsRemount(
+                output = playbackAnalytics.audioOutput.value,
+                inputFormat = playbackAnalytics.audioInputFormat,
+                canDecodeLocally = ::canDecodeAudioLocally,
+            )
+
+    /**
+     * Whether a platform decoder or the FFmpeg renderer can turn [format] into
+     * PCM. A platform decoder must handle the stream's profile, sample rate,
+     * and channel count, the test MediaCodecAudioRenderer applies; a decoder
+     * that only matches the MIME type could fail where passthrough played.
+     */
+    private fun canDecodeAudioLocally(format: Format): Boolean {
+        val mimeType = format.sampleMimeType ?: return false
+        if (ffmpegAudioEnabled && mimeType in ffmpegAudioMimeTypes) return true
+        return runCatching {
+            MediaCodecUtil.getDecoderInfosSoftMatch(
+                MediaCodecSelector.DEFAULT,
+                format,
+                /* requiresSecureDecoder = */ false,
+                /* requiresTunnelingDecoder = */ false,
+            ).any { it.isFormatSupported(context, format) }
+        }.getOrDefault(false)
     }
 
     /**
@@ -545,29 +761,47 @@ class SiloPlayerFactory(
         runtimeCorrections: List<String> = emptyList(),
         activeClaims: List<String> = emptyList(),
         allowsLocalRoute: Boolean = false,
+        plannedBitrateBps: Long? = null,
+        /**
+         * The plan's session when its attempt negotiated
+         * `authorized_media_origins_v1`
+         * ([org.siloserver.silo.model.playback.authorizedMediaOriginSessionId]),
+         * else null. A proxy-origin [streamUrl] of that session then gets the
+         * session's `Authorization` header.
+         */
+        authorizedMediaOriginSessionId: String? = null,
     ): MediaItem {
         this.serverUrl = serverUrl
-        // Runtime corrections and plan-scoped claims share one activation
-        // set: both are per-mount switches the renderer consults by name.
-        runtimeCorrectionState.activate(runtimeCorrections + activeClaims)
-        baseLayerDecoderMismatch.value = null
+        // Runtime corrections and plan-scoped claims travel immutably on this
+        // MediaItem's tag so prebuilt or secondary items never mutate another
+        // player's live video renderer state.
+        val mountInstanceId = nextMountInstanceId.incrementAndGet()
+        playerFetchLog.mounted(mountInstanceId)
+        val effectiveRuntimeCorrections = (runtimeCorrections + activeClaims).toSet()
         subtitleOffsetHolder.setTimelineOffsetSeconds(timelineOffsetSeconds)
         val absoluteUrl = buildAbsoluteUrl(serverUrl, streamUrl)
-        resumableDirectPlayUri = if (delivery == PlaybackDelivery.ORIGINAL_HTTP) {
-            android.net.Uri.parse(absoluteUrl)
-        } else {
-            null
-        }
+        val streamUri = android.net.Uri.parse(absoluteUrl)
+        resumableDirectPlayUri = streamUri.takeIf { delivery == PlaybackDelivery.ORIGINAL_HTTP }
         requestHeaderScope = requestHeaders.takeIf { it.isNotEmpty() }?.let {
-            RequestHeaderScope(android.net.Uri.parse(absoluteUrl), it)
+            RequestHeaderScope(streamUri, it)
         }
+        authorizedMediaOrigin = AuthorizedMediaOrigin.of(
+            absoluteUrl, authorizedMediaOriginSessionId, serverUrl,
+            issuer = authorizedMediaOriginSessionId?.let { mediaOwnerFor(streamUrl, it) },
+            mounted = authorizedMediaOrigin,
+        )
+        http11Only = requiresHttp11(streamUrl)
         val mimeType = mediaItemMimeType(playMethod, container, delivery)
         mediaRouteScope = mediaRouteScopeFor(
-            streamUri = android.net.Uri.parse(absoluteUrl),
+            streamUri = streamUri,
             serverUrl = serverUrl,
             allowsLocalRoute = allowsLocalRoute,
             isPlaylist = mimeType == MimeTypes.APPLICATION_M3U8,
         )
+        // The mount a replaced Silo Direct route of this stream's session waited for has come,
+        // on the Local route generation it starts on, if any.
+        streamMounted(streamUrl, mediaRouteScope?.generation)
+        mountedPath.value = MountedStreamPath(mountInstanceId, isLoopbackMediaUrl(absoluteUrl), mediaRouteScope?.generation)
         val subtitleConfigurations =
             subtitleManager.buildSubtitleConfigurations(subtitles, serverUrl)
 
@@ -584,11 +818,17 @@ class SiloPlayerFactory(
                             DolbyVisionTransformMode.PROFILE7_TO_HDR10
                         else -> DolbyVisionTransformMode.DISABLED
                     },
+                    mountInstanceId = mountInstanceId,
                     mountToken = mountToken,
                     expectedDynamicRange = expectedDynamicRange,
                     expectedColorRange = expectedColorRange,
                     dolbyVisionBaseLayerRoute =
                         org.siloserver.silo.model.playback.CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM in activeClaims,
+                    plannedBitrateBps = plannedBitrateBps?.takeIf { it > 0L },
+                    isServerTranscode = playMethod == PlayMethod.TRANSCODE,
+                    parallelRanges = videoRanges != null && delivery == PlaybackDelivery.ORIGINAL_HTTP &&
+                        mediaRouteScope?.generation == null && streamUri.isRemoteMediaUri(),
+                    runtimeCorrections = effectiveRuntimeCorrections,
                 ),
             )
 
@@ -624,7 +864,7 @@ class SiloPlayerFactory(
     private fun requestHeadersFor(uri: android.net.Uri): Map<String, String> {
         val scope = requestHeaderScope ?: return emptyMap()
         val captured = scope.headers as? org.siloserver.silo.network.apiv2.ProxyAuxiliaryRequestHeaders
-        if (captured != null) return scopedProxyRequestHeaders(uri.toString(), captured)
+        if (captured != null) return scopedProxyRequestHeaders(uri.toString(), captured, authorizedMediaOrigin)
         return if (uri.isWithinIssued(scope.streamUri, includeDirectory = true)) scope.headers else emptyMap()
     }
 
@@ -642,26 +882,53 @@ class SiloPlayerFactory(
         isPlaylist: Boolean,
     ): MediaRouteScope {
         mediaRouteScope
-            ?.takeIf { it.streamUri == streamUri && (allowsLocalRoute || it.generation == null) }
+            ?.takeIf { it.streamUri == streamUri && (it.sidecarRoute == null ||
+                (allowsLocalRoute && httpOrigin(serverUrl) == it.sidecarRoute.savedOrigin)) }
             ?.let { return it }
         val route = LocalRoutes.state.active.value?.takeIf { route ->
-            allowsLocalRoute &&
-                streamUri.path.orEmpty().startsWith("/api/") &&
-                httpOrigin(serverUrl) == route.savedOrigin &&
-                httpOrigin(streamUri.toString()) == route.savedOrigin
+            allowsLocalRoute && httpOrigin(serverUrl) == route.savedOrigin
         }
-        return MediaRouteScope(streamUri, route?.generation, isPlaylist)
+        val generation = route?.takeIf { localRouteCarries(it, streamUri.toString()) }?.generation
+        val gateway = isLoopbackMediaUrl(streamUri.toString()) && streamUri.encodedPath?.startsWith("/d/") == true
+        return MediaRouteScope(streamUri, generation, isPlaylist, gateway, sidecarRoute = route)
     }
 
     /**
      * Marks the stream's own requests for the route it started on: the stream
      * URL itself, and for HLS the playlists and segments beside it.
      */
-    private fun localRouteHeadersFor(uri: android.net.Uri): Map<String, String> {
+    internal fun localRouteHeadersFor(uri: android.net.Uri): Map<String, String> {
         val scope = mediaRouteScope ?: return emptyMap()
-        val generation = scope.generation ?: return emptyMap()
-        if (!uri.isWithinIssued(scope.streamUri, includeDirectory = scope.isPlaylist)) return emptyMap()
-        return mapOf(LocalRouteHeaders.MEDIA to generation.toString())
+        if (scope.gateway || !uri.isWithinIssued(scope.streamUri, includeDirectory = scope.isPlaylist)) return emptyMap()
+        return routeHeaders(scope.generation, directOnly())
+    }
+
+    // No mounted generation means the route cannot carry this request. Mark
+    // Automatic requests too: queued ranges can outlive a setting change.
+    private fun routeHeaders(generation: Long?, required: Boolean): Map<String, String> =
+        buildMap {
+            generation?.let { put(LocalRouteHeaders.MEDIA, it.toString()) }
+            put(LocalRouteHeaders.REQUIRE_LOCAL, if (required) "1" else "0")
+        }
+
+    /**
+     * The headers of a sidecar subtitle request. A subtitle file is media as
+     * its stream is (Silo rule 4), and a Direct-only device fetches a regular
+     * plan's media only over its Local route (rule 5). Only a sidecar served
+     * by the mounted gateway shares its exemption. A saved-server subtitle
+     * can take the Local route available at mount, even for gateway video.
+     * Without that route the transport must refuse every off-gateway sidecar.
+     */
+    internal fun sidecarRouteHeadersFor(uri: android.net.Uri): Map<String, String> {
+        val scope = mediaRouteScope ?: return emptyMap()
+        val url = uri.toString()
+        if (scope.gateway) {
+            val route = DirectGatewayRoutes.routeFor(scope.streamUri.toString())
+            if (route != null && DirectGatewayRoutes.routeFor(url) === route) return emptyMap()
+        }
+        val required = directOnly()
+        val local = scope.sidecarRoute?.takeIf { required && localRouteCarries(it, url) }
+        return routeHeaders(local?.generation, required)
     }
 
     private fun isResumableDirectPlayUri(uri: android.net.Uri): Boolean =
@@ -677,7 +944,9 @@ class SiloPlayerFactory(
             String?,
             String?,
             Boolean,
+            Boolean,
         ) -> MediaSource.Factory,
+        private val isOriginalFile: (android.net.Uri) -> Boolean,
         private val hlsFactory: MediaSource.Factory,
         private val dataSourceFactory: DataSource.Factory,
         private val subtitleParserFactory: SubtitleParser.Factory,
@@ -730,7 +999,9 @@ class SiloPlayerFactory(
                 hlsFactory.createMediaSource(contentItem)
             } else {
                 val tag = localConfiguration.tag as? SiloMediaTransformTag
-                mediaSourceFactory(tag).createMediaSource(contentItem)
+                val originalMatroska = localConfiguration.mimeType == VIDEO_MATROSKA &&
+                    isOriginalFile(localConfiguration.uri)
+                mediaSourceFactory(tag, originalMatroska).createMediaSource(contentItem)
             }
             if (subtitleConfigurations.isEmpty()) return contentSource
 
@@ -742,12 +1013,13 @@ class SiloPlayerFactory(
             return FullMediaItemSource(MergingMediaSource(*sources.toTypedArray()), mediaItem)
         }
 
-        private fun mediaSourceFactory(tag: SiloMediaTransformTag?): MediaSource.Factory =
+        private fun mediaSourceFactory(tag: SiloMediaTransformTag?, originalMatroska: Boolean): MediaSource.Factory =
             correctedFactory(
                 tag?.dolbyVisionMode ?: DolbyVisionTransformMode.DISABLED,
                 tag?.expectedDynamicRange,
                 tag?.expectedColorRange,
                 tag?.dolbyVisionBaseLayerRoute ?: false,
+                originalMatroska,
             ).also { factory ->
                 drmSessionManagerProvider?.let(factory::setDrmSessionManagerProvider)
                 factory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
@@ -848,6 +1120,10 @@ class SiloPlayerFactory(
     }
 
     private companion object {
+        val NO_BASE_LAYER_MISMATCH: StateFlow<BaseLayerDecoderMismatch?> = MutableStateFlow(null)
+        val NO_DECODED_DYNAMIC_RANGE: StateFlow<DecodedVideoDynamicRangeSample> =
+            MutableStateFlow(DecodedVideoDynamicRangeSample.UNKNOWN)
+
         /**
          * Two minutes of captions ahead of the playhead. The loader can read
          * one check interval (1 MiB of the file) past that before it parks,
@@ -891,6 +1167,8 @@ fun resolvePlaybackStreamUrl(serverUrl: String, streamUrl: String): String {
     }
 }
 
+private const val VIDEO_MATROSKA = "video/x-matroska"
+
 internal fun videoContainerMimeType(container: String?): String? {
     val normalized = container
         ?.trim()
@@ -898,7 +1176,7 @@ internal fun videoContainerMimeType(container: String?): String? {
         ?.lowercase()
         .orEmpty()
     return when (normalized) {
-        "mkv", "matroska" -> "video/x-matroska"
+        "mkv", "matroska" -> VIDEO_MATROSKA
         "mp4", "m4v" -> "video/mp4"
         "webm" -> "video/webm"
         "mov", "qt" -> "video/quicktime"
@@ -947,13 +1225,6 @@ internal fun mediaItemMimeType(
  */
 internal fun shouldSkipTrackReselection(playbackState: Int, timelineEmpty: Boolean): Boolean =
     playbackState == Player.STATE_IDLE || timelineEmpty
-
-/**
- * [this] plus the local-route marker. Only `/api/` media is ever marked, never a
- * proxy URL, so captured proxy headers come back as they are.
- */
-private fun Map<String, String>.withLocalRoute(marker: Map<String, String>): Map<String, String> =
-    if (marker.isEmpty()) this else this + marker
 
 /**
  * Whether [this] is the [issued] stream URL or, with [includeDirectory], a

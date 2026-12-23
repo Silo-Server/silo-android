@@ -1,5 +1,11 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.ui.semantics.Role
+import org.siloserver.silo.android.ui.components.SiloMenuItem
+import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
@@ -13,31 +19,19 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.VideoLibrary
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
@@ -52,13 +46,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import org.siloserver.silo.android.ui.theme.DarkOutline
-import org.siloserver.silo.android.ui.theme.DarkSurface
-import org.siloserver.silo.android.ui.theme.DarkSurfaceVariant
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -71,6 +61,7 @@ import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
 import org.siloserver.silo.player.DolbyVisionDetection
+import org.siloserver.silo.player.meaningfulAudioTitle
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.trackLanguageEnglishName
 import org.siloserver.silo.playback.autoVersion
@@ -82,60 +73,66 @@ import org.siloserver.silo.playback.selectDetailPlaybackVersion
  * while the current value and disclosure chevron trail. Rows deliberately do
  * not draw their own boxes; the three controls share one rounded container.
  *
- * [interactive] = false when the group holds a single real choice (one
- * version, one audio track, one subtitle track), mirroring Apple's
- * `DetailPlaybackFormatting.shouldEnable*Selector`. The row then keeps its
- * box and its value but drops the chevron and the tap target: a picker whose
- * only outcome is the value already printed is a dead end, not a choice. The
- * "Auto"/"Off" rows the sheets prepend are pseudo-entries and do not count.
+ * [menu] holds the choices, and is null when there is only one, mirroring
+ * Apple's `DetailPlaybackFormatting.shouldEnable*Selector`. The row then keeps
+ * its value but drops the chevrons and the tap target: a menu whose only
+ * outcome is the value already printed is a dead end, not a choice. "Auto"
+ * doesn't count as one; "Off" does, for subtitles.
  */
 @Composable
 fun TrackSelectorRow(
     icon: ImageVector,
     label: String,
     value: String,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    interactive: Boolean = true,
+    menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit)?,
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (interactive) Modifier.clickable(onClick = onClick) else Modifier)
-            .heightIn(min = 44.dp)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(modifier = Modifier.width(20.dp), contentAlignment = Alignment.CenterStart) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(13.dp),
-                tint = Color.White.copy(alpha = 0.55f),
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (menu != null) Modifier.clickable(role = Role.DropdownList) { expanded = true } else Modifier)
+                .heightIn(min = 44.dp)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(modifier = Modifier.width(20.dp), contentAlignment = Alignment.CenterStart) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(17.dp),
+                    tint = Color.White.copy(alpha = 0.55f),
+                )
+            }
+            Text(
+                text = label,
+                fontSize = 14.sp,
+                color = Color.White.copy(alpha = 0.72f),
+                fontWeight = FontWeight.Medium,
             )
+            Text(
+                text = value,
+                fontSize = 14.sp,
+                color = Color.White,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(1f),
+            )
+            if (menu != null) {
+                Icon(
+                    imageVector = Icons.Rounded.UnfoldMore,
+                    contentDescription = stringResource(CommonR.string.detail_picker_select),
+                    modifier = Modifier.size(16.dp),
+                    tint = Color.White.copy(alpha = 0.45f),
+                )
+            }
         }
-        Text(
-            text = label,
-            fontSize = 14.sp,
-            color = Color.White.copy(alpha = 0.72f),
-            fontWeight = FontWeight.Medium,
-        )
-        Text(
-            text = value,
-            fontSize = 14.sp,
-            color = Color.White,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f),
-        )
-        if (interactive) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = stringResource(CommonR.string.detail_picker_select),
-                modifier = Modifier.size(11.dp),
-                tint = Color.White.copy(alpha = 0.35f),
-            )
+        if (menu != null) {
+            SiloDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                menu { expanded = false }
+            }
         }
     }
 }
@@ -220,8 +217,6 @@ fun EditionVersionSelectorRows(
     onVersionSelected: (Int?) -> Unit,
     onEditionSelected: (String) -> Unit,
 ) {
-    var showEditionPicker by remember(detail.contentId) { mutableStateOf(false) }
-    var showVersionPicker by remember(detail.contentId) { mutableStateOf(false) }
     val selectedVersion = detail.versions.getOrNull(selectedVersionIndex)
     val editions = playbackEditions(detail.versions, detail.playbackVariants)
     val showEditions = editions.hasEditionChoices()
@@ -235,319 +230,148 @@ fun EditionVersionSelectorRows(
             icon = Icons.Outlined.Layers,
             label = stringResource(CommonR.string.detail_edition),
             value = currentEdition?.label.orEmpty(),
-            onClick = { showEditionPicker = true },
-        )
+        ) { close ->
+            editions.forEach { edition ->
+                SiloMenuItem(
+                    label = edition.label,
+                    detail = formatVersionMenuLabel(resources, edition.autoVersion(preferredQuality)),
+                    checked = edition.id == currentEdition?.id,
+                    onClick = {
+                        close()
+                        onEditionSelected(edition.id)
+                    },
+                )
+            }
+        }
         PlaybackSelectorDivider()
+    }
+    val versionMenu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
+        SiloMenuItem(
+            label = stringResource(CommonR.string.detail_auto),
+            detail = stringResource(CommonR.string.detail_picker_bestVersion),
+            checked = isAutoVersion,
+            onClick = {
+                close()
+                onVersionSelected(null)
+            },
+        )
+        versions.forEach { version ->
+            SiloMenuItem(
+                label = formatVersionTitle(resources, version),
+                detail = formatVersionSubtitle(resources, version),
+                checked = !isAutoVersion && version.fileId == selectedVersion?.fileId,
+                onClick = {
+                    close()
+                    detail.versions.indexOfFirst { it.fileId == version.fileId }
+                        .takeIf { it >= 0 }?.let(onVersionSelected)
+                },
+            )
+        }
     }
     TrackSelectorRow(
         icon = Icons.Outlined.VideoLibrary,
         label = stringResource(CommonR.string.detail_version),
         value = formatVersionValueLabel(resources, selectedVersion, isAutoVersion),
-        onClick = { showVersionPicker = true },
-        interactive = versions.size > 1,
+        menu = versionMenu.takeIf { versions.size > 1 },
     )
-    if (showEditionPicker) {
-        PickerSheetScaffold(
-            title = stringResource(CommonR.string.detail_picker_selectEdition),
-            onDismiss = { showEditionPicker = false },
-        ) {
-            itemsIndexed(editions) { index, edition ->
-                PickerItem(
-                    title = edition.label,
-                    subtitle = formatVersionMenuLabel(resources, edition.autoVersion(preferredQuality)),
-                    badges = emptyList(),
-                    isSelected = edition.id == currentEdition?.id,
-                    onClick = {
-                        onEditionSelected(edition.id)
-                        showEditionPicker = false
-                    },
-                )
-                if (index < editions.lastIndex) HorizontalDivider(color = DarkOutline)
-            }
-        }
-    }
-    if (showVersionPicker) {
-        VersionPickerSheet(
-            versions = versions,
-            selectedIndex = versions.indexOfFirst { it.fileId == selectedVersion?.fileId }
-                .takeIf { it >= 0 && !isAutoVersion },
-            onSelect = { index ->
-                if (index == null) {
-                    onVersionSelected(null)
-                } else {
-                    detail.versions.indexOfFirst { it.fileId == versions[index].fileId }
-                        .takeIf { it >= 0 }?.let(onVersionSelected)
-                }
-                showVersionPicker = false
-            },
-            onDismiss = { showVersionPicker = false },
-        )
-    }
 }
 
-// ── Bottom sheet pickers ──────────────────────────────────────
-
-@OptIn(ExperimentalMaterial3Api::class)
+/** The Audio row of a [PlaybackSelectorCard]. [selectedIndex] is null for Auto. */
 @Composable
-fun VersionPickerSheet(
-    versions: List<FileVersion>,
-    selectedIndex: Int?,
-    onSelect: (Int?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val resources = localizedResources()
-    PickerSheetScaffold(title = stringResource(CommonR.string.detail_picker_selectVersion), onDismiss = onDismiss) {
-        item {
-            PickerItem(
-                title = stringResource(CommonR.string.detail_auto),
-                subtitle = stringResource(CommonR.string.detail_picker_bestVersion),
-                badges = emptyList(),
-                isSelected = selectedIndex == null,
-                onClick = { onSelect(null) },
-            )
-            if (versions.isNotEmpty()) {
-                HorizontalDivider(color = DarkOutline)
-            }
-        }
-
-        itemsIndexed(versions) { index, version ->
-            PickerItem(
-                title = formatVersionTitle(resources, version),
-                subtitle = formatVersionSubtitle(resources, version),
-                badges = buildVersionBadges(version),
-                isSelected = index == selectedIndex,
-                onClick = { onSelect(index) },
-            )
-            if (index < versions.lastIndex) {
-                HorizontalDivider(color = DarkOutline)
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AudioPickerSheet(
+fun AudioSelectorRow(
+    value: String,
     tracks: List<AudioTrack>,
     selectedIndex: Int?,
     onSelect: (Int?) -> Unit,
-    onDismiss: () -> Unit,
 ) {
     val resources = localizedResources()
-    PickerSheetScaffold(title = stringResource(CommonR.string.detail_picker_selectAudioTrack), onDismiss = onDismiss) {
-        item {
-            PickerItem(
-                title = stringResource(CommonR.string.detail_auto),
-                subtitle = stringResource(CommonR.string.detail_picker_fileDefaultTrack),
-                badges = emptyList(),
-                isSelected = selectedIndex == null,
-                onClick = { onSelect(null) },
+    val menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
+        SiloMenuItem(
+            label = stringResource(CommonR.string.detail_auto),
+            detail = stringResource(CommonR.string.detail_picker_fileDefaultTrack),
+            checked = selectedIndex == null,
+            onClick = {
+                close()
+                onSelect(null)
+            },
+        )
+        tracks.forEachIndexed { index, track ->
+            SiloMenuItem(
+                label = formatAudioTitle(resources, track, index),
+                detail = menuDetail(formatAudioSubtitle(resources, track), buildAudioBadges(resources, track)),
+                checked = index == selectedIndex,
+                onClick = {
+                    close()
+                    onSelect(index)
+                },
             )
-            if (tracks.isNotEmpty()) {
-                HorizontalDivider(color = DarkOutline)
-            }
-        }
-
-        itemsIndexed(tracks) { index, track ->
-            PickerItem(
-                title = formatAudioTitle(resources, track, index),
-                subtitle = formatAudioSubtitle(resources, track),
-                badges = buildAudioBadges(resources, track),
-                isSelected = index == selectedIndex,
-                onClick = { onSelect(index) },
-            )
-            if (index < tracks.lastIndex) {
-                HorizontalDivider(color = DarkOutline)
-            }
         }
     }
+    TrackSelectorRow(
+        icon = Icons.AutoMirrored.Outlined.VolumeUp,
+        label = stringResource(CommonR.string.detail_audio),
+        value = value,
+        menu = menu.takeIf { tracks.size > 1 },
+    )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** The Subtitles row of a [PlaybackSelectorCard]. [selectedIndex] is null for Auto and -1 for Off. */
 @Composable
-fun SubtitlePickerSheet(
+fun SubtitleSelectorRow(
+    value: String,
     tracks: List<SubtitleTrack>,
     selectedIndex: Int?,
     onSelect: (Int?) -> Unit,
-    onDismiss: () -> Unit,
 ) {
     val resources = localizedResources()
-    PickerSheetScaffold(title = stringResource(CommonR.string.detail_picker_selectSubtitles), onDismiss = onDismiss) {
-        item {
-            PickerItem(
-                title = stringResource(CommonR.string.detail_auto),
-                subtitle = stringResource(CommonR.string.detail_picker_fileDefaultTrack),
-                badges = emptyList(),
-                isSelected = selectedIndex == null,
-                onClick = { onSelect(null) },
-            )
-            HorizontalDivider(color = DarkOutline)
-        }
-
-        // Off option
-        item {
-            PickerItem(
-                title = stringResource(CommonR.string.detail_off),
-                subtitle = stringResource(CommonR.string.detail_picker_noSubtitles),
-                badges = emptyList(),
-                isSelected = selectedIndex == -1,
-                onClick = { onSelect(-1) },
-            )
-            if (tracks.isNotEmpty()) {
-                HorizontalDivider(color = DarkOutline)
-            }
-        }
-
-        itemsIndexed(tracks) { index, track ->
+    val menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
+        SiloMenuItem(
+            label = stringResource(CommonR.string.detail_auto),
+            detail = stringResource(CommonR.string.detail_picker_fileDefaultTrack),
+            checked = selectedIndex == null,
+            onClick = {
+                close()
+                onSelect(null)
+            },
+        )
+        SiloMenuItem(
+            label = stringResource(CommonR.string.detail_off),
+            detail = stringResource(CommonR.string.detail_picker_noSubtitles),
+            checked = selectedIndex == -1,
+            onClick = {
+                close()
+                onSelect(-1)
+            },
+        )
+        tracks.forEachIndexed { index, track ->
             // A track the server has no way to show stays listed, disabled.
             val unplayable = track.isUnplayableSubtitle()
-            PickerItem(
-                title = formatSubtitleTitle(resources, track, index),
-                subtitle = if (unplayable) {
+            SiloMenuItem(
+                label = formatSubtitleTitle(resources, track, index),
+                detail = if (unplayable) {
                     stringResource(CommonR.string.subtitle_trackUnsupportedFormat)
                 } else {
-                    formatSubtitleSubtitle(resources, track)
+                    menuDetail(formatSubtitleSubtitle(resources, track), buildSubtitleBadges(resources, track))
                 },
-                badges = buildSubtitleBadges(resources, track),
-                isSelected = index == selectedIndex,
+                checked = index == selectedIndex,
                 enabled = !unplayable,
-                onClick = { onSelect(index) },
-            )
-            if (index < tracks.lastIndex) {
-                HorizontalDivider(color = DarkOutline)
-            }
-        }
-    }
-}
-
-/**
- * Shared bottom-sheet chrome for the three playback pickers, matching the
- * detail page's card language: a plain header followed by a bordered,
- * rounded options card (same DarkSurfaceVariant @0.7 + 1dp DarkOutline
- * treatment as [TrackSelectorRow]) instead of a full-bleed M3 list.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PickerSheetScaffold(
-    title: String,
-    onDismiss: () -> Unit,
-    content: LazyListScope.() -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = DarkSurface,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-
-        Column(
-            modifier = Modifier
-                .padding(horizontal = 16.dp)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(DarkSurfaceVariant.copy(alpha = 0.7f))
-                .border(1.dp, DarkOutline, RoundedCornerShape(12.dp)),
-        ) {
-            LazyColumn(
-                modifier = Modifier.heightIn(max = 420.dp),
-                content = content,
+                onClick = {
+                    close()
+                    onSelect(index)
+                },
             )
         }
-
-        // Insets first, then the fixed gap — the other order would clamp the
-        // spacer to 16.dp and swallow the nav-bar inset entirely.
-        Spacer(
-            modifier = Modifier
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .height(16.dp),
-        )
     }
-}
-
-@Composable
-private fun PickerItem(
-    title: String,
-    subtitle: String,
-    badges: List<String>,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.4f)
-            .background(if (isSelected) Color.White.copy(alpha = 0.06f) else Color.Transparent)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                badges.forEach { badge ->
-                    BadgePill(text = badge)
-                }
-            }
-            if (subtitle.isNotBlank()) {
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-        }
-        Spacer(modifier = Modifier.width(12.dp))
-        Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-            if (isSelected) {
-                Icon(
-                    imageVector = Icons.Outlined.Check,
-                    contentDescription = stringResource(CommonR.string.detail_picker_selected),
-                    tint = Color.White,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BadgePill(text: String) {
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier
-            .background(
-                Color.White.copy(alpha = 0.08f),
-                RoundedCornerShape(4.dp),
-            )
-            .padding(horizontal = 5.dp, vertical = 2.dp),
+    TrackSelectorRow(
+        icon = Icons.Outlined.ClosedCaption,
+        label = stringResource(CommonR.string.detail_subtitles),
+        value = value,
+        menu = menu.takeIf { tracks.isNotEmpty() },
     )
 }
+
+private fun menuDetail(format: String, traits: List<String>): String =
+    (listOf(format) + traits).filter { it.isNotBlank() }.joinToString(" \u00B7 ")
 
 // ── Display version ───────────────────────────────────────────
 
@@ -688,7 +512,7 @@ fun formatVersionMenuLabel(resources: Resources, version: FileVersion): String {
 fun formatAudioLabel(resources: Resources, track: AudioTrack?): String {
     if (track == null) return resources.getString(CommonR.string.detail_auto)
     val parts = mutableListOf<String>()
-    trackHeadline(track.language, track.title)?.let { parts.add(it) }
+    audioHeadline(track)?.let { parts.add(it) }
     track.channelLayout?.let { parts.add(it) }
         ?: track.channels?.let { parts.add(resources.getString(CommonR.string.detail_channels, LocaleFormat.integer(it))) }
     return parts.joinToString(" \u00B7 ").ifBlank { resources.getString(CommonR.string.detail_track, LocaleFormat.integer(1)) }
@@ -702,16 +526,30 @@ fun formatSubtitleLabel(resources: Resources, track: SubtitleTrack?): String {
     return parts.joinToString(" \u00B7 ").ifBlank { resources.getString(CommonR.string.detail_trackFallback) }
 }
 
+/** An audio track's language, then what its title adds ([meaningfulAudioTitle]). Null when neither says anything. */
+private fun audioHeadline(track: AudioTrack): String? = listOfNotNull(
+    trackLanguageName(track.language),
+    meaningfulAudioTitle(track.title, track.language, LocaleFormat.interfaceLocale()),
+).joinToString(" \u00B7 ").ifEmpty { null }
+
+private fun trackLanguageCode(language: String?): String? =
+    language?.trim()?.takeUnless { it.isEmpty() || it.equals("und", ignoreCase = true) }
+
+/** The language as a row names it: "English", or the raw code when it has no name. */
+internal fun trackLanguageName(language: String?): String? {
+    val code = trackLanguageCode(language)
+    return trackLanguageDisplayName(code, LocaleFormat.interfaceLocale()) ?: code?.uppercase()
+}
+
 /**
- * How a track is named in the pickers: its language, then what its title
- * adds ("SDH", "Director's Commentary"). Codec names are stripped from the
- * title ("AAC (Advanced Audio Coding)", "Commentary (AC3)", "SUBRIP"), as is
- * the language itself, and the title is dropped only when nothing else
- * remains — as on TV and Apple. Null when neither says anything.
+ * How a subtitle track is named in the picker: its language, then what its
+ * title adds ("SDH", "Signs"). Codec names ("SUBRIP") and the language itself
+ * are stripped from the title, which is dropped only when nothing else
+ * remains, as on TV and Apple. Null when neither says anything.
  */
 internal fun trackHeadline(language: String?, title: String?): String? {
-    val code = language?.trim()?.takeUnless { it.isEmpty() || it.equals("und", ignoreCase = true) }
-    val name = trackLanguageDisplayName(code, LocaleFormat.interfaceLocale()) ?: code?.uppercase()
+    val code = trackLanguageCode(language)
+    val name = trackLanguageName(language)
     // Titles name the language in English ("English SDH"), whatever the interface shows.
     val extra = title?.let { meaningfulTrackTitle(it, listOfNotNull(name, trackLanguageEnglishName(code), code).distinct()) }
     return listOfNotNull(name, extra).joinToString(" \u00B7 ").takeIf { it.isNotBlank() }
@@ -756,12 +594,6 @@ private fun formatVersionSubtitle(resources: Resources, version: FileVersion): S
         parts.add(sizeStr)
     }
     return parts.joinToString(" \u00B7 ")
-}
-
-private fun buildVersionBadges(version: FileVersion): List<String> {
-    val badges = mutableListOf<String>()
-    formatHdrBadge(version)?.let { badges.add(it) }
-    return badges
 }
 
 private fun formatResolutionLabel(raw: String?): String? {
@@ -824,8 +656,6 @@ private fun formatHdrLabel(version: FileVersion): String? {
     }
 }
 
-private fun formatHdrBadge(version: FileVersion): String? = formatHdrLabel(version)
-
 private fun formatPrimaryAudioSummary(resources: Resources, version: FileVersion): String? {
     val track = version.audioTracks
         ?.firstOrNull { it.isDefault }
@@ -868,7 +698,7 @@ private fun formatCompactAudioLayout(resources: Resources, track: AudioTrack): S
 }
 
 private fun formatAudioTitle(resources: Resources, track: AudioTrack, index: Int): String {
-    return trackHeadline(track.language, track.title) ?: track.title
+    return audioHeadline(track)
         ?: resources.getString(CommonR.string.detail_audioTrackNumber, LocaleFormat.integer(index + 1))
 }
 

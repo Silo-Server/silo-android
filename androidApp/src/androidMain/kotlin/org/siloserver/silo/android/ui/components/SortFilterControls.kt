@@ -16,13 +16,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Sort
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -116,19 +114,10 @@ fun SortFilterControlsRow(
                 ) {
                     sortOptions.forEach { option ->
                         val selected = option.id == selectedSortId
-                        if (option.dividerAbove) HorizontalDivider()
-                        SiloDropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (selected) option.selectedLabel else option.label,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                )
-                            },
-                            trailingIcon = if (selected) {
-                                { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
-                            } else {
-                                null
-                            },
+                        SiloMenuItem(
+                            label = if (selected) option.selectedLabel else option.label,
+                            checked = selected,
+                            showDivider = option.dividerAbove,
                             onClick = {
                                 onSelectSort(option.id)
                                 if (!(selected && option.flipsOnReselect)) sortMenuOpen = false

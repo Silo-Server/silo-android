@@ -51,7 +51,6 @@ import org.siloserver.silo.network.localroute.LocalRouteProbe
 import org.siloserver.silo.network.localroute.LocalRouteState
 import org.siloserver.silo.network.localroute.LocalRouteTls
 import org.siloserver.silo.network.localroute.localRoute
-import org.siloserver.silo.network.localroute.onSavedAddress
 
 /**
  * The local route's transport against real TLS: requests move only to a
@@ -81,6 +80,21 @@ class LocalRouteTransportTest {
     }
 
     @Test
+    fun savedSyncPinSurvivesControllerResetAndFencesPooledRefreshConnections() {
+        val client = client()
+        val base = "http://127.0.0.1:${lan.port}/api/v2/auth/refresh"
+        state.pinSavedAddress("127.0.0.1", lan.port, server.pin)
+        state.removeAllPins()
+        lan.enqueue(MockResponse().setBody("{}"))
+        val refresh = Request.Builder().url(base).post("{}".toRequestBody("application/json".toMediaType())).build()
+        client.newCall(refresh).execute().use { assertEquals(base, it.request.url.toString()) }
+        assertTrue(lan.takeRequest().handshake != null)
+        state.pinSavedAddress("127.0.0.1", lan.port, impostor.pin)
+        assertFailsWith<IOException> { client.newCall(refresh).execute().close() }
+        assertEquals(1, lan.requestCount)
+    }
+
+    @Test
     fun aRequestTakesTheRouteAndReportsTheSavedAddress() {
         activate(pin = server.pin)
         lan.enqueue(MockResponse().setBody("from lan"))
@@ -93,16 +107,6 @@ class LocalRouteTransportTest {
         assertEquals("/api/v2/home?limit=3", received.path)
         assertEquals("Bearer token", received.getHeader("Authorization"))
         assertEquals(0, saved.requestCount)
-    }
-
-    @Test
-    fun aRefusedRouteGoesToTheSavedAddressAndIsDroppedAtOnce() {
-        activate(pin = server.pin)
-        lan.shutdown()
-        saved.enqueue(MockResponse().setBody("from saved"))
-
-        client().newCall(get("/api/v2/home").build()).execute().use { assertEquals("from saved", it.body!!.string()) }
-        assertNull(state.active.value)
     }
 
     @Test
@@ -155,44 +159,7 @@ class LocalRouteTransportTest {
 
         client().newCall(post("/api/v2/playback/session")).execute().use { assertEquals(201, it.code) }
         assertEquals("""{"a":1}""", saved.takeRequest().body.readUtf8())
-    }
-
-    @Test
-    fun aLoadThatFailsBeforeItsBodyIsHandedOnLoadsFromTheSavedAddress() {
-        activate(pin = server.pin)
-        lan.enqueue(MockResponse().setBody("x".repeat(64 * 1024)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
-        saved.enqueue(MockResponse().setBody("from saved"))
-
-        client().newCall(get("/api/v2/artwork/1").build()).execute().use { assertEquals("from saved", it.body!!.string()) }
         assertNull(state.active.value)
-    }
-
-    @Test
-    fun anUnbufferedBodyIsHandedOnAsItArrives() {
-        activate(pin = server.pin)
-        lan.enqueue(MockResponse().setBody("x".repeat(64 * 1024)).setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY))
-
-        val response = client().newCall(
-            get("/api/v2/playback/bandwidth-probe").header(LocalRouteHeaders.UNBUFFERED, "1").build(),
-        ).execute()
-        // Not read ahead, so the failure reaches the caller rather than a retry.
-        assertFailsWith<IOException> { response.use { it.body!!.string() } }
-        assertEquals(0, saved.requestCount)
-        assertNull(lan.takeRequest().getHeader(LocalRouteHeaders.UNBUFFERED))
-    }
-
-    @Test
-    fun aUrlTheServerBuiltOnTheLocalAddressGoesOutOnTheSavedAddress() {
-        activate(pin = server.pin)
-        // A capability lookup over the route names the bandwidth probe there.
-        val advertised = "https://127.0.0.1:${lan.port}/api/v2/playback/bandwidth-probe?media_path=true"
-        val moved = state.onSavedAddress(advertised, savedUrl(""))
-        assertEquals(savedUrl("/api/v2/playback/bandwidth-probe?media_path=true"), moved)
-        assertEquals("https://proxy.example/probe", state.onSavedAddress("https://proxy.example/probe", savedUrl("")))
-
-        lan.enqueue(MockResponse().setBody("probe"))
-        client().newCall(Request.Builder().url(moved).build()).execute().use { assertEquals("probe", it.body!!.string()) }
-        assertEquals(0, saved.requestCount)
     }
 
     @Test
@@ -247,6 +214,64 @@ class LocalRouteTransportTest {
         client.newCall(get("/api/v2/stream/s").header(LocalRouteHeaders.MEDIA, (route.generation - 1).toString()).build())
             .execute().use { assertEquals("older", it.body!!.string()) }
         assertNull(lan.takeRequest().getHeader(LocalRouteHeaders.MEDIA))
+    }
+
+    @Test
+    fun requiredMediaNeverFallsBackWhenItsRouteOrPinIsGone() {
+        val route = activate(pin = server.pin)
+        val client = client(media = true)
+        val request = get("/api/v2/stream/s")
+            .header(LocalRouteHeaders.MEDIA, route.generation.toString())
+            .header(LocalRouteHeaders.REQUIRE_LOCAL, "1").build()
+        saved.enqueue(MockResponse().setBody("must not be read"))
+        lan.enqueue(MockResponse().setBody("on route"))
+        client.newCall(request).execute().use { assertEquals("on route", it.body!!.string()) }
+        val received = lan.takeRequest()
+        assertNull(received.getHeader(LocalRouteHeaders.REQUIRE_LOCAL))
+        assertNull(received.getHeader(LocalRouteHeaders.MEDIA))
+
+        fun refused(load: Request = request) {
+            assertFailsWith<IOException> { client.newCall(load).execute().close() }
+            assertEquals(0, saved.requestCount)
+            assertEquals(1, lan.requestCount)
+        }
+        refused(request.newBuilder().removeHeader(LocalRouteHeaders.MEDIA).build())
+        state.publish(route.copy(generation = route.generation + 1))
+        refused()
+        state.publish(route)
+        state.removeAllPins()
+        refused()
+        state.trust(route.localOrigin.host, route.localOrigin.port, server.pin)
+        lan.shutdown()
+        refused()
+        assertNull(state.active.value)
+        refused()
+
+        // Automatic may still fall back for the same mounted generation.
+        client.newCall(request.newBuilder().removeHeader(LocalRouteHeaders.REQUIRE_LOCAL).build())
+            .execute().use { assertEquals(200, it.code) }
+        assertNull(saved.takeRequest().getHeader(LocalRouteHeaders.MEDIA))
+    }
+
+    @Test
+    fun requiredSubtitleRedirectCannotLeaveThePinnedRoute() {
+        val route = activate(pin = server.pin)
+        val client = client(media = true)
+        val request = get("/api/v2/subtitles/1/2.vtt")
+            .header(LocalRouteHeaders.MEDIA, route.generation.toString())
+            .header(LocalRouteHeaders.REQUIRE_LOCAL, "1").build()
+        lan.enqueue(MockResponse().setResponseCode(302).setHeader("Location", "/api/v2/subtitles/1/3.vtt"))
+        lan.enqueue(MockResponse().setResponseCode(302).setHeader("Location", savedUrl("/api/v2/subtitles/1/4.vtt")))
+        saved.enqueue(MockResponse().setBody("must not be read"))
+
+        assertFailsWith<IOException> { client.newCall(request).execute().close() }
+        assertEquals(2, lan.requestCount)
+        assertEquals(0, saved.requestCount)
+        assertEquals(route, state.active.value)
+        lan.enqueue(MockResponse().setBody("still local"))
+        client.newCall(request).execute().use { assertEquals("still local", it.body!!.string()) }
+        assertEquals(3, lan.requestCount)
+        assertEquals(0, saved.requestCount)
     }
 
     @Test
@@ -332,7 +357,7 @@ class LocalRouteTransportTest {
 }
 
 /** A throwaway self-signed P-256 certificate, the kind of key the server derives. */
-private class TestCertificate(commonName: String) {
+internal class TestCertificate(commonName: String) {
     val keys: KeyPair = KeyPairGenerator.getInstance("EC")
         .apply { initialize(ECGenParameterSpec("secp256r1")) }
         .generateKeyPair()

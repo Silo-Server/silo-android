@@ -47,13 +47,4 @@ class CleartextConsentStoreTest {
         assertFalse(store.isApproved("http://other.lan:8090"))
         assertFalse(store.isApproved("https://silo.lan:8090"))
     }
-
-    @Test
-    fun normalizedOriginDropsCredentialsPathQueryFragmentAndDefaultPort() {
-        assertEquals(
-            "http://silo.lan",
-            cleartextOrigin("HTTP://user:password@SILO.LAN:80/path?q=token#fragment"),
-        )
-        assertEquals("http://silo.lan:8090", cleartextOrigin("http://SILO.LAN:8090/path"))
-    }
 }

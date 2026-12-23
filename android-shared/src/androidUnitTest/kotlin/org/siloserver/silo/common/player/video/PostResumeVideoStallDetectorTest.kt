@@ -8,66 +8,66 @@ class PostResumeVideoStallDetectorTest {
     @Test
     fun performsBoundedSeekThenReprepareWhenClockAdvancesWithoutFrames() {
         val detector = PostResumeVideoStallDetector(1_000, 1_000, 500, 2_000)
+        val counters = Any()
         detector.onMounted("session")
         detector.onFirstFrameRendered()
-        detector.onIsPlayingChanged("session", false, 0, 10_000, 20)
-        detector.onIsPlayingChanged("session", true, 100, 10_000, 20)
+        detector.onIsPlayingChanged("session", isPlaying = false, playWhenReady = false)
+        detector.onIsPlayingChanged("session", isPlaying = true, playWhenReady = true)
 
-        assertNull(detector.sample("session", 500, true, true, true, 10_600, 60_000, 20))
+        assertNull(detector.sample("session", 100, true, true, true, 10_000, 60_000, 20, counters))
+        assertNull(detector.sample("session", 500, true, true, true, 10_600, 60_000, 20, counters))
         assertEquals(
             PostResumeVideoStallDetector.Signal.SeekBack,
-            detector.sample("session", 1_100, true, true, true, 11_100, 60_000, 20),
+            detector.sample("session", 1_100, true, true, true, 11_100, 60_000, 20, counters),
         )
         assertEquals(
             PostResumeVideoStallDetector.Signal.Reprepare,
-            detector.sample("session", 2_100, true, true, true, 12_000, 60_000, 20),
+            detector.sample("session", 2_100, true, true, true, 12_000, 60_000, 20, counters),
         )
         assertEquals(
             PostResumeVideoStallDetector.Signal.Failed("client_surface_recovery_v1"),
-            detector.sample("session", 3_100, true, true, true, 13_000, 60_000, 20),
+            detector.sample("session", 3_100, true, true, true, 13_000, 60_000, 20, counters),
         )
-        assertNull(detector.sample("session", 4_100, true, true, true, 14_000, 60_000, 20))
+        assertNull(detector.sample("session", 4_100, true, true, true, 14_000, 60_000, 20, counters))
     }
 
     @Test
-    fun frameProgressCancelsRecovery() {
+    fun briefRebufferWhilePlayWhenReadyDoesNotArmDetector() {
         val detector = PostResumeVideoStallDetector(1_000, 1_000, 500, 2_000)
+        val counters = Any()
         detector.onMounted("session")
         detector.onFirstFrameRendered()
-        detector.onIsPlayingChanged("session", false, 0, 10_000, 20)
-        detector.onIsPlayingChanged("session", true, 100, 10_000, 20)
 
-        assertNull(detector.sample("session", 1_100, true, true, true, 11_000, 60_000, 21))
-        assertNull(detector.sample("session", 3_000, true, true, true, 13_000, 60_000, 21))
+        // Mid-playback rebuffer: isPlaying drops to false while playWhenReady stays true and unsuppressed.
+        detector.onIsPlayingChanged("session", isPlaying = false, playWhenReady = true, isSuppressed = false)
+        detector.onIsPlayingChanged("session", isPlaying = true, playWhenReady = true, isSuppressed = false)
+
+        assertNull(detector.sample("session", 100, true, true, true, 10_000, 60_000, 20, counters))
+        assertNull(detector.sample("session", 2_000, true, true, true, 12_000, 60_000, 20, counters))
+        assertNull(detector.sample("session", 5_000, true, true, true, 15_000, 60_000, 20, counters))
     }
 
     @Test
-    fun ignoresStartupAndEndOfMedia() {
+    fun counterInstanceReplacementRebaselinesEvenWhenNewCountIsHigher() {
         val detector = PostResumeVideoStallDetector(1_000, 1_000, 500, 2_000)
-        detector.onMounted("session")
-        detector.onIsPlayingChanged("session", false, 0, 0, 0)
-        detector.onIsPlayingChanged("session", true, 100, 0, 0)
-        assertNull(detector.sample("session", 2_000, true, true, true, 1_500, 60_000, 0))
-
-        detector.onIsPlayingChanged("session", false, 2_100, 58_000, 20)
-        detector.onIsPlayingChanged("session", true, 2_200, 58_000, 20)
-        assertNull(detector.sample("session", 4_000, true, true, true, 59_000, 60_000, 20))
-    }
-
-    @Test
-    fun pauseDuringRecoveryDoesNotCountTowardTheStageDeadline() {
-        val detector = PostResumeVideoStallDetector(1_000, 1_000, 500, 2_000)
+        val firstCounters = Any()
+        val replacementCounters = Any()
         detector.onMounted("session")
         detector.onFirstFrameRendered()
-        detector.onIsPlayingChanged("session", false, 0, 10_000, 20)
-        detector.onIsPlayingChanged("session", true, 100, 10_000, 20)
-        detector.onIsPlayingChanged("session", false, 500, 10_400, 20)
-        detector.onIsPlayingChanged("session", true, 10_000, 10_400, 20)
+        detector.onIsPlayingChanged("session", isPlaying = false, playWhenReady = false)
+        detector.onIsPlayingChanged("session", isPlaying = true, playWhenReady = true)
 
-        assertNull(detector.sample("session", 10_500, true, true, true, 11_000, 60_000, 20))
+        assertNull(detector.sample("session", 100, true, true, true, 10_000, 60_000, 1, firstCounters))
         assertEquals(
             PostResumeVideoStallDetector.Signal.SeekBack,
-            detector.sample("session", 11_000, true, true, true, 11_500, 60_000, 20),
+            detector.sample("session", 1_100, true, true, true, 11_100, 60_000, 1, firstCounters),
+        )
+        // Fresh DecoderCounters already observed at count 2 (higher than old count 1) must
+        // re-baseline rather than immediately declaring recovery on a wedged replacement decoder.
+        assertNull(detector.sample("session", 1_500, true, true, true, 11_500, 60_000, 2, replacementCounters))
+        assertEquals(
+            PostResumeVideoStallDetector.Signal.Reprepare,
+            detector.sample("session", 2_500, true, true, true, 12_500, 60_000, 2, replacementCounters),
         )
     }
 }

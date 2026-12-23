@@ -23,7 +23,9 @@ import org.siloserver.silo.model.playback.PlaybackDelivery
 interface BufferingPlaybackEventSink {
     fun onPlaying()
     fun onWaiting(cause: BufferingWaitCause)
-    fun onPause()
+
+    /** Stopped: paused, or with [ended], played to the end. */
+    fun onPause(ended: Boolean = false)
     fun onSeek()
     fun onTransportErrorStart()
     fun onTransportErrorEnd()
@@ -35,7 +37,7 @@ fun BufferingQualityController.asPlaybackEventSink(): BufferingPlaybackEventSink
     return object : BufferingPlaybackEventSink {
         override fun onPlaying() = controller.onPlaying()
         override fun onWaiting(cause: BufferingWaitCause) = controller.onWaiting(cause)
-        override fun onPause() = controller.onPause()
+        override fun onPause(ended: Boolean) = controller.onPause(ended)
         override fun onSeek() = controller.onSeek()
         override fun onTransportErrorStart() = controller.onTransportErrorStart()
         override fun onTransportErrorEnd() = controller.onTransportErrorEnd()
@@ -78,7 +80,7 @@ fun BufferingQualityController.asPlaybackEventSink(): BufferingPlaybackEventSink
  *   and decoder failure handling owns it. The adapter checks every
  *   [WAIT_CHECK_MS] while a wait lasts, and at each [sampleBuffer].
  * - `playWhenReady` false, `STATE_ENDED` or `STATE_IDLE` →
- *   [BufferingPlaybackEventSink.onPause].
+ *   [BufferingPlaybackEventSink.onPause], with `ended` on `STATE_ENDED`.
  * - A seek discontinuity → [BufferingPlaybackEventSink.onSeek]. During a
  *   stall it also re-announces the wait as a seek wait, as [markReload] does
  *   for a reload.
@@ -136,6 +138,8 @@ class BufferingQualityPlayerAdapter(
     private val resumeAfterRebufferMs: Long = PlaybackBufferPolicy.REBUFFER_MS.toLong(),
     /** [BufferingQualityController.loadingReplacement]: the controller does not time this plan's waits. */
     private val loadingReplacement: () -> Boolean = { false },
+    /** Reports completed main media loads (`C.DATA_TYPE_MEDIA`, non-text) for post-stall headroom. */
+    private val onMediaLoadCompleted: (bytesLoaded: Long, loadDurationMs: Long, completedAtMs: Long) -> Unit = { _, _, _ -> },
 ) : Player.Listener, AnalyticsListener {
 
     private val sink: BufferingPlaybackEventSink = sink.logged {
@@ -320,20 +324,38 @@ class BufferingQualityPlayerAdapter(
             (transportTroubleActive || (isReceivingData(nowMs) && !loadingReplacement()))
 
     /**
-     * A new plan or mount, delivered as [delivery]. Forgets the seek and
-     * reload flags and the data-arrival history; for a same-plan remount call
-     * [markReload] after this. Transport trouble ends too: a new plan's
-     * transport starts with no outage. Player state is kept, so the
-     * controller's view stays in step; [seed] again when the player instance
-     * changes.
+     * A newly adopted plan, delivered as [delivery]. Forgets the seek and
+     * reload flags, the data-arrival history, and load trouble from the prior
+     * plan. Device offline state is preserved because connectivity belongs to
+     * the device rather than the plan, and while offline, trouble is
+     * re-announced to the sink (since `BufferingQualityController.onPlanAdopted`
+     * clears per-plan trouble before calling [reset]). Player state is kept, so
+     * the controller's view stays in step; [seed] again when the player
+     * instance changes.
      *
      * Call it after `BufferingQualityController.onPlanAdopted`: it re-announces
      * the player's current phase to the new plan. A player that was already
      * buffering when the new media item went in makes no state transition, so
      * without this the new plan would never see its first wait, and a slow
-     * start would go unnoticed.
+     * start would go unnoticed. For a same-plan remount, call [reload] instead.
      */
     fun reset(delivery: PlaybackDelivery?) {
+        resetTransport(delivery, reannounceOffline = true)
+    }
+
+    /**
+     * A same-plan remount, delivered as [delivery], where
+     * `BufferingQualityController.onPlanAdopted` was not called. Resets
+     * per-mount history and load trouble while preserving offline state without
+     * emitting a duplicate `transport_error_start`, then marks the coming wait
+     * as [BufferingWaitCause.RELOAD].
+     */
+    fun reload(delivery: PlaybackDelivery?) {
+        resetTransport(delivery, reannounceOffline = false)
+        markReload()
+    }
+
+    private fun resetTransport(delivery: PlaybackDelivery?, reannounceOffline: Boolean) {
         val segmented =
             delivery == PlaybackDelivery.SERVER_REMUX_HLS || delivery == PlaybackDelivery.SERVER_TRANSCODE_HLS
         outageNoDataMs = if (segmented) OUTAGE_NO_DATA_SEGMENTED_MS else OUTAGE_NO_DATA_MS
@@ -342,7 +364,8 @@ class BufferingQualityPlayerAdapter(
         lastBufferedPositionMs = null
         lastDataAtMs = null
         silenceFloorMs = clock()
-        setTrouble(load = false, offline = false)
+        setTrouble(load = false, offline = offline)
+        if (offline && reannounceOffline) sink.onTransportErrorStart()
         when (phase) {
             Phase.STARVED -> announceWait(BufferingWaitCause.NETWORK)
             Phase.RUNNING -> sink.onPlaying()
@@ -416,6 +439,8 @@ class BufferingQualityPlayerAdapter(
             bytesLoaded = loadEventInfo.bytesLoaded,
             // A playlist refresh says nothing about the video arriving.
             carriesMedia = mediaLoadData.dataType == C.DATA_TYPE_MEDIA,
+            loadDurationMs = loadEventInfo.loadDurationMs,
+            completedAtMs = loadEventInfo.elapsedRealtimeMs.takeIf { it > 0L } ?: clock(),
         )
     }
 
@@ -460,10 +485,18 @@ class BufferingQualityPlayerAdapter(
      * A completed media load with bytes is the plan's data arriving, which
      * ends load trouble. A playlist refresh or an empty load ends nothing.
      */
-    internal fun onLoadFinished(bytesLoaded: Long, carriesMedia: Boolean = true) {
+    internal fun onLoadFinished(
+        bytesLoaded: Long,
+        carriesMedia: Boolean = true,
+        loadDurationMs: Long = 0L,
+        completedAtMs: Long = clock(),
+    ) {
         if (!carriesMedia || bytesLoaded <= 0) return
         lastDataAtMs = clock()
         setTrouble(load = false, offline = offline)
+        if (loadDurationMs > 0L) {
+            onMediaLoadCompleted(bytesLoaded, loadDurationMs, completedAtMs)
+        }
     }
 
     private fun updatePhase() {
@@ -500,7 +533,7 @@ class BufferingQualityPlayerAdapter(
                 checkSilence()
                 scheduleWaitCheck()
             }
-            Phase.STOPPED -> sink.onPause()
+            Phase.STOPPED -> sink.onPause(ended = playbackState == Player.STATE_ENDED)
         }
     }
 
@@ -614,9 +647,9 @@ private fun BufferingPlaybackEventSink.logged(detail: () -> String): BufferingPl
             sink.onWaiting(cause)
         }
 
-        override fun onPause() {
-            log("pause")
-            sink.onPause()
+        override fun onPause(ended: Boolean) {
+            log(if (ended) "pause ended=true" else "pause")
+            sink.onPause(ended)
         }
 
         override fun onSeek() {

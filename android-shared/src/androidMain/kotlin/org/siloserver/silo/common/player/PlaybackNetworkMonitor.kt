@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Handler
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
+import java.net.InetAddress
 
 data class PlaybackNetworkSnapshot(
     val connected: Boolean = false,
@@ -49,6 +51,11 @@ data class PlaybackNetworkSnapshot(
      * change means another network even when the transport is the same.
      */
     val networkId: Long? = null,
+    /**
+     * The interface and routers of the default network ([networkLinkKey]).
+     * Unlike [networkId] it is the same after a reconnect or a restart.
+     */
+    val linkKey: String? = null,
 )
 
 fun interface PlaybackNetworkEvidenceProvider {
@@ -93,6 +100,8 @@ class PlaybackNetworkMonitor(
 
         override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) =
             refresh(network, capabilities)
+
+        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) = refresh(network)
 
         override fun onLost(network: Network) {
             if (network == defaultNetwork) refresh(connectivity.activeNetwork)
@@ -154,6 +163,9 @@ class PlaybackNetworkMonitor(
             dataSaver = isDataSaverEnabled(),
             bandwidthEstimateKbps = measuredBitrateBps?.toKbpsInt(),
             networkId = network?.networkHandle,
+            linkKey = network?.let(connectivity::getLinkProperties)?.let { link ->
+                networkLinkKey(link.interfaceName, link.routes.filter { it.isDefaultRoute }.mapNotNull { it.gateway })
+            },
         )
     }
 
@@ -170,6 +182,7 @@ internal fun playbackNetworkSnapshot(
     dataSaver: Boolean = false,
     bandwidthEstimateKbps: Int? = null,
     networkId: Long? = null,
+    linkKey: String? = null,
 ): PlaybackNetworkSnapshot = PlaybackNetworkSnapshot(
     connected = caps != null,
     validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true,
@@ -181,7 +194,19 @@ internal fun playbackNetworkSnapshot(
     bandwidthEstimateKbps = bandwidthEstimateKbps,
     linkDownstreamKbps = caps?.linkDownstreamBandwidthKbps?.takeIf { it > 0 },
     networkId = networkId.takeIf { caps != null },
+    linkKey = linkKey.takeIf { caps != null },
 )
+
+/**
+ * Names a network by its interface and the addresses of its routers, which
+ * need no permission to read, as the Wi-Fi name would. Two networks whose
+ * routers share an address read as one. The zone Android adds to a link-local
+ * address can change between connections, so it is left out.
+ */
+internal fun networkLinkKey(interfaceName: String?, gateways: List<InetAddress>): String {
+    val routers = gateways.filterNot { it.isAnyLocalAddress }.mapNotNull { it.hostAddress?.substringBefore('%') }
+    return "$interfaceName|${routers.distinct().sorted().joinToString(",")}"
+}
 
 private fun NetworkCapabilities?.transportName(): String = when {
     this == null -> "none"

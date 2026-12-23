@@ -367,7 +367,7 @@ class DefaultWatchTogetherApi(
         call<PickerResponse, PickerResponse>(scope, HttpStatusCode.OK, {
             client.get("${room(roomId)}/picker") { pin(scope, roomToken) }
         }) { body ->
-            require((body.continueTogether + body.watchlistUnion).none { it.item.contentId.isBlank() }) {
+            require(((body.sharedHistory ?: body.continueTogether) + body.watchlistUnion).none { it.item.contentId.isBlank() }) {
                 "The picker returned a card without an id."
             }
             body

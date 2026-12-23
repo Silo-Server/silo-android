@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.filled.Add
@@ -225,7 +227,8 @@ fun TvProfileSelectionScreen(
                         .fillMaxSize()
                         .padding(vertical = 30.dp),
                 ) {
-                    Spacer(Modifier.weight(1f))
+                    val multipleRows = state.profiles.size + 1 > ProfileGridColumns
+                    if (!multipleRows) Spacer(Modifier.weight(1f))
                     Text(
                         text = stringResource(CommonR.string.profiles_headline),
                         fontSize = 32.sp,
@@ -243,7 +246,7 @@ fun TvProfileSelectionScreen(
                         modifier = Modifier.padding(top = 7.dp),
                     )
 
-                    Spacer(modifier = Modifier.height(36.dp))
+                    Spacer(modifier = Modifier.height(if (multipleRows) 12.dp else 36.dp))
 
                     // The screen reloads on every resume, so re-anchoring on
                     // the first tile overrode the viewer's position on every
@@ -292,6 +295,7 @@ fun TvProfileSelectionScreen(
                         if (result == TvObservedFocusResult.Focused) hasAnchored = true
                     }
                     ProfileTileGrid(
+                        modifier = if (multipleRows) Modifier.weight(1f) else Modifier,
                         profiles = state.profiles,
                         isManageMode = state.isManageMode,
                         focusRequesterFor = { id -> tileFocusRequesters.getOrPut(id) { FocusRequester() } },
@@ -310,7 +314,7 @@ fun TvProfileSelectionScreen(
                             modifier = Modifier.padding(top = 18.dp),
                         )
                     }
-                    Spacer(Modifier.weight(1f))
+                    if (multipleRows) Spacer(Modifier.height(12.dp)) else Spacer(Modifier.weight(1f))
                     // Full width, so Down from any avatar column finds the row.
                     Row(
                         modifier = Modifier.fillMaxWidth().focusGroup(),
@@ -449,6 +453,7 @@ fun TvProfileSelectionScreen(
 /** The open account's profiles, up to six columns, then Add. */
 @Composable
 private fun ProfileTileGrid(
+    modifier: Modifier,
     profiles: List<Profile>,
     isManageMode: Boolean,
     focusRequesterFor: (String) -> FocusRequester,
@@ -462,8 +467,14 @@ private fun ProfileTileGrid(
 ) {
     val itemCount = profiles.size + 1
     val rowCount = (itemCount + ProfileGridColumns - 1) / ProfileGridColumns
+    // A scrolling viewport clips the focus animation. Reserve space inside
+    // that viewport for the enlarged avatar and ring at both ends.
+    val scrolling = if (rowCount > 1) {
+        Modifier.verticalScroll(rememberScrollState()).padding(vertical = 20.dp)
+    } else Modifier
     Column(
-        modifier = Modifier
+        modifier = modifier
+            .then(scrolling)
             .focusGroup()
             .onFocusChanged { if (!it.hasFocus) onProfileFocused(null) },
         verticalArrangement = Arrangement.spacedBy(30.dp),

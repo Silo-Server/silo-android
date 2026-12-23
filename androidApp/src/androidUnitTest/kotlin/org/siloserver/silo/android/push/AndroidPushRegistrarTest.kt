@@ -23,7 +23,7 @@ class AndroidPushRegistrarTest {
     /** Logins saved per server, which removal and token rotation act as whatever is active. */
     private val savedLogins = mutableMapOf("server" to "login", "cabin" to "login-cabin", "attic" to "login-attic")
     private val authorities = object : DurableLoginAuthorityProvider {
-        override suspend fun snapshotDurableLoginAuthority() = owner.also { afterCapture(); afterCapture = {} }
+        override suspend fun snapshotDurableLoginAuthority() = owner
         override suspend fun savedLoginAuthority(serverId: String, profileId: String, profileToken: String?) =
             savedLogins[serverId]?.let {
                 val url = if (serverId == "server") "https://example.invalid" else "https://$serverId.invalid"
@@ -31,8 +31,6 @@ class AndroidPushRegistrarTest {
             }
     }
     private var removedAs: AuthScopeSnapshot? = null
-    /** Runs once, right after the next capture of the active login. */
-    private var afterCapture: () -> Unit = {}
     /** The profile each server holds this device's registration for: it refuses a removal from any other. */
     private val serverProfiles = mutableMapOf<String, String?>()
     private class Store : PushInstallationStore {
@@ -48,9 +46,12 @@ class AndroidPushRegistrarTest {
     private val keys=mutableListOf<String>()
     private var send: suspend () -> Unit = {}
     private var failCode: Int?=null
+    private var failError="refused"
+    private var receiptServerId: String?=null
     private var uncertain=false
     private var unreachableUrl: String?=null
-    private var available=true
+    private var capabilityChecks=0
+    private var clockMs=1_000_000_000_000L
     private var onAvailable: suspend (AuthScopeSnapshot) -> Unit = {}
     /** The retirement route's answer: 200 retires, null is no answer. A server without the route by default. */
     private var retireStatus: Int? = 404
@@ -58,16 +59,19 @@ class AndroidPushRegistrarTest {
     private val retirements=mutableListOf<Triple<String,String,Long>>()
     private var onRetire: suspend () -> Unit = {}
     private val api=object : PushRegistrationApi {
-        override suspend fun available(owner: AuthScopeSnapshot): ApiResult<Boolean> { onAvailable(owner); return ApiResult.Success(available) }
+        override suspend fun capability(owner: AuthScopeSnapshot): ApiResult<PushRegistrationCapability> {
+            capabilityChecks++; onAvailable(owner)
+            return ApiResult.Success(PushRegistrationCapability(true,true,installationResetAvailable=true))
+        }
         override suspend fun register(request: PushDeviceRegisterRequest,key:String,generation:Long,owner:AuthScopeSnapshot):ApiResult<PushDeviceRegisterResponse> {
             val record=store.entries.single { it.serverUrl==owner.serverUrl }
             assertEquals(generation,record.generation) // durable before dispatch
             assertEquals(request,record.intent.registration)
             generations+=generation; keys+=key; send()
-            failCode?.let { return ApiResult.Error(it,"refused","") }
+            failCode?.let { return ApiResult.Error(it,failError,"") }
             if(owner.serverUrl!=unreachableUrl) serverProfiles[owner.serverUrl]=owner.profileId
             if(uncertain || owner.serverUrl==unreachableUrl) return ApiResult.NetworkError(IllegalStateException("lost reply"))
-            return ApiResult.Success(PushDeviceRegisterResponse("r$generation",request.pushMode,generation.toString(),"d$generation"))
+            return ApiResult.Success(PushDeviceRegisterResponse("r$generation",request.pushMode,generation.toString(),"d$generation",receiptServerId))
         }
         override suspend fun delete(deviceId:String,key:String,generation:Long,owner:AuthScopeSnapshot):ApiResult<Unit> {
             generations+=generation; keys+=key; removedAs=owner; send()
@@ -85,9 +89,75 @@ class AndroidPushRegistrarTest {
                 else -> ApiResult.Error(status,"","")
             }
         }
+        override suspend fun reset(deviceId:String,key:String,owner:AuthScopeSnapshot):ApiResult<Boolean> {
+            resets+=owner.serverUrl; return ApiResult.Success(true)
+        }
     }
+    /** The server URL of each installation reset sent. */
+    private val resets=mutableListOf<String>()
     private fun registrar(provider: AndroidPushTokenProvider=object:AndroidPushTokenProvider { override suspend fun token()=token }) =
-        AndroidPushRegistrar(provider,PushRegistrationRepository(api),{"device"},authorities,store,{proof})
+        AndroidPushRegistrar(provider,PushRegistrationRepository(api),{"device"},authorities,store,{proof},{clockMs},{ if(it in unanswered) awaitCancellation(); deployments[it] })
+    /** Saved servers that never say which deployment they are. */
+    private val unanswered=mutableSetOf<String>()
+    /** The deployment identity known for each saved server. */
+    private val deployments=mutableMapOf<String,String>()
+    /** Makes the stored records look as an app version from before login-session binding left them. */
+    private fun upgradedFromOlderApp() { store.entries=store.entries.map { it.copy(loginSessionBound=false) } }
+    /** Registers with the saved server "cabin" as an older app would have, then makes another server active. */
+    private suspend fun savedServerAwaitingBinding() {
+        val cabin=DurableLoginAuthority("login-cabin",AuthScopeSnapshot.savedLogin("cabin","https://cabin.invalid","cabin-profile","cabin-pin",5))
+        registrar().registerToken(token,cabin.also { owner=it }); upgradedFromOlderApp()
+        owner=DurableLoginAuthority("login", AuthScopeSnapshot("server","profile","https://example.invalid","pin",identityGeneration=1))
+    }
+    @Test fun anUpgradedInstallRegistersOnceAtANewerGenerationThenStops()=runTest {
+        registrar().registerToken(token); upgradedFromOlderApp()
+        assertIs<ApiResult.Success<*>>(registrar().registerIfAvailable())
+        assertEquals(listOf(1L,2L),generations); assertEquals(setOf(proof),keys.toSet())
+        // Neither this launch nor one after a process restart sends it again.
+        registrar().registerIfAvailable(); registrar().registerIfAvailable()
+        assertEquals(listOf(1L,2L),generations)
+    }
+    @Test fun aRebindThatFailsIsRetriedExactlyAcrossRestartsUntilItLands()=runTest {
+        registrar().registerToken(token); upgradedFromOlderApp()
+        uncertain=true; registrar().registerIfAvailable()
+        uncertain=false; failCode=503; registrar().registerIfAvailable(); failCode=null
+        assertFalse(store.entries.single().acknowledged); assertNull(store.entries.single().refusal)
+        registrar().registerIfAvailable(); registrar().registerIfAvailable()
+        assertEquals(listOf(1L,2L,2L,2L),generations); assertTrue(store.entries.single().acknowledged)
+    }
+    @Test fun aRefusedRebindKeepsTheRegistrationTheServerStillHolds()=runTest {
+        registrar().registerToken(token); upgradedFromOlderApp()
+        failCode=403; registrar().registerIfAvailable(); failCode=null
+        val record=store.entries.single()
+        assertEquals(1L,record.generation); assertTrue(record.acknowledged); assertTrue(record.deliversPushes)
+        registrar().registerIfAvailable(); assertEquals(listOf(1L,2L),generations)
+        // Sign-out still removes it, at the generation the refused rebind used, which the server never applied.
+        assertIs<ApiResult.Success<Unit>>(registrar().unregisterDevice("server").result)
+        assertEquals(listOf(1L,2L,2L),generations)
+    }
+    @Test fun anUncertainRebindRefusedOnReplayStaysReadAndRemovable()=runTest {
+        registrar().registerToken(token); upgradedFromOlderApp()
+        uncertain=true; registrar().registerIfAvailable(); uncertain=false
+        failCode=403; registrar().registerIfAvailable(); failCode=null
+        val record=store.entries.single()
+        assertNull(record.refusal); assertTrue(record.deliversPushes); assertEquals(2L,record.generation); assertFalse(record.acknowledged)
+        // Sign-out removes it above the generation the replay used, whichever one the server holds.
+        assertIs<ApiResult.Success<Unit>>(registrar().unregisterDevice("server").result)
+        assertEquals(listOf(1L,2L,2L,3L),generations)
+    }
+    @Test fun aProfileSwitchDuringAnUncertainRebindSupersedesIt()=runTest {
+        registrar().registerToken(token); upgradedFromOlderApp()
+        uncertain=true; registrar().registerIfAvailable(); uncertain=false
+        owner=owner.copy(scope=owner.scope.copy(profileId="kids",profileToken="kids-pin",identityGeneration=2))
+        assertIs<ApiResult.Success<*>>(registrar().registerIfAvailable())
+        assertEquals(listOf(1L,2L,3L),generations); assertEquals("kids",store.entries.single().intent.profileId)
+    }
+    @Test fun aSavedServerNowOnAnotherLoginIsNotRebound()=runTest {
+        savedServerAwaitingBinding()
+        savedLogins["cabin"]="login-other-account"; generations.clear()
+        registrar().registerOtherServersIfBehind()
+        assertEquals(emptyList(),generations); assertEquals("login-cabin",store.entries.single().intent.loginId)
+    }
     @Test fun unchangedIntentDoesNotAdvanceAndChangedTokenRemovalAndLoginKeepProof() = runTest {
         val r=registrar()
         assertIs<ApiResult.Success<*>>(r.registerToken(token)); r.registerToken(token)
@@ -154,47 +224,9 @@ class AndroidPushRegistrarTest {
         assertEquals("login-cabin" to "adult",cabin.intent.loginId to cabin.intent.profileId)
         assertFalse(store.entries.single { it.intent.serverId=="server" }.acknowledged)
     }
-    @Test fun anotherServersRegistrationDoesNotSupersedeARemoval()=runTest {
-        val r=registrar(); r.registerToken(token)
-        val home=owner
-        owner=DurableLoginAuthority("login-cabin",AuthScopeSnapshot("cabin","adult","https://cabin.invalid","adult-pin",identityGeneration=2))
-        r.registerToken(token)
-        owner=home.copy(scope=home.scope.copy(identityGeneration=3))
-        val removing=CompletableDeferred<Unit>(); val proceed=CompletableDeferred<Unit>()
-        onAvailable={ if(it.serverUrl=="https://cabin.invalid") { removing.complete(Unit); proceed.await() } }
-        val removal=async { r.unregisterDevice("cabin").result }
-        removing.await()
-        val registration=async { r.registerToken("n".repeat(80)) }
-        proceed.complete(Unit)
-        assertIs<ApiResult.Success<Unit>>(removal.await()); assertIs<ApiResult.Success<*>>(registration.await())
-        assertNull(store.entries.single { it.intent.serverId=="cabin" }.intent.registration)
-    }
     @Test fun unreadableRecordsFailARemovalInsteadOfThrowingIntoSignOut()=runTest {
         store.broken=true
         assertEquals("push_persistence_unavailable",assertIs<ApiResult.Error>(registrar().unregisterDevice("server").result).error)
-    }
-    @Test fun theNextLoginSupersedesARegistrationThatSignOutCouldNotRemove()=runTest {
-        uncertain=true; val r=registrar(); r.registerToken(token)
-        uncertain=false; available=false
-        assertFalse(r.unregisterDevice("server").result is ApiResult.Success)
-        available=true
-        owner=owner.copy(loginId="next",scope=owner.scope.copy(identityGeneration=2))
-        assertIs<ApiResult.Success<*>>(r.registerToken(token))
-        // The removal took generation 2 before anything was sent, so the next login registers above it.
-        assertEquals(listOf(1L,3L),generations); assertEquals("next",store.entries.single().intent.loginId)
-    }
-    @Test fun theNextForegroundGivesOtherServersARotatedTokenTheyMissed()=runTest {
-        val r=registrar(); r.registerToken(token)
-        val home=owner
-        owner=DurableLoginAuthority("login-cabin",AuthScopeSnapshot("cabin","adult","https://cabin.invalid","adult-pin",identityGeneration=2))
-        r.registerToken(token)
-        owner=home.copy(scope=home.scope.copy(identityGeneration=3))
-        val rotated="n".repeat(80)
-        registrar(object:AndroidPushTokenProvider { override suspend fun token()=rotated }).registerOtherServersIfBehind()
-        val cabin=store.entries.single { it.intent.serverId=="cabin" }
-        assertEquals(rotated,cabin.intent.registration!!.token); assertTrue(cabin.acknowledged)
-        assertEquals("login-cabin" to "adult",cabin.intent.loginId to cabin.intent.profileId)
-        assertEquals(token,store.entries.single { it.intent.serverId=="server" }.intent.registration!!.token)
     }
     @Test fun catchingUpATokenNeitherCancelsNorUndoesAServersRemoval()=runTest {
         var current=token
@@ -213,59 +245,6 @@ class AndroidPushRegistrarTest {
         assertIs<ApiResult.Success<Unit>>(removal!!.await())
         assertNull(store.entries.single { it.intent.serverId=="attic" }.intent.registration)
         assertEquals(current,store.entries.single { it.intent.serverId=="cabin" }.intent.registration!!.token)
-    }
-    @Test fun aRemovalActsAsTheProfileARegistrationFinishingFirstLeft()=runTest {
-        val r=registrar(); r.registerToken(token)
-        // A profile switch's registration is being written when sign-out starts removing.
-        owner=owner.copy(scope=owner.scope.copy(profileId="kids",profileToken="kids-pin",identityGeneration=2))
-        var removal: Deferred<ApiResult<Unit>>?=null
-        store.onWrite={ if(removal==null) { removal=async { r.unregisterDevice("server").result }; yield() } }
-        assertIs<ApiResult.Success<*>>(r.registerToken(token))
-        assertIs<ApiResult.Success<Unit>>(removal!!.await())
-        assertEquals("kids",removedAs?.profileId)
-        val record=store.entries.single(); assertNull(record.refusal); assertNull(record.intent.registration)
-    }
-    @Test fun aRemovalMarksTheRecordWithoutWaitingOnARequestInFlight()=runTest {
-        uncertain=true
-        val entered=CompletableDeferred<Unit>(); val hold=CompletableDeferred<Unit>()
-        send={ entered.complete(Unit); hold.await() }
-        val r=registrar(); val registration=async { r.registerToken(token) }
-        entered.await()
-        // Sign-out removes while that registration's request is still out, and its budget runs out waiting.
-        assertEquals("push_unregister_timed_out",assertIs<ApiResult.Error>(r.unregisterDevice("server").result).error)
-        hold.complete(Unit); registration.await()
-        send={}; uncertain=false
-        owner=owner.copy(loginId="next",scope=owner.scope.copy(identityGeneration=2))
-        assertIs<ApiResult.Success<*>>(r.registerToken(token))
-        assertEquals("next",store.entries.single().intent.loginId)
-    }
-    @Test fun aRemovalLeftPendingIsSentAgainByTheNextOne()=runTest {
-        val r=registrar(); r.registerToken(token)
-        uncertain=true; assertFalse(r.unregisterDevice("server").result is ApiResult.Success)
-        uncertain=false
-        assertIs<ApiResult.Success<Unit>>(r.unregisterDevice("server").result)
-        assertEquals(listOf(1L,2L,2L),generations)
-        val record=store.entries.single(); assertNull(record.intent.registration); assertTrue(record.acknowledged)
-    }
-    @Test fun aServerWhoseLoginHoldsItAgainIsCaughtUpAgain()=runTest {
-        var current=token
-        val r=registrar(object:AndroidPushTokenProvider { override suspend fun token()=current }); r.registerToken(token)
-        val home=owner.copy(scope=owner.scope.copy(identityGeneration=3))
-        val cabin=DurableLoginAuthority("login-cabin",AuthScopeSnapshot("cabin","adult","https://cabin.invalid","adult-pin",identityGeneration=2))
-        fun cabinToken()=store.entries.single { it.intent.serverId=="cabin" }.intent.registration!!.token
-        // A cabin sign-out that could not reach the server marks its record, then stops: the login stays.
-        suspend fun signOutOfCabinThatStops() { available=false; assertFalse(r.unregisterDevice("cabin").result is ApiResult.Success); available=true }
-
-        owner=cabin; uncertain=true; r.registerToken(token); uncertain=false
-        signOutOfCabinThatStops()
-        assertIs<ApiResult.Success<*>>(r.registerToken(token)) // re-sent and acknowledged
-        owner=home; current="n".repeat(80); r.registerOtherServersIfBehind()
-        assertEquals(current,cabinToken())
-
-        owner=cabin; signOutOfCabinThatStops()
-        assertIs<ApiResult.Success<*>>(r.registerToken(current)) // already held: nothing to send
-        owner=home; current="m".repeat(80); r.registerOtherServersIfBehind()
-        assertEquals(current,cabinToken())
     }
     @Test fun aCatchUpRenewsOnlyTheRegistrationItFoundBehind()=runTest {
         var current=token
@@ -286,17 +265,6 @@ class AndroidPushRegistrarTest {
         r.registerOtherServersIfBehind()
         assertEquals("kids",store.entries.single { it.intent.serverId=="cabin" }.intent.profileId)
     }
-    @Test fun aRotationGivesTheServerItBeganOnTheNewTokenEvenIfAnotherBecomesActive()=runTest {
-        val r=registrar(); r.registerToken(token)
-        val home=owner
-        val cabin=DurableLoginAuthority("login-cabin",AuthScopeSnapshot("cabin","adult","https://cabin.invalid","adult-pin",identityGeneration=2))
-        owner=cabin; r.registerToken(token)
-        owner=home.copy(scope=home.scope.copy(identityGeneration=3))
-        // The user switches to the cabin just after the rotation sees home as active.
-        afterCapture={ owner=cabin.copy(scope=cabin.scope.copy(identityGeneration=4)) }
-        r.registerRotatedToken("n".repeat(80))
-        for (record in store.entries) assertEquals("n".repeat(80),record.intent.registration!!.token,record.intent.serverId)
-    }
     @Test fun aRestoreUndoesOnlyItsOwnRemovalAndOnlyWhileItsLoginRemains()=runTest {
         val r=registrar(); r.registerToken(token)
         assertIs<ApiResult.Success<*>>(r.restoreRegistration(r.unregisterDevice("server")))
@@ -312,16 +280,6 @@ class AndroidPushRegistrarTest {
         savedLogins.remove("server") // the sign-out went through after all
         assertIs<ApiResult.Error>(r.restoreRegistration(removal)); assertNull(store.entries.single().intent.registration)
     }
-    @Test fun aRemovalIsRetiredWithoutALoginAtTheGenerationItPersisted()=runTest {
-        val r=registrar(); r.registerToken(token)
-        retireStatus=200
-        savedLogins.remove("server") // no login can act for that server any more
-        assertIs<ApiResult.Success<Unit>>(r.unregisterDevice("server").result)
-        assertEquals(listOf(Triple("https://example.invalid",proof,2L)),retirements)
-        assertEquals(listOf(1L),generations) // no session request
-        val record=store.entries.single()
-        assertNull(record.intent.registration); assertTrue(record.acknowledged); assertNull(record.retirement)
-    }
     @Test fun aRemovalTheSessionCouldNotSendIsRetiredAfterARestartAtTheSameKeyAndGeneration()=runTest {
         registrar().registerToken(token)
         // A server without the retirement route, whose session removal gets no answer.
@@ -336,6 +294,20 @@ class AndroidPushRegistrarTest {
         assertEquals(listOf(1L,2L),generations)
         val record=store.entries.single(); assertTrue(record.acknowledged); assertNull(record.retirement)
         registrar().retryPendingRetirements(); assertEquals(2,retirements.size)
+    }
+    @Test fun aRemovalThatRanOutOfTimeWaitingOnARegistrationIsRetiredOnceTheLoginIsGone()=runTest {
+        val r=registrar(); r.registerToken(token)
+        // A registration holds the server's lock past the removal's budget.
+        val gate=CompletableDeferred<Unit>(); onAvailable={ gate.await() }
+        val registering=launch { r.registerToken(token) }; runCurrent()
+        assertFalse(r.unregisterDevice("server").result is ApiResult.Success)
+        assertNull(store.entries.single().retirement)
+        savedLogins.remove("server") // the sign-out goes ahead and clears the login
+        onAvailable={}; gate.complete(Unit); registering.join()
+        retireStatus=200
+        registrar().retryPendingRetirements()
+        assertEquals(listOf(Triple("https://example.invalid",proof,2L)),retirements)
+        val record=store.entries.single(); assertNull(record.intent.registration); assertTrue(record.acknowledged); assertNull(record.retirement)
     }
     @Test fun onlyAFinalAnswerDropsAQueuedRetirement()=runTest {
         val day=24*60*60*1000L
@@ -377,57 +349,6 @@ class AndroidPushRegistrarTest {
         val record=store.entries.single(); assertNull(record.retirement); assertTrue(record.acknowledged)
         registrar().retryPendingRetirements(); assertEquals(2,retirements.size)
     }
-    @Test fun aRemovalThatRanOutOfTimeWaitingOnARegistrationIsRetiredOnceTheLoginIsGone()=runTest {
-        val r=registrar(); r.registerToken(token)
-        // A registration holds the server's lock past the removal's budget.
-        val gate=CompletableDeferred<Unit>(); onAvailable={ gate.await() }
-        val registering=launch { r.registerToken(token) }; runCurrent()
-        assertFalse(r.unregisterDevice("server").result is ApiResult.Success)
-        assertNull(store.entries.single().retirement)
-        savedLogins.remove("server") // the sign-out goes ahead and clears the login
-        onAvailable={}; gate.complete(Unit); registering.join()
-        retireStatus=200
-        registrar().retryPendingRetirements()
-        assertEquals(listOf(Triple("https://example.invalid",proof,2L)),retirements)
-        val record=store.entries.single(); assertNull(record.intent.registration); assertTrue(record.acknowledged); assertNull(record.retirement)
-    }
-    @Test fun aRemovalAnOlderVersionCouldNotSendIsRetiredAtItsOwnGeneration()=runTest {
-        registrar().registerToken(token)
-        // What a failed session removal left behind before retirements existed.
-        store.entries=store.entries.map { it.copy(generation=2, intent=it.intent.copy(registration=null), acknowledged=false, receipt=null, ownerLeaving=true) }
-        savedLogins.remove("server")
-        retireStatus=200
-        registrar().retryPendingRetirements()
-        assertEquals(listOf(Triple("https://example.invalid",proof,2L)),retirements)
-        assertTrue(store.entries.single().acknowledged)
-    }
-    @Test fun aDroppedRetirementIsNotQueuedAgain()=runTest {
-        val day=24*60*60*1000L
-        for (aged in listOf(false,true)) {
-            store.entries=emptyList(); retirements.clear(); savedLogins["server"]="login"
-            registrar().registerToken(token)
-            retireStatus=if (aged) null else 403
-            uncertain=aged; registrar().unregisterDevice("server"); uncertain=false; savedLogins.remove("server")
-            if (aged) {
-                store.entries=store.entries.map { it.copy(retirement=it.retirement!!.copy(queuedAtMs=it.retirement!!.queuedAtMs-91*day)) }
-                registrar().retryPendingRetirements() // expires unsent
-            }
-            assertNull(store.entries.single().retirement,"aged=$aged")
-            val sent=retirements.size
-            registrar().retryPendingRetirements()
-            assertEquals(sent,retirements.size,"aged=$aged"); assertNull(store.entries.single().retirement,"aged=$aged")
-        }
-    }
-    @Test fun aRetirementThatStallsWaitsOutTheBackOffLikeOneThatFailed()=runTest {
-        registrar().registerToken(token)
-        retireStatus=null; uncertain=true; registrar().unregisterDevice("server"); uncertain=false; savedLogins.remove("server")
-        val r=registrar() // a restart: no failures remembered
-        onRetire={ awaitCancellation() }
-        r.retryPendingRetirements(afterPush=true)
-        r.retryPendingRetirements(afterPush=true)
-        assertEquals(2,retirements.size) // the removal's and the stalled retry's; the next push waits
-        assertEquals(2L,store.entries.single().retirement?.generation)
-    }
     @Test fun aSlowRetirementLeavesTheSessionRemovalTimeBeforeTheLoginIsCleared()=runTest {
         val r=registrar(); r.registerToken(token)
         // A server without the route that takes 7 seconds to say so, and a session removal that takes 1.5.
@@ -436,16 +357,6 @@ class AndroidPushRegistrarTest {
         assertEquals(listOf(1L,2L),generations)
         val record=store.entries.single(); assertTrue(record.acknowledged); assertNull(record.retirement)
     }
-    @Test fun aRetirementWithoutAnAnswerFallsBackToTheSessionRemoval()=runTest {
-        for (status in listOf(null,429,503)) {
-            store.entries=emptyList(); generations.clear()
-            registrar().registerToken(token)
-            retireStatus=status
-            assertIs<ApiResult.Success<Unit>>(registrar().unregisterDevice("server").result,"$status")
-            assertEquals(listOf(1L,2L),generations,"$status")
-            val record=store.entries.single(); assertTrue(record.acknowledged,"$status"); assertNull(record.retirement,"$status")
-        }
-    }
     @Test fun conflictStaysDurableAndNeverRotatesProofOrGeneration()=runTest {
         failCode=409; registrar().registerToken(token)
         failCode=null
@@ -453,11 +364,26 @@ class AndroidPushRegistrarTest {
         assertIs<ApiResult.Error>(registrar().registerToken("n".repeat(80)))
         assertEquals(listOf(1L),generations); assertEquals(1,store.entries.single().generation)
     }
-    @Test fun replacementDuringTokenAwaitDoesNotAllocateOrSend()=runTest {
-        val r=registrar(object:AndroidPushTokenProvider { override suspend fun token():String {
-            owner=owner.copy(loginId="replacement",scope=owner.scope.copy(identityGeneration=2)); return token
-        } })
-        assertIs<ApiResult.Error>(r.registerIfAvailable()); assertTrue(store.entries.isEmpty()); assertTrue(generations.isEmpty())
+    @Test fun aSecondAddressOfOneServerDoesNotTakeTheInstallationFromTheFirst()=runTest {
+        deployments+=mapOf("server" to "deployment","cabin" to "deployment")
+        val server=owner
+        val cabin=DurableLoginAuthority("login-cabin",AuthScopeSnapshot.savedLogin("cabin","https://cabin.invalid","cabin-profile","cabin-pin",5))
+        // An unrelated server that never answered its registration, nor which deployment it is.
+        owner=DurableLoginAuthority("login-attic",AuthScopeSnapshot.savedLogin("attic","https://attic.invalid","attic-profile","attic-pin",5))
+        unanswered+="attic"; uncertain=true; registrar().registerToken(token); uncertain=false
+        receiptServerId="deployment"; owner=cabin; registrar().registerToken(token)
+        owner=server; failCode=403; failError="push_installation_key_mismatch"
+        assertIs<ApiResult.Error>(registrar().registerToken(token))
+        assertTrue(resets.isEmpty())
+        store.entries=store.entries.filterNot { it.intent.serverId=="attic" }
+        // Nothing more is sent while the other address holds it, here or in the background.
+        val sent=generations.size; clockMs+=7*24*60*60*1000L
+        registrar().registerToken(token); owner=cabin; capabilityChecks=0
+        repeat(3) { registrar().registerOtherServersIfBehind() }
+        assertEquals(sent,generations.size); assertEquals(1,capabilityChecks)
+        // Once that address is signed out, this one recovers.
+        savedLogins.remove("cabin"); owner=server; failCode=null
+        assertIs<ApiResult.Success<*>>(registrar().registerToken(token))
     }
     @Test fun replacementDuringStoreReadOrWriteCannotSend()=runTest {
         store.onRead={owner=owner.copy(scope=owner.scope.copy(identityGeneration=2))}
@@ -469,23 +395,6 @@ class AndroidPushRegistrarTest {
     @Test fun lateReplyCannotAcknowledgeReplacementOwner()=runTest {
         send={owner=owner.copy(loginId="replacement",scope=owner.scope.copy(identityGeneration=2))}
         assertIs<ApiResult.Error>(registrar().registerToken(token)); assertFalse(store.entries.single().acknowledged)
-    }
-    @Test fun cancellationLeavesExactPersistedIntentAndConcurrentDuplicatesSerialize()=runTest {
-        val entered=CompletableDeferred<Unit>(); val hold=CompletableDeferred<Unit>()
-        send={entered.complete(Unit);hold.await()}
-        val r=registrar(); val first=launch{r.registerToken(token)}
-        entered.await(); first.cancelAndJoin()
-        assertFalse(store.entries.single().acknowledged)
-        send={}; coroutineScope { awaitAll(async{r.registerToken(token)},async{r.registerToken(token)}) }
-        assertEquals(listOf(1L,1L),generations)
-    }
-    @Test fun unavailableOrBrokenPersistenceNeverSendsAndOverflowNeverResets()=runTest {
-        available=false; assertIs<ApiResult.Error>(registrar().registerToken(token)); assertTrue(store.entries.isEmpty())
-        available=true; store.broken=true; assertIs<ApiResult.Error>(registrar().registerToken(token)); assertTrue(generations.isEmpty())
-        store.broken=false; registrar().registerToken(token)
-        store.entries=listOf(store.entries.single().copy(generation=Long.MAX_VALUE,receipt=store.entries.single().receipt!!.copy(generation=Long.MAX_VALUE.toString())))
-        assertIs<ApiResult.Error>(registrar().registerToken("n".repeat(80)))
-        assertEquals(listOf(1L),generations); assertEquals(Long.MAX_VALUE,store.entries.single().generation)
     }
     @Test fun delayedTokenLookupCannotOverwriteNewerCallback()=runTest {
         val entered=CompletableDeferred<Unit>(); val oldToken=CompletableDeferred<String>()

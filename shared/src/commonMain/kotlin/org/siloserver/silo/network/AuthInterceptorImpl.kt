@@ -418,12 +418,15 @@ val SiloAuthPlugin = createClientPlugin("SiloAuthPlugin", ::SiloAuthConfig) {
             request.removeSiloCredentialHeaders()
             if (sameOrigin) {
                 request.attachSiloDeviceMetadataHeaders(deviceMetadataProvider)
+            } else {
+                request.useAnonymousUserAgent()
             }
             return@onRequest
         }
 
         if (!sameOrigin) {
             request.removeSiloCredentialHeaders()
+            request.useAnonymousUserAgent()
             if (diagnosticsAuthorization != null) {
                 throw SiloAuthUnavailableException(
                     SiloAuthUnavailableException.REQUIRED_AUTH_UNAVAILABLE,
@@ -545,14 +548,18 @@ val SiloAuthPlugin = createClientPlugin("SiloAuthPlugin", ::SiloAuthConfig) {
             request.removeSiloCredentialHeaders()
             return@on proceed(request)
         }
+        // Ktor follows redirects through this hook, so a hop to another origin
+        // also loses the full User-Agent here, not only in onRequest.
         if (request.attributes.getOrNull(SkipSiloAuthAttributeKey) == true) {
             if (!isSameSiloHttpOrigin(trustedServerUrl, request.url)) {
                 request.removeSiloCredentialHeaders()
+                request.useAnonymousUserAgent()
             }
             return@on proceed(request)
         }
         if (!isSameSiloHttpOrigin(trustedServerUrl, request.url)) {
             request.removeSiloCredentialHeaders()
+            request.useAnonymousUserAgent()
             return@on proceed(request)
         }
         val singleAttempt = request.attributes.getOrNull(SingleAttemptAttributeKey) == true

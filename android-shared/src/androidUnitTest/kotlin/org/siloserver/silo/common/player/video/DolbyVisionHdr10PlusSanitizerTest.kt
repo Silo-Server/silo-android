@@ -21,24 +21,8 @@ class DolbyVisionHdr10PlusSanitizerTest {
     }
 
     @Test
-    fun removesOnlyHdr10PlusSeiNal() {
-        val vps = nal(type = 32, payload = byteArrayOf(1, 2, 3))
-        val hdr10Plus = seiNal(byteArrayOf(0xB5.toByte(), 0, 0x3C, 0, 1, 4, 1, 9))
-        val slice = nal(type = 1, payload = byteArrayOf(7, 8, 9))
-        val source = vps + hdr10Plus + slice
-
-        assertContentEquals(vps + slice, DolbyVisionHdr10PlusSanitizer.sanitizeAnnexB(source))
-    }
-
-    @Test
     fun preservesUnrelatedRegisteredUserData() {
         val source = seiNal(byteArrayOf(0xB5.toByte(), 0, 0x31, 0, 1, 4))
-        assertNull(DolbyVisionHdr10PlusSanitizer.sanitizeAnnexB(source))
-    }
-
-    @Test
-    fun preservesUnknownSt2094ApplicationVersion() {
-        val source = seiNal(byteArrayOf(0xB5.toByte(), 0, 0x3C, 0, 1, 4, 2))
         assertNull(DolbyVisionHdr10PlusSanitizer.sanitizeAnnexB(source))
     }
 

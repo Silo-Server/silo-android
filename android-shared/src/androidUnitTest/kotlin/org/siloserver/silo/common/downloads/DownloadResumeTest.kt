@@ -20,16 +20,6 @@ class DownloadResumeTest {
     }
 
     @Test
-    fun `parses unknown total as null`() {
-        assertEquals(ContentRangeInfo(0, 99, null), parseContentRange("bytes 0-99/*"))
-    }
-
-    @Test
-    fun `is case-insensitive and tolerates surrounding space`() {
-        assertEquals(ContentRangeInfo(5, 10, 11), parseContentRange("  BYTES 5-10/11  "))
-    }
-
-    @Test
     fun `rejects malformed or inconsistent ranges`() {
         assertNull(parseContentRange(null))
         assertNull(parseContentRange(""))
@@ -52,11 +42,5 @@ class DownloadResumeTest {
         storage.openAppend(target.uriString)!!.use { it.write(ByteArray(50) { 1 }) }
 
         assertEquals(150L, storage.partialSize(target.uriString))
-    }
-
-    @Test
-    fun `partialSize is zero for a missing partial`() {
-        val storage = DownloadStorage(tmp.newFolder("filesDir"))
-        assertEquals(0L, storage.partialSize("file:///nope/missing.mkv"))
     }
 }

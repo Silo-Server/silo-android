@@ -1,6 +1,8 @@
 package org.siloserver.silo.network.api
 
 import io.ktor.client.*
+import org.siloserver.silo.model.request.SeasonRequestOffer
+import org.siloserver.silo.network.apiv2.UnavailableEpisodesSupport
 import org.siloserver.silo.model.catalog.*
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ArtworkWidths
@@ -80,9 +82,25 @@ class CatalogApi(client: HttpClient, private val v2: CatalogV2Api = CatalogV2Api
     suspend fun getItemDetail(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<ItemDetail> =
         v2.itemDetail(id, libraryId, widths)
 
+    suspend fun canRefreshTrailers(type: String, owner: AuthScopeSnapshot) = v2.canRefreshTrailers(type, owner)
+    suspend fun refreshTrailers(id: String, owner: AuthScopeSnapshot) = v2.refreshTrailers(id, owner)
+    suspend fun getTrailerDetail(id: String, libraryId: Int?, widths: ArtworkWidths?, owner: AuthScopeSnapshot) =
+        v2.itemDetail(id, libraryId, widths, owner)
+
     suspend fun getItemVersions(id: String, libraryId: Int? = null): ApiResult<List<FileVersion>> = v2.itemVersions(id, libraryId)
 
     suspend fun getItemEpisodes(id: String, libraryId: Int? = null): ApiResult<EpisodesResponse> = v2.itemEpisodes(id, libraryId)
+
+    suspend fun unavailableEpisodesSupport(): ApiResult<UnavailableEpisodesSupport> = v2.unavailableEpisodesSupport()
+
+    suspend fun getItemUnavailableSeasons(id: String, today: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<List<UnavailableSeason>> =
+        v2.itemUnavailableSeasons(id, today, libraryId, widths)
+
+    suspend fun getItemUnavailableEpisodes(id: String, libraryId: Int? = null, widths: ArtworkWidths? = null): ApiResult<EpisodesResponse> =
+        v2.itemUnavailableEpisodes(id, libraryId, widths)
+
+    suspend fun getItemRequestState(id: String, libraryId: Int? = null): ApiResult<SeasonRequestOffer> =
+        v2.itemRequestState(id, libraryId)
 
     suspend fun getSeasons(seriesId: String, libraryId: Int? = null): ApiResult<SeasonsResponse> = v2.seriesSeasons(seriesId, libraryId)
 

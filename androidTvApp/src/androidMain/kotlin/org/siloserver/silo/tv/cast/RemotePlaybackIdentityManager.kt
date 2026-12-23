@@ -5,7 +5,9 @@ import java.util.UUID
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
@@ -85,8 +87,8 @@ class RemotePlaybackIdentityManager(
         controllerDeviceName: String?,
         receiverRun: Long,
         allowReuse: Boolean,
-        /** Called once the offer needs the full server exchange rather than a reuse. */
-        onFullHandoff: () -> Unit = {},
+        /** A single hint from this challenge's phone. The server still decides approval. */
+        approvalSignal: Deferred<Unit>? = null,
         beforeActivation: suspend () -> Unit = {},
         /** The generation this call installed or reused, reported under the lock before it returns. */
         onPrepared: (generationId: String) -> Unit = {},
@@ -103,8 +105,6 @@ class RemotePlaybackIdentityManager(
             onPrepared(reclaimed.generationId)
             return@withLock reclaimed.toReady(offer.requestId, reused = true)
         }
-
-        onFullHandoff()
 
         val serverUrl = resolveServerUrl(offer)
         val capability = deviceLoginApi.remotePlaybackCapabilityAt(serverUrl).successOrThrow()
@@ -132,7 +132,21 @@ class RemotePlaybackIdentityManager(
         )
 
         val deadlineMs = System.currentTimeMillis() + started.expiresIn.coerceAtLeast(1) * 1_000L
+        // Give the phone time to approve before the first poll. If the hint
+        // arrives during a pending poll or its backoff, wake once. Reusing a
+        // completed deferred would turn subsequent pending replies into a loop.
+        var wake = approvalSignal
+        suspend fun waitForPoll(timeoutMs: Long) {
+            val signal = wake
+            if (signal == null) {
+                delay(timeoutMs)
+            } else if (withTimeoutOrNull(timeoutMs) { signal.await() } != null) {
+                wake = null
+            }
+        }
+        waitForPoll(if (wake == null || started.expiresIn <= 2) LEGACY_HEAD_START_MS else APPROVAL_WAIT_MS)
         while (System.currentTimeMillis() < deadlineMs) {
+            currentCoroutineContext().ensureActive()
             when (val result = deviceLoginApi.pollDeviceLoginAt(serverUrl, started.deviceCode)) {
                 is ApiResult.Success -> {
                     val poll = result.data
@@ -147,6 +161,7 @@ class RemotePlaybackIdentityManager(
                             }
                             val expiresAtMs = poll.sessionExpiresAt?.let(::parseInstantMillis)
                                 ?: (System.currentTimeMillis() + DEFAULT_SESSION_MS)
+                            currentCoroutineContext().ensureActive()
                             beforeActivation()
                             endLocked()
                             val generationId = UUID.randomUUID().toString()
@@ -191,7 +206,7 @@ class RemotePlaybackIdentityManager(
                         }
                         "denied" -> error("Remote playback handoff was denied.")
                         "expired", "consumed" -> error("Remote playback handoff expired.")
-                        "pending" -> delay((poll.pollAfter ?: started.interval).coerceAtLeast(1) * 1_000L)
+                        "pending" -> waitForPoll((poll.pollAfter ?: started.interval).coerceAtLeast(1) * 1_000L)
                         else -> error("The server returned an unknown remote playback status.")
                     }
                 }
@@ -372,6 +387,8 @@ class RemotePlaybackIdentityManager(
     }
 
     private companion object {
+        const val APPROVAL_WAIT_MS = 2_000L
+        const val LEGACY_HEAD_START_MS = 350L
         const val DEFAULT_SESSION_MS = 24 * 60 * 60 * 1_000L
         const val LOGOUT_TIMEOUT_MS = 5_000L
     }

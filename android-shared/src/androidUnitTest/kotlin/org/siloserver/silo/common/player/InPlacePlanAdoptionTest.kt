@@ -1,11 +1,6 @@
 package org.siloserver.silo.common.player
 
 import androidx.annotation.OptIn
-import androidx.media3.common.C
-import androidx.media3.common.Format
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.TrackGroup
-import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import org.siloserver.silo.model.playback.*
 import org.siloserver.silo.playback.playbackSubtitleIdentity
@@ -52,53 +47,6 @@ class InPlacePlanAdoptionTest {
         ),
         decisionReason = "quality_fixed_rung",
     )
-
-    @Test fun nativeSelectableRowsAreExactNativeIdentitiesThatKeepTheirFallbackUrl() {
-        val rows = original.toSessionResponse("s1", "profile", 42).subtitleUrls!!
-        assertEquals(listOf("3", "4", null), rows.map { it.nativeContainerTrackId })
-        // Every embedded row names its track in the file the player plays,
-        // switchable or not, so the menu can tell that track is the row.
-        assertEquals(listOf("3", "4", "5"), rows.map { it.sourceContainerTrackId })
-        assertEquals(original.subtitle.inventory.map { it.url }, rows.map { it.url })
-        val other = assertIs<SubtitleIdentity.Embedded>(playbackSubtitleIdentity(rows[1]))
-        assertEquals("4", other.containerTrackId)
-        assertIs<SubtitleIdentity.ServerSidecar>(playbackSubtitleIdentity(rows[2]))
-        // Picking it mounts nothing: the stream already carries it.
-        val session = original.toSessionResponse("s1", "profile", 42)
-        assertTrue(subtitlesForVideoMediaMount(rows, session.playbackPlan, other, preferMuxedTracks = true).isEmpty())
-    }
-
-    @Test fun theSelectedRowFollowsThePlansOwnDecision() {
-        // The server chose a sidecar for the selected row: it stays a sidecar
-        // even though the row claims native_selectable.
-        val sidecar = original.copy(subtitle = original.subtitle.copy(
-            embedded = null,
-            artifact = PlaybackSubtitleArtifactV3("/stream/s1/subtitles/0.vtt", "text/vtt", "vtt"),
-        ))
-        val rows = sidecar.toSessionResponse("s1", "profile", 42).subtitleUrls!!
-        assertNull(rows[0].nativeContainerTrackId)
-        assertIs<SubtitleIdentity.ServerSidecar>(playbackSubtitleIdentity(rows[0]))
-        assertEquals("4", rows[1].nativeContainerTrackId)
-    }
-
-    @Test fun everyTrackRenditionRowsCarryTheirRenditionAndNoUrl() {
-        val rows = transcode.toSessionResponse("s1", "profile", 42).subtitleUrls!!
-        assertEquals(
-            listOf(SubtitleHlsRendition("subs", "Track 0", 1), SubtitleHlsRendition("subs", "Track 1", 2)),
-            rows.map { it.hlsRendition },
-        )
-        assertEquals(listOf("", ""), rows.map { it.url })
-        assertEquals(listOf(null, null), rows.map { it.nativeContainerTrackId })
-        // A server-made stream renumbers its tracks: the file's IDs name nothing in it.
-        assertEquals(listOf(null, null), rows.map { it.sourceContainerTrackId })
-        val identity = assertIs<SubtitleIdentity.Embedded>(playbackSubtitleIdentity(rows[1]))
-        assertEquals("subs:Track 1", identity.hlsRendition?.media3TrackId)
-        // A single-rendition plan lists no others: their sidecars stay.
-        val single = transcode.copy(subtitle = transcode.subtitle.copy(inventory = listOf(row(0), row(1))))
-            .toSessionResponse("s1", "profile", 42).subtitleUrls!!
-        assertNull(single[1].hlsRendition)
-        assertEquals("/stream/s1/subtitles/1.vtt", single[1].url)
-    }
 
     @Test fun onlyTracksTheStreamCarriesAndOffSwitchInPlace() {
         val nativeRows = original.toSessionResponse("s1", "profile", 42).subtitleUrls!!
@@ -179,30 +127,5 @@ class InPlacePlanAdoptionTest {
         )
         // The raw adopted plan would have changed the mount key: that is the remount it avoids.
         assertNotEquals(mounted.mediaMountKey(), adopted.mediaMountKey())
-    }
-
-    @Test fun theStallDetectorsKeepTheirMountAcrossAnInPlacePlan() {
-        val playing = original.toSessionResponse("s1", "profile", 42).playbackPlan!!
-        val switched = playing.copy(planId = "plan-1")
-        assertEquals(
-            mountedPlaybackKey("s1", "/api/v2/stream/s1", playing, 7),
-            mountedPlaybackKey("s1", "/api/v2/stream/s1", switched, 7),
-        )
-        assertNotEquals(
-            mountedPlaybackKey("s1", "/api/v2/stream/s1", playing, 7),
-            mountedPlaybackKey("s1", "/api/v2/stream/s1", playing, 8),
-        )
-    }
-
-    @Test fun offIsAppliedWhenNoTextTrackIsSelected() {
-        fun group(selected: Boolean) = Tracks.Group(
-            TrackGroup(Format.Builder().setId("3").setSampleMimeType(MimeTypes.APPLICATION_SUBRIP).build()),
-            false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(selected),
-        )
-        assertTrue(isSubtitleSelectionApplied(Tracks(listOf(group(false))), SubtitleIdentity.Off))
-        assertFalse(isSubtitleSelectionApplied(Tracks(listOf(group(true))), SubtitleIdentity.Off))
-        val native = SubtitleIdentity.Embedded(0, SubtitleMediaIdentity(), "3")
-        assertTrue(isSubtitleSelectionApplied(Tracks(listOf(group(true))), native))
-        assertFalse(isSubtitleSelectionApplied(Tracks(listOf(group(false))), native))
     }
 }

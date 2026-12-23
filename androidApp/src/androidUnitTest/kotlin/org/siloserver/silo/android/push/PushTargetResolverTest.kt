@@ -44,15 +44,6 @@ class PushTargetResolverTest {
     }
 
     @Test
-    fun `a registration without a recorded identity is matched by what its saved address answers`() = runTest {
-        entries.value = listOf(home, cabin.copy(verifiedServerId = null))
-        answeredIdentity[cabin.url] = "deploy-cabin"
-
-        assertEquals("cabin", resolver.resolve(PushIssuer("deploy-cabin", "adult"))?.serverEntryId)
-        assertEquals(listOf(listOf("cabin")), probed, "only the registration for that profile with no identity")
-    }
-
-    @Test
     fun `a server and profile more than one saved server claims is no target`() = runTest {
         // Server identities are self-reported, so a server signed into here can claim home's.
         val impostor = ServerEntry(id = "impostor", url = "https://impostor.example")

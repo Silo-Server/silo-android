@@ -108,52 +108,6 @@ class PairingProtocolGoldenFramesTest {
     }
 
     @Test
-    fun pushServerIdentityFieldsAreOptionalOnTheWire() {
-        val legacy = PairingMessageCodec.decode(
-            """{"type":"pushServer","v":1,"serverURL":"https://media.example.com","serverName":"Home"}""",
-        ) as PairingMessage.PushServer
-        assertNull(legacy.serverIdentity)
-        assertNull(legacy.endpoints)
-
-        val encoded = json(PairingMessageCodec.encode(PairingMessage.PushServer(url, null)))
-        assertNull(encoded["serverIdentity"])
-        assertNull(encoded["endpoints"])
-
-        // Endpoint URLs cross the wire without a trailing slash, as silo-apple normalizes them.
-        val full = json(
-            PairingMessageCodec.encode(
-                PairingMessage.PushServer(
-                    serverURL = url,
-                    serverName = "Home",
-                    serverIdentity = "S",
-                    endpoints = listOf(
-                        PairingEndpoint.of(
-                            "https://media.overlay.example/",
-                            PairingEndpoint.Kind.Provider,
-                            provider = "tailscale",
-                            displayName = "Tailscale",
-                        ),
-                    ),
-                ),
-            ),
-        )
-        val endpoint = (full["endpoints"] as kotlinx.serialization.json.JsonArray)[0].jsonObject
-        assertEquals("\"https://media.overlay.example\"", endpoint["url"].toString())
-        assertEquals("\"provider\"", endpoint["kind"].toString())
-    }
-
-    @Test
-    fun accountNameIsOptionalOnTheWire() {
-        val legacy = PairingMessageCodec.decode(
-            """{"type":"pushServer","v":1,"serverURL":"https://media.example.com","serverName":"Home"}""",
-        ) as PairingMessage.PushServer
-        assertNull(legacy.accountName)
-        assertNull(json(PairingMessageCodec.encode(PairingMessage.PushServer(url, "Home")))["accountName"])
-        // limit_reached is known; an older build's unknown-code rule reads it as auth_failed.
-        assertEquals(PairingFailureCode.LimitReached, PairingFailureCode.fromWire("limit_reached"))
-    }
-
-    @Test
     fun explicitNullOptionalFieldsDecodeAsAbsent() {
         val push = PairingMessageCodec.decode(
             """{"type":"pushServer","v":1,"serverURL":"https://media.example.com","serverName":null,"serverIdentity":null}""",

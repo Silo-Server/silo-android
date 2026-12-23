@@ -2,8 +2,9 @@ package org.siloserver.silo.tv.ui.screens.player
 
 import android.content.res.Resources
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.text.font.FontFamily
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.model.settings.SubtitleBrightness
+import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.model.settings.SubtitleFontSizePreset
@@ -79,6 +80,28 @@ object TvSubtitleAppearanceOptions {
      *  up from. Matches silo-apple `TVSettingsOptions.textOpacity`. */
     val TEXT_OPACITY_PERCENT_STEPS: List<Int> = (5..100 step 5).toList()
 
+    /** Subtitle brightness steps, 10% apart from 100% down to the contract's 10% floor. */
+    val BRIGHTNESS_PERCENT_STEPS: List<Int> = SubtitleBrightness.STEPS.sorted()
+
+    /** (range, settings label, short in-player label) for the three brightness rows. */
+    val BRIGHTNESS_RANGES: List<Triple<SubtitleDynamicRange, Int, Int>> = listOf(
+        Triple(
+            SubtitleDynamicRange.Sdr,
+            CommonR.string.settings_subtitles_brightnessSdr,
+            CommonR.string.player_subtitles_brightnessSdr,
+        ),
+        Triple(
+            SubtitleDynamicRange.Hdr,
+            CommonR.string.settings_subtitles_brightnessHdr,
+            CommonR.string.player_subtitles_brightnessHdr,
+        ),
+        Triple(
+            SubtitleDynamicRange.DolbyVision,
+            CommonR.string.settings_subtitles_brightnessDolbyVision,
+            CommonR.string.player_subtitles_brightnessDolbyVision,
+        ),
+    )
+
     /**
      * A step list plus the currently saved value, so a value set elsewhere
      * (the phone's free-typed percent field) that doesn't fall on this
@@ -147,12 +170,6 @@ object TvSubtitleAppearanceOptions {
 
     fun previewFontSizeSp(value: SubtitleFontSizePreset): Float =
         (value.pointSize * 0.36).toFloat()
-
-    fun previewFontFamily(value: String): FontFamily = when (value.lowercase()) {
-        SubtitleAppearance.SERIF -> FontFamily.Serif
-        SubtitleAppearance.MONOSPACE -> FontFamily.Monospace
-        else -> FontFamily.SansSerif
-    }
 
     /**
      * Converts a stored opacity percent (0-100 for background, 1-100 for

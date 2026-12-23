@@ -16,7 +16,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.siloserver.silo.common.data.db.*
 import org.siloserver.silo.common.data.db.entity.*
-import org.siloserver.silo.common.data.repository.RoomUserItemStateRepository
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.apiv2.MembershipV2Api
 import org.siloserver.silo.repository.port.*
@@ -68,7 +67,6 @@ class DormantMembershipTest {
         legacy.close()
         val future = open()
         val dao = future.dirtyOperationDao()
-        val repository = RoomUserItemStateRepository(future, { authority.scope })
         for (row in rows) {
             assertEquals(row.copy(state = "legacy_membership_quarantined"), dao.getById(row.id))
             future.openHelper.writableDatabase.query("SELECT originalState FROM legacy_membership_quarantine WHERE commandId = ${row.id}").use {
@@ -79,8 +77,6 @@ class DormantMembershipTest {
             dao.recordFailure(row.id, 99, 100, "new-error")
             dao.supersedeOrRecordFailure(row.id, row.coalesceKey, 99, 100, "new-error")
             dao.deletePendingByCoalesceKey(row.coalesceKey)
-            repository.resolve(OutboxHandle(row.id, authority.scope), WriteOutcome.SYNCED)
-            repository.resolve(OutboxHandle(row.id, authority.scope), WriteOutcome.TERMINAL)
             assertNull(dao.getLatestByCoalesceKey(row.coalesceKey))
             assertEquals(row.copy(state = "legacy_membership_quarantined"), dao.getById(row.id))
         }
@@ -97,7 +93,6 @@ class DormantMembershipTest {
             coalesceKey = "ebook", idempotencyKey = "ebook", nextAttemptAtMs = 0))
         assertEquals(listOf(unrelated), dao.dueTargetHeads("s", "", "p", Long.MAX_VALUE, 10).map { it.id })
         // Old producer must abort its whole projection+enqueue transaction after eventual cutover.
-        assertFailsWith<IllegalStateException> { repository.recordFavorite("item", false) }
         assertFailsWith<android.database.sqlite.SQLiteConstraintException> {
             future.withTransaction {
                 future.contentItemStateDao().upsert(requireNotNull(future.contentItemStateDao().get("s", "", "p", "item")).copy(favorite = false))
@@ -162,68 +157,4 @@ class DormantMembershipTest {
         assertEquals(MembershipPort.Disposition.ACKNOWLEDGED,
             port.projection(authority, "item", MembershipPort.Kind.FAVORITE)?.disposition)
     }
-
-    @Test fun uncertainCommandsRequireExplicitGetAndNeverDispatchAgain() = runTest {
-        open()
-        val methods = mutableListOf<HttpMethod>()
-        val port = port(MockEngine {
-            methods += it.method
-            respond("", if (it.method == HttpMethod.Get) HttpStatusCode.NotFound else HttpStatusCode.ServiceUnavailable)
-        })
-        val command = port.record(authority, "item", MembershipPort.Kind.WATCHLIST, false)
-        assertEquals(MembershipPort.Disposition.NEEDS_RECONCILIATION, port.dispatch(1).single().disposition)
-        assertTrue(port.dispatch().isEmpty())
-        assertEquals(MembershipPort.Disposition.NEEDS_RECONCILIATION,
-            port.projection(authority, "item", MembershipPort.Kind.WATCHLIST)?.disposition)
-        assertEquals(MembershipPort.Disposition.RECONCILED, port.reconcile(command).disposition)
-        assertEquals(MembershipPort.Disposition.RECONCILED,
-            port.projection(authority, "item", MembershipPort.Kind.WATCHLIST)?.disposition)
-        assertEquals(listOf(HttpMethod.Delete, HttpMethod.Get), methods)
-    }
-    @Test fun restartProjectsAbandonedClaimAsReadRecoveryAndMismatchPauses() = runTest {
-        var future = open()
-        val first = port(MockEngine { error("No initial transport") })
-        val command = first.record(authority, "item", MembershipPort.Kind.FAVORITE, true)
-        val row = requireNotNull(future.dirtyOperationDao().getById(command.id))
-        future.dirtyOperationDao().claimMembership(command.id, requireNotNull(row.membershipAuthority), "claim", "dead-process")
-        future.close(); future = open()
-        val methods = mutableListOf<HttpMethod>()
-        val restarted = port(MockEngine { methods += it.method; respond("", HttpStatusCode.NotFound) })
-        assertEquals(MembershipPort.Disposition.NEEDS_RECONCILIATION,
-            restarted.projection(authority, "item", MembershipPort.Kind.FAVORITE)?.disposition)
-        assertTrue(restarted.dispatch().isEmpty())
-        assertEquals(MembershipPort.Disposition.PAUSED, restarted.reconcile(command).disposition)
-        assertEquals(MembershipPort.Disposition.PAUSED,
-            restarted.projection(authority, "item", MembershipPort.Kind.FAVORITE)?.disposition)
-        assertTrue(restarted.dispatch().isEmpty())
-        assertNotNull(future.dirtyOperationDao().getById(command.id))
-        assertEquals(0, future.dirtyOperationDao().runnableLegacyCountForScope("s", "", "p"))
-        assertEquals(listOf(HttpMethod.Get), methods)
-    }
-
-    @Test fun dispatcherLimitBoundsRequestsAndOldIdentityAckDoesNotPublish() = runTest {
-        open()
-        var calls = 0
-        val port = port(MockEngine { calls++; respond("", HttpStatusCode.NoContent) })
-        repeat(3) { port.record(authority, "item-$it", MembershipPort.Kind.WATCHLIST, true) }
-        assertEquals(2, port.dispatch(2).size)
-        assertEquals(2, calls)
-        assertEquals(1, port.dispatch(2).size)
-        assertEquals(3, calls)
-        val entered = CompletableDeferred<Unit>(); val release = CompletableDeferred<Unit>()
-        val delayed = port(MockEngine { entered.complete(Unit); release.await(); respond("", HttpStatusCode.NoContent) })
-        val old = delayed.record(authority, "item", MembershipPort.Kind.FAVORITE, true)
-        val sending = async { delayed.send(old) }; entered.await()
-        barrier.changing(IdentityTransitionKind.ACCOUNT_REPLACE) {
-            authority = original.copy(loginId = "login-two", scope = original.scope.copy(identityGeneration = 1))
-        }
-        val new = delayed.record(authority, "item", MembershipPort.Kind.FAVORITE, false)
-        release.complete(Unit)
-        val result = sending.await()
-        assertEquals(MembershipPort.Disposition.ACKNOWLEDGED, result.disposition)
-        assertFalse(result.mayPublish)
-        assertEquals(new.id, delayed.projection(authority, "item", MembershipPort.Kind.FAVORITE)?.commandId)
-        assertNull(delayed.projection(authority, "item", MembershipPort.Kind.FAVORITE)?.disposition)
-    }
-
 }

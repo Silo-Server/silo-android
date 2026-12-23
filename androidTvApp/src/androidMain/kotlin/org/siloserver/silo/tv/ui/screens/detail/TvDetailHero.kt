@@ -43,10 +43,9 @@ import androidx.compose.ui.unit.sp
 import androidx.tv.material3.LocalTextStyle
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
-import coil3.compose.AsyncImage
 import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.model.settings.CardPosterSize
-import org.siloserver.silo.common.settings.titleLogoUrl
+import org.siloserver.silo.common.ui.components.DetailTitleLogo
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.tv.R
 import org.siloserver.silo.tv.ui.components.TvFactsRow
@@ -75,6 +74,7 @@ internal fun TvDetailHero(
     backdropThumbhash: String?,
     sourceTokens: List<String>,
     ratingChip: String?,
+    advisoryAgeChip: String? = null,
     overview: String?,
     tagline: String?,
     factsLine: List<TvHeroFactToken>,
@@ -92,6 +92,19 @@ internal fun TvDetailHero(
     /** Grows the hero, not the artwork, for a taller summary strip (request
      *  detail's status and stage track) so the actions stay inside its clip. */
     extraHeight: Dp = 0.dp,
+    /** A folded episode's "Part of …" link, in the credit line's place above the actions. */
+    partOfLink: (@Composable () -> Unit)? = null,
+    /**
+     * A multi-episode video's episode tabs, just under the synopsis. On a
+     * Series page they take the synopsis's third line, so the hero keeps its height.
+     */
+    episodeTabs: (@Composable () -> Unit)? = null,
+    /**
+     * A Series hero's focused episode keeps its name in the synopsis slot
+     * when it has no synopsis to show (hidden or empty): an upcoming or
+     * missing episode, whose hero has no other place for it.
+     */
+    namesEpisodeWithoutSynopsis: Boolean = false,
 ) {
     // tvOS 690pt on a 1080pt canvas. Android TV's 1920×1080 emulator reports
     // a 960×540dp layout canvas, so the same fraction produces 345dp.
@@ -172,6 +185,7 @@ internal fun TvDetailHero(
                 logoUrl = logoUrl,
                 sourceTokens = sourceTokens,
                 ratingChip = ratingChip,
+                advisoryAgeChip = advisoryAgeChip,
                 overview = overview,
                 tagline = tagline,
                 factsLine = factsLine,
@@ -183,6 +197,9 @@ internal fun TvDetailHero(
                 translation = translation.takeUnless { compactSeries },
                 machineTranslated = machineTranslated && !compactSeries,
                 playbackSummary = playbackSummary,
+                partOfLink = partOfLink,
+                episodeTabs = episodeTabs,
+                namesEpisodeWithoutSynopsis = namesEpisodeWithoutSynopsis,
             )
 
             Box(
@@ -218,6 +235,7 @@ private fun EditorialColumn(
     logoUrl: String?,
     sourceTokens: List<String>,
     ratingChip: String?,
+    advisoryAgeChip: String? = null,
     overview: String?,
     tagline: String?,
     factsLine: List<TvHeroFactToken>,
@@ -229,6 +247,9 @@ private fun EditorialColumn(
     translation: (@Composable () -> Unit)? = null,
     machineTranslated: Boolean = false,
     playbackSummary: (@Composable () -> Unit)? = null,
+    partOfLink: (@Composable () -> Unit)? = null,
+    episodeTabs: (@Composable () -> Unit)? = null,
+    namesEpisodeWithoutSynopsis: Boolean = false,
 ) {
     val isCombinedSeriesEpisode = compactSeries && !seriesTitle.isNullOrBlank()
     Column(
@@ -253,7 +274,7 @@ private fun EditorialColumn(
             val hasEpisodeHierarchy = !compactSeries && !seriesTitle.isNullOrBlank()
             if (hasEpisodeHierarchy && sourceTokens.isNotEmpty()) SourceRow(tokens = sourceTokens)
             val metadataSourceTokens = sourceTokens.takeUnless { hasEpisodeHierarchy }.orEmpty()
-            val hasMetadata = factsLine.isNotEmpty() || !ratingChip.isNullOrBlank() || metadataSourceTokens.isNotEmpty()
+            val hasMetadata = factsLine.isNotEmpty() || !ratingChip.isNullOrBlank() || !advisoryAgeChip.isNullOrBlank() || metadataSourceTokens.isNotEmpty()
             if (compactSeries || hasMetadata) {
                 Box(
                     modifier = Modifier.height(SERIES_METADATA_SLOT_HEIGHT).clipToBounds(),
@@ -264,6 +285,7 @@ private fun EditorialColumn(
                             tokens = factsLine,
                             sourceTokens = metadataSourceTokens,
                             ratingChip = ratingChip,
+                            advisoryAgeChip = advisoryAgeChip,
                             compactRating = true,
                         )
                     }
@@ -272,17 +294,18 @@ private fun EditorialColumn(
 
             // The synopsis opens its full text without resizing the hero.
             if (compactSeries) {
-                // Reserve three lines even when the focused episode has no synopsis.
+                // Reserve three lines even when the focused episode has no
+                // synopsis; episode tabs below take the third.
                 Box(
                     modifier = Modifier
-                        .height(SERIES_EPISODE_SYNOPSIS_HEIGHT)
+                        .height(if (episodeTabs != null) SERIES_EPISODE_SYNOPSIS_TABS_HEIGHT else SERIES_EPISODE_SYNOPSIS_HEIGHT)
                         .clipToBounds(),
                 ) {
                     overview?.takeIf { it.isNotBlank() }?.let { line ->
                         TvExpandableSynopsis(
                             overview = line,
                             tagline = tagline.takeUnless { isCombinedSeriesEpisode },
-                            collapsedMaxLines = 3,
+                            collapsedMaxLines = if (episodeTabs != null) 2 else 3,
                             dialogTitle = title,
                             // The title is isolated whenever any of it reads right to left,
                             // so the overview, not the title, sets the paragraph direction.
@@ -293,6 +316,17 @@ private fun EditorialColumn(
                                 line
                             },
                         )
+                    } ?: run {
+                        // A tab whose episode has no description still names it,
+                        // as does a gap episode's hero.
+                        if ((episodeTabs != null || namesEpisodeWithoutSynopsis) && isCombinedSeriesEpisode && title.isNotBlank()) {
+                            Text(
+                                text = title,
+                                style = TvSynopsisPreviewStyle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             } else {
@@ -304,9 +338,14 @@ private fun EditorialColumn(
                         dialogTitle = title,
                     )
                 }
+                episodeTabs?.invoke()
             }
             if (machineTranslated && !overview.isNullOrBlank()) TvMachineTranslatedLabel()
             translation?.invoke()
+        }
+        // Outside the clipped slot above, so a focused tab's ring is not cut.
+        if (compactSeries && episodeTabs != null) {
+            Box(Modifier.height(SERIES_EPISODE_TABS_HEIGHT), contentAlignment = Alignment.CenterStart) { episodeTabs() }
         }
         // Bottom-lock the credit and playback readout independently of synopsis length.
         Column(verticalArrangement = Arrangement.spacedBy(if (compactSeries) 4.dp else verticalSpacing)) {
@@ -315,15 +354,21 @@ private fun EditorialColumn(
                 // playback readout and action row remain completely locked.
                 Box(
                     modifier = Modifier
-                        .height(SERIES_CREDIT_SLOT_HEIGHT)
-                        .clipToBounds(),
+                        // The link is a focus stop, so it takes a tab's height.
+                        .height(if (partOfLink != null) SERIES_PART_OF_SLOT_HEIGHT else SERIES_CREDIT_SLOT_HEIGHT)
+                        .then(if (partOfLink != null) Modifier else Modifier.clipToBounds()),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    directorText?.takeIf { it.isNotBlank() }?.let { line ->
-                        HeroCreditLine(line)
+                    if (partOfLink != null) {
+                        partOfLink()
+                    } else {
+                        directorText?.takeIf { it.isNotBlank() }?.let { line ->
+                            HeroCreditLine(line)
+                        }
                     }
                 }
             } else {
+                partOfLink?.invoke()
                 directorText?.takeIf { it.isNotBlank() }?.let { line ->
                     HeroCreditLine(line)
                 }
@@ -353,28 +398,22 @@ private fun TitleBlock(
     logoUrl: String?,
 ) {
     val seriesContext = seriesTitle?.trim()?.takeIf { it.isNotEmpty() }
-    // "Show title art" off: every title here is text, episodes included.
-    val shownLogoUrl = titleLogoUrl(logoUrl)
-
-    when {
-        seriesContext != null -> EpisodeHierarchyTitle(
+    if (seriesContext != null) {
+        EpisodeHierarchyTitle(
             seriesTitle = seriesContext,
             episodeTitle = title,
-            logoUrl = shownLogoUrl,
+            logoUrl = logoUrl,
         )
-        !shownLogoUrl.isNullOrBlank() -> AsyncImage(
-            model = shownLogoUrl,
-            contentDescription = title,
-            contentScale = ContentScale.Fit,
+    } else {
+        DetailTitleLogo(
+            logoUrl = logoUrl,
+            title = title,
+            logoHeight = 80.dp,
+            logoModifier = Modifier.widthIn(max = 325.dp),
             alignment = Alignment.BottomStart,
-            // Reserve the framed logo area (approved tvOS maxHeight 160pt) so a
-            // loading/failed logo can't measure as 0 and collapse the editorial
-            // stack. Fixed height + Fit keeps the logo's aspect within it.
-            modifier = Modifier
-                .height(80.dp)
-                .widthIn(max = 325.dp),
-        )
-        else -> HeroTextTitle(title = title)
+        ) {
+            HeroTextTitle(title = title)
+        }
     }
 }
 
@@ -420,17 +459,13 @@ private fun EpisodeHierarchyTitle(
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        if (!logoUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = logoUrl,
-                contentDescription = seriesTitle,
-                contentScale = ContentScale.Fit,
-                alignment = Alignment.BottomStart,
-                modifier = Modifier
-                    .height(64.dp)
-                    .widthIn(max = 325.dp),
-            )
-        } else {
+        DetailTitleLogo(
+            logoUrl = logoUrl,
+            title = seriesTitle,
+            logoHeight = 64.dp,
+            logoModifier = Modifier.widthIn(max = 325.dp),
+            alignment = Alignment.BottomStart,
+        ) {
             Text(
                 text = seriesTitle.uppercase(),
                 style = heroDisplayHero,
@@ -488,11 +523,14 @@ private fun MetadataRow(
     tokens: List<TvHeroFactToken>,
     sourceTokens: List<String>,
     ratingChip: String?,
+    advisoryAgeChip: String? = null,
     compactRating: Boolean = false,
 ) {
     // Like tvOS: the source tokens (type, genres) give way first, then
     // ratings from the end of the list, so the other facts and any playback
     // formats stay visible.
+    val validRating = ratingChip?.takeIf { it.isNotBlank() }
+    val validAdvisory = advisoryAgeChip?.takeIf { it.isNotBlank() }
     TvFactsRow(
         tokens = tokens + sourceTokens.map { TvHeroFactToken.TextToken(it, givesWayFirst = true) },
         style = LocalTextStyle.current.merge(
@@ -505,8 +543,18 @@ private fun MetadataRow(
         ),
         dividerColor = Color.White.copy(alpha = 0.45f),
         ratingsDropFirst = true,
-        leading = ratingChip?.takeIf { it.isNotBlank() }?.let { rating ->
-            { RatingChip(text = rating, compact = compactRating) }
+        leading = if (validRating != null || validAdvisory != null) {
+            {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (validRating != null) RatingChip(text = validRating, compact = compactRating)
+                    if (validAdvisory != null) RatingChip(text = validAdvisory, compact = compactRating)
+                }
+            }
+        } else {
+            null
         },
     )
 }
@@ -563,7 +611,10 @@ private val HERO_CONTENT_SPACING = 9.dp
 private val EDITORIAL_SPACING = 7.dp
 private val SERIES_METADATA_SLOT_HEIGHT = 18.dp
 private val SERIES_EPISODE_SYNOPSIS_HEIGHT = 56.dp
+private val SERIES_EPISODE_SYNOPSIS_TABS_HEIGHT = 38.dp
+private val SERIES_EPISODE_TABS_HEIGHT = 28.dp
 private val SERIES_CREDIT_SLOT_HEIGHT = 14.dp
+private val SERIES_PART_OF_SLOT_HEIGHT = 30.dp
 
 /**
  * Condensed family for the hero display title. tvOS renders the title in SF

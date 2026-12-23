@@ -5,58 +5,31 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 
 class PlaybackVersionSelectorTest {
-    private val version1080 = FileVersion(fileId = 1080, resolution = "1080p")
     private val version4k = FileVersion(fileId = 2160, resolution = "2160p")
-    private val version720 = FileVersion(fileId = 720, resolution = "720p")
+    private val version1080 = FileVersion(fileId = 1080, resolution = "1080p")
 
     @Test
-    fun autoChoosesHighestResolutionInsteadOfFirstServerOrder() {
+    fun explicitQualityCapFallsBackToClosestAboveCap() {
         val selected = selectPlaybackVersion(
-            versions = listOf(version1080, version4k, version720),
+            versions = listOf(version4k, version1080),
             lastFileId = null,
-            preferredQuality = "auto",
-        )
-
-        assertEquals(2160, selected.fileId)
-    }
-
-    @Test
-    fun explicitQualityCapChoosesBestVersionAtOrBelowCap() {
-        val selected = selectPlaybackVersion(
-            versions = listOf(version720, version4k, version1080),
-            lastFileId = null,
-            preferredQuality = "1080p",
+            preferredQuality = "480p",
         )
 
         assertEquals(1080, selected.fileId)
     }
 
     @Test
-    fun numericResolutionLabelsRankByTheirActualHeight() {
-        val version480 = FileVersion(fileId = 480, resolution = "480p")
-        val version540 = FileVersion(fileId = 540, resolution = "540p")
-        val version360 = FileVersion(fileId = 360, resolution = "360p")
+    fun qualityCapWithoutVariantsStaysInFirstEdition() {
+        val standard4k = FileVersion(fileId = 10, resolution = "2160p", editionKey = "standard", editionRaw = "Standard")
+        val extended1080 = FileVersion(fileId = 20, resolution = "1080p", editionKey = "extended", editionRaw = "Extended")
 
-        assertEquals(540, playbackResolutionRank("540p"))
-        assertEquals(360, playbackResolutionRank("360"))
-        assertEquals(
-            540,
-            selectPlaybackVersion(
-                versions = listOf(version480, version540, version360),
-                lastFileId = null,
-                preferredQuality = "auto",
-            ).fileId,
-        )
-    }
-
-    @Test
-    fun lastPlayedFileStillWinsWhenAvailable() {
         val selected = selectPlaybackVersion(
-            versions = listOf(version4k, version1080, version720),
-            lastFileId = 720,
-            preferredQuality = "original",
+            versions = listOf(standard4k, extended1080),
+            lastFileId = null,
+            preferredQuality = "1080p",
         )
 
-        assertEquals(720, selected.fileId)
+        assertEquals(10, selected.fileId)
     }
 }

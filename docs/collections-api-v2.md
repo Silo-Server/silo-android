@@ -42,10 +42,8 @@ No mutation adds automatic replay or fallback to v1. The existing authentication
 refresh behavior is unchanged. Successful empty 204 responses are accepted by the
 shared v2 decoder as Unit.
 
-Validation uses `CollectionsV2Test` and `RequestsV2Test`, plus Kotlin compilation
-for phone and TV. The collection tests cover the items envelope, missing-envelope
-failure, canonical ETags and conflict preservation, explicit-null moves, membership
-position JSON and empty success, missing validators, oversized order refusal, and
-lost-viewer rejection, opaque browse continuation, and invalid-cursor refusal without
-automatic restart. Live server/device interaction is not verified by these
-mock-transport tests.
+Validation uses `CollectionsV2Test`, plus Kotlin compilation for phone and TV. The
+tests cover a create that is never sent twice, edits kept to the viewer's own manual
+collections, canonical ETags and conflict preservation, missing validators, oversized
+order refusal and lost-viewer rejection. Live server/device interaction is not verified
+by these mock-transport tests.

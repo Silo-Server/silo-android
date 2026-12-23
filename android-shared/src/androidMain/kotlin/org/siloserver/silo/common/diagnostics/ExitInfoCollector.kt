@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import androidx.annotation.RequiresApi
 import android.system.Os
 import android.system.OsConstants
 import java.io.ByteArrayOutputStream
@@ -67,6 +68,7 @@ class FrameworkAndroidExitInfoSource(context: Context) : AndroidExitInfoSource {
             .map(::FrameworkExitInfoRecord)
     }
 
+    @RequiresApi(Build.VERSION_CODES.R)
     private class FrameworkExitInfoRecord(
         private val record: ApplicationExitInfo,
     ) : AndroidExitInfoRecord {
@@ -329,7 +331,7 @@ class ExitInfoCollector(
             if (record.reason !in SUPPORTED_REASONS || record.timestampMs < 0) return@forEach
             val runToken = runCatching { record.runToken() }.getOrNull() ?: return@forEach
             val run = ledger.find(runToken) ?: return@forEach
-            if (!run.profileEligible) return@forEach
+            if (!run.accepts(record.timestampMs)) return@forEach
             val trace = runCatching { record.trace(MAX_TRACE_BYTES) }.getOrNull()
             exits += CollectedExit(record, trace, run)
         }
@@ -339,7 +341,7 @@ class ExitInfoCollector(
         markerRecords.forEach { marker ->
             val runToken = marker.runToken
             val run = runToken?.let { ledger.find(it) }
-            if (run == null || !run.profileEligible || !marker.matches(run)) {
+            if (run == null || !run.accepts(marker.occurredAtEpochMs) || !marker.matches(run)) {
                 markers.delete(marker)
                 return@forEach
             }

@@ -1,7 +1,8 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package org.siloserver.silo.common.di
 
 import android.os.Build
-import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -29,6 +30,9 @@ import org.koin.dsl.module
 val PLAYER_OKHTTP_QUALIFIER = named("player-okhttp")
 val PLAYER_TRANSPORT_OKHTTP_QUALIFIER = named("player-transport-okhttp")
 val PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER = named("player-http-data-source-factory")
+/** HTTP/1.1-only twins of the two media transports, for `require_http11` sessions. */
+val PLAYER_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER = named("player-http11-data-source-factory")
+val PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER = named("player-sidecar-subtitle-http11-data-source-factory")
 val PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER = named("player-sidecar-subtitle-http-data-source-factory")
 val AUDIOBOOK_PLAYBACK_SESSION_MANAGER_QUALIFIER = named("audiobook-playback-session-manager")
 val AUDIOBOOK_PLAYBACK_SESSION_LIFECYCLE_QUALIFIER = named("audiobook-playback-session-lifecycle")
@@ -62,13 +66,11 @@ val playerModule = module {
     }
     single<OkHttpClient> { get(PLAYER_OKHTTP_QUALIFIER) }
 
-    @OptIn(UnstableApi::class)
     single<HttpDataSource.Factory>(PLAYER_HTTP_DATA_SOURCE_FACTORY_QUALIFIER) {
         OkHttpDataSource.Factory(org.siloserver.silo.common.player.auxiliaryAwareCallFactory(get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER)))
     }
 
     // Same pool and interceptors; only the per-read wait differs (#458).
-    @OptIn(UnstableApi::class)
     single<HttpDataSource.Factory>(PLAYER_SIDECAR_SUBTITLE_HTTP_DATA_SOURCE_FACTORY_QUALIFIER) {
         OkHttpDataSource.Factory(
             org.siloserver.silo.common.player.auxiliaryAwareCallFactory(
@@ -77,7 +79,15 @@ val playerModule = module {
         )
     }
 
-    @OptIn(UnstableApi::class)
+    single<HttpDataSource.Factory>(PLAYER_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER) {
+        org.siloserver.silo.common.player.http11DataSourceFactory(get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER))
+    }
+    single<HttpDataSource.Factory>(PLAYER_SIDECAR_SUBTITLE_HTTP11_DATA_SOURCE_FACTORY_QUALIFIER) {
+        org.siloserver.silo.common.player.http11DataSourceFactory(
+            get<OkHttpClient>(PLAYER_TRANSPORT_OKHTTP_QUALIFIER).withSidecarSubtitleTimeouts(),
+        )
+    }
+
     single { DefaultBandwidthMeter.Builder(androidContext()).build() }
 
     // Each plan's throughput_kbps: the player's video requests feed it, plan summaries read it.
@@ -86,19 +96,15 @@ val playerModule = module {
         org.siloserver.silo.common.player.PlaybackThroughputMeter(networkId = { network.snapshot().networkId })
     }
 
-    @OptIn(UnstableApi::class)
     single<PlaybackNetworkEvidenceProvider> {
         PlaybackNetworkMonitor(androidContext(), get())
     }
 
-    @OptIn(UnstableApi::class)
     single { PlaybackAnalyticsListener() }
 
-    @OptIn(UnstableApi::class)
     single { DelayAudioProcessor() }
 
     single { SubtitleOffsetHolder() }
 
-    @OptIn(UnstableApi::class)
     single { LibassBridge(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) }
 }

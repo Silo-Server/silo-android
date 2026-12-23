@@ -53,8 +53,11 @@ object SiloCastFeature {
     /** The receiver cannot change playback speed (Roku); the remote hides the speed control. */
     const val NoPlaybackSpeed = "no_playback_speed"
 
-    val receiverFeatures: List<String> = listOf(MultiController, CloseReason, ResumeToken, ReplaceConfirmation, Presence)
-    val phoneFeatures: List<String> = listOf(CloseReason, ResumeToken, ReplaceConfirmation)
+    /** The phone can wake the TV's device login poll after approving a challenge. */
+    const val HandoffApproved = "handoff_approved"
+
+    val receiverFeatures: List<String> = listOf(MultiController, CloseReason, ResumeToken, ReplaceConfirmation, Presence, HandoffApproved)
+    val phoneFeatures: List<String> = listOf(CloseReason, ResumeToken, ReplaceConfirmation, HandoffApproved)
 }
 
 /** Why a peer closed the session. Sent only to peers that list [SiloCastFeature.CloseReason]. */
