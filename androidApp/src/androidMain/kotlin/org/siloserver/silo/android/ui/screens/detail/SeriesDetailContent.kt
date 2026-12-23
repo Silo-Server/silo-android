@@ -127,6 +127,7 @@ fun SeriesDetailContent(
     onEpisodeDownloadClick: (() -> Unit)? = null,
     episodeDownloadState: DetailDownloadState = DetailDownloadState(),
     downloadOffer: DetailDownloadOffer = DetailDownloadOffer.Available,
+    episodeDownloadActions: DetailDownloadActions? = null,
     /** Series-level roll-up across ALL seasons: isDownloaded when every episode
      *  is downloaded, progress = downloaded/total fraction while partial. */
     seriesDownloadState: DetailDownloadState = DetailDownloadState(),
@@ -585,8 +586,7 @@ fun SeriesDetailContent(
                             }
                             Box {
                                 DownloadCircleButton(
-                                    isDownloaded = downloadState.isDownloaded,
-                                    progress = downloadState.progress,
+                                    state = downloadState,
                                     // A selected episode must never fall back to
                                     // downloading the whole series while it loads.
                                     enabled = downloadOffer != DetailDownloadOffer.Loading &&
@@ -597,7 +597,10 @@ fun SeriesDetailContent(
                                             downloadableSelectedSeason,
                                             onSeriesDownloadClick,
                                         )
-                                        if (choices.size > 1) {
+                                        // A viewer who may not download any more still manages the episode that is here.
+                                        val managesEpisode = onEpisodeDownloadClick != null && episodeDownloadActions != null &&
+                                            episodeDownloadState.phase != DetailDownloadPhase.None
+                                        if (choices.size > 1 || managesEpisode) {
                                             showDownloadMenu = true
                                         } else {
                                             (onEpisodeDownloadClick ?: onSeriesDownloadClick)?.invoke()
@@ -608,18 +611,19 @@ fun SeriesDetailContent(
                                     expanded = showDownloadMenu,
                                     onDismissRequest = { showDownloadMenu = false },
                                 ) {
-                                    if (onEpisodeDownloadClick != null) {
+                                    if (onEpisodeDownloadClick != null && episodeDownloadState.phase == DetailDownloadPhase.None) {
                                         SiloDropdownMenuItem(
-                                            text = { Text(stringResource(when {
-                                                episodeDownloadState.isDownloaded -> CommonR.string.detail_episodeDownloaded
-                                                episodeDownloadState.progress != null -> CommonR.string.detail_cancelEpisodeDownload
-                                                else -> CommonR.string.detail_downloadEpisode
-                                            })) },
-                                            enabled = !episodeDownloadState.isDownloaded,
+                                            text = { Text(stringResource(CommonR.string.detail_downloadEpisode)) },
                                             onClick = {
                                                 showDownloadMenu = false
                                                 onEpisodeDownloadClick()
                                             },
+                                        )
+                                    } else if (episodeDownloadActions != null) {
+                                        DownloadMenuItems(
+                                            phase = episodeDownloadState.phase,
+                                            actions = episodeDownloadActions,
+                                            dismiss = { showDownloadMenu = false },
                                         )
                                     }
                                     if (downloadableSelectedSeason != null && onSeasonDownloadClick != null) {
@@ -660,6 +664,7 @@ fun SeriesDetailContent(
                     } else {
                         null
                     },
+                    downloadPhase = if (onEpisodeDownloadClick != null) episodeDownloadState.phase else seriesDownloadState.phase,
                 )
                 TrailerFetchStatusPill(trailerFetch)
             }

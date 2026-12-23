@@ -58,8 +58,10 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.screens.detail.AdaptiveDetailHero
 import org.siloserver.silo.android.ui.screens.detail.DetailFactsList
 import org.siloserver.silo.android.ui.screens.detail.DetailPageSurface
+import org.siloserver.silo.android.ui.screens.detail.DetailDownloadActions
 import org.siloserver.silo.android.ui.screens.detail.DetailDownloadOffer
-import org.siloserver.silo.android.ui.screens.detail.DownloadCircleButton
+import org.siloserver.silo.android.ui.screens.detail.DetailDownloadState
+import org.siloserver.silo.android.ui.screens.detail.DownloadButton
 import org.siloserver.silo.android.ui.screens.detail.DownloadUnavailableButton
 import org.siloserver.silo.android.ui.screens.detail.HeaderSettledDp
 import org.siloserver.silo.android.ui.screens.detail.HeroActionStack
@@ -113,8 +115,7 @@ fun AudiobookDetailContent(
     isFavorite: Boolean,
     isInWatchlist: Boolean,
     selectedFileId: Int? = null,
-    isDownloaded: Boolean = false,
-    downloadProgress: Float? = null,
+    downloadState: DetailDownloadState = DetailDownloadState(),
     // Primary play/resume: launches with the BOOK-GLOBAL resume position (the
     // player VM resolves which part contains it) — never paired with a part's
     // fileId. Mirrors Apple `audioStore.play(contentId:restart:false)`.
@@ -135,6 +136,7 @@ fun AudiobookDetailContent(
     onItemClick: (String) -> Unit = {},
     onDownloadClick: (() -> Unit)? = null,
     downloadOffer: DetailDownloadOffer = DetailDownloadOffer.Available,
+    downloadActions: DetailDownloadActions? = null,
     translation: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -310,16 +312,15 @@ fun AudiobookDetailContent(
                         { DownloadUnavailableButton() }
                     } else if (onDownloadClick != null && parts.size <= 1) {
                         {
-                            DownloadCircleButton(
-                                isDownloaded = isDownloaded,
-                                progress = downloadProgress,
+                            DownloadButton(
+                                downloadState, downloadActions, onStart = onDownloadClick,
                                 enabled = downloadOffer != DetailDownloadOffer.Loading,
-                                onClick = onDownloadClick,
                             )
                         }
                     } else {
                         null
                     },
+                    downloadPhase = downloadState.phase,
                     overflow = { dismiss ->
                         SiloDropdownMenuItem(
                             text = { Text(stringResource(CommonR.string.detail_startOver)) },

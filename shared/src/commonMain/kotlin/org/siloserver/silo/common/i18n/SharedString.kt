@@ -16,6 +16,7 @@ enum class SharedString(val key: String) {
     NetworkErrorDetail("catalog.error.networkDetail"),
     NetworkErrorUnknown("catalog.error.networkUnknown"),
     RequestTimeout("catalog.error.timeout"),
+    ServerErrorTryAgain("error.internal_error"),
     ServerUpdateRequired("update.body"),
 
     // Choose a new password (temporary passwords).

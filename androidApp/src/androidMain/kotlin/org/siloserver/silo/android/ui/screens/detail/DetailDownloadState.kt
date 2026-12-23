@@ -8,13 +8,19 @@ import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.statusEnum
 
+/** Where a title's download is, as the page's Download control shows it. */
+enum class DetailDownloadPhase { None, Preparing, Downloading, Downloaded, Failed }
+
 data class DetailDownloadState(
     val isDownloaded: Boolean = false,
     val progress: Float? = null,
     val needsLocalRecovery: Boolean = false,
+    val phase: DetailDownloadPhase = DetailDownloadPhase.None,
+    /** The download this describes, whichever version of the title it holds. */
+    val record: DownloadRecord? = null,
 ) {
-    /** Saved on this device, or on its way. */
-    val hasDownload: Boolean get() = isDownloaded || progress != null
+    /** Saved on this device, on its way, or failed and waiting for a decision. */
+    val hasDownload: Boolean get() = phase != DetailDownloadPhase.None
 }
 
 /** What the page's Download control does for this viewer. */
@@ -71,8 +77,34 @@ internal fun detailDownloadStateForFile(
     fileId: Int?,
     records: List<DownloadRecord>,
     hasLocalMedia: Boolean? = null,
+): DetailDownloadState =
+    detailDownloadStateOf(fileId?.let { f -> records.firstOrNull { it.mediaFileId == f } }, hasLocalMedia)
+
+/**
+ * Download state for a movie or an episode. The server keeps one download per
+ * title on a device, so this finds it whichever version the page shows. The
+ * shown file comes first: an older app could save two, and saved the episodes
+ * of a whole series under the series alone.
+ */
+internal fun detailDownloadStateForTitle(
+    contentId: String,
+    shownFileId: Int?,
+    records: List<DownloadRecord>,
+    hasLocalMedia: (fileId: Int) -> Boolean,
 ): DetailDownloadState {
-    val record = fileId?.let { f -> records.firstOrNull { it.mediaFileId == f } }
+    val record = records.firstOrNull { it.mediaFileId == shownFileId }
+        ?: records.filter { it.titleId == contentId }.maxByOrNull { it.createdAt }
+    return detailDownloadStateOf(record, record?.let { hasLocalMedia(it.mediaFileId) })
+}
+
+/**
+ * The movie, book or episode this download is filed under. The server names an
+ * episode beside its series; a row read from this device names the episode alone.
+ */
+internal val DownloadRecord.titleId: String
+    get() = episodeId?.takeIf(String::isNotBlank) ?: contentId
+
+private fun detailDownloadStateOf(record: DownloadRecord?, hasLocalMedia: Boolean?): DetailDownloadState {
     val status = record?.statusEnum()
     val progress = record
         ?.takeIf {
@@ -97,24 +129,16 @@ internal fun detailDownloadStateForFile(
         isDownloaded = isCompleted && !isMissingLocal,
         progress = progress,
         needsLocalRecovery = isMissingLocal,
+        phase = when {
+            isMissingLocal -> DetailDownloadPhase.None
+            isCompleted -> DetailDownloadPhase.Downloaded
+            status == DownloadStatus.Failed -> DetailDownloadPhase.Failed
+            status == DownloadStatus.Downloading -> DetailDownloadPhase.Downloading
+            progress != null -> DetailDownloadPhase.Preparing
+            else -> DetailDownloadPhase.None
+        },
+        record = record,
     )
-}
-
-/**
- * The version a title's Download button is about: the [shown] one, unless only
- * another one is saved or on its way. The options sheet can download a version
- * the page isn't showing.
- */
-internal fun downloadButtonVersion(
-    shown: FileVersion?,
-    versions: List<FileVersion>,
-    records: List<DownloadRecord>,
-): FileVersion? {
-    fun hasDownload(version: FileVersion): Boolean {
-        val state = detailDownloadStateFor(version, records)
-        return state.isDownloaded || state.progress != null
-    }
-    return shown?.takeIf(::hasDownload) ?: versions.firstOrNull(::hasDownload) ?: shown
 }
 
 /**

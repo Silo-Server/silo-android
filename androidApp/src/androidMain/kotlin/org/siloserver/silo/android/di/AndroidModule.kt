@@ -574,6 +574,7 @@ val androidModule = module {
             profileSettings = get(),
             seriesPlaybackReturns = get(),
             awaitPlayerExit = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()::awaitPlayerExit,
+            savedDownloads = get(),
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
