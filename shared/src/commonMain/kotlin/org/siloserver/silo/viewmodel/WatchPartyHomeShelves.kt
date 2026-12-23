@@ -21,13 +21,13 @@ data class WatchPartyHomeShelves(
 )
 
 /**
- * Home rows the picker skips, as on Apple and the web: personal rows are
+ * Home rows the picker skips, as on the web: personal rows are
  * covered by the group rows or would leak one member's history, and
  * per-library recently-added rows are replaced by the picker's own.
  */
 private val skippedHomeSectionTypes = setOf(
     "recently_added", "recently_released", "new_to_library", "continue_watching", "in_progress", "next_up",
-    "next_in_series", "watchlist", "favorites", "profile_activity_feed", "because_you_watched",
+    "next_in_series", "watchlist", "favorites", "requested_by_you", "profile_activity_feed", "because_you_watched",
     "recommended_for_you", "similar_users_liked", "taste_match", "forgotten_favorites",
 )
 private const val MAX_DISCOVERY_ROWS = 4
