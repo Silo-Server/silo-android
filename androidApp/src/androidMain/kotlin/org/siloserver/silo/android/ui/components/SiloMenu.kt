@@ -114,6 +114,7 @@ fun SiloDropdownMenuItem(
  * @param checked Whether the row is ticked. Null in menus whose rows are
  *   actions rather than choices, which then have no column for ticks.
  * @param showDivider Draws a hairline above this row, to separate groups.
+ * @param alignWithChoices Keeps the tick's column, for an action below rows that have ticks.
  * @param iconWidth Room for the icon. Raise it to line the labels up under a header's title.
  */
 @Composable
@@ -128,6 +129,7 @@ fun SiloMenuItem(
     destructive: Boolean = false,
     navigates: Boolean = false,
     showDivider: Boolean = false,
+    alignWithChoices: Boolean = checked != null,
     iconWidth: Dp = 24.dp,
 ) {
     if (showDivider) SiloMenuDivider()
@@ -140,13 +142,13 @@ fun SiloMenuItem(
             .semantics { if (checked != null) selected = checked }
             .heightIn(min = MenuDimens.rowMinHeight)
             .alpha(if (enabled) 1f else 0.38f)
-            .padding(start = if (checked == null) MenuDimens.rowHorizontalPadding else 14.dp, end = MenuDimens.rowHorizontalPadding)
+            .padding(start = if (alignWithChoices) 14.dp else MenuDimens.rowHorizontalPadding, end = MenuDimens.rowHorizontalPadding)
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (checked != null) {
+        if (alignWithChoices) {
             Box(Modifier.width(30.dp), contentAlignment = Alignment.CenterStart) {
-                if (checked) Icon(Icons.Rounded.Check, contentDescription = null, Modifier.size(20.dp), tint = color)
+                if (checked == true) Icon(Icons.Rounded.Check, contentDescription = null, Modifier.size(20.dp), tint = color)
             }
         }
         if (icon != null) {

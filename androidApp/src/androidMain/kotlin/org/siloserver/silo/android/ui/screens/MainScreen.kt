@@ -682,15 +682,15 @@ fun MainScreen(
                         )
                     }
                     Tab.Calendar -> {
-                        // Calendar's floating week card is its own header (iOS):
-                        // the shared actions ride inside the card, no title row.
+                        // Calendar draws its own header, whose title scrolls with the page.
                         CalendarScreen(
                             onItemClick = { contentId ->
                                 navController.navigate(Route.ItemDetail(contentId).route)
                             },
-                            headerActions = { glass ->
+                            headerActions = { glass, pageAction ->
                                 TabTopBarActions(
                                     glass = glass,
+                                    pageAction = pageAction,
                                     activeProfile = headerState.activeProfile,
                                     remoteControl = remoteControl,
                                     onSearchClick = { navController.navigate(Route.Search().route) },
