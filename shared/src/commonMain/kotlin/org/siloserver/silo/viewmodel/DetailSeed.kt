@@ -94,6 +94,7 @@ fun detailSeed(item: SectionItem, opening: String): ItemDetail? =
                 backdropThumbhash = item.backdropThumbhash,
                 logoUrl = item.logoUrl,
                 overlaySummary = item.overlaySummary,
+                availability = item.availability,
             )
         }
     } else {
@@ -141,6 +142,7 @@ fun detailSeed(item: BrowseItem, opening: String): ItemDetail? =
                 backdropUrl = item.backdropUrl,
                 backdropThumbhash = item.backdropThumbhash,
                 overlaySummary = item.overlaySummary,
+                availability = item.availability,
             )
         }
     } else {

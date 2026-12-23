@@ -769,6 +769,7 @@ private fun BrowseItem.toSectionItem(entry: PickerEntry?): SectionItem = Section
     backdropIsEpisodeStill = backdropIsEpisodeStill,
     userState = userState,
     overlaySummary = overlaySummary,
+    availability = availability,
     positionSeconds = if (entry == null) positionSeconds else entry.resumePositionSeconds
         ?: entry.members.mapNotNull { it.positionSeconds }.maxOrNull(),
     durationSeconds = durationSeconds ?: entry?.members?.mapNotNull { it.durationSeconds }?.maxOrNull()
@@ -786,4 +787,5 @@ private fun SectionItem.toBrowseItem() = BrowseItem(
     seriesId = seriesId, seriesTitle = seriesTitle, seasonNumber = seasonNumber, episodeNumber = episodeNumber,
     episodeLabels = episodeLabels, airDate = airDate,
     positionSeconds = positionSeconds, durationSeconds = durationSeconds, userState = userState, overlaySummary = overlaySummary,
+    availability = availability,
 )
