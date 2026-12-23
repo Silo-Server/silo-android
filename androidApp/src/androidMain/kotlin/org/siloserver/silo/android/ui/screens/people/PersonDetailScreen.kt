@@ -44,7 +44,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -373,7 +372,8 @@ private fun PersonHeader(person: Person, isRefreshingMetadata: Boolean = false) 
 @Composable
 private fun PersonBiography(text: String) {
     var expanded by rememberSaveable(text) { mutableStateOf(false) }
-    var isLong by remember(text) { mutableStateOf(false) }
+    // Saved, so the header keeps its height when it scrolls or navigates back into view.
+    var isLong by rememberSaveable(text) { mutableStateOf(false) }
     val toggle = { expanded = !expanded }
     val toggleLabel = stringResource(if (expanded) CommonR.string.person_bioLess else CommonR.string.person_bioMore)
     Column(modifier = Modifier.animateContentSize()) {
@@ -385,13 +385,17 @@ private fun PersonBiography(text: String) {
             overflow = TextOverflow.Ellipsis,
             // Expanded, nothing is hidden, so the line count says whether Less still has a use.
             onTextLayout = { isLong = it.hasVisualOverflow || it.lineCount > BiographyLines },
-            modifier = Modifier.clickable(
-                interactionSource = null,
-                indication = null,
-                enabled = isLong,
-                onClickLabel = toggleLabel,
-                onClick = toggle,
-            ),
+            // Left off a short biography: a disabled clickable is announced as disabled.
+            modifier = if (isLong) {
+                Modifier.clickable(
+                    interactionSource = null,
+                    indication = null,
+                    onClickLabel = toggleLabel,
+                    onClick = toggle,
+                )
+            } else {
+                Modifier
+            },
         )
         if (isLong) {
             Box(
