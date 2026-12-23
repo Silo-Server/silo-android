@@ -9,6 +9,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.extractor.Extractor
 import androidx.media3.extractor.ExtractorsFactory
 import androidx.media3.extractor.mkv.MatroskaExtractor
+import androidx.media3.extractor.mp4.Mp4Extractor
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -19,7 +20,8 @@ import java.util.concurrent.atomic.AtomicReference
 internal const val POSITION_AWAITING_INDEX = 1L shl 62
 
 /**
- * Lets a progressive film start before its seek index has been read ([EarlyStartMatroskaExtractor]).
+ * Lets a progressive film start before its seek index has been read ([EarlyStartMatroskaExtractor],
+ * [EarlyStartMp4Extractor]).
  * One instance serves one media source: its [dataSources] open the film and its [extractors] read it,
  * while [parts] fetches the index beside them.
  */
@@ -42,8 +44,13 @@ internal class EarlyStart(
             val extractors = delegate.createExtractors(uri, responseHeaders)
             if (!FilmParts.available(uri, responseHeaders)) return extractors
             return Array(extractors.size) { index ->
-                val extractor = extractors[index]
-                if (extractor is MatroskaExtractor) EarlyStartMatroskaExtractor(extractor, film) else extractor
+                when (val extractor = extractors[index]) {
+                    is MatroskaExtractor -> EarlyStartMatroskaExtractor(extractor, film)
+                    is Mp4Extractor -> EarlyStartMp4Extractor(extractor, film) {
+                        delegate.createExtractors(uri, responseHeaders).first { it is Mp4Extractor }
+                    }
+                    else -> extractor
+                }
             }
         }
     }

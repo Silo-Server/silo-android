@@ -58,8 +58,12 @@ internal fun HttpUrl.isRemoteMedia(): Boolean {
         !name.startsWith("127.") && !name.startsWith("169.254.") && !LocalRoute.isPrivateIPv4(name)
 }
 
-internal fun DataSpec.canSplitRanges(): Boolean =
-    httpMethod == DataSpec.HTTP_METHOD_GET && length == C.LENGTH_UNSET.toLong() &&
+/** Marks a read of a long part of a film, which would hold up others on a shared HTTP/2 connection. */
+internal object OwnConnection
+
+/** Whether a read goes over the HTTP/1.1 connections: in pieces, or as it is when it asks for an [OwnConnection]. */
+internal fun DataSpec.usesRangeConnections(): Boolean =
+    httpMethod == DataSpec.HTTP_METHOD_GET && (length == C.LENGTH_UNSET.toLong() || customData === OwnConnection) &&
         LocalRouteHeaders.MEDIA !in httpRequestHeaders && httpRequestHeaders[LocalRouteHeaders.REQUIRE_LOCAL] != "1" &&
         uri.isRemoteMediaUri()
 

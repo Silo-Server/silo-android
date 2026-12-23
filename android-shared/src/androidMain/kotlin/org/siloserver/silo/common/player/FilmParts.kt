@@ -14,6 +14,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Future
+import java.util.concurrent.Semaphore
 import java.util.concurrent.SynchronousQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -32,6 +33,7 @@ internal class FilmParts(private val sources: DataSource.Factory, private val ur
             Thread(work, "Silo:FilmParts").apply { isDaemon = true }
         }
     }
+    private val requests = Semaphore(MAX_REQUESTS)
     private var tail: Future<Tail?>? = null
 
     /**
@@ -58,13 +60,20 @@ internal class FilmParts(private val sources: DataSource.Factory, private val ur
         }
     }
 
+    /** Starts reading [length] bytes at [position], or to the end when it is [C.LENGTH_UNSET]. */
+    fun <T> load(position: Long, length: Long, read: (DataReader) -> T): Future<T> = submit { read(position, length, read) }
+
+    /** Reads [length] bytes at [position] on this thread, which must be one of [submit]'s. */
+    fun bytes(position: Long, length: Int): ByteArray = read(position, length.toLong()) { it.readFully(length) }
+
     fun <T> submit(work: () -> T): Future<T> = threads.value.submit(Callable(work))
 
-    /** Reads [length] bytes at [position], or to the end when it is [C.LENGTH_UNSET], on this thread, which must be one of [submit]'s. */
     fun <T> read(position: Long, length: Long, read: (DataReader) -> T): T {
         val held = runCatching { tail?.await() }.getOrNull()
         if (held != null && position >= held.start && held.isOf(entityTag)) return read(held.reader(position))
-        return read(DataSpec(uri, position, length)) { source ->
+        val spec = DataSpec.Builder().setUri(uri).setPosition(position).setLength(length)
+        if (length >= LONG_PART_BYTES) spec.setCustomData(OwnConnection)
+        return read(spec.build()) { source ->
             if (!sameEntity(source.responseHeaders.headerValue("ETag"), entityTag)) throw EntityChangedException()
             read(source)
         }
@@ -75,12 +84,14 @@ internal class FilmParts(private val sources: DataSource.Factory, private val ur
     }
 
     private fun <T> read(spec: DataSpec, use: (DataSource) -> T): T {
+        requests.acquire()
         val source = sources.createDataSource()
         try {
             source.open(spec)
             return use(source)
         } finally {
             runCatching { source.close() }
+            requests.release()
         }
     }
 
@@ -132,6 +143,10 @@ internal class FilmParts(private val sources: DataSource.Factory, private val ur
     }
 
     companion object {
+        private const val MAX_REQUESTS = 12
+
+        /** Over HTTP/2, the parts share a connection, and short ones would wait behind one of these. */
+        private const val LONG_PART_BYTES = 64 * 1024
         private const val IDLE_SECONDS = 5L
 
         /** A two hour film's index is near 100 KB, and what may follow it, such as tags, a few more. */
@@ -146,6 +161,35 @@ internal class FilmParts(private val sources: DataSource.Factory, private val ur
                 headers.headerValue("Accept-Ranges").equals("bytes", ignoreCase = true)
     }
 }
+
+/** A part that is asked for again when it is needed after a failure, so that the loader's retries work. */
+internal class FilmPart<T : Any>(private val load: () -> Future<T>) {
+    @Volatile private var loading = load()
+
+    /** The part if it is in, without waiting. */
+    fun loaded(): T? = loading.loaded()
+
+    fun await(): T {
+        if (loading.isDone && loaded() == null) loading = load()
+        return loading.await()
+    }
+}
+
+internal fun DataReader.readFully(size: Int): ByteArray =
+    readUpTo(size).also { if (it.size < size) throw EOFException("A part of the film ended early") }
+
+private fun DataReader.readUpTo(limit: Int): ByteArray {
+    val bytes = ByteArray(limit)
+    var size = 0
+    while (size < limit) {
+        val count = read(bytes, size, limit - size)
+        if (count == C.RESULT_END_OF_INPUT) break
+        size += count
+    }
+    return if (size == limit) bytes else bytes.copyOf(size)
+}
+
+internal fun <T : Any> Future<T>.loaded(): T? = if (isDone) runCatching(::get).getOrNull() else null
 
 /** The part's result on a loader thread, with failures and cancellation as the loader expects them. */
 internal fun <T> Future<T>.await(): T = try {
