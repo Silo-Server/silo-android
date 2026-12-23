@@ -58,7 +58,8 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.discovery.DiscoveredServer
 import org.siloserver.silo.common.i18n.stringResourceWithNames
-import org.siloserver.silo.common.discovery.LanServerDiscovery
+import org.siloserver.silo.common.discovery.ServerDiscovery
+import org.siloserver.silo.common.discovery.fittingIn
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.pairing.PairingAdvertisement
 import org.siloserver.silo.common.pairing.PairingReceiver
@@ -111,15 +112,15 @@ fun TvServerSetupScreen(
     viewModel: TvServerSetupViewModel = koinViewModel(),
     pairingReceiver: PairingReceiver = koinInject(),
     pairingAdvertiser: TvPairingAdvertiser = koinInject(),
-    discovery: LanServerDiscovery = koinInject(),
+    discovery: ServerDiscovery = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    // Silo servers on this network, listed on both pages while setup is on screen.
+    // Silo servers nearby, listed on both pages while setup is on screen.
     LifecycleStartEffect(discovery) {
         discovery.start()
         onStopOrDispose { discovery.stop() }
     }
-    val found by discovery.servers.collectAsState()
+    val found by discovery.servers.collectAsState(emptyList())
     val liveStatus by pairingReceiver.status.collectAsState()
     // Once the session is finished, keep its summary on screen: stopping the
     // advertiser returns the receiver to Idle, and opening the first account
@@ -426,7 +427,7 @@ private fun AddressEntry(
 }
 
 /**
- * Up to two one-press rows for servers found on this network, each showing
+ * Up to two one-press rows for servers found nearby, each showing
  * its name and address. Rows stay enabled while connecting so the focused
  * one keeps focus; the view model ignores repeat presses. Renders nothing
  * until a server is confirmed.
@@ -440,10 +441,11 @@ private fun FoundServerRows(
 ) {
     if (found.isEmpty()) return
     Column(modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        found.take(2).forEach { server ->
-            // Keyed by server, so focus stays on the same server when the list re-sorts.
-            key(server.serverId) {
-                val rowDescription = stringResourceWithNames(CommonR.string.connect_discovery_serverRow, server.name, server.detail)
+        found.fittingIn(2).forEach { server ->
+            // Keyed by address, so focus stays on the same row when the list re-sorts.
+            key(server.url) {
+                val detail = server.detail.text()
+                val rowDescription = stringResourceWithNames(CommonR.string.connect_discovery_serverRow, server.name, detail)
                 TvMarqueeButton(
                     onClick = { onPick(server) },
                     kind = TvMarqueeButtonKind.Glass,
@@ -452,7 +454,7 @@ private fun FoundServerRows(
                 ) { ink ->
                     Text(server.name, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
-                        server.detail,
+                        detail,
                         color = ink.copy(alpha = 0.62f),
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Normal,

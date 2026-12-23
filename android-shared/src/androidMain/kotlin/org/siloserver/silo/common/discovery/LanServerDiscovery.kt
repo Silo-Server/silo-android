@@ -27,6 +27,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.io.readByteArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import org.siloserver.silo.common.R
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.ui.marquee.ServerBranding
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.ANONYMOUS_USER_AGENT
@@ -35,17 +38,28 @@ import org.siloserver.silo.network.api.ServerIdentityProbe
 import org.siloserver.silo.network.createPlatformHttpClient
 
 /**
- * One Silo server found on the local network and confirmed by its identity.
- * [url] is `http://<address>:<port>` built from the resolved address, never
- * the advertised `.local` name.
+ * One Silo server found nearby and confirmed by its identity. On the local
+ * network, [url] is `http://<address>:<port>` built from the resolved address,
+ * never the advertised `.local` name. On an overlay network it is the
+ * server's HTTPS address.
  */
 data class DiscoveredServer(
     val serverId: String,
     val name: String,
     val url: String,
+    val route: Route = Route.LocalNetwork,
 ) {
-    /** The port stays, so two deployments on one host are told apart. */
-    val detail: String get() = "On this network · ${ServerBranding.hostLabel(url)}"
+    enum class Route { LocalNetwork, PrivateNetwork }
+
+    /** Where the address lives. The port stays, so two deployments on one host are told apart. */
+    val detail: UiText
+        get() = uiText(
+            when (route) {
+                Route.LocalNetwork -> R.string.setup_discovered_localNetwork
+                Route.PrivateNetwork -> R.string.setup_discovered_privateNetwork
+            },
+            ServerBranding.hostLabel(url),
+        )
 }
 
 /** What the platform browser resolved for one `_silo._tcp` instance. */
