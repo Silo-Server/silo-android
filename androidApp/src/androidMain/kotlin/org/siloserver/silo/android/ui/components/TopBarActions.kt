@@ -46,9 +46,11 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
+import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.model.profile.Profile
@@ -385,26 +387,33 @@ private val TopBarGlassFallback = Color(0xFF0A0A0A).copy(alpha = 0.86f)
  * empty top runway the blur is invisible, so pinned bars only "turn on" once
  * content slides beneath — iOS's scroll-edge effect for free. To fade the
  * glass with scroll (Home), put it on a background-only box behind a
- * `graphicsLayer { alpha }` rather than in the Haze block: Haze does not
- * re-run its style block on snapshot reads.
+ * `graphicsLayer { alpha }`, so the style stays one shared constant.
  */
 fun Modifier.topBarGlass(state: HazeState, progressive: Boolean = false): Modifier =
-    hazeEffect(state = state) {
-        blurRadius = TopBarGlassBlurRadius
-        noiseFactor = 0f
-        tints = listOf(HazeTint(TopBarGlassTint))
-        fallbackTint = HazeTint(TopBarGlassFallback)
-        if (progressive) {
-            // Progressive glass: solid for the top ~80% of the bar, then
-            // feathering to clear so content dissolves into the header
-            // instead of meeting a hard edge (iOS scroll-edge effect for a
-            // taller chrome that carries a pinned selector row).
-            mask = Brush.verticalGradient(
-                0f to Color.Black,
-                ProgressiveGlassSolidFraction to Color.Black,
-                1f to Color.Transparent,
-            )
-        }
-    }
+    hazeBlur(
+        input = HazeInput.Sources(state),
+        style = if (progressive) ProgressiveTopBarGlassStyle else TopBarGlassStyle,
+    )
 
 private const val ProgressiveGlassSolidFraction = 0.78f
+
+// Haze compares styles by identity, so each is built once.
+private val TopBarGlassStyle = HazeBlurStyle {
+    blurRadius(TopBarGlassBlurRadius)
+    noiseFactor(0f)
+    colorEffects(listOf(HazeColorEffect.tint(TopBarGlassTint)))
+    fallbackColorEffect(HazeColorEffect.tint(TopBarGlassFallback))
+}
+
+// Solid for the top ~80% of the bar, then feathering to clear so content
+// dissolves into the header instead of meeting a hard edge (iOS scroll-edge
+// effect for a taller chrome that carries a pinned selector row).
+private val ProgressiveTopBarGlassStyle = TopBarGlassStyle.then {
+    mask(
+        Brush.verticalGradient(
+            0f to Color.Black,
+            ProgressiveGlassSolidFraction to Color.Black,
+            1f to Color.Transparent,
+        ),
+    )
+}

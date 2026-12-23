@@ -1,6 +1,5 @@
 plugins {
     alias(libs.plugins.android.test)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.androidx.baselineprofile)
 }
 
@@ -26,7 +25,9 @@ kotlin {
 
 android {
     namespace = "org.siloserver.silo.baselineprofile"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         // Baseline Profile generation requires API 28+ (33+ recommended).
@@ -45,8 +46,8 @@ android {
 
     // Headless device for reproducible CI/local generation.
     @Suppress("UnstableApiUsage")
-    testOptions.managedDevices.devices {
-        create<com.android.build.api.dsl.ManagedVirtualDevice>("pixel6Api34") {
+    testOptions.managedDevices.localDevices {
+        create("pixel6Api34") {
             device = "Pixel 6"
             apiLevel = 34
             systemImageSource = "aosp"
