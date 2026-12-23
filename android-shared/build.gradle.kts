@@ -41,6 +41,9 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
     testOptions {
+        // Run Robolectric on the oldest supported Android. Unset, plugin 9
+        // picks the compile SDK instead.
+        targetSdk = 24
         unitTests {
             isIncludeAndroidResources = true
             // Default to safe no-op stubs for android.* classes (e.g. android.util.Log.w)

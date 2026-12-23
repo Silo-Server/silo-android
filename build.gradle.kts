@@ -1,3 +1,7 @@
+import com.android.build.api.variant.HasHostTestsBuilder
+import com.android.build.api.variant.HostTestBuilder
+import com.android.build.api.variant.LibraryAndroidComponentsExtension
+
 plugins {
     alias(libs.plugins.kotlin.serialization) apply false
     alias(libs.plugins.android.application) apply false
@@ -37,6 +41,19 @@ allprojects {
                     requested.version == "3.24.4" -> useVersion("3.25.9")
                 requested.group == "com.squareup.wire" &&
                     requested.version == "6.4.0" -> useVersion("6.4.5")
+            }
+        }
+    }
+
+    // Plugin 9 creates only debug unit tests unless asked. CI also runs the
+    // libraries' tests against release, where BuildConfig values differ. The
+    // apps turn their release unit tests off themselves.
+    plugins.withId("com.android.library") {
+        extensions.configure<LibraryAndroidComponentsExtension> {
+            beforeVariants(selector().withBuildType("release")) { variant ->
+                (variant as HasHostTestsBuilder)
+                    .hostTests[HostTestBuilder.UNIT_TEST_TYPE]
+                    ?.enable = true
             }
         }
     }
