@@ -31,10 +31,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.audiobook.AudioPlayerBackground
+import org.siloserver.silo.common.audiobook.AudiobookText
 import org.siloserver.silo.common.audiobook.rememberAudioCoverPalette
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.R as CommonR
@@ -172,7 +174,9 @@ fun AudiobookPlayerScreen(
             AudiobookCoverHeader(
                 title = state.title,
                 author = state.author,
-                chapterTitle = chapterTitle,
+                chapterTitle = chapterTitle?.let {
+                    AudiobookText.chapterLine(LocalResources.current, it, state.chapterTimeLeftSeconds)
+                },
                 coverUrl = state.coverUrl,
                 coverThumbhash = state.coverThumbhash,
                 isPlaying = isPlaying,
@@ -185,6 +189,7 @@ fun AudiobookPlayerScreen(
                 chapters = state.chapters,
                 positionSeconds = state.positionSeconds,
                 durationSeconds = state.durationSeconds,
+                playbackSpeed = state.playbackSpeed,
                 accent = accent,
                 skipBackSeconds = state.skipBackSeconds,
                 skipForwardSeconds = state.skipForwardSeconds,
