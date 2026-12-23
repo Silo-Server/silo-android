@@ -63,7 +63,9 @@ private fun PlayerStatsSnapshot.playbackRows(context: PlaybackStatsContext, reso
         playMethodLabel(plan, context.isOffline, resources),
         containerLabel(plan?.sourceFile?.container ?: context.container),
     ))
-    row(resources, R.string.settingsManifest_playback_connection_path_label, connectionPath?.let { resources.getString(it.label) })
+    // A downloaded file is read from the device, so no path carries it.
+    row(resources, R.string.settingsManifest_playback_connection_path_label, connectionPath?.takeUnless { context.isOffline }
+        ?.let { resources.getString(it.label) })
     row(resources, R.string.player_hud_video, joined(
         videoCodecShortName(videoCodec),
         if (videoWidth != null && videoHeight != null) "$videoWidth×$videoHeight" else null,
