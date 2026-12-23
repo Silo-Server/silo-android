@@ -775,6 +775,40 @@ class RemoteDevicesTest {
         assertTrue(opened.isEmpty())
     }
 
+    /** The sender reads "declined" as somebody here saying no. */
+    @Test fun aPhoneSaysDeclinedOnlyWhenItsViewerDoes() {
+        fun offered(result: String, busy: Boolean = false, then: Fixture.(offer: String) -> Unit = {}) = remote(tv = false) {
+            if (!busy) {
+                server.publish(devices = listOf(self.idleCopy(), leader))
+                player.close()
+                settle()
+            }
+            val offer = command("offer", operationAction = "add")
+            server.publish(commands = listOf(offer))
+            settle()
+            assertEquals(!busy, devices.state.value.invite != null)
+            then(offer.id)
+            settle()
+            assertEquals(listOf(result), server.replies.map { it.result })
+        }
+        offered("declined") { devices.confirm(it, false) }
+        offered("ready") { devices.confirm(it, true) }
+        offered("failed") { advanceTimeBy(30_000) }
+        offered("failed", busy = true)
+    }
+
+    @Test fun aButtonNamesTheRoomsOfItsPlayback() {
+        val alone = RemoteDevice("den", "Den", "tvos", sessionId = "other", contentId = "e2")
+        val state = RemoteState(roster = RemoteSnapshot("me", 1, 0, listOf(self, leader, idle, alone)), group = true)
+        val group = state.activeRooms(self.sessionId).single()
+        assertEquals(leader.sessionId, group.session)
+        assertEquals(listOf(null, leader.name), group.rooms, "null is this device")
+        assertEquals(listOf(leader.sessionId, "other"), state.activeRooms(null).map { it.session })
+        assertEquals(emptyList(), state.activeRooms("gone"))
+        assertEquals(emptyList(), state.copy(group = false).activeRooms(null), "the server has no rooms")
+        assertEquals(emptyList(), state.copy(roster = RemoteSnapshot("den", 1, 0, listOf(alone))).activeRooms(null), "nowhere else to play")
+    }
+
     @Test fun aTvThatIsAheadStandsStillWithoutPausingAndIsFreedWhenItBecomesTheLeader() = remote {
         player.show { it.copy(position = leaderNow() + 1.3) }
         advanceTimeBy(800)

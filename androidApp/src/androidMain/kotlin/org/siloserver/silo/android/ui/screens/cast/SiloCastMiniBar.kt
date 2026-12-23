@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,12 +46,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import org.koin.compose.koinInject
 import org.siloserver.silo.android.cast.SiloCastArtwork
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.cast.SiloCastControllerState
 import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.activeRooms
+import org.siloserver.silo.common.remote.names
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 
 private enum class MiniBarPlacement(val posterWidth: Dp, val verticalPadding: Dp) {
@@ -72,6 +77,7 @@ fun SiloCastMiniBar(
     inline: Boolean = false,
     sharedArtwork: SiloCastArtwork? = null,
     drawsCard: Boolean = true,
+    devices: RemoteDevices = koinInject(),
 ) {
     val state by controller.state.collectAsState()
     val placement = when {
@@ -84,6 +90,7 @@ fun SiloCastMiniBar(
         CastBarRow(
             state = state,
             controller = controller,
+            devices = devices,
             artwork = sharedArtwork ?: rememberSiloCastArtwork(contentId),
             placement = placement,
             onOpenRemote = onOpenRemote,
@@ -117,6 +124,7 @@ fun SiloCastMiniBar(
 private fun CastBarRow(
     state: SiloCastControllerState,
     controller: SiloCastController,
+    devices: RemoteDevices,
     artwork: SiloCastArtwork,
     placement: MiniBarPlacement,
     onOpenRemote: () -> Unit,
@@ -133,6 +141,7 @@ private fun CastBarRow(
     val loading = playback != null && playback.isLoading && !playback.isPlaying && playback.duration <= 0.0
     val starting = !state.isReconnecting && (launch != null || loading)
     val connecting = launch != null && (state.isConnecting || !state.isConnected)
+    val rooms = devices.activeRooms(playback?.sessionId).firstOrNull()?.takeIf { !state.isReconnecting && !starting }
     Row(
         modifier = modifier
             .then(if (inline) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
@@ -179,7 +188,7 @@ private fun CastBarRow(
                     else -> CommonR.string.cast_miniBar_toTv
                 }
                 Text(
-                    text = stringResourceWithNames(subtitle, targetName),
+                    text = stringResourceWithNames(subtitle, rooms?.takeIf { playback != null }?.names() ?: targetName),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = if (starting) SiloAccent.Blue else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -188,6 +197,11 @@ private fun CastBarRow(
             }
         }
 
+        if (rooms != null) {
+            IconButton(onClick = { devices.openPicker(playback?.sessionId) }) {
+                Icon(Icons.Outlined.Devices, contentDescription = stringResource(CommonR.string.remote_devices_title))
+            }
+        }
         if (state.isReconnecting) {
             CircularProgressIndicator(modifier = Modifier.size(20.dp), color = SiloAccent.Blue, strokeWidth = 2.dp)
         }

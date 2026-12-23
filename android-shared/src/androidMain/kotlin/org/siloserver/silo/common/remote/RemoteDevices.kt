@@ -154,6 +154,9 @@ class RemotePlayer(
 /** The server says a screen cannot play the version the others play. */
 internal const val VERSION_UNSUPPORTED = "version_unsupported"
 
+/** Somebody at the other phone said no. */
+internal const val DECLINED = "declined"
+
 /** What a viewer asked for and did not get. */
 data class RemoteFailure(
     val reason: String,
@@ -1438,15 +1441,16 @@ class RemoteDevices(
                 withTimeoutOrNull(CLOSING_MS) { output.first { player == null } }
             }
             if (cmd.action == "offer") {
-                if (player != null || !canOpen()) return RemoteResponse(cmd.id, "declined")
+                if (player != null || !canOpen()) return failed
                 if (!plan.asked(cmd.operationId, snap.selfId) && base.platform == "android") {
                     val decision = CompletableDeferred<Boolean>()
                     answer = decision
                     mutable.value = mutable.value.copy(invite = cmd)
-                    val approved = withTimeoutOrNull((cmd.remainingMs(nowMs()) - 500).coerceAtMost(29_000)) { decision.await() } == true
+                    val approved = withTimeoutOrNull((cmd.remainingMs(nowMs()) - 500).coerceAtMost(29_000)) { decision.await() }
                     answer = null
                     mutable.value = mutable.value.copy(invite = null)
-                    if (!approved || !live() || !canOpen() || player != null) return RemoteResponse(cmd.id, "declined")
+                    if (approved == false) return RemoteResponse(cmd.id, DECLINED)
+                    if (approved == null || !live() || !canOpen() || player != null) return failed
                 }
                 consent.add(cmd.operationId)
                 if (consent.size > 16) consent.remove(consent.first())

@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens
 
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
@@ -476,6 +478,9 @@ fun MainScreen(
         }
     } else null
     // Every tab header shows the remote-control button beside search.
+    val remoteDevices: RemoteDevices = koinInject()
+    val castSession = siloCastState.playbackState?.sessionId
+    val hasRooms = remoteDevices.activeRooms(castSession).isNotEmpty()
     val remoteControl = TopBarRemoteControl(
         isActive = siloCastState.hasActiveSession,
         status = siloCastState.engagedStatus(),
@@ -488,6 +493,7 @@ fun MainScreen(
         },
         onChooseTv = { showSiloCastTargetPicker = true },
         onDisconnect = { siloCastController.disconnect() },
+        onRooms = if (hasRooms) ({ remoteDevices.openPicker(castSession) }) else null,
     )
     // Resolved here, above both cast-bar placements, so the bar keeps its
     // title and poster while it moves between them.

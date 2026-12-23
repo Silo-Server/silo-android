@@ -63,6 +63,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -474,16 +475,18 @@ private fun TitleScrubber(playing: NowPlaying, modifier: Modifier) {
     val label = stringResource(CommonR.string.player_progress_position)
     val state = stringResource(CommonR.string.player_progress_positionState, formatClockTime(live), formatClockTime(duration))
     val bar by animateDpAsState(if (dragging) 10.dp else 6.dp, motion(), label = "scrubber")
+    val end = duration.coerceAtLeast(1.0).toFloat()
+    val slider = remember(end) { SliderState(trackRange = 0f..end) }
+    slider.value = if (duration > 0) live.toFloat() else 0f
     LeftToRight {
         Column(modifier) {
             // A bar without a thumb. It grows under the finger instead.
             Slider(
-                value = if (duration > 0) live.toFloat() else 0f,
-                onValueChange = { preview = it }, onValueChangeFinished = ::commit, interactionSource = interactions,
-                valueRange = 0f..duration.coerceAtLeast(1.0).toFloat(), enabled = duration > 0,
+                state = slider, onValueChange = { preview = it }, onValueChangeFinished = ::commit,
+                interactionSource = interactions, enabled = duration > 0,
                 thumb = { Spacer(Modifier.size(1.dp, 24.dp)) },
-                track = { slider ->
-                    val played = (slider.value / slider.valueRange.endInclusive).coerceIn(0f, 1f)
+                track = {
+                    val played = (it.value / end).coerceIn(0f, 1f)
                     Box(Modifier.fillMaxWidth().height(bar).background(Color.White.copy(alpha = 0.14f), CircleShape)) {
                         Box(Modifier.fillMaxWidth(played).fillMaxHeight().background(Paper, CircleShape))
                     }

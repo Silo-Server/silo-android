@@ -8,17 +8,21 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,6 +44,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -48,6 +53,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import org.koin.compose.koinInject
@@ -61,6 +67,11 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.common.cast.pickerNames
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.remote.ActiveRooms
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.activeRooms
+import org.siloserver.silo.common.remote.names
+import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.network.AndroidServerRegistry
 import org.siloserver.silo.network.ServerRegistry
 
@@ -87,6 +98,7 @@ fun SiloCastTargetPickerSheet(
     onLaunched: () -> Unit = {},
     controller: SiloCastController = koinInject(),
     serverRegistry: ServerRegistry = koinInject(),
+    devices: RemoteDevices = koinInject(),
 ) {
     val state by controller.state.collectAsState()
     val activeServer = serverRegistry.activeEntry.collectAsState().value
@@ -135,6 +147,8 @@ fun SiloCastTargetPickerSheet(
     }
 
     val names = remember(displayedTargets) { displayedTargets.pickerNames() }
+    // Another TV to control is a different choice from where a title plays.
+    val playing = if (launchRequest == null) devices.activeRooms() else emptyList()
     val missingRoku = remember(state.targets, searchTimedOut) {
         if (searchTimedOut) controller.missingRememberedRoku() else null
     }
@@ -170,10 +184,17 @@ fun SiloCastTargetPickerSheet(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (launchRequest == null) {
-                    org.siloserver.silo.common.remote.RemoteControls(
-                        org.koin.compose.koinInject(), session = null, modifier = Modifier.fillMaxWidth(), onOpen = onDismiss,
-                    )
+                if (playing.isNotEmpty()) {
+                    SectionTitle(stringResource(CommonR.string.cast_picker_playingNow))
+                    playing.forEach { rooms ->
+                        key(rooms.session) {
+                            PlayingRow(rooms) {
+                                devices.openPicker(rooms.session)
+                                onDismiss()
+                            }
+                        }
+                    }
+                    SectionTitle(stringResource(CommonR.string.cast_remote_chooseTv), Modifier.padding(top = 12.dp))
                 }
                 state.error?.let { error ->
                     Text(
@@ -217,6 +238,74 @@ fun SiloCastTargetPickerSheet(
                 Spacer(Modifier.height(20.dp))
             }
         }
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier.padding(horizontal = 4.dp).semantics { heading() },
+    )
+}
+
+/** A title that plays, with its rooms. Opens the rooms picker. */
+@Composable
+private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
+    val artwork = rememberSiloCastArtwork(rooms.contentId)
+    val where = stringResourceWithNames(CommonR.string.cast_playingOn, rooms.names())
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .border(1.dp, SiloNavPillBorder, shape)
+            .clickable(role = Role.Button, onClickLabel = stringResource(CommonR.string.remote_devices_title), onClick = onOpen)
+            .padding(14.dp),
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.width(44.dp).aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        ) {
+            if (artwork.posterUrl.isNullOrBlank()) {
+                Icon(Icons.Outlined.Devices, contentDescription = null, tint = SiloAccent.Mint, modifier = Modifier.size(20.dp))
+            } else {
+                ThumbhashImage(
+                    url = artwork.posterUrl,
+                    thumbhash = artwork.posterThumbhash,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(
+                artwork.title ?: where,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                if (artwork.title != null) where else stringResource(CommonR.string.remote_devices_title),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

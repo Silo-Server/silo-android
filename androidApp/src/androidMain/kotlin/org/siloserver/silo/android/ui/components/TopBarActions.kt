@@ -273,6 +273,8 @@ class TopBarRemoteControl(
     val onOpen: () -> Unit,
     val onChooseTv: () -> Unit,
     val onDisconnect: () -> Unit,
+    /** Opens the rooms picker. Null while nothing plays. */
+    val onRooms: (() -> Unit)? = null,
 )
 
 /**
@@ -308,6 +310,15 @@ private fun TopBarRemoteControlButton(remoteControl: TopBarRemoteControl) {
                     remoteControl.onOpen()
                 },
             )
+            remoteControl.onRooms?.let { openRooms ->
+                SiloDropdownMenuItem(
+                    text = { Text(stringResource(CommonR.string.remote_devices_title)) },
+                    onClick = {
+                        menuExpanded = false
+                        openRooms()
+                    },
+                )
+            }
             SiloDropdownMenuItem(
                 text = { Text(stringResource(CommonR.string.topBar_remote_chooseTv)) },
                 onClick = {

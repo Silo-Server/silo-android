@@ -155,6 +155,8 @@ fun RemoteFailure.text(): String = when {
     // All screens play the same version, so another one has to be picked.
     reason == VERSION_UNSUPPORTED && skipped.isNotEmpty() ->
         stringResourceWithNames(R.string.remote_devices_unsupported, nameList(skipped))
+    reason == DECLINED && skipped.isNotEmpty() ->
+        stringResourceWithNames(R.string.remote_devices_declined, nameList(skipped))
     skipped.isNotEmpty() -> stringResourceWithNames(R.string.remote_devices_skipped, nameList(skipped))
     else -> stringResource(R.string.remote_devices_failed)
 }
@@ -237,6 +239,39 @@ private fun StatusPill(status: RemoteStatus, tv: Boolean, dismiss: () -> Unit) {
     }
 }
 
+/** A title that plays, and the rooms it plays in, to name on what opens the rooms picker. */
+data class ActiveRooms(
+    val session: String?,
+    val contentId: String?,
+    /** In the order of the roster. Null for this device. */
+    val rooms: List<String?>,
+)
+
+/** What the rooms picker can open: the playback on [session], or all of them. Empty where there is no other screen. */
+internal fun RemoteState.activeRooms(session: String?): List<ActiveRooms> {
+    val roster = roster ?: return emptyList()
+    if (!move && !group || roster.devices.size < 2) return emptyList()
+    return roster.controlSources(session).map { source ->
+        val rooms = roster.devices.filter { it.id == source.id || source.groupId != null && it.groupId == source.groupId }
+        ActiveRooms(source.sessionId, source.contentId, rooms.map { room -> room.name.takeIf { room.id != roster.selfId } })
+    }
+}
+
+/** Changes with the rooms, and not with every position they report. */
+@Composable
+fun RemoteDevices.activeRooms(session: String? = null): List<ActiveRooms> {
+    val current = state.collectAsState()
+    return remember(current, session) { derivedStateOf { current.value.activeRooms(session) } }.value
+}
+
+/** "Bedroom and Kitchen", or "Bedroom +2". */
+@Composable
+fun ActiveRooms.names(): String {
+    val here = stringResource(R.string.remote_devices_thisDevice)
+    val names = rooms.map { it ?: here }
+    return if (names.size > 2) "${names.first()} +${LocaleFormat.integer(names.size - 1)}" else nameList(names)
+}
+
 /** Opens the rooms picker, which each app shows above its navigation. */
 @Composable
 fun RemoteControls(
@@ -245,10 +280,7 @@ fun RemoteControls(
     modifier: Modifier = Modifier,
     onOpen: () -> Unit = {},
 ) {
-    val state by devices.state.collectAsState()
-    val roster = state.roster ?: return
-    if (!state.move && !state.group) return
-    if (roster.devices.size < 2 || roster.controlSources(session).isEmpty()) return
+    if (devices.activeRooms(session).isEmpty()) return
     Choice(stringResource(R.string.remote_devices_title), modifier) {
         devices.openPicker(session)
         onOpen()

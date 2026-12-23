@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.outlined.Speed
@@ -56,6 +57,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
 import org.siloserver.silo.android.ui.components.SiloMenuHeader
 import org.siloserver.silo.android.ui.screens.player.formatDelayMs
@@ -136,6 +138,9 @@ import org.siloserver.silo.android.ui.util.formatClockTime
 import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.activeRooms
+import org.siloserver.silo.common.remote.names
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.model.settings.SeekIntervalPair
@@ -158,6 +163,7 @@ private val RemoteSurfaceElevated = Color(0xFF23252E)
 fun SiloCastRemoteScreen(
     onBack: () -> Unit,
     controller: SiloCastController = koinInject(),
+    devices: RemoteDevices = koinInject(),
 ) {
     val state by controller.state.collectAsState()
     val playback = state.playbackState
@@ -245,6 +251,7 @@ fun SiloCastRemoteScreen(
                 transitioning = transitioning,
                 error = error,
                 controller = controller,
+                devices = devices,
             )
             playback != null -> RemoteStatus(
                 title = stringResourceWithNames(CommonR.string.cast_remote_connectedTo, targetName),
@@ -252,7 +259,16 @@ fun SiloCastRemoteScreen(
                 error = error,
                 action = stringResource(CommonR.string.cast_remote_minimize),
                 onClick = onBack,
-            )
+            ) {
+                // Another TV plays. The one connected here has nothing to show.
+                val active = devices.activeRooms()
+                if (active.isNotEmpty()) {
+                    RoomsButton(
+                        active.singleOrNull()?.let { stringResourceWithNames(CommonR.string.cast_playingOn, it.names()) }
+                            ?: stringResource(CommonR.string.remote_devices_title),
+                    ) { devices.openPicker(active.first().session) }
+                }
+            }
             else -> {
                 val connecting = error == null && (state.isConnecting || state.connectedTarget != null)
                 RemoteStatus(
@@ -364,7 +380,6 @@ private fun RemoteTopBar(
             )
         }
         Spacer(modifier = Modifier.weight(1f))
-        playback?.sessionId?.let { org.siloserver.silo.common.remote.RemoteControls(koinInject(), it) }
         Box {
             IconButton(onClick = { menuExpanded = true }, modifier = Modifier.background(SiloOverlayPillSurface, CircleShape)) {
                 Icon(
@@ -463,6 +478,7 @@ private fun RemoteStatus(
     busy: Boolean = false,
     action: String?,
     onClick: () -> Unit,
+    rooms: @Composable () -> Unit = {},
 ) {
     Column(
         modifier = Modifier.widthIn(max = 440.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -493,6 +509,7 @@ private fun RemoteStatus(
             Text(detail, style = MaterialTheme.typography.bodyLarge, color = RemoteSecondary, textAlign = TextAlign.Center)
         }
         if (!error.isNullOrBlank()) RemoteErrorBanner(error)
+        rooms()
         if (action != null) {
             OutlinedButton(onClick = onClick) { Text(action, color = RemoteOnSurface) }
         }
@@ -521,6 +538,7 @@ private fun RemoteNowPlaying(
     transitioning: Boolean,
     error: String?,
     controller: SiloCastController,
+    devices: RemoteDevices,
 ) {
     val launch = state.launch
     val playback = state.playbackState
@@ -540,6 +558,18 @@ private fun RemoteNowPlaying(
         else -> stringResourceWithNames(CommonR.string.cast_playingOn, targetName)
     }
 
+    val session = playback?.sessionId.takeIf { state.isConnected && !state.isConnecting && !transitioning }
+    val rooms = if (session == null) null else devices.activeRooms(session).firstOrNull()
+    val heading: @Composable (split: Boolean) -> Unit = { split ->
+        RemoteHeading(title, subtitle, split) {
+            if (rooms == null) {
+                RemoteStatusChip(status, transitioning, launch?.isSwitching == true)
+            } else {
+                RoomsButton(stringResourceWithNames(CommonR.string.cast_playingOn, rooms.names())) { devices.openPicker(session) }
+            }
+        }
+    }
+
     BoxWithConstraints(
         modifier = Modifier.widthIn(max = 940.dp).fillMaxSize(),
         contentAlignment = Alignment.Center,
@@ -552,7 +582,7 @@ private fun RemoteNowPlaying(
         val compact = maxHeight < 540.dp
         val gap = if (compact) 6.dp else 14.dp
         val scroll = rememberScrollState()
-        val controlsHeight = if (subtitle == null) 468.dp else 496.dp
+        val controlsHeight = (if (subtitle == null) 468.dp else 496.dp) + if (rooms == null) 0.dp else 16.dp
         val panel: @Composable () -> Unit = {
             Column(
                 modifier = Modifier.widthIn(max = 460.dp).fillMaxSize().verticalScroll(scroll)
@@ -568,7 +598,7 @@ private fun RemoteNowPlaying(
                     )
                 }
                 if (!split || !compact) {
-                    RemoteHeading(title, subtitle, status, transitioning, launch?.isSwitching == true, split)
+                    heading(split)
                 }
                 val active = playback?.takeUnless { transitioning }
                 // Give an outgoing prompt its fade even when Next changes the transport key.
@@ -612,7 +642,7 @@ private fun RemoteNowPlaying(
                 ) {
                     RemotePoster(artwork, transitioning, maxHeight = artHeight)
                     if (compact) {
-                        RemoteHeading(title, subtitle, status, transitioning, launch?.isSwitching == true, split = false)
+                        heading(false)
                     }
                 }
                 Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { panel() }
@@ -623,21 +653,16 @@ private fun RemoteNowPlaying(
     }
 }
 
+/** Beside the poster, where it plays comes first, as in silo-apple. Below the poster it comes last. */
 @Composable
-private fun RemoteHeading(
-    title: String,
-    subtitle: String?,
-    status: String,
-    transitioning: Boolean,
-    switching: Boolean,
-    split: Boolean,
-) {
+private fun RemoteHeading(title: String, subtitle: String?, split: Boolean, place: @Composable () -> Unit) {
     val align = if (split) TextAlign.Start else TextAlign.Center
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (split) Alignment.Start else Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
+        if (split) place()
         Text(
             title,
             style = MaterialTheme.typography.titleLarge,
@@ -657,31 +682,68 @@ private fun RemoteHeading(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        val color = if (transitioning) SiloAccent.Blue else RemoteOnSurface
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier
-                .padding(top = 4.dp)
-                .background(color.copy(alpha = 0.10f), CircleShape)
-                .border(1.dp, color.copy(alpha = 0.13f), CircleShape)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
-        ) {
-            Icon(
-                if (switching) Icons.Filled.SkipNext else Icons.Outlined.Tv,
-                contentDescription = null,
-                tint = if (transitioning) color else SiloAccent.Mint,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                status,
-                style = MaterialTheme.typography.labelMedium,
-                color = color,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        if (!split) place()
+    }
+}
+
+@Composable
+private fun RemoteStatusChip(status: String, transitioning: Boolean, switching: Boolean) {
+    val color = if (transitioning) SiloAccent.Blue else RemoteOnSurface
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier
+            .padding(vertical = 4.dp)
+            .background(color.copy(alpha = 0.10f), CircleShape)
+            .border(1.dp, color.copy(alpha = 0.13f), CircleShape)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Icon(
+            if (switching) Icons.Filled.SkipNext else Icons.Outlined.Tv,
+            contentDescription = null,
+            tint = if (transitioning) color else SiloAccent.Mint,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            status,
+            style = MaterialTheme.typography.labelMedium,
+            color = color,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** Says where playback is, and opens the rooms picker to change that. Mirrors silo-apple's `SiloRemoteRoomsButton`. */
+@Composable
+private fun RoomsButton(label: String, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clip(CircleShape)
+            .background(RemoteOnSurface.copy(alpha = 0.12f))
+            .clickable(role = Role.Button, onClickLabel = stringResource(CommonR.string.remote_devices_title), onClick = onClick)
+            .heightIn(min = 38.dp)
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Icon(Icons.Outlined.Devices, contentDescription = null, tint = SiloAccent.Mint, modifier = Modifier.size(18.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = RemoteOnSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Icon(
+            Icons.Filled.KeyboardArrowDown,
+            contentDescription = null,
+            tint = RemoteOnSurface.copy(alpha = 0.6f),
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
