@@ -948,7 +948,7 @@ fun ItemDetailScreen(
                             selectedAudioIndex = state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                             selectedSubtitleIndex = state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
                             preferredSubtitleLanguage = state.preferredSubtitleLanguage,
-                            activeProfile = activeProfile,
+                            activeProfile = selectedEpisodeDetail?.let { state.autoSubtitleProfile(it, activeProfile) },
                             onVersionSelected = { index ->
                                 if (index == null) viewModel.selectAutoVersion() else viewModel.selectVersion(index)
                             },
@@ -1235,7 +1235,7 @@ fun ItemDetailScreen(
                             selectedAudioIndex = explicitAudioIndex,
                             selectedSubtitleIndex = explicitSubtitleIndex,
                             preferredSubtitleLanguage = state.preferredSubtitleLanguage,
-                            activeProfile = activeProfile,
+                            activeProfile = state.autoSubtitleProfile(detail, activeProfile),
                             playLabel = movieTv?.let { playingOn(it) },
                             onPlayClick = if (movieTv != null) onOpenCastRemote else ({
                                 guardedPlay(
