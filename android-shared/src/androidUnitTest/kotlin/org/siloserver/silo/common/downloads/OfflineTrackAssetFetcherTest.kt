@@ -12,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.siloserver.silo.model.catalog.MarkerSegment
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -109,7 +110,9 @@ class OfflineTrackAssetFetcherTest {
     fun aRetimedSidecarIsStagedAndReplacesTheSavedCopyOnlyWhenPublished() = runBlocking {
         val server = RetimingServer()
         val fetcher = OfflineTrackAssetFetcher(server.client, DownloadStorage(tmp.newFolder("filesDir")))
+        // The server lists no markers here, which must not clear the saved ones.
         val saved = assertNotNull(fetcher.fetch("dl_1", "srv", "acct", "prof", 42) {}).tracks
+            .copy(markers = listOf(MarkerSegment("intro", 45.0, 105.0)))
         val file = File(saved.subtitles.single().path)
         assertEquals("r1", saved.subtitles.single().revision)
         assertNull(fetcher.stageSubtitleRefresh("dl_1", 42, saved) {}, "nothing changed on the server")
@@ -126,6 +129,7 @@ class OfflineTrackAssetFetcherTest {
         val refreshed = assertNotNull(staged.publish())
         staged.discard()
         assertEquals("r2", refreshed.subtitles.single().revision)
+        assertEquals(saved.markers, refreshed.markers)
         assertTrue(file.readText().contains("00:00:39,138"))
         assertEquals(listOf(file.name), file.parentFile!!.list()!!.toList())
         server.client.close()

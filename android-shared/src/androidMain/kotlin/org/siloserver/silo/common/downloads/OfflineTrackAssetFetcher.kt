@@ -281,7 +281,10 @@ internal class OfflineTrackAssetFetcher(
             Log.i(TAG, "manifest describes another file id=$downloadId")
             return null
         }
-        val markers = decodeOfflineManifestMarkers(body) ?: tracks.markers
+        // An empty list keeps the saved markers: once the server has replaced the
+        // file this download came from, its manifest still names that file but
+        // lists no markers for it.
+        val markers = decodeOfflineManifestMarkers(body)?.takeIf { it.isNotEmpty() } ?: tracks.markers
         val staged = mutableListOf<StagedSubtitleRefresh.Sidecar>()
         try {
             for ((saved, revision) in tracks.subtitlesWithNewRevision(manifest)) {
