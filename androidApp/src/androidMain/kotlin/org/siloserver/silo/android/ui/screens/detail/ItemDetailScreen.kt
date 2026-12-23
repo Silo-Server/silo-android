@@ -592,6 +592,14 @@ fun ItemDetailScreen(
                             onPlayClick = {
                                 guardedAudiobookPlay(detail.contentId, null, false, null)
                             },
+                            // Inside the guard, so the book stays paused if the
+                            // listener chooses to stay in their Watch Party.
+                            onResumeActiveClick = { player ->
+                                soloGuard.run {
+                                    player.play()
+                                    onAudiobookPlayClick(detail.contentId, null, false, null)
+                                }
+                            },
                             onPlayFromStartClick = {
                                 guardedAudiobookPlay(detail.contentId, null, true, null)
                             },

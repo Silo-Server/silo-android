@@ -1461,6 +1461,15 @@ class AudiobookPlayerViewModel(
         _uiState.update { it.copy(isPaused = !it.isPaused) }
     }
 
+    /** Carry on from where the book stopped: paused, or cut off by an error. */
+    fun play() {
+        val state = _uiState.value
+        when {
+            state.canRetryPlayback -> retryPlayback()
+            state.streamUrl != null -> _uiState.update { it.copy(isPaused = false) }
+        }
+    }
+
     /**
      * Start playback again after it stopped on an error, at the position the
      * player last held. Used once the server is reachable again after an
