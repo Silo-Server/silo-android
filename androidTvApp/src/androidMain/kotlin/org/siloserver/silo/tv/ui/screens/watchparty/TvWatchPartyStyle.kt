@@ -74,6 +74,7 @@ import androidx.tv.material3.Text
 import org.siloserver.silo.model.watchtogether.RoomMember
 import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.tv.ui.components.rememberTvDialogInitialFocus
+import org.siloserver.silo.tv.ui.components.rememberTvOpeningPressGuard
 import org.siloserver.silo.tv.ui.focus.TvControlState
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.focus.tvControlSemantics
@@ -805,6 +806,7 @@ internal fun TvPartyMenuOverlay(
                     .background(DarkSurfaceElevated, shape)
                     .border(1.dp, PartyChromeBorder, shape)
                     .padding(24.dp)
+                    .then(rememberTvOpeningPressGuard())
                     .tvModalFocusBoundary()
                     .then(rememberTvDialogInitialFocus(closeFocus)),
                 verticalArrangement = Arrangement.spacedBy(9.dp),

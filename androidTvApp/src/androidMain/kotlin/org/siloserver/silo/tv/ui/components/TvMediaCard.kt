@@ -127,6 +127,7 @@ fun TvMediaCard(
 
     var menuExpanded by remember(contentKey) { mutableStateOf(false) }
     val openMenu = onLongClick ?: if (actions.isEmpty) null else { { menuExpanded = true } }
+    val press = remember(contentKey) { TvSelectPress() }
 
     Column(
         modifier = if (fillWidth) {
@@ -174,7 +175,7 @@ fun TvMediaCard(
                 )
             }
             Card(
-                onClick = onClick,
+                onClick = { press.click(onClick) },
                 onLongClick = openMenu,
                 interactionSource = interactionSource,
                 shape = CardDefaults.shape(shape = cardShape),
@@ -184,13 +185,13 @@ fun TvMediaCard(
                 modifier = if (fillWidth) {
                     cardModifier
                         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                        .tvHeldSelect(enabled = openMenu != null)
+                        .tvHeldSelect(enabled = openMenu != null, press = press)
                         .fillMaxWidth()
                         .aspectRatio(effectiveAspectRatio)
                 } else {
                     cardModifier
                         .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                        .tvHeldSelect(enabled = openMenu != null)
+                        .tvHeldSelect(enabled = openMenu != null, press = press)
                         .size(width, height)
                 },
             ) {

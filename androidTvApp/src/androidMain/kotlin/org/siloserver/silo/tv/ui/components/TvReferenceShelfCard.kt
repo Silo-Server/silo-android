@@ -70,6 +70,7 @@ fun TvReferenceShelfCard(
 
     var menuExpanded by remember(contentKey) { mutableStateOf(false) }
     val openMenu = onLongClick ?: if (actions.isEmpty) null else { { menuExpanded = true } }
+    val press = remember(contentKey) { TvSelectPress() }
 
     Box(
         modifier = modifier
@@ -77,7 +78,7 @@ fun TvReferenceShelfCard(
             .aspectRatio(16f / 9f),
     ) {
         Card(
-            onClick = onClick,
+            onClick = { press.click(onClick) },
             onLongClick = openMenu,
             shape = CardDefaults.shape(shape = shape),
             scale = focus.scale,
@@ -85,7 +86,7 @@ fun TvReferenceShelfCard(
             glow = focus.glow,
             modifier = cardModifier
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                .tvHeldSelect(enabled = openMenu != null)
+                .tvHeldSelect(enabled = openMenu != null, press = press)
                 .fillMaxSize(),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
