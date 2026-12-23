@@ -50,6 +50,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -674,9 +675,12 @@ private fun LibraryGrid(
                 // the Sort button — and the restoration then visibly walked
                 // focus down to the card.
                 .focusProperties {
-                    enter = {
+                    enter = { direction ->
+                        // Sideways entry comes from the letter rail and wants
+                        // the titles, also when the rail was reached from Sort.
+                        val fromRail = direction == FocusDirection.Left || direction == FocusDirection.Right
                         when {
-                            controlsFocusedLast -> sortFocusRequester
+                            controlsFocusedLast && !fromRail -> sortFocusRequester
                             attachedRestoreItemId != null -> restoredItemFocusRequester
                             else -> FocusRequester.Default
                         }
