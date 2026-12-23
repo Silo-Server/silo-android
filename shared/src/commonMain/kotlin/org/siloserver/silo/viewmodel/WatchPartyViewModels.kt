@@ -495,12 +495,9 @@ class WatchPartyLobbyViewModel(
         ),
     )
 
-    /** Who in the room has watched [contentId]: one bounded read for the selected candidate. */
-    suspend fun memberState(contentId: String): ItemMemberState? {
-        val features = (availability.availability.value as? WatchPartyAvailability.Available)?.features
-        if (features?.memberState != true) return null
-        return (repository.memberState(listOf(contentId)) as? ApiResult.Success)?.data?.items?.firstOrNull()
-    }
+    /** Who in the room has watched [contentId]. */
+    suspend fun memberState(contentId: String): ItemMemberState? =
+        repository.memberState(contentId, (availability.availability.value as? WatchPartyAvailability.Available)?.features)
 
     fun endForEveryone() = roomSession.depart(closeRoom = true)
 
@@ -512,6 +509,17 @@ class WatchPartyLobbyViewModel(
             if (result !is ApiResult.Success) _messages.tryEmit(watchPartyErrorText(result, fallback, *args))
         }
 }
+
+/**
+ * Who in the room has watched [contentId]: one bounded read for the title the
+ * viewer is about to pick, or null when the server can't say.
+ */
+suspend fun WatchTogetherRepository.memberState(contentId: String, features: WatchPartyFeatures?): ItemMemberState? =
+    if (features?.memberState == true) {
+        (memberState(listOf(contentId)) as? ApiResult.Success)?.data?.items?.firstOrNull()
+    } else {
+        null
+    }
 
 private fun WatchTogetherConnectionState.status(): WatchPartyConnectionStatus =
     if (writable) {

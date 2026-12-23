@@ -75,6 +75,7 @@ import org.siloserver.silo.common.downloads.OfflineMediaResolver
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.DirectGatewayRoutes
+import org.siloserver.silo.common.player.FinalPlaybackPosition
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
 import org.siloserver.silo.common.player.Playability
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
@@ -891,6 +892,89 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun theRoomsNextTitleLoadsOnlyAfterTheOutgoingOneStoppedAndASkippedOneNeverStarts() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            fun title(name: String, revision: Long) =
+                WatchPartyPlaybackContext("room", revision, "movie-$name", 40 + revision.toInt(), null, 0.0, false)
+            viewModel.startRoomPlayback(title("a", 1))
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-a"))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+            fixture.lifecycle.adoptActiveSession(
+                params = StartParams(
+                    contentId = "movie-a", fileId = 41, capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                ),
+                session = allocatedReady("session-a").session,
+            )
+            fixture.lifecycle.reportPosition(75.0, 200.0, isPaused = false, expectedSessionId = "session-a")
+            fixture.manager.sequenced = true
+            val stopGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+            fixture.manager.stopGate = stopGate
+
+            viewModel.startRoomPlayback(title("b", 2))
+            fixture.manager.awaitStopped("session-a")
+            assertEquals(75.0, fixture.manager.finalPositions["session-a"])
+            // The stop is still under way: with one stream allowed, a start now would be refused.
+            viewModel.startRoomPlayback(title("c", 3))
+            // The stopped session's media fails; that must not start anything either.
+            viewModel.onPlayerError(connectionFailed())
+            runCurrent()
+            assertEquals(1, starter.startedRequestCount)
+            assertTrue(viewModel.isRoomMediaMounting())
+
+            stopGate.complete(Unit)
+            starter.awaitRequestCount(2)
+            runCurrent()
+            assertEquals("movie-c", starter.request(1).contentId)
+            assertEquals(2, starter.startedRequestCount)
+            assertEquals(listOf("session-a"), fixture.manager.stoppedSessions)
+
+            // Another file of the title that is loading is a fallback: nothing plays, so nothing is stopped.
+            viewModel.startRoomPlayback(title("c", 3).copy(fileId = 50))
+            starter.awaitRequestCount(3)
+            assertEquals(50, starter.request(2).preferredFileId)
+            assertEquals(listOf("session-a"), fixture.manager.stoppedSessions)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun theOutgoingTitlesPlaceIsSavedForItAndNeverForTheRoomsNextOne() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            fixture.manager.sequenced = true
+            fun title(name: String, revision: Long) =
+                WatchPartyPlaybackContext("room", revision, "movie-$name", 40 + revision.toInt(), null, 0.0, false)
+            viewModel.startRoomPlayback(title("a", 1))
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-a").copy(sourceStartPositionSeconds = 75.0))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+
+            viewModel.startRoomPlayback(title("b", 2))
+            starter.awaitRequestCount(2)
+            // The next title has no session yet: nothing of it was watched.
+            viewModel.onExit()
+            runCurrent()
+
+            assertEquals(
+                listOf(Triple("movie-a", 41, 75.0)),
+                fixture.finalPositions.map { Triple(it.contentId, it.fileId, it.positionSeconds) },
+            )
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun roomStartRefusalIsHandedToTheRoomWithoutChoosingAnotherFile() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)
@@ -1144,6 +1228,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             SiloClientBuildIdentity(buildNumber = "5", channel = "release"),
         )
         val lifecycle = PlaybackSessionLifecycle(manager, healthApi, personalDataRepository, scope)
+        val finalPositions = mutableListOf<FinalPlaybackPosition>()
         return PlayerFixture(
             viewModel = PlayerViewModel(
                 videoPlaybackCoordinator = VideoPlaybackSessionCoordinator(starter),
@@ -1180,8 +1265,8 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 userItemStatePort = NoOpUserItemStatePort,
                 finalPlaybackPositionWriter = FinalPlaybackPositionWriter(
                     scope = scope,
-                    scopeProvider = { null },
-                    write = {},
+                    scopeProvider = tokenManager::snapshotCurrentScope,
+                    write = { finalPositions += it },
                 ),
                 shuffleFeatureStore = shufflesApi?.let { org.siloserver.silo.model.feature.ShuffleFeatureStore(it) },
                 networkEvidenceProvider = network,
@@ -1189,6 +1274,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             ),
             manager = manager,
             lifecycle = lifecycle,
+            finalPositions = finalPositions,
         )
     }
 
@@ -1452,6 +1538,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         val viewModel: PlayerViewModel,
         val manager: RecordingPlaybackSessionManager,
         val lifecycle: PlaybackSessionLifecycle,
+        val finalPositions: List<FinalPlaybackPosition>,
     )
 }
 

@@ -362,6 +362,7 @@ internal fun TvWatchPartyRoomView(
                             secondary = secondary,
                             primary = primary,
                             eligibility = eligibility,
+                            connected = connected,
                             actions = actions,
                             modifier = Modifier.partyFocus(focus, PARTY_KEY_SECONDARY),
                         )
@@ -532,6 +533,7 @@ private fun SecondaryButton(
     secondary: WatchPartySecondaryAction?,
     primary: WatchPartyPrimaryAction,
     eligibility: WatchPartyEligibility,
+    connected: Boolean,
     actions: TvPartyRoomActions,
     modifier: Modifier,
 ) {
@@ -541,6 +543,13 @@ private fun SecondaryButton(
             kind = TvPartyButtonKind.Secondary,
             onClick = actions.onChooseTitle,
             state = TvControlState.transient(eligibility.canStage),
+            modifier = modifier,
+        )
+        WatchPartySecondaryAction.ChooseSomethingElse -> TvPartyButton(
+            label = stringResource(CommonR.string.watchParty_button_chooseSomethingElse),
+            kind = TvPartyButtonKind.Secondary,
+            onClick = actions.onChooseTitle,
+            state = TvControlState.transient(eligibility.canReplace && connected),
             modifier = modifier,
         )
         WatchPartySecondaryAction.Suggest -> TvPartyButton(

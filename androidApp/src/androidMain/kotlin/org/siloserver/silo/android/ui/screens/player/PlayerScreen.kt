@@ -154,11 +154,13 @@ import org.siloserver.silo.model.playback.executableMedia3ClientTransformations
 import org.siloserver.silo.model.playback.activeOriginalHttpClaims
 import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
+import org.siloserver.silo.model.watchtogether.SetSelectionRequest
 import org.siloserver.silo.android.cast.SiloCastState
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.common.player.watchparty.IssuedSeekTracker
 import org.siloserver.silo.common.player.watchparty.WatchPartyPlayback
 import org.siloserver.silo.common.player.watchparty.localizedWatchPartyNotice
+import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHandoff
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyPanelSheet
 import org.siloserver.silo.android.ui.screens.watchparty.formatWatchPartyNames
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartyReconnectNotice
@@ -2622,6 +2624,7 @@ fun PlayerScreen(
     if (party != null && partyPanelVisible && !touchesLocked) {
         val availability by watchPartyAvailability.availability.collectAsState()
         val serverRegistry: ServerRegistry = koinInject()
+        val handoff: WatchPartyHandoff = koinInject()
         val activeServer by serverRegistry.activeEntry.collectAsState()
         // Actions are not hidden while another request finishes; the room
         // owner runs them one at a time.
@@ -2645,6 +2648,22 @@ fun PlayerScreen(
                         Toast.makeText(
                             context,
                             watchPartyErrorText(result, uiText(CommonR.string.player_watchParty_returnToLobbyFailed)).text(context),
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+            },
+            onReplaceTitle = { item, playing ->
+                handoff.rememberPreview(item)
+                roomScope.launch {
+                    val result = watchTogetherRepository.replaceSelection(
+                        SetSelectionRequest(item.contentId, item.fileId, item.libraryId),
+                        playing,
+                    )
+                    if (result !is ApiResult.Success) {
+                        Toast.makeText(
+                            context,
+                            watchPartyErrorText(result, uiText(CommonR.string.watchParty_error_switchTo, item.title)).text(context),
                             Toast.LENGTH_SHORT,
                         ).show()
                     }

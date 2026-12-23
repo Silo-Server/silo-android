@@ -2,6 +2,7 @@ package org.siloserver.silo.common.di
 
 import android.content.SharedPreferences
 import org.siloserver.silo.network.DurableLoginAuthorityProvider
+import org.siloserver.silo.common.watchparty.WatchPartyPreviews
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.api.WatchTogetherApi
 import org.siloserver.silo.network.apiv2.PlaybackV2Api
@@ -17,8 +18,8 @@ import kotlinx.coroutines.SupervisorJob
 import org.koin.dsl.module
 
 /**
- * Watch Party wiring shared by the phone and TV apps: capability discovery
- * and the recent-party store. The room owner itself lives in the shared
+ * Watch Party wiring shared by the phone and TV apps: capability discovery,
+ * title previews and the recent-party store. The room owner itself lives in the shared
  * repository module.
  */
 val watchPartyModule = module {
@@ -47,6 +48,7 @@ val watchPartyModule = module {
             },
         )
     }
+    single { WatchPartyPreviews(identityTransitions = get()) }
     single(createdAtStart = true) {
         val repository = get<WatchTogetherRepository>()
         WatchPartyRecentsRecorder(

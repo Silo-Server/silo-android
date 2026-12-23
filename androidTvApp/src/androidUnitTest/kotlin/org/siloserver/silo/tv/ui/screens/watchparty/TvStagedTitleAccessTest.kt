@@ -20,8 +20,10 @@ import org.koin.core.context.stopKoin
 import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.siloserver.silo.common.watchparty.WatchPartyPreviews
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.network.AccessChangeSignals
+import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.api.CatalogApi
 import org.siloserver.silo.repository.CatalogRepository
@@ -88,9 +90,10 @@ class TvStagedTitleAccessTest {
                     ItemDetail(contentId = contentId, type = "movie", title = "From the cache")
             },
         )
+        val previews = WatchPartyPreviews(DefaultIdentityTransitionBarrier())
         val shown = mutableListOf<String>()
         composeRule.setContent {
-            val staged = rememberTvStagedPreview(TITLE, fileId = null, libraryId = null, suggestions = emptyList(), catalog = catalog)
+            val staged = rememberTvStagedPreview(TITLE, fileId = null, libraryId = null, suggestions = emptyList(), catalog = catalog, previews = previews)
             SideEffect {
                 val title = if (staged?.unavailable == true) "refused" else staged?.title.orEmpty()
                 if (shown.lastOrNull() != title) shown += title

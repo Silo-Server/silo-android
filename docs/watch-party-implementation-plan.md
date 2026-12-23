@@ -22,6 +22,10 @@ advertise `party_upgrades`.
   routes that cap loading. The server schedules play. The host can play
   early, cancel, or change titles. Change title opens the picker once the
   server confirms the lobby. An unplayed preparation sends no progress.
+- While a title plays, a host picking titles can press **Choose something
+  else** in the party panel. The picker opens over the player and the party
+  goes straight to the new title. The button is off while the party
+  reconnects. Guests and voting rooms don't see it.
 - Everyone grants play, pause, seek and manual intro and recap skips. A
   previously saved play and pause grant stays limited until the host chooses
   Everyone. Activity cards use committed room events and show other members'

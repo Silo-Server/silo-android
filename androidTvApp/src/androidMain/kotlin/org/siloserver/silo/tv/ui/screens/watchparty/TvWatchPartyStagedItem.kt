@@ -7,6 +7,7 @@ import androidx.compose.ui.res.stringResource
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.watchparty.WatchPartyPreviews
 import org.siloserver.silo.common.watchparty.watchPartyEpisodeCode
 import org.siloserver.silo.common.watchparty.watchPartyRuntimeText
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -17,25 +18,7 @@ import org.siloserver.silo.network.isAccessRefusal
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.viewmodel.WatchPartyItem
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
-import java.util.concurrent.ConcurrentHashMap
 import org.siloserver.silo.common.i18n.LocaleFormat
-
-/**
- * Title previews handed from the detail page or the picker to the lobby, so
- * the staged card can lay out once instead of waiting for a detail fetch.
- * Process memory only; nothing here is a secret or survives the process.
- */
-internal object TvWatchPartyPreviews {
-    private const val CAPACITY = 32
-    private val items = ConcurrentHashMap<String, WatchPartyItem>()
-
-    fun put(item: WatchPartyItem) {
-        if (items.size >= CAPACITY) items.clear()
-        items[item.contentId] = item
-    }
-
-    fun get(contentId: String): WatchPartyItem? = items[contentId]
-}
 
 /** What the room shows for the staged item. */
 internal data class TvStagedPreview(
@@ -78,6 +61,7 @@ internal fun rememberTvStagedPreview(
     /** Re-reads the detail when it changes, such as the room's phase after playback. */
     refreshKey: Any? = null,
     catalog: CatalogRepository = koinInject(),
+    previews: WatchPartyPreviews = koinInject(),
 ): TvStagedPreview? {
     // A manager can allow or take away the title while the lobby stays open.
     val accessKey = rememberViewerAccessKey(koinInject<AccessChangeSignals>())
@@ -128,7 +112,7 @@ internal fun rememberTvStagedPreview(
             spoilers = WatchPartySpoilers.of(loaded),
         )
     }
-    TvWatchPartyPreviews.get(id)?.let { item ->
+    previews.get(id)?.let { item ->
         return TvStagedPreview(item.title, item.subtitle, item.posterUrl, spoilers = item.spoilers)
     }
     suggestions.firstOrNull { it.contentId == id }?.let { suggestion ->

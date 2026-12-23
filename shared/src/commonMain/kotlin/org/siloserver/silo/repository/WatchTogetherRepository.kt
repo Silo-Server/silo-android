@@ -86,6 +86,9 @@ data class ScheduledTransportCommand(
     val receivedAtMs: Long = 0L,
 )
 
+/** One selection of one stay in a room: [membership] is [WatchTogetherConnectionState.generation]. */
+data class WatchPartySelection(val membership: Long, val revision: Long)
+
 /**
  * [disconnectedAtMs] is the monotonic time the room socket stopped being
  * writable, so the UI can wait before warning about a routine reconnect.
@@ -391,6 +394,24 @@ class WatchTogetherRepository(
     /** Direct selection: starts playback. Never use it to stage. */
     suspend fun setSelection(request: SetSelectionRequest): ApiResult<RoomResponse> =
         roomAction(WatchPartyPendingAction.Select) { lease, _ -> api.setSelection(lease.roomId, request, lease.authScope) }
+
+    /**
+     * Replace [playing], the title the host chose over. Nothing is sent once
+     * the party plays another one or is back in the lobby, where it would
+     * start the title without a press on Start, or while the room's
+     * connection is down and that can't be known.
+     */
+    suspend fun replaceSelection(request: SetSelectionRequest, playing: WatchPartySelection): ApiResult<RoomResponse> =
+        roomAction(WatchPartyPendingAction.Select) { lease, _ ->
+            val room = _roomSnapshot.value
+            if (_connectionState.value.writable && room?.phase == RoomPhase.Playing &&
+                playing == WatchPartySelection(lease.generation, room.selectionRevision)
+            ) {
+                api.setSelection(lease.roomId, request, lease.authScope)
+            } else {
+                ApiResult.Error(0, "party_unavailable", "")
+            }
+        }
 
     suspend fun setPlaybackControls(room: RoomSnapshot, policy: GuestControlPolicy): ApiResult<Unit> {
         if (supportsPartyUpgrades()) return sendOption(
