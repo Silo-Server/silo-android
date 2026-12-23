@@ -42,9 +42,12 @@ private const val OwnRepeatGraceMillis = 100L
  *
  * A card that can get other content while it keeps its focus remembers a [press] for each content
  * and runs its click through it. A press that began on the old content then does nothing to the new.
+ *
+ * A card without a menu passes [enabled] false rather than leaving this out, since its menu can become
+ * available while Select is down.
  */
 internal fun Modifier.tvHeldSelect(enabled: Boolean, press: TvSelectPress? = null): Modifier =
-    if (enabled) this then TvHeldSelectElement(press) else this
+    this then TvHeldSelectElement(enabled, press)
 
 /** Select presses on one content of a card. See [tvHeldSelect]. */
 internal class TvSelectPress {
@@ -77,11 +80,15 @@ internal fun rememberTvOpeningPressGuard(): Modifier {
 }
 
 private data class TvHeldSelectElement(
+    val enabled: Boolean,
     val press: TvSelectPress?,
 ) : ModifierNodeElement<TvHeldSelectNode>() {
-    override fun create() = TvHeldSelectNode(press)
+    override fun create() = TvHeldSelectNode(enabled, press)
 
-    override fun update(node: TvHeldSelectNode) = node.changeContent(press)
+    override fun update(node: TvHeldSelectNode) {
+        node.enabled = enabled
+        node.changeContent(press)
+    }
 
     override fun InspectorInfo.inspectableProperties() {
         name = "tvHeldSelect"
@@ -89,6 +96,7 @@ private data class TvHeldSelectElement(
 }
 
 private class TvHeldSelectNode(
+    var enabled: Boolean,
     private var press: TvSelectPress?,
 ) : Modifier.Node(),
     KeyInputModifierNode,
@@ -99,11 +107,12 @@ private class TvHeldSelectNode(
     /** Select went down on this card and has not come up. */
     private var isDown = false
 
-    /** The card has had this press's first repeat, from the remote or from here. */
+    /** The card has opened its menu on this press's first repeat, from the remote or from here. */
     private var isHeld = false
     private var sending = false
 
     fun changeContent(press: TvSelectPress?) {
+        if (press === this.press) return
         this.press = press
         waitForRepeat?.cancel()
         press?.isStale = isDown && !isHeld
@@ -127,7 +136,7 @@ private class TvHeldSelectNode(
         if (native.repeatCount == 1) {
             // TV Material opens the menu on every first repeat, and the card may have had ours.
             if (isHeld || press?.isStale == true) return true
-            isHeld = true
+            isHeld = enabled
         }
         return false
     }
@@ -147,7 +156,7 @@ private class TvHeldSelectNode(
             delay(currentValueOf(LocalViewConfiguration).longPressTimeoutMillis + OwnRepeatGraceMillis)
             // Losing focus cancels this wait, also when it is over and about to resume, so the
             // repeat can only reach this card.
-            sendRepeat(event)
+            if (enabled) sendRepeat(event)
         }
     }
 
