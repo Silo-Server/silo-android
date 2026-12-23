@@ -3792,6 +3792,7 @@ class TvPlayerViewModel(
                                 reason = refusalReason,
                                 message = result.message,
                                 messageRes = result.messageRes,
+                                retryable = result.retryable,
                             )
                         } else when (loadFailureShown(result.directUnavailable, keepsCurrent = preserveCurrentPlaybackOnFailure)) {
                             LoadFailureShown.DIRECT_STOP -> failDirectUnavailable(requested = startPositionOverride)
@@ -4354,6 +4355,7 @@ class TvPlayerViewModel(
                                 reason = decision.reason,
                                 message = terminalMessage,
                                 messageRes = terminalMessageRes,
+                                retryable = decision.retryable,
                             )
                         }
                     }
@@ -5967,13 +5969,13 @@ class TvPlayerViewModel(
                 if (roomContext?.selectionRevision == refusal.context.selectionRevision &&
                     _uiState.value.streamUrl == null && _uiState.value.error == null
                 ) {
-                    fail(refusal.message, refusal.messageRes)
+                    fail(refusal.message, refusal.messageRes, refusal.retryable)
                 }
             }
             return
         }
         if (roomContext?.selectionRevision != refusal.context.selectionRevision) return
-        fail(refusal.message, refusal.messageRes)
+        fail(refusal.message, refusal.messageRes, refusal.retryable)
     }
 
     /** A short in-player message (Watch Party notices share the remote-message toast). */

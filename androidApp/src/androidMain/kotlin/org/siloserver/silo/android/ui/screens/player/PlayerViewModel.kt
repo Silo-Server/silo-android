@@ -2585,7 +2585,9 @@ class PlayerViewModel(
     private fun LoadArgs.retrying(failed: PlayerUiState): LoadArgs {
         if (failed.startedContentId != contentId) return this
         val picks = routeIntentState.current?.takeIf { it.contentId == contentId }
-        pendingVersionSwitchCarry = versionSwitchTrackChoices(failed)
+        // A try that failed before it played shows no tracks, which would read as
+        // Off; the picks made in this player and automatic selection decide then.
+        pendingVersionSwitchCarry = if (hasRenderedFirstFrame) versionSwitchTrackChoices(failed) else null
         pendingLocalTrackChoices = localTrackChoices(failed)
         return copy(
             initialAudioTrackIndex = initialAudioTrackIndex.takeIf { picks == null || it == picks.audioTrackIndex },
