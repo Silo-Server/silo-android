@@ -3312,6 +3312,14 @@ class TvItemDetailViewModel(
         }
     }
 
+    /** The More menu's Add to Collection picker, kept here so it outlives its dialog. */
+    internal val collectionPicker = TvCollectionPicker()
+
+    /** The title joined or left a collection from the More menu. */
+    fun refreshCollections() {
+        _uiState.value.detail?.let(::loadCollections)
+    }
+
     /**
      * Reads the collections row for a movie or series. A failed read keeps
      * the row on screen, as [loadBoxSet] does.
