@@ -4,7 +4,9 @@ import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.PlaybackTimelineV3
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertTrue
 
 class PlaybackTimelineSeekPolicyTest {
     @Test
@@ -76,5 +78,19 @@ class PlaybackTimelineSeekPolicyTest {
         val native = assertIs<PlaybackSeekDecision.NativeSeek>(decision)
         assertEquals(30.0, native.targetPlayerPositionSeconds)
         assertEquals(PlaybackSeekRestoration.SourcePosition, native.restoration)
+    }
+
+    @Test
+    fun openEndedStreamReachesNothingWithoutTheServer() {
+        val timeline = PlaybackTimeline(
+            timelineOffsetSeconds = 120.0,
+            canSeekAnywhere = false,
+            seekWindowStartSeconds = 120.0,
+            seekRestoration = "source_position",
+        )
+
+        assertFalse(timeline.reaches(150.0))
+        assertTrue(timeline.copy(seekWindowEndSeconds = 180.0).reaches(150.0))
+        assertFalse(timeline.copy(seekWindowEndSeconds = 180.0).reaches(181.0))
     }
 }
