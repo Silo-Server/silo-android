@@ -10,6 +10,7 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.longOrNull
 
 /**
  * A typed, coalescible entry for the offline-first sync outbox (Track B).
@@ -110,9 +111,21 @@ data class OutboxOperation(
         fun decodeRatingPayload(payloadJson: String): Int? =
             json.parseToJsonElement(payloadJson).let { (it as JsonPrimitive).intOrNull }
 
-        /** Position payload is `{"position":<sec>,"duration":<sec|null>}`. */
-        fun encodePositionPayload(positionSeconds: Double, durationSeconds: Double?): String =
-            """{"position":$positionSeconds,"duration":${durationSeconds ?: "null"}}"""
+        /**
+         * Position payload is `{"position":<sec>,"duration":<sec|null>}`. [unseen] adds `unseenFrom` and `unseenTo`:
+         * while the run started without the server, a place it got in between is one the viewer never saw.
+         */
+        fun encodePositionPayload(positionSeconds: Double, durationSeconds: Double?, unseen: LongRange? = null): String {
+            val window = unseen?.let { ""","unseenFrom":${it.first},"unseenTo":${it.last}""" }.orEmpty()
+            return """{"position":$positionSeconds,"duration":${durationSeconds ?: "null"}$window}"""
+        }
+
+        fun decodeUnseen(payloadJson: String): LongRange? {
+            val obj = json.parseToJsonElement(payloadJson).jsonObject
+            val from = (obj["unseenFrom"] as? JsonPrimitive)?.longOrNull ?: return null
+            val to = (obj["unseenTo"] as? JsonPrimitive)?.longOrNull ?: return null
+            return from..to
+        }
 
         /** Decodes [encodePositionPayload] → (positionSeconds, durationSeconds?). */
         fun decodePositionPayload(payloadJson: String): Pair<Double, Double?> {

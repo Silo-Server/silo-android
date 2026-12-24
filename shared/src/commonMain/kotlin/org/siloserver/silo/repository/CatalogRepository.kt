@@ -374,6 +374,8 @@ class CatalogRepository(
     suspend fun getCachedItemDetail(contentId: String, libraryId: Int? = null): ItemDetail? =
         if (libraryId != null) null else readLocalizedCache { catalogCache.getCachedItemDetail(contentId) }
 
+    suspend fun itemDetailCachedAtMs(contentId: String): Long? = readLocalizedCache { catalogCache.itemDetailCachedAtMs(contentId) }
+
     /**
      * Cache-first detail for speculative UI enrichment. Unlike a detail screen,
      * prefetch must not re-download metadata that is already durable locally.

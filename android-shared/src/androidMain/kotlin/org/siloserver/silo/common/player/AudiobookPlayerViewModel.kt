@@ -20,6 +20,7 @@ import org.siloserver.silo.common.audiobook.AudiobookBookmarksStore
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.OfflineMedia
 import org.siloserver.silo.common.downloads.OfflineMediaResolver
+import org.siloserver.silo.common.downloads.offlinePlace
 import org.siloserver.silo.common.player.AudiobookConnectionPath.Access
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalStore
@@ -395,7 +396,13 @@ class AudiobookPlayerViewModel(
      * [ProgressPersistenceV3.CLIENT]). [fileId] is the downloaded file; a
      * stream's changes as it crosses parts.
      */
-    private data class PositionRun(val scope: PlaybackWriteScope, val fileId: Int?, val startedAtMs: Long)
+    private data class PositionRun(
+        val scope: PlaybackWriteScope,
+        val fileId: Int?,
+        val startedAtMs: Long,
+        /** See [FinalPlaybackPosition.placeKnownAtMs]. */
+        val placeKnownAtMs: Long? = null,
+    )
     private var positionRun: PositionRun? = null
     /** The last position queued, to throttle the periodic save and to skip a
      *  save that would only re-date the same place. */
@@ -1255,15 +1262,15 @@ class AudiobookPlayerViewModel(
         // a bookmark, or the beginning), else resume from the local snapshot or
         // the server's position this device last saw.
         val explicitStart = requestedStartPosition ?: if (startFromBeginning) 0.0 else null
+        val offline = offlinePlace(contentId, media.sidecar, cachedDetail, catalogRepository, userItemStatePort)
         val start = if (explicitStart != null) {
             explicitStart.takeIf { it > 0.0 }.also { _resumePosition.value = it }
         } else {
-            // The place the book's page shows. Without a stored detail there is
-            // only this device's own.
-            val place = if (cachedDetail != null) {
+            // The place the book's page shows, or a newer one Downloads read.
+            val place = if (cachedDetail != null && !offline.fromDownloads) {
                 personalDataRepository.audiobookUserData(contentId, cachedDetail.userData, live = false)?.positionSeconds
             } else {
-                userItemStatePort.localPositionForContent(contentId)?.positionSeconds
+                offline.positionSeconds
             }
             place?.takeIf { it > 0 }.also { _resumePosition.value = it }
         }
@@ -1275,6 +1282,7 @@ class AudiobookPlayerViewModel(
         val bookSeconds = when {
             cachedTimeline != null && offlinePart != null -> cachedTimeline.totalSeconds
             isWholeBook -> bookTotal ?: media.sidecar.durationSeconds
+            offline.fromDownloads -> offline.stored?.durationSeconds
             else -> null
         }
         val resume = if (explicitStart != null) {
@@ -1307,6 +1315,7 @@ class AudiobookPlayerViewModel(
         positionRun = cachedDetail
             ?.takeIf { !suppressWholeBookPersistence }
             ?.let { downloadRunFor(writeScope, media, it) }
+            ?.copy(placeKnownAtMs = offline.knownAtMs.takeIf { explicitStart == null })
         _uiState.update {
             it.copy(
                 isLoading = false,
@@ -1999,6 +2008,7 @@ class AudiobookPlayerViewModel(
                     durationSeconds = durationSeconds,
                     runStartedAtMs = run.startedAtMs,
                     eventTimeMs = heard.atMs,
+                    placeKnownAtMs = run.placeKnownAtMs,
                 ),
             )
             return

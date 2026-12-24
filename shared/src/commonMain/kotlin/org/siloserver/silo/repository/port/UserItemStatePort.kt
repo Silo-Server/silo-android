@@ -84,8 +84,11 @@ interface UserItemStatePort {
      * even if a rewatch follows before reconnecting. [reachedEndCredits] marks a
      * sample at or past the file's end credits: the server receives the full
      * [durationSeconds] for it, so it counts the title watched, while the local
-     * resume point stays at [positionSeconds]. Returns true only when the write
-     * was accepted.
+     * resume point stays at [positionSeconds]. [placeKnownAtMs] is set when the run
+     * started without an answer from the server: when its start place was last known
+     * to be the server's. A place further on that another device saved between then
+     * and the start stays; the viewer never saw it. Returns true only when the
+     * write was accepted.
      */
     suspend fun recordPosition(
         scope: PlaybackWriteScope,
@@ -96,6 +99,7 @@ interface UserItemStatePort {
         eventTimeMs: Long? = null,
         runStartedAtMs: Long? = null,
         reachedEndCredits: Boolean = false,
+        placeKnownAtMs: Long? = null,
     ): Boolean = false
 
     /**

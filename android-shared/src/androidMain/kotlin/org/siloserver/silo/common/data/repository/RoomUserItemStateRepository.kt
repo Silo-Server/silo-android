@@ -205,6 +205,7 @@ class RoomUserItemStateRepository(
         eventTimeMs: Long?,
         runStartedAtMs: Long?,
         reachedEndCredits: Boolean,
+        placeKnownAtMs: Long?,
     ): Boolean {
         val current = snapshotProvider() ?: return false
         if (current.serverId != scope.serverId ||
@@ -227,6 +228,7 @@ class RoomUserItemStateRepository(
             queueForServer = scope.credentialGenerationId == null,
             runStartedAtMs = runStartedAtMs,
             reachedEndCredits = reachedEndCredits,
+            placeKnownAtMs = placeKnownAtMs,
         )
     }
 
@@ -242,6 +244,7 @@ class RoomUserItemStateRepository(
         queueForServer: Boolean,
         runStartedAtMs: Long?,
         reachedEndCredits: Boolean = false,
+        placeKnownAtMs: Long? = null,
     ): Boolean {
         // Reject values that would enqueue invalid JSON and poison the drain
         // (a NaN/Infinity/negative would parse-fail after claim and retry forever).
@@ -317,7 +320,10 @@ class RoomUserItemStateRepository(
                     coalesceKey = coalesceKey,
                     idempotencyKey = idGenerator(),
                     opVersion = 2,
-                    payloadJson = OutboxOperation.encodePositionPayload(sentPosition, safeDuration),
+                    payloadJson = OutboxOperation.encodePositionPayload(
+                        sentPosition, safeDuration,
+                        unseen = placeKnownAtMs?.let { known -> runStartedAtMs?.let { known..it } },
+                    ),
                     createdAtMs = eventTimeMs,
                     nextAttemptAtMs = queuedAtMs,
                 ),

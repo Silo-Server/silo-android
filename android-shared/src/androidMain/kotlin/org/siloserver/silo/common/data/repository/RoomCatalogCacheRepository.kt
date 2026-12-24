@@ -134,6 +134,11 @@ class RoomCatalogCacheRepository(
         lease: CatalogCacheWriteLease,
     ) = putArtwork(itemDetailPrefix(contentId), ArtworkSurface.DETAIL, json.encodeToString(detail), lease)
 
+    override suspend fun itemDetailCachedAtMs(contentId: String): Long? {
+        val prefix = itemDetailPrefix(contentId)
+        return (getRow(artwork.cacheKey(prefix, ArtworkSurface.DETAIL)) ?: getRow(prefix))?.cachedAtMs
+    }
+
     override suspend fun getCachedItemDetail(contentId: String): ItemDetail? =
         getArtwork(itemDetailPrefix(contentId), ArtworkSurface.DETAIL)
             ?.let { runCatching { json.decodeFromString<ItemDetail>(it) }.getOrNull() }
@@ -200,7 +205,9 @@ class RoomCatalogCacheRepository(
     private fun currentWriteLease() =
         CatalogCacheWriteLease(identityTransitions.generation.value)
 
-    private suspend fun get(cacheKey: String): String? {
+    private suspend fun get(cacheKey: String): String? = getRow(cacheKey)?.json
+
+    private suspend fun getRow(cacheKey: String): CatalogCacheEntity? {
         val snapshot = snapshotProvider() ?: return null
         val profileId = snapshot.profileId ?: return null
         // An oversized legacy row throws SQLiteBlobTooBigException on read; purge
@@ -209,7 +216,7 @@ class RoomCatalogCacheRepository(
             .getOrElse {
                 runCatching { dao.delete(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, cacheKey) }
                 null
-            }?.json
+            }
     }
 
     // A write uses the fingerprint its read captured; a read uses the current one.

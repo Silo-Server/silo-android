@@ -41,7 +41,6 @@ import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPreview
 import org.siloserver.silo.android.ui.screens.audiobook.AudiobookSessionViewModel
-import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.android.ui.screens.detail.AdaptiveDetailHero
 import org.siloserver.silo.android.ui.screens.detail.CircleActionButton
 import org.siloserver.silo.android.ui.screens.detail.DetailFactsList
@@ -100,7 +99,6 @@ fun OfflineTitleScreen(
         item?.let { value = viewModel.titleDetails(it) }
     }
     val soloGuard = rememberWatchPartySoloGuard()
-    val audiobookSession = LocalAudiobookSession.current
     var confirmsDelete by remember { mutableStateOf(false) }
     val artwork = details?.saved
     OfflineDetailPage(
@@ -138,8 +136,6 @@ fun OfflineTitleScreen(
             onConfirm = {
                 confirmsDelete = false
                 deleted = item
-                // A book can go on playing under this page; end it at its place before its file goes.
-                if (audiobookSession?.active?.value?.request?.contentId == item.contentId) audiobookSession.stop()
                 viewModel.removeDownload(item.id)
                 onBackClick()
             },
@@ -255,16 +251,15 @@ private fun localDate(timestamp: String): String? = runCatching {
 
 /**
  * The player for a download. It opens the saved file, also while a TV is
- * connected. Without a start position the player finds the saved place itself:
- * a video may know a newer one than Downloads, and a number would restart a
- * book that is already playing.
+ * connected. Only Start Over names a place: otherwise the player asks the
+ * server, and takes the newest one saved here when that gives no answer.
  */
-private fun downloadPlayerRoute(item: DownloadItem, startOver: Boolean = false): Route {
-    val fromBeginning = 0.0.takeIf { startOver || item.isAtEnd }
+private fun downloadPlayerRoute(item: DownloadItem, startOver: Boolean): Route {
+    val start = 0.0.takeIf { startOver }
     return if (item.mediaType == DownloadMediaType.Audiobook) {
-        Route.AudiobookPlayer(item.contentId, item.fileId, startPosition = fromBeginning)
+        Route.AudiobookPlayer(item.contentId, item.fileId, startPosition = start)
     } else {
-        Route.Player(contentId = item.contentId, fileId = item.fileId, resumePositionSeconds = fromBeginning ?: item.resumeSeconds)
+        Route.Player(contentId = item.contentId, fileId = item.fileId, resumePositionSeconds = start)
     }
 }
 

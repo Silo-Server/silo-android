@@ -33,6 +33,8 @@ data class FinalPlaybackPosition(
     val eventTimeMs: Long = System.currentTimeMillis(),
     /** A downloaded run's position at or past its end credits; see `UserItemStatePort.recordPosition`. */
     val reachedEndCredits: Boolean = false,
+    /** Set for a run started without the server; see `UserItemStatePort.recordPosition`. */
+    val placeKnownAtMs: Long? = null,
 )
 
 /**

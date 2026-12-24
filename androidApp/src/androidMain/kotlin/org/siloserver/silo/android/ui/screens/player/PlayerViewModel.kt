@@ -36,6 +36,8 @@ import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.android.BuildConfig
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
+import org.siloserver.silo.common.ui.isAtPlaybackEnd
+import org.siloserver.silo.common.downloads.offlinePlace
 import org.siloserver.silo.common.downloads.OfflineMediaResolver
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.player.MissingSessionRenewal
@@ -1828,6 +1830,9 @@ class PlayerViewModel(
      */
     private var localPlaybackRunStartedAtMs: Long? = null
 
+    /** Set while that run started without an answer from the server; see [FinalPlaybackPosition.placeKnownAtMs]. */
+    private var localPlaceKnownAtMs: Long? = null
+
     /**
      * Where the playing download's end credits start, from its offline manifest;
      * null for streaming and for downloads that have none stored. Reaching it
@@ -2365,6 +2370,7 @@ class PlayerViewModel(
 
         finalPositionScope = null
         localPlaybackRunStartedAtMs = null
+        localPlaceKnownAtMs = null
         localEndCreditsStartSeconds = null
         val loadStartPlayIntentRevision = playIntentRevision
         val newLoadJob = viewModelScope.launch {
@@ -4380,6 +4386,7 @@ class PlayerViewModel(
                 durationSeconds = state.duration.takeIf { it > 0.0 },
                 runStartedAtMs = runStartedAtMs,
                 reachedEndCredits = reachedEndCredits(state.position),
+                placeKnownAtMs = localPlaceKnownAtMs,
             ),
         )
     }
@@ -4412,12 +4419,14 @@ class PlayerViewModel(
         lastRecordedPositionSec = positionSec
         val eventTimeMs = System.currentTimeMillis()
         val reachedEndCredits = reachedEndCredits(positionSec)
+        val placeKnownAtMs = localPlaceKnownAtMs
         viewModelScope.launch {
             userItemStatePort.recordPosition(
                 scope, contentId, fileId, positionSec, durationSec.takeIf { it > 0.0 },
                 eventTimeMs = eventTimeMs,
                 runStartedAtMs = runStartedAtMs,
                 reachedEndCredits = reachedEndCredits,
+                placeKnownAtMs = placeKnownAtMs,
             )
         }
     }
@@ -8250,6 +8259,7 @@ class PlayerViewModel(
                     serverTrackedAtMs = serverTrackedAtMs,
                     runStartedAtMs = runStartedAtMs,
                     reachedEndCredits = reachedEndCredits(state.position),
+                    placeKnownAtMs = localPlaceKnownAtMs,
                 )
             )
         }
@@ -8443,9 +8453,17 @@ class PlayerViewModel(
         val localVersion = versions.firstOrNull { it.fileId == fileId }
         // A local position exists only while it is still waiting to reach the
         // server, so it is the newest this device knows; otherwise the server's,
-        // and offline the server's last answer this device saved.
-        val detailPos = localPos ?: watchDetail?.userData?.positionSeconds
-            ?: catalogRepository.takeIf { watchDetail == null }?.getCachedItemDetail(contentId)?.userData?.positionSeconds
+        // and without an answer the newest place this device saved. A place at the
+        // very end starts over.
+        val offlinePlace = if (watchDetail == null && resumePositionOverride == null) {
+            offlinePlace(contentId, sidecar, catalogRepository.getCachedItemDetail(contentId), catalogRepository, userItemStatePort)
+        } else {
+            null
+        }
+        if (!ownsLoad(loadOwner)) return false
+        val knownDuration = localVersion?.duration ?: sidecar.durationSeconds ?: offlinePlace?.stored?.durationSeconds
+        val detailPos = (localPos ?: watchDetail?.userData?.positionSeconds ?: offlinePlace?.positionSeconds)
+            ?.takeUnless { isAtPlaybackEnd(it, knownDuration) }
         val startPos = resolvePlaybackStartPosition(
             overridePosition = resumePositionOverride,
             sessionPosition = 0.0,
@@ -8486,6 +8504,7 @@ class PlayerViewModel(
         val published = loadOwners.runIfOwned(loadOwner) {
             trackChoiceOwner = localTrackChoiceOwner
             localPlaybackRunStartedAtMs = System.currentTimeMillis()
+            localPlaceKnownAtMs = offlinePlace?.knownAtMs
             localEndCreditsStartSeconds = offlineTracks?.endCreditsStartSeconds
             val mountGeneration = expectNextMediaMount()
             val preservesNextUp = nextUpTransitionGate.expectMount(

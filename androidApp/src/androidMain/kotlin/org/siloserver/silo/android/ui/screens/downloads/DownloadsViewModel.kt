@@ -7,6 +7,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.android.ui.screens.audiobook.PlayingAudiobook
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadFailure
 import org.siloserver.silo.common.downloads.DownloadReclaimCandidate
@@ -22,7 +23,6 @@ import org.siloserver.silo.common.downloads.savedEpisodeStill
 import org.siloserver.silo.common.downloads.tileArtwork
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.ui.eligibleResumePosition
-import org.siloserver.silo.common.ui.isAtPlaybackEnd
 import org.siloserver.silo.model.download.DownloadMediaType
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.download.DownloadRecord
@@ -109,14 +109,6 @@ data class DownloadItem(
 
     /** Where playing goes on, or null when it starts from the beginning. */
     val resumeSeconds: Double? get() = eligibleResumePosition(episodeUserData?.positionSeconds, durationSeconds)
-
-    /** The saved place is the end, so playing starts over. A book's place counts through all its parts, and this file can be one. */
-    val isAtEnd: Boolean
-        get() {
-            val place = episodeUserData?.positionSeconds ?: return false
-            val wholeBook = episodeUserData.durationSeconds.takeIf { mediaType == DownloadMediaType.Audiobook }
-            return isAtPlaybackEnd(place, wholeBook ?: durationSeconds)
-        }
 
     /** A movie or audiobook opens a page of its own. An episode's is its series'. */
     val hasOfflinePage: Boolean get() = mediaType == DownloadMediaType.Movie || mediaType == DownloadMediaType.Audiobook
@@ -427,6 +419,7 @@ class DownloadsViewModel(
     private val userItemStatePort: UserItemStatePort,
     private val playerSettingsStore: PlayerSettingsStore,
     private val watchProgress: WatchProgressV2Api,
+    private val playingAudiobook: PlayingAudiobook,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(DownloadsUiState(isLoading = true))
@@ -840,6 +833,9 @@ class DownloadsViewModel(
             val fileId = record?.mediaFileId ?: sidecar?.record?.mediaFileId
             val (serverId, accountId, profileId) = fileId?.let { scopeByFileId[it] } ?: activeScope
             Log.i(TAG, "remove($id): record=${record?.status ?: "(missing)"} fileId=$fileId")
+
+            // A book that is playing ends at its place before its file goes.
+            (record?.contentId ?: sidecar?.record?.contentId)?.let { playingAudiobook.end(it) }
 
             // Local-first, offline-safe delete. A download delete only removes the
             // on-device copy + the server's *download record* (never the library

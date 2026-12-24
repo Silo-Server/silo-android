@@ -642,7 +642,7 @@ val androidModule = module {
     single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { DiagnosticsViewModel(get()) }
-    viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }
     viewModel {
         val tokens = get<org.siloserver.silo.network.TokenManager>()
@@ -744,11 +744,13 @@ val androidModule = module {
     // player view model itself, passing the route's arguments as the
     // SavedStateHandle, so the book outlives its player route. The session
     // ends when the signed-in server, account or profile changes.
+    single { org.siloserver.silo.android.ui.screens.audiobook.PlayingAudiobook() }
     viewModel {
         org.siloserver.silo.android.ui.screens.audiobook.AudiobookSessionViewModel(
             identity = get<ServerRegistry>().activeEntry
                 .map { Triple(it?.url, it?.accountId, it?.profileId) }
                 .distinctUntilChanged(),
+            playing = get(),
             createPlayer = { savedStateHandle ->
                 get<org.siloserver.silo.common.player.AudiobookPlayerViewModel> {
                     org.koin.core.parameter.parametersOf(savedStateHandle)
