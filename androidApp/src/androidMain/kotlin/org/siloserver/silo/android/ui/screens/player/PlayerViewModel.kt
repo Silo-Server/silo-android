@@ -64,6 +64,7 @@ import org.siloserver.silo.common.player.withInPlaceAdoption
 import org.siloserver.silo.common.player.resolveMountedSubtitle
 import org.siloserver.silo.common.player.cast.CastMediaSpec
 import org.siloserver.silo.common.player.cast.CastPrepareRequest
+import org.siloserver.silo.common.player.PlaybackReconnect
 import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SessionState
@@ -97,6 +98,7 @@ import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
 import org.siloserver.silo.common.player.BufferingQualityPlayerAdapter
 import org.siloserver.silo.common.player.awaitNetworkRetry
 import org.siloserver.silo.common.player.asPlaybackEventSink
+import org.siloserver.silo.common.player.plus
 import org.siloserver.silo.domain.player.BufferingQualityController
 import org.siloserver.silo.domain.player.BufferingQualityKey
 import org.siloserver.silo.domain.player.BufferingQualityPicks
@@ -551,6 +553,7 @@ class PlayerViewModel(
         // the library's exception text go to the log only.
         val DAMAGED_VIDEO = PlayerMessage.Res(CommonR.string.player_error_damagedVideo)
         private val PLAYBACK_FAILED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_playbackFailed)
+        private val CONNECTION_LOST_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_connectionLost)
         private val SEEK_FAILED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_seekFailed)
         private val SEEK_UNSUPPORTED_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_seekUnsupported)
         private const val CONTROLS_AUTO_HIDE_MS = 5_000L
@@ -1055,12 +1058,37 @@ class PlayerViewModel(
         onCleanWindowReset = { throughputMeter?.resetRecovery() },
     )
 
+    /** Shows a lost connection and ends playback when it stays lost. */
+    private val playbackReconnect = PlaybackReconnect(
+        scope = viewModelScope,
+        playback = {
+            val state = _uiState.value
+            PlaybackReconnect.Playback(
+                streams = state.playbackPlan != null && state.error == null,
+                paused = state.isPaused,
+                waitsForServer = outageRecoveryJob?.isActive == true,
+                inWatchParty = inRoom,
+            )
+        },
+        onLost = ::onConnectionLost,
+    )
+
     /**
-     * Feeds the controller from Media3. PlayerScreen attaches it to the
-     * in-process ExoPlayer as a Player.Listener and an AnalyticsListener.
+     * The notice above the picture: a lost connection first, else what
+     * [PlaybackSessionLifecycle] has to say. Null shows nothing.
+     */
+    val notice: StateFlow<PlayerNotice?> =
+        combine(playbackReconnect.reconnecting, sessionLifecycle.notice) { reconnecting, other ->
+            if (reconnecting) PlaybackReconnect.NOTICE else other
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * Feeds the controller and [playbackReconnect] from Media3. PlayerScreen
+     * attaches it to the in-process ExoPlayer as a Player.Listener and an
+     * AnalyticsListener.
      */
     val bufferingQualityAdapter = BufferingQualityPlayerAdapter(
-        bufferingQualityController.asPlaybackEventSink(),
+        bufferingQualityController.asPlaybackEventSink() + playbackReconnect,
         lastMediaByteAtMs = { throughputMeter?.lastByteAtMs() },
         loadingReplacement = { bufferingQualityController.loadingReplacement },
         onMediaLoadCompleted = { bytesLoaded, loadDurationMs, completedAtMs ->
@@ -1090,7 +1118,7 @@ class PlayerViewModel(
      */
     private val bufferingNoticeSlot = BufferingQualityNoticeSlot(
         scope = viewModelScope,
-        slotFree = combine(sessionLifecycle.notice, playerViewHidden, aiFailureNoticeShown) { other, hidden, aiFailure ->
+        slotFree = combine(notice, playerViewHidden, aiFailureNoticeShown) { other, hidden, aiFailure ->
             other == null && !hidden && !aiFailure
         },
         clock = { SystemClock.elapsedRealtime() },
@@ -1391,12 +1419,6 @@ class PlayerViewModel(
                 .collect { bufferingQualityAdapter.onNetworkAvailable(it) }
         }
     }
-
-    /**
-     * Transient player notice (server reconnecting, suspend warnings, etc.) emitted by
-     * [PlaybackSessionLifecycle]. `null` means show nothing. UI consumes this directly.
-     */
-    val notice: StateFlow<PlayerNotice?> = sessionLifecycle.notice
 
     /**
      * Lifecycle session state. UI consumes this to drive the buffering spinner during
@@ -2570,6 +2592,8 @@ class PlayerViewModel(
             // Through the lifecycle, whose stop carries the last position.
             val sessionId = retainedOwnedSessionId ?: failed.sessionId
             if (sessionId != null && !sessionLifecycle.stop(expectedSessionId = sessionId)) stopStaleReadySession(sessionId)
+            // Ask the server now: after an outage the last check can still call it away.
+            if (!failed.isLocalFilePlayback()) serverAnswers()
             // Another load (the room's too) or the exit may have come first.
             if (lastLoadArgs !== args || exitPrepared.get()) return@launch
             replayLoad(args.retrying(failed), force = false)
@@ -3465,10 +3489,10 @@ class PlayerViewModel(
 
     /**
      * Media requests failed, or went silent, and the player gave up: an
-     * outage. It never ends playback by itself, and a failure replan sent
-     * into it would tell the server the route failed (the server then has
-     * nothing left to plan). So nothing is sent: once the device is online
-     * and the server answers again, the same route reopens.
+     * outage. Only [playbackReconnect] ends playback over it. A failure replan
+     * sent into it would tell the server the route failed (the server then has
+     * nothing left to plan), so nothing is sent: once the device is online and
+     * the server answers again, the same route reopens.
      *
      * [routeFailed] is the failure recovery of an error after that reopen,
      * before playing. It runs only while no outage is in progress: the
@@ -3485,6 +3509,7 @@ class PlayerViewModel(
         outageMount = mount
         Log.i(TAG, "outage: waiting for the network and the server before reopening the same route")
         _uiState.update { it.copy(isLoading = false, isBuffering = true, error = null) }
+        playbackReconnect.onOutage()
         outageRecoveryJob = viewModelScope.launch {
             if (routeFailed != null && networkEvidenceProvider.snapshot().connected && serverAnswers()) {
                 if (_uiState.value.mediaMountGeneration != mount) return@launch
@@ -3504,6 +3529,31 @@ class PlayerViewModel(
             reopenedAfterOutage = true
             reopenSameRoute(_uiState.value, "client_retry=outage_end")
         }.endsDirectRecoveryWait()
+    }
+
+    /**
+     * The connection stayed away too long. The session ends where playback
+     * stopped, so nothing starts on its own when the server is back; Retry
+     * goes on from there, or from the viewer's latest seek.
+     */
+    private fun onConnectionLost() {
+        val state = _uiState.value
+        val stoppedAt = activeSeekTargetSec ?: state.position
+        val sessionId = retainedOwnedSessionId ?: state.sessionId
+        resetPlaybackRecoveryState()
+        nextUpTransitionGate.cancel()
+        _uiState.update {
+            it.copy(
+                error = CONNECTION_LOST_MESSAGE,
+                position = stoppedAt,
+                isLoading = false,
+                isPlaying = false,
+                isBuffering = false,
+                showUpNext = false,
+                isNextUpTransitioning = false,
+            )
+        }
+        if (sessionId != null) viewModelScope.launch { sessionLifecycle.stop(expectedSessionId = sessionId) }
     }
 
     private suspend fun serverAnswers(): Boolean =
@@ -4155,6 +4205,7 @@ class PlayerViewModel(
         hasRenderedFirstFrame = false
         transientNetworkRetries = 0
         reopenedAfterOutage = false
+        playbackReconnect.reset()
     }
 
     private fun cancelRecoveryJob() {

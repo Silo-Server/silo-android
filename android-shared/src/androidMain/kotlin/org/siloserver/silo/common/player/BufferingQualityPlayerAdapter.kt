@@ -44,6 +44,19 @@ fun BufferingQualityController.asPlaybackEventSink(): BufferingPlaybackEventSink
     }
 }
 
+/** Sends every event to this sink, then to [other]. */
+operator fun BufferingPlaybackEventSink.plus(other: BufferingPlaybackEventSink): BufferingPlaybackEventSink {
+    val first = this
+    return object : BufferingPlaybackEventSink {
+        override fun onPlaying() { first.onPlaying(); other.onPlaying() }
+        override fun onWaiting(cause: BufferingWaitCause) { first.onWaiting(cause); other.onWaiting(cause) }
+        override fun onPause(ended: Boolean) { first.onPause(ended); other.onPause(ended) }
+        override fun onSeek() { first.onSeek(); other.onSeek() }
+        override fun onTransportErrorStart() { first.onTransportErrorStart(); other.onTransportErrorStart() }
+        override fun onTransportErrorEnd() { first.onTransportErrorEnd(); other.onTransportErrorEnd() }
+    }
+}
+
 /**
  * The one Media3 adapter for the buffering-quality controller, shared by the
  * phone and TV players. Register it as both a [Player.Listener] and an

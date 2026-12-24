@@ -37,7 +37,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -125,7 +128,9 @@ private fun NoticePill(notice: PlayerNotice) {
     Surface(
         color = backgroundColor,
         shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.widthIn(max = 360.dp),
+        modifier = Modifier
+            .widthIn(max = 360.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
@@ -138,12 +143,23 @@ private fun NoticePill(notice: PlayerNotice) {
                 modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text(
-                text = notice.text(),
-                color = Color.White,
-                fontSize = 13.sp,
-                lineHeight = 17.sp,
-            )
+            Column {
+                notice.titleRes?.let { title ->
+                    Text(
+                        text = stringResource(title),
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = notice.text(),
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                )
+            }
         }
     }
 }

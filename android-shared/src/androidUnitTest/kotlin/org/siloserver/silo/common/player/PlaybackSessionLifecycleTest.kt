@@ -126,13 +126,12 @@ class PlaybackSessionLifecycleTest {
         advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS * 3 + 100)
 
         assertTrue(renewals.isEmpty())
-        assertNotNull(lifecycle.notice.value)
         collector.cancel()
     }
 
     @Test fun `a session the server ended is handed to the owner to leave, not renewed`() = runTest {
         // Both are checked before the sequenced branch, which would otherwise
-        // count them as failed ticks and show "progress pending".
+        // count them as failed ticks.
         val answers = mapOf(
             PlaybackServerEnd.ADMIN to
                 ApiResult.Error(410, "playback_session_ended", "An administrator ended this playback session"),
@@ -152,7 +151,6 @@ class PlaybackSessionLifecycleTest {
             )
             lifecycle.adoptActiveSession(defaultStartParams(), makeSession("ended-$sequenced"))
             lifecycle.reportOwnedPosition(10.0, 100.0, true)
-            // Three ticks: as many failures as the sequenced branch takes to warn.
             advanceTimeBy(PlaybackSessionLifecycle.PROGRESS_REPORT_INTERVAL_MS * 3 + 100)
             val case = "end=$end sequenced=$sequenced"
             assertEquals(PlaybackSessionEnded("ended-$sequenced", end), ended.firstOrNull(), case)

@@ -67,6 +67,7 @@ import org.siloserver.silo.common.player.FinalPlaybackPosition
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
 import org.siloserver.silo.common.player.serverTrackedExitTime
 import org.siloserver.silo.common.player.VideoSessionStartV3
+import org.siloserver.silo.common.player.PlaybackReconnect
 import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SessionState
@@ -118,6 +119,7 @@ import org.siloserver.silo.common.player.BufferingQualityPlayerAdapter
 import org.siloserver.silo.common.player.awaitNetworkRetry
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.asPlaybackEventSink
+import org.siloserver.silo.common.player.plus
 import org.siloserver.silo.domain.player.BufferingQualityController
 import org.siloserver.silo.domain.player.BufferingQualityKey
 import org.siloserver.silo.domain.player.BufferingQualityPicks
@@ -748,6 +750,7 @@ internal object TvPlayerErrors {
     const val SERVER_UNREACHABLE = "Can't reach server — check your connection."
     const val DAMAGED_VIDEO = "This video file appears to be damaged. Try another version or report the problem to your server administrator."
     const val PLAYBACK_FAILED = "Playback failed. Please try again."
+    const val CONNECTION_LOST = "Connection lost\nSilo couldn't reconnect to the server. Check your connection, then try again to continue where you left off."
     const val SEEK_FAILED = "Couldn't seek. Please try again."
     const val RECOVERY_UNSUPPORTED = "This Silo server must be updated to support playback recovery."
     const val STOPPED_RESPONDING = "Playback stopped responding. Press Back and try again."
@@ -792,6 +795,7 @@ internal object TvPlayerErrors {
     fun res(english: String): Int? = when (english) {
         SERVER_UNREACHABLE -> CommonR.string.player_error_serverUnreachable
         DAMAGED_VIDEO -> CommonR.string.player_error_damagedVideo
+        CONNECTION_LOST -> CommonR.string.player_error_connectionLost
         PLAYBACK_FAILED -> CommonR.string.player_error_playbackFailed
         SEEK_FAILED -> CommonR.string.player_error_seekFailed
         RECOVERY_UNSUPPORTED -> CommonR.string.player_error_recoveryUnsupported
@@ -2175,9 +2179,36 @@ class TvPlayerViewModel(
      */
     val bufferingQualityEnabled: Boolean = roomId == null
 
-    /** The Media3 adapter feeding the controller. The screen attaches it to the in-process ExoPlayer. */
+    /** Shows a lost connection and ends playback when it stays lost. */
+    private val playbackReconnect = PlaybackReconnect(
+        scope = viewModelScope,
+        playback = {
+            val state = _uiState.value
+            PlaybackReconnect.Playback(
+                streams = state.playbackPlan != null && state.error == null,
+                paused = state.isPaused,
+                waitsForServer = outageRecoveryJob?.isActive == true,
+                inWatchParty = roomId != null,
+            )
+        },
+        onLost = ::onConnectionLost,
+    )
+
+    /**
+     * The notice above the picture: a lost connection first, else what
+     * [PlaybackSessionLifecycle] has to say. Null shows nothing.
+     */
+    val notice: StateFlow<PlayerNotice?> =
+        combine(playbackReconnect.reconnecting, sessionLifecycle.notice) { reconnecting, other ->
+            if (reconnecting) PlaybackReconnect.NOTICE else other
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * The Media3 adapter feeding the controller and [playbackReconnect]. The
+     * screen attaches it to the in-process ExoPlayer.
+     */
     val bufferingQualityAdapter = BufferingQualityPlayerAdapter(
-        bufferingQualityController.asPlaybackEventSink(),
+        bufferingQualityController.asPlaybackEventSink() + playbackReconnect,
         lastMediaByteAtMs = { throughputMeter?.lastByteAtMs() },
         loadingReplacement = { bufferingQualityController.loadingReplacement },
         onMediaLoadCompleted = { bytesLoaded, loadDurationMs, completedAtMs ->
@@ -2204,7 +2235,7 @@ class TvPlayerViewModel(
      */
     private val bufferingNoticeSlot = BufferingQualityNoticeSlot(
         scope = viewModelScope,
-        slotFree = combine(sessionLifecycle.notice, playerViewHidden) { other, hidden -> other == null && !hidden },
+        slotFree = combine(notice, playerViewHidden) { other, hidden -> other == null && !hidden },
         clock = { SystemClock.elapsedRealtime() },
     )
 
@@ -2296,12 +2327,6 @@ class TvPlayerViewModel(
     private var shuffleAdvanceJob: Job? = null
     private var shufflePickJob: Job? = null
     private var shuffleMessageJob: Job? = null
-    /**
-     * Transient player notice (server reconnecting, suspend warnings, etc.) emitted by
-     * [PlaybackSessionLifecycle]. `null` means show nothing.
-     */
-    val notice: StateFlow<PlayerNotice?> = sessionLifecycle.notice
-
     /**
      * Lifecycle session state. The screen uses this to drive the buffering
      * spinner during outage Reconnecting (which the underlying ExoPlayer can't
@@ -3215,6 +3240,7 @@ class TvPlayerViewModel(
         // into the next one (phone parity: resetPlaybackRecoveryState).
         transientNetworkRetries = 0
         reopenedAfterOutage = false
+        playbackReconnect.reset()
         seekRecoveryQueue.reset()
         cancelPendingQuickSkip()
         seekPresentationGuard.cancel()
@@ -9090,10 +9116,10 @@ class TvPlayerViewModel(
 
     /**
      * Media requests failed, or went silent, and the player gave up: an
-     * outage. It never ends playback by itself, and a failure replan sent
-     * into it would tell the server the route failed (the server then has
-     * nothing left to plan). So nothing is sent: once the device is online
-     * and the server answers again, the same route reopens.
+     * outage. Only [playbackReconnect] ends playback over it. A failure replan
+     * sent into it would tell the server the route failed (the server then has
+     * nothing left to plan), so nothing is sent: once the device is online and
+     * the server answers again, the same route reopens.
      *
      * [routeFailed] is the failure recovery of an error after that reopen,
      * before playing. It runs only while no outage is in progress: the
@@ -9110,6 +9136,7 @@ class TvPlayerViewModel(
         outageMount = mount
         Log.i(TAG, "outage: waiting for the network and the server before reopening the same route")
         _uiState.update { it.copy(isLoading = false, isBuffering = true, error = null) }
+        playbackReconnect.onOutage()
         outageRecoveryJob = viewModelScope.launch {
             if (routeFailed != null && networkEvidence?.snapshot()?.connected != false && serverAnswers()) {
                 if (_uiState.value.transportMountNonce != mount) return@launch
@@ -9129,6 +9156,21 @@ class TvPlayerViewModel(
             reopenedAfterOutage = true
             reopenSameRoute(_uiState.value, "client_retry=outage_end")
         }.endsDirectRecoveryWait()
+    }
+
+    /**
+     * The connection stayed away too long. The session ends where playback
+     * stopped, so nothing starts on its own when the server is back; Retry
+     * goes on from there, or from the viewer's latest seek.
+     */
+    private fun onConnectionLost() {
+        val state = _uiState.value
+        val stoppedAt = activeSeekTargetSec ?: state.position
+        resetSeekRecoveryForContentChange()
+        _uiState.update { it.copy(position = stoppedAt, isPlaying = false, isBuffering = false) }
+        fail(TvPlayerErrors.CONNECTION_LOST)
+        val sessionId = state.sessionId ?: return
+        viewModelScope.launch { sessionLifecycle.stop(expectedSessionId = sessionId) }
     }
 
     private suspend fun serverAnswers(): Boolean =
@@ -9220,14 +9262,20 @@ class TvPlayerViewModel(
     fun retryServerReachability() {
         viewModelScope.launch {
             runCatching { serverReachabilityMonitor.retryNow() }
-            loadContent(retry = true)
+            repeatLastLoad(force = false)
         }
     }
 
     /** "Try Anyway" escape hatch: reload bypassing the reachability gate. */
-    fun playIgnoringServerReachability() {
-        loadContent(retry = true, force = true)
-    }
+    fun playIgnoringServerReachability() = repeatLastLoad(force = true)
+
+    /** From where the last load should have started: a Retry that didn't reach the server keeps its place. */
+    private fun repeatLastLoad(force: Boolean) = loadContent(
+        startPositionOverride = lastLoadStartPosition,
+        suppressResumeRewind = lastLoadStartPosition != null,
+        retry = true,
+        force = force,
+    )
 
     fun retry() = restartLoad(_uiState.value.position.takeIf { it > 0.0 })
 
@@ -9249,6 +9297,8 @@ class TvPlayerViewModel(
             if (staleSessionId != null && !sessionLifecycle.stop(expectedSessionId = staleSessionId)) {
                 runCatching { playbackSessionManager.stopSession(staleSessionId) }
             }
+            // Ask the server now: after an outage the last check can still call it away.
+            serverAnswers()
             // Same stale-coroutine guard as onSelectFileVersion: safeApiCall
             // eats the cancellation, so check the flag before loading.
             coroutineContext.ensureActive()

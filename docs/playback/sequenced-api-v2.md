@@ -119,6 +119,15 @@ replan responses remain unavailable; a documented HTTP 501 rejection can settle
 that replan without claiming a replacement plan exists. Uncertain mutations
 retain their exact authority and bodies. Negotiated sessions do not trigger a
 legacy outage replacement or write progress through the personal-data outbox.
+
+Failing progress reports show the viewer nothing: the journal keeps the sample
+and resends it. A lost connection shows only once playback stands still because
+of one, as "Reconnecting…" (`PlaybackReconnect`), and lasts until playback runs.
+After 135 seconds of trying, Apple's budget, playback ends with "Connection
+lost", the session stops at the last position, and Retry goes on from there. The
+time stands still during a pause, and a drop within 30 seconds of a recovery
+goes on with what is left. A Watch Party shows the notice without a limit.
+
 File IDs remain JSON strings in requests and the journal; the renderer accepts
 only canonical positive IDs representable by its integer model.
 

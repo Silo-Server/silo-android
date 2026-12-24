@@ -858,7 +858,7 @@ class PlaybackSessionLifecycle(
                 // all of that to episode B.
                 if (!ownsProgressReply(sess.sessionId)) continue
                 // Before the sequenced branch: an ended session must leave,
-                // never turn into "progress pending" or a renewal.
+                // never turn into a renewal.
                 val serverEnd = result.playbackServerEnd()
                 if (serverEnd != null) {
                     Log.i(TAG, "reportProgress: the server ended this session ($serverEnd); leaving playback")
@@ -871,29 +871,20 @@ class PlaybackSessionLifecycle(
                 val isSequenced = sessionManager.isSequenced(sess.sessionId)
                 // Before the sequenced branch: a 404 session-missing response means
                 // the server evicted the session (e.g. restart or expiry) and must
-                // renew rather than warn "progress pending" forever.
+                // renew rather than fail forever.
                 if (isPlaybackSessionMissing(result, sequenced = isSequenced)) {
                     sequencedFailures = 0
                     handleSessionMissing(sess.sessionId)
                     continue
                 }
                 if (isSequenced) {
-                    // The journal resends the pending sample on the next tick,
-                    // so one failed tick loses nothing. Warn only once failures
-                    // persist, not on a single transient one.
+                    // The journal resends the pending sample on the next tick, so a
+                    // failed tick loses nothing and the viewer has nothing to do.
                     if (result !is ApiResult.Success) {
                         sequencedFailures++
                         Log.w(TAG, "sequenced reportProgress failed ($sequencedFailures): $result")
-                        if (sequencedFailures >= SEQUENCED_PROGRESS_WARNING_FAILURES) {
-                            _notice.value = PlayerNotice(
-                                PROGRESS_PENDING_MESSAGE,
-                                NoticeTone.Warning,
-                                messageRes = R.string.player_notice_progressPending,
-                            )
-                        }
                     } else {
                         sequencedFailures = 0
-                        _notice.value = null
                     }
                     continue
                 }
@@ -1130,17 +1121,10 @@ class PlaybackSessionLifecycle(
         // Mirrors PROGRESS_REPORT_INTERVAL_MS in PlayerViewModel / TvPlayerViewModel.
         const val PROGRESS_REPORT_INTERVAL_MS: Long = 10_000L
 
-        /** Consecutive failed sequenced progress ticks (~30 s) before warning. */
-        const val SEQUENCED_PROGRESS_WARNING_FAILURES: Int = 3
-
         // Mirrors iOS `serverOutageRecovery*` constants in PlayerViewModel.swift.
         const val OUTAGE_INITIAL_DELAY_MS: Long = 1_000L
         const val OUTAGE_MAX_DELAY_MS: Long = 8_000L
         const val OUTAGE_TIMEOUT_MS: Long = 90_000L
-
-        /** English of [R.string.player_notice_progressPending], kept for logs and tests. */
-        const val PROGRESS_PENDING_MESSAGE: String =
-            "Playback progress is pending. The current session will not be replaced."
 
         /** English of [R.string.player_notice_reconnecting], kept for logs and tests. */
         const val OUTAGE_RECONNECT_MESSAGE: String =
@@ -1189,12 +1173,14 @@ enum class NoticeTone { Info, Warning }
  * [message] is the text as built (already translated when a composable built
  * it, English when this lifecycle did). When [messageRes] is set, show that
  * catalog string instead: read the text through [text], not [message].
+ * [titleRes] is a heading above it.
  */
 data class PlayerNotice(
     val message: String,
     val tone: NoticeTone,
     val expiresAtEpochMs: Long? = null,
     @StringRes val messageRes: Int? = null,
+    @StringRes val titleRes: Int? = null,
 )
 
 /** The text to show for this notice: the catalog string when there is one, else [PlayerNotice.message]. */
