@@ -163,9 +163,9 @@ data class ItemDetailUiState(
     val kindleConversionAvailable: Boolean = false,
 ) {
     /**
-     * The subtitle picked on this page (-1 is Off), which is all Play sends on
-     * this phone. A restored one is only shown: the player reads the same
-     * memory itself, checked against the server's newest answer.
+     * The subtitle picked on this page (-1 is Off), which is all Play sends,
+     * here or to a TV. A restored one is only shown: this phone's player reads
+     * the same memory itself, checked against the server's newest answer.
      */
     val pickedSubtitleIndex: Int?
         get() = selectedSubtitleIndex.takeIf { hasExplicitSubtitleSelection && !subtitleRestored }

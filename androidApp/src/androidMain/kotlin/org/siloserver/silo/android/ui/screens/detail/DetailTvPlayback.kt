@@ -99,8 +99,9 @@ internal fun ItemDetailUiState.tvPlayback(
         fileId = start.fileId,
         pinsVersion = true.takeIf { pinned },
         audioTrackIndex = selectedAudioIndex.takeIf { sameFile && hasExplicitAudioSelection },
-        // A restored subtitle goes along too: the TV can't read this phone's memory.
-        subtitleTrackIndex = selectedSubtitleIndex.takeIf { sameFile && hasExplicitSubtitleSelection },
+        // Not a restored one: the TV would take it as a pick, ahead of a newer
+        // choice on the server, and nothing here pins the file it belongs to.
+        subtitleTrackIndex = pickedSubtitleIndex.takeIf { sameFile },
         startFromBeginning = play.fromBeginning,
         // A null override lets the receiver reuse progress from another cut.
         resumePosition = resume ?: 0.0,
