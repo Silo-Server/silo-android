@@ -1773,30 +1773,48 @@ fun HeroActionStack(
     }
 
     if (showResumeDialog && onPlay != null && onPlayFromBeginning != null) {
-        val stoppedAt = resumeStoppedAtLabel
-        SiloDialog(
-            title = stringResource(CommonR.string.detail_resumeDialog_title),
-            message = stoppedAt?.let { stringResource(CommonR.string.detail_resumeDialog_stoppedAt, it) },
-            onDismissRequest = { showResumeDialog = false },
-            actions = listOf(
-                SiloDialogAction(
-                    label = stringResource(CommonR.string.detail_resumeDialog_resume),
-                    style = SiloDialogActionStyle.Primary,
-                    onClick = {
-                        showResumeDialog = false
-                        onPlay()
-                    },
-                ),
-                SiloDialogAction(
-                    label = stringResource(CommonR.string.detail_resumeDialog_playFromBeginning),
-                    onClick = {
-                        showResumeDialog = false
-                        onPlayFromBeginning()
-                    },
-                ),
-            ),
+        ResumePlaybackDialog(
+            stoppedAtLabel = resumeStoppedAtLabel,
+            onResume = onPlay,
+            onPlayFromBeginning = onPlayFromBeginning,
+            onDismiss = { showResumeDialog = false },
         )
     }
+}
+
+/**
+ * Asks whether to resume a partly watched title or play it from the
+ * beginning. Either choice closes the dialog first.
+ */
+@Composable
+internal fun ResumePlaybackDialog(
+    stoppedAtLabel: String?,
+    onResume: () -> Unit,
+    onPlayFromBeginning: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SiloDialog(
+        title = stringResource(CommonR.string.detail_resumeDialog_title),
+        message = stoppedAtLabel?.let { stringResource(CommonR.string.detail_resumeDialog_stoppedAt, it) },
+        onDismissRequest = onDismiss,
+        actions = listOf(
+            SiloDialogAction(
+                label = stringResource(CommonR.string.detail_resumeDialog_resume),
+                style = SiloDialogActionStyle.Primary,
+                onClick = {
+                    onDismiss()
+                    onResume()
+                },
+            ),
+            SiloDialogAction(
+                label = stringResource(CommonR.string.detail_resumeDialog_playFromBeginning),
+                onClick = {
+                    onDismiss()
+                    onPlayFromBeginning()
+                },
+            ),
+        ),
+    )
 }
 
 // ── Section header ────────────────────────────────────────────
