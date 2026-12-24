@@ -2,8 +2,10 @@ package org.siloserver.silo.viewmodel
 
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
+import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
+import org.siloserver.silo.repository.port.LocalContentState
 import org.siloserver.silo.repository.port.LocalPlaybackProgress
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -49,6 +51,7 @@ class LocalUserStateOverlayTest {
                     durationSeconds = 900.0,
                 ),
             ),
+            readAtMs = 0L,
         )
 
         val first = overlaid.single().items[0]
@@ -60,6 +63,21 @@ class LocalUserStateOverlayTest {
         val second = overlaid.single().items[1]
         assertEquals(250.0, second.positionSeconds)
         assertEquals(900.0, second.durationSeconds)
+    }
+
+    @Test
+    fun `a local mark gives way once the server has it and has been read since`() {
+        val played = MediaItemUserState(played = true, unplayedCount = 3)
+        val unwatched = LocalContentState(watched = false, favorite = null, watchedAtMs = 1_000L)
+
+        // Played again after the mark, here or elsewhere, and then read.
+        assertEquals(true, played.withLocalContentState(unwatched, readAtMs = 2_000L).played)
+        // A read from before the mark can't know of it.
+        val before = played.withLocalContentState(unwatched, readAtMs = 500L)
+        assertEquals(false, before.played)
+        assertEquals(0, before.unplayedCount, "nor count its episodes")
+        // Nor can any read while the mark is still waiting to be sent.
+        assertEquals(false, played.withLocalContentState(unwatched.copy(watchedPending = true), readAtMs = 2_000L).played)
     }
 
     @Test

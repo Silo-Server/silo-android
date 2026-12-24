@@ -226,6 +226,7 @@ internal suspend fun warmStartupHomeSections(
         currentCoroutineContext().isActive && stillCurrent()
     if (!mayWarm()) return
     val artworkFingerprint = homeCache.artworkFingerprint()
+    val readAtMs = System.currentTimeMillis()
     val result = sectionRepository.getHomeSections(owner)
     if (!mayWarm() || result !is ApiResult.Success) return
     val hydration = hydrateHomeSections(result.data.sections) { id ->
@@ -233,7 +234,7 @@ internal suspend fun warmStartupHomeSections(
         else sectionRepository.getHomeSectionItems(id, owner)
     }
     if (!mayWarm() || !hydration.fullyResolved || hydration.sections.isEmpty()) return
-    homeCache.cacheHomeV2IfAbsent(hydration.sections, owner, artworkFingerprint, stillCurrent)
+    homeCache.cacheHomeV2IfAbsent(hydration.sections, owner, artworkFingerprint, readAtMs, stillCurrent)
     if (!mayWarm()) return
     warmArtwork(hydration.sections, ::mayWarm)
 }

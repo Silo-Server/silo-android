@@ -935,6 +935,7 @@ class SiloCastFollowedTvTest {
             "getActiveEntry" -> MutableStateFlow(entry)
             "getActiveServerId" -> MutableStateFlow(entry.id)
             "getEntries" -> MutableStateFlow(listOf(entry))
+            "getActiveAccount" -> MutableStateFlow(null)
             else -> error(method.name)
         }
     } as ServerRegistry

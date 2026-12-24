@@ -74,7 +74,10 @@ class RoomUserItemStateRepository(
         val account = snapshot.accountId.orEmpty()
         if (snapshot.credentialGenerationId != null || !snapshot.isSameIdentityAs(snapshotProvider())) return null
         return db.withTransaction {
-            if (authority != ebookAuthorities.snapshotDurableLoginAuthority()) return@withTransaction null
+            // Not the login again: its lock can be held by a sign-out that waits
+            // for an identity lock whose holder waits for this transaction.
+            if (identityTransitions != null && identityTransitions.generation.value != snapshot.identityGeneration)
+                return@withTransaction null
             // A v2 row left by a crashed or failed attempt is superseded by this newer desired state.
             outboxDao.deletePersonalV2ForItem(snapshot.serverId, account, profile, command.itemId)
             // Legacy bytes have no safe v2 replay authority; never coalesce, convert or supersede them.
@@ -637,6 +640,7 @@ class RoomUserItemStateRepository(
                 watched = it.watched,
                 favorite = null,
                 watchedPending = it.contentId in pending,
+                watchedAtMs = it.watchedUpdatedAtMs,
             )
         }
     }

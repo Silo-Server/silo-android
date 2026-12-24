@@ -61,8 +61,8 @@ class CatalogLetterJumpState(
 class CatalogLetterJump(
     private val scope: CoroutineScope,
     private val repository: CatalogRepository,
-    /** Applies local watched/favourite state to titles read by position. */
-    private val overlay: suspend (List<BrowseItem>) -> List<BrowseItem> = { it },
+    /** Applies local watched/favourite state to titles read by position, with when that read started. */
+    private val overlay: suspend (items: List<BrowseItem>, readAtMs: Long) -> List<BrowseItem> = { items, _ -> items },
     private val retryDelayMillis: Long = 2_000L,
 ) {
     private val _state = MutableStateFlow<CatalogLetterJumpState?>(null)
@@ -241,6 +241,7 @@ class CatalogLetterJump(
 
     private suspend fun readPage(query: CatalogLetterQuery, start: Int, limit: Int, readGeneration: Int): List<BrowseItem>? {
         val window = windowCursor
+        val readAtMs = System.currentTimeMillis()
         val result = repository.browse(
             libraryId = query.libraryId,
             mediaType = query.mediaType,
@@ -258,7 +259,7 @@ class CatalogLetterJump(
         return when (result) {
             is ApiResult.Success -> {
                 if (current && windowCursor == null) windowCursor = result.data.windowCursor
-                overlay(result.data.items)
+                overlay(result.data.items, readAtMs)
             }
             else -> {
                 // A cursor the server refuses (expired, or another viewer's)

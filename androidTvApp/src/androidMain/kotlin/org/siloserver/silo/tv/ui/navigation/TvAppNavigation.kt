@@ -1090,11 +1090,9 @@ fun TvAppNavigation(
         // callbacks — only the already-authed path needs this.
         if (destination == TvServerSwitchDestination.Home) {
             libraryPlaybackPrefsStore.clear()
-            overlayPrefsStore.clear()
-            cardPresentationStore.clear()
-            // Not seekIntervalStore.clear() or episodeSpoilerStore.clear():
-            // their identity flow already reset them for the new server
-            // and is hydrating; clearing would drop that.
+            // Not the overlay, card presentation, seek interval or spoiler
+            // stores: their identity flow already reset them for the new
+            // server and is hydrating; clearing would drop that.
             watchNextSeeder.clear()
             watchNextSeeder.seedNow()
             watchNextSeeder.enqueuePeriodic()
