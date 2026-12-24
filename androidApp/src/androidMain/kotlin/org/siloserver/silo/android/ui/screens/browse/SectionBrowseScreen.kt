@@ -1,7 +1,6 @@
 package org.siloserver.silo.android.ui.screens.browse
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -28,6 +28,8 @@ import org.siloserver.silo.android.ui.metadata.LocalManagement
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.LoadingIndicator
+import org.siloserver.silo.android.ui.components.PullableEmptyPage
+import org.siloserver.silo.android.ui.components.PullablePage
 import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
@@ -69,22 +71,36 @@ fun SectionBrowseScreen(
                 onRetry = viewModel::retry,
                 modifier = contentModifier,
             )
-            state.items.isEmpty() -> EmptyStateView(
-                title = stringResource(CommonR.string.rowPage_empty),
-                subtitle = stringResource(CommonR.string.rowPage_noTitles),
-                icon = Icons.Outlined.VideoLibrary,
-                modifier = contentModifier,
-            )
-            else -> Box(modifier = contentModifier.fillMaxSize()) {
+            state.items.isEmpty() -> PullablePage(state.isRefreshing, viewModel::refresh, contentModifier) {
+                PullableEmptyPage(Modifier.fillMaxSize()) {
+                    EmptyStateView(
+                        title = stringResource(CommonR.string.rowPage_empty),
+                        subtitle = stringResource(CommonR.string.rowPage_noTitles),
+                        icon = Icons.Outlined.VideoLibrary,
+                    )
+                }
+            }
+            else -> PullablePage(state.isRefreshing, viewModel::refresh, contentModifier) {
+                val gridState = rememberCatalogGridState()
+                // The grid keeps its first title in place, so a row of new ones read
+                // by a pull would land above it, out of sight. At its top it stays there.
+                DisposableEffect(state.items) {
+                    if (gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0) {
+                        gridState.requestScrollToItem(0)
+                    }
+                    onDispose {}
+                }
                 CatalogGrid(
                     items = state.items,
                     isLoadingMore = state.isLoadingMore,
                     // A failed page waits for Retry instead of re-firing as the grid settles.
-                    hasMore = state.hasMore && state.loadMoreError == null,
+                    // A page asked for during a refresh is dropped, so the grid asks after it.
+                    hasMore = state.hasMore && state.loadMoreError == null && !state.isRefreshing,
                     onItemClick = { contentId ->
                         state.items.firstOrNull { it.contentId == contentId }?.let(onItemClick)
                     },
                     onLoadMore = viewModel::loadMore,
+                    gridState = gridState,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (state.loadMoreError != null) {
