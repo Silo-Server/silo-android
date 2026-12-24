@@ -848,7 +848,8 @@ fun AppNavigation(
                         it !in ProfileFreeRoutes &&
                             it != Route.Player.ROUTE && it != Route.AudiobookPlayer.ROUTE &&
                             it != Route.WatchPartyLobby.ROUTE && it != Route.WatchPartyHub.ROUTE
-                    } == true
+                        // A member of a party can look at any page without leaving it.
+                    } == true && watchTogetherRepository.roomSnapshot.value == null
                 },
                 open = { start ->
                     navController.navigate(

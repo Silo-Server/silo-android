@@ -1354,7 +1354,7 @@ fun ItemDetailScreen(
                         imageVector = TvRemoteIcon,
                         contentDescription = stringResource(
                             if (!siloCastState.hasActiveSession && state.detail?.canPlayDirectlyOnTv == true) {
-                                CommonR.string.cast_picker_playOnSiloTv
+                                CommonR.string.remote_devices_title
                             } else {
                                 CommonR.string.detail_remoteControl
                             },

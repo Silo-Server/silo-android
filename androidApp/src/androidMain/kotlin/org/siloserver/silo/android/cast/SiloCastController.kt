@@ -79,9 +79,11 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.api.DeviceLoginApi
+import org.siloserver.silo.network.apiv2.RemoteDevice
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.ServerIdentityRepository
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemoteMove
 
 data class SiloCastControllerState(
@@ -671,10 +673,29 @@ class SiloCastController(
         request: SiloCastLaunchRequest,
         detail: Deferred<ItemDetail?>,
     ): SiloCastLaunchRequest {
-        val subtitle = request.playback.subtitleTrackIndex
-        if (!target.isRoku || subtitle == null || subtitle < 0) return request
-        val versions = withTimeoutOrNull(ROKU_TRACKS_DETAIL_WAIT_MS) { detail.await() }?.versions.orEmpty()
-        return request.copy(playback = SiloCastRokuTracks.forRoku(request.playback, versions))
+        if (!target.isRoku) return request
+        return request.copy(playback = withServerSubtitle(request.playback) { detail.await() })
+    }
+
+    private suspend fun withServerSubtitle(playback: SiloCastPlaybackRequest, detail: suspend () -> ItemDetail?): SiloCastPlaybackRequest {
+        val subtitle = playback.subtitleTrackIndex
+        if (subtitle == null || subtitle < 0) return playback
+        val versions = withTimeoutOrNull(ROKU_TRACKS_DETAIL_WAIT_MS) { detail() }?.versions.orEmpty()
+        return SiloCastRokuTracks.forRoku(playback, versions)
+    }
+
+    private var phoneLaunch: Job? = null
+
+    /** Asks [phone] to play the title. It reads the subtitle like a Roku. */
+    fun launchOnPhone(devices: RemoteDevices, phone: RemoteDevice, playback: SiloCastPlaybackRequest) {
+        phoneLaunch?.cancel()
+        phoneLaunch = scope.launch {
+            val viewer = tokenManager.snapshotCurrentScope() ?: return@launch
+            val title = withServerSubtitle(playback) { launchDetail(playback.contentId) }
+            if (!viewer.isSameIdentityAs(tokenManager.snapshotCurrentScope())) return@launch
+            // RemoteDevices belongs to the main thread. A newer pick cancels this one until it gets there.
+            withContext(Dispatchers.Main.immediate) { devices.launch(phone, title) }
+        }
     }
 
     private fun isCurrentLaunch(job: Job): Boolean = synchronized(launchJobLock) { launchJob === job }

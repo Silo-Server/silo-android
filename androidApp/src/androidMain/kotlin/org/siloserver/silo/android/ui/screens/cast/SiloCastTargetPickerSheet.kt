@@ -17,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Smartphone
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -64,6 +65,7 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.remote.ActiveRooms
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.activeRooms
+import org.siloserver.silo.common.remote.launchTargets
 import org.siloserver.silo.common.remote.names
 import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.common.ui.components.ThumbhashImage
@@ -152,6 +154,9 @@ fun SiloCastTargetPickerSheet(
     val names = remember(displayedTargets) { displayedTargets.pickerNames() }
     // Another TV to control is a different choice from where a title plays.
     val playing = if (launchRequest == null) devices.activeRooms() else emptyList()
+    // A phone or tablet only has to have the app open. It asks whoever holds it.
+    val phones = devices.launchTargets()
+        .takeIf { launchRequest?.playback?.fileId != null && launchRequest.serverId == activeServerId }.orEmpty()
     val missingRoku = remember(state.targets, searchTimedOut) {
         if (searchTimedOut) controller.missingRememberedRoku() else null
     }
@@ -187,7 +192,15 @@ fun SiloCastTargetPickerSheet(
                 modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 8.dp),
             )
         }
-        if (displayedTargets.isEmpty()) {
+        if (displayedTargets.isEmpty() && phones.isNotEmpty()) {
+            // There is something to pick, so the search takes a line instead of the sheet.
+            Text(
+                rokuHint ?: stringResource(if (searchTimedOut) CommonR.string.cast_picker_noneFound else CommonR.string.cast_picker_searching),
+                style = MaterialTheme.typography.bodyMedium,
+                color = SheetSecondary,
+                modifier = Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        } else if (displayedTargets.isEmpty()) {
             PickerStatus(searchTimedOut, rokuHint)
         } else {
             SheetGroup(displayedTargets, { it.deviceId }) { target ->
@@ -214,6 +227,15 @@ fun SiloCastTargetPickerSheet(
                     color = SheetSecondary,
                     modifier = Modifier.padding(top = 8.dp),
                 )
+            }
+        }
+        if (phones.isNotEmpty() && launchRequest != null) {
+            SectionTitle(stringResource(CommonR.string.remote_devices_phones), Modifier.padding(top = 24.dp))
+            SheetGroup(phones, { it.id }) { phone ->
+                PhoneRow(phone.name) {
+                    controller.launchOnPhone(devices, phone, launchRequest.playback)
+                    onDismiss()
+                }
             }
         }
         // Play goes to a TV until the viewer lets go of it.
@@ -318,6 +340,23 @@ private fun PlayingRow(rooms: ActiveRooms, onOpen: () -> Unit) {
             contentDescription = null,
             tint = SheetSecondary,
         )
+    }
+}
+
+@Composable
+private fun PhoneRow(name: String, onSelect: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(RowSpacing),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onSelect)
+            .padding(horizontal = RowPadding, vertical = 14.dp),
+    ) {
+        Box(Modifier.size(RowGlyph).background(Color.White.copy(alpha = 0.1f), CircleShape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Outlined.Smartphone, contentDescription = null, modifier = Modifier.size(23.dp))
+        }
+        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
     }
 }
 

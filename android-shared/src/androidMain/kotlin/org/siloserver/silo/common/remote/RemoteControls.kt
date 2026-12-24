@@ -59,6 +59,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
+import org.siloserver.silo.network.apiv2.RemoteDevice
 import org.siloserver.silo.common.ui.components.RoomsIcon
 
 /** Recompose the player on membership changes, without following the roster's position samples. */
@@ -142,13 +143,23 @@ private fun Panel(close: () -> Unit, content: @Composable () -> Unit) {
 fun IncomingRemotePlayback(devices: RemoteDevices) {
     val state by devices.state.collectAsState()
     val invite = state.invite ?: return
-    val decline = { devices.confirm(invite.id, false) }
-    Panel(decline) {
+    val answer = { reply: RemoteAnswer -> devices.confirm(invite.id, reply) }
+    val name = invite.requestedByName
+    Panel({ answer(RemoteAnswer.Decline) }) {
         Label(stringResource(R.string.remote_devices_invite), title = true)
-        invite.sourceName?.let { Label(it) }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Choice(stringResource(R.string.remote_devices_decline), Modifier.weight(1f), click = decline)
-            Choice(stringResource(R.string.remote_devices_accept), Modifier.weight(1f)) { devices.confirm(invite.id, true) }
+        if (invite.requestedBy != null && name != null) {
+            Label(stringResourceWithNames(R.string.remote_devices_asks, name))
+            Choice(stringResource(R.string.remote_devices_always), Modifier.fillMaxWidth()) { answer(RemoteAnswer.Always) }
+            Choice(stringResource(R.string.remote_devices_once), Modifier.fillMaxWidth()) { answer(RemoteAnswer.Once) }
+            Choice(stringResource(R.string.remote_devices_never), Modifier.fillMaxWidth()) { answer(RemoteAnswer.Never) }
+            Choice(stringResource(R.string.remote_devices_decline), Modifier.fillMaxWidth()) { answer(RemoteAnswer.Decline) }
+        } else {
+            // An older server does not say who asks, so there is nothing to remember.
+            invite.sourceName?.let { Label(it) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice(stringResource(R.string.remote_devices_decline), Modifier.weight(1f)) { answer(RemoteAnswer.Decline) }
+                Choice(stringResource(R.string.remote_devices_accept), Modifier.weight(1f)) { answer(RemoteAnswer.Once) }
+            }
         }
     }
 }
@@ -175,6 +186,7 @@ private fun nameList(names: List<String>): String =
 internal sealed interface RemoteStatus {
     data object Moving : RemoteStatus
     data object Joining : RemoteStatus
+    data class Asking(val name: String) : RemoteStatus
     data class Failed(val failure: RemoteFailure) : RemoteStatus
 }
 
@@ -184,6 +196,7 @@ internal fun RemoteState.status(): RemoteStatus? = when {
     starting != null || stopping != null && rooms.joining.isEmpty() -> null
     rooms.moving -> RemoteStatus.Moving
     rooms.joining.isNotEmpty() -> RemoteStatus.Joining
+    asking != null -> RemoteStatus.Asking(asking.device.name)
     else -> failure?.takeIf { it.everywhere }?.let(RemoteStatus::Failed)
 }
 
@@ -234,6 +247,7 @@ private fun StatusPill(status: RemoteStatus, tv: Boolean, dismiss: () -> Unit) {
             when (status) {
                 RemoteStatus.Moving -> stringResource(R.string.remote_devices_moving)
                 RemoteStatus.Joining -> stringResource(R.string.remote_devices_joining)
+                is RemoteStatus.Asking -> stringResourceWithNames(R.string.remote_devices_asking, status.name)
                 is RemoteStatus.Failed -> status.failure.text()
             },
             Modifier.weight(1f, fill = false),
@@ -267,6 +281,16 @@ internal fun RemoteState.activeRooms(session: String?): List<ActiveRooms> {
             tvs = rooms.filter { it.isTv }.sortedBy { it.id != source.id }.map { ActiveTv(it.name, it.platform == "roku") },
         )
     }
+}
+
+/** Phones and tablets that have the app open and play nothing. */
+internal fun RemoteState.launchTargets(): List<RemoteDevice> =
+    roster?.takeIf { launch }?.let { roster -> roster.devices.filter { it.idle && !it.isTv && it.id != roster.selfId } }.orEmpty()
+
+@Composable
+fun RemoteDevices.launchTargets(): List<RemoteDevice> {
+    val current = state.collectAsState()
+    return remember(current) { derivedStateOf { current.value.launchTargets() } }.value
 }
 
 /** Changes with the rooms, and not with every position they report. */
