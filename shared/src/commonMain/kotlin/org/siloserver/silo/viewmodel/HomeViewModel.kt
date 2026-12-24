@@ -59,6 +59,8 @@ data class HomeUiState(
     val sectionsFullyResolved: Boolean = true,
     val hasHiddenRows: Boolean = false,
     val error: UiText? = null,
+    /** The first load is over: the server answered, or failed to, and saved rows are no longer waiting on it. */
+    val initialLoadFinished: Boolean = false,
 )
 
 /**
@@ -310,6 +312,7 @@ class HomeViewModel(
             } finally {
                 initialLoads--
             }
+            _uiState.update { it.copy(initialLoadFinished = true) }
             runPendingRealtimeRefresh()
         }
     }

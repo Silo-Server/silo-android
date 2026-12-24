@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -139,14 +140,16 @@ class AudiobookSessionViewModel(
     }
 
     /** Ends the session: saves the position, stops the server session, and
-     *  clears the player. The engine bridge then releases the media item. */
-    fun stop() {
-        val current = _active.value ?: return
+     *  clears the player. The engine bridge then releases the media item.
+     *  The job, if any, finishes once the server has been told. */
+    fun stop(): Job? {
+        val current = _active.value ?: return null
         _active.value = null
         current.player.flushPosition()
-        current.player.stopPlaybackSession()
+        val stopping = current.player.stopPlaybackSession()
         store?.clear()
         store = null
+        return stopping
     }
 
     override fun onCleared() {

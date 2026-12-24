@@ -146,6 +146,11 @@ class ChangeAccountViewModel(
                 }
                 if (!switched) _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } catch (cancel: CancellationException) {
+                // The screen closed, but the switch itself finishes. The
+                // account must not open on its remembered profile without a PIN.
+                if (accountId != null && registry.activeServerId.value == serverId && registry.activeAccountId.value == accountId) {
+                    withContext(NonCancellable) { profileRepository.clearProfile() }
+                }
                 throw cancel
             } catch (_: Exception) {
                 _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }

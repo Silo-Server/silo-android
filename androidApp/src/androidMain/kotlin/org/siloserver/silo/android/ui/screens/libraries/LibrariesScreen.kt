@@ -1147,8 +1147,6 @@ fun LibrariesScreen(
     onRequestsClick: (() -> Unit)?,
     onWatchPartyClick: (() -> Unit)?,
     onSettingsClick: () -> Unit,
-    onSwitchProfileClick: () -> Unit,
-    onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
     shuffleLauncher: org.siloserver.silo.common.ui.ShuffleLauncher? = null,
     modifier: Modifier = Modifier,
@@ -1388,8 +1386,6 @@ fun LibrariesScreen(
             onRequestsClick = onRequestsClick,
             onWatchPartyClick = onWatchPartyClick,
             onSettingsClick = onSettingsClick,
-            onSwitchProfileClick = onSwitchProfileClick,
-            onChangeAccountClick = onChangeAccountClick,
             onSignOutClick = onSignOutClick,
             modifier = Modifier.onSizeChanged { chromeHeightPx = it.height },
         )
@@ -1798,8 +1794,6 @@ private fun LibrariesFloatingChrome(
     onRequestsClick: (() -> Unit)?,
     onWatchPartyClick: (() -> Unit)?,
     onSettingsClick: () -> Unit,
-    onSwitchProfileClick: () -> Unit,
-    onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1855,8 +1849,6 @@ private fun LibrariesFloatingChrome(
                     onRequestsClick = onRequestsClick,
                     onWatchPartyClick = onWatchPartyClick,
                     onSettingsClick = onSettingsClick,
-                    onSwitchProfileClick = onSwitchProfileClick,
-                    onChangeAccountClick = onChangeAccountClick,
                     onSignOutClick = onSignOutClick,
                 )
             }

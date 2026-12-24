@@ -243,8 +243,6 @@ private fun TopBarProfileMenu(
     onRequestsClick: (() -> Unit)?,
     onWatchPartyClick: (() -> Unit)?,
     onSettingsClick: () -> Unit,
-    onSwitchProfileClick: () -> Unit,
-    onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
 ) {
     Box {
@@ -277,8 +275,6 @@ private fun TopBarProfileMenu(
             onRequestsClick = onRequestsClick,
             onWatchPartyClick = onWatchPartyClick,
             onSettingsClick = onSettingsClick,
-            onSwitchProfileClick = onSwitchProfileClick,
-            onChangeAccountClick = onChangeAccountClick,
             onSignOutClick = onSignOutClick,
             activeProfile = activeProfile,
         )
@@ -358,8 +354,6 @@ fun TabTopBarActions(
     onRequestsClick: (() -> Unit)?,
     onWatchPartyClick: (() -> Unit)?,
     onSettingsClick: () -> Unit,
-    onSwitchProfileClick: () -> Unit,
-    onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
     modifier: Modifier = Modifier,
     pageAction: (@Composable () -> Unit)? = null,
@@ -389,8 +383,6 @@ fun TabTopBarActions(
                 onRequestsClick = onRequestsClick,
                 onWatchPartyClick = onWatchPartyClick,
                 onSettingsClick = onSettingsClick,
-                onSwitchProfileClick = onSwitchProfileClick,
-                onChangeAccountClick = onChangeAccountClick,
                 onSignOutClick = onSignOutClick,
             )
         }

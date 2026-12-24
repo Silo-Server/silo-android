@@ -2016,7 +2016,8 @@ class AudiobookPlayerViewModel(
      *  pause, seek, or destroy. */
     fun flushPosition() = savePosition()
 
-    fun stopPlaybackSession() {
+    /** Ends the server session with the final position. The job, if any, finishes once the server has been told. */
+    fun stopPlaybackSession(): Job? {
         // Invalidate any in-flight cross-part load so it can't resurrect a
         // session after we clear state here (Apple close() bumps loadGeneration).
         loadGeneration++
@@ -2045,10 +2046,10 @@ class AudiobookPlayerViewModel(
         }
         activePlaybackTimeline = null
         activePlaybackSourceDurationSeconds = null
-        if (sessionId == null) return
-        if (stoppingSessionId == sessionId) return
+        if (sessionId == null) return null
+        if (stoppingSessionId == sessionId) return null
         stoppingSessionId = sessionId
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 withContext(NonCancellable + Dispatchers.IO) {
                     if (state.positionSeconds > 0 && !suppressWholeBookPersistence && isSessionIdentityActive()) {
