@@ -145,6 +145,7 @@ import org.siloserver.silo.common.player.video.selectedMountedAudioOrdinal
 import org.siloserver.silo.common.player.video.PlaybackStartupStallDetector
 import org.siloserver.silo.common.player.video.PlaybackRuntimeCorrectionMetrics
 import org.siloserver.silo.common.player.video.PostResumeVideoStallDetector
+import org.siloserver.silo.common.player.holdsOwnStream
 import org.siloserver.silo.common.player.isSubtitleSelected
 import org.siloserver.silo.common.player.renderableMountedTextTracks
 import org.siloserver.silo.common.player.isSubtitleSelectionApplied
@@ -341,13 +342,15 @@ fun PlayerScreen(
     var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
     var surfaceRecoveryGeneration by remember { mutableIntStateOf(0) }
     val latestIsInPictureInPictureMode by rememberUpdatedState(isInPictureInPictureMode)
+    val castManager: org.siloserver.silo.android.cast.SiloCastSessionManager = koinInject()
+    val inRoom = !roomId.isNullOrBlank()
     // The activity's stop, not this destination's: closing the player stops
     // the destination too, and that exit sends the real plan summary itself.
     DisposableEffect(activity) {
         val activityLifecycle = (activity as? LifecycleOwner)?.lifecycle
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) {
-                viewModel.onAppLeftForeground()
+                viewModel.onAppLeftForeground(casting = !inRoom && castManager.castState.value.isConnected)
                 if (!latestIsInPictureInPictureMode) {
                     val live = viewModel.uiState.value
                     live.sessionId?.let { sessionId ->
@@ -438,8 +441,6 @@ fun PlayerScreen(
     // remote. When a Cast session connects, local Media3 is paused and a
     // "casting to <device>" overlay takes over; on disconnect, local playback
     // resumes at the remote position (Fix 6).
-    val castManager: org.siloserver.silo.android.cast.SiloCastSessionManager = koinInject()
-    val inRoom = !roomId.isNullOrBlank()
     val liveCastState by castManager.castState.collectAsState()
     // Cast stays out of a Watch Party (D7): no button, no pause or resume on
     // connect, no takeover overlay.
@@ -827,17 +828,6 @@ fun PlayerScreen(
     // The player's own clock. The MediaController reports the title's time,
     // which a stream that starts part way through runs behind.
     val streamPlayer: () -> Player? = { activePlayerHolder.player.value }
-    val samplePosition: () -> Unit = {
-        // The service empties its player when the app is swiped away.
-        streamPlayer()?.takeIf { it.mediaItemCount > 0 }?.let { stream ->
-            viewModel.onPositionChanged(
-                stream.currentPosition,
-                stream.duration,
-                stream.bufferedPosition.coerceAtLeast(0L),
-                renderedFrames = stream.renderedVideoFrames(),
-            )
-        }
-    }
     val sampleRoomEngine: (Player) -> Unit = { player ->
         val offsetMs = player.currentMediaItem?.timelineOffsetMs ?: 0L
         viewModel.onRoomEngineSample(
@@ -901,6 +891,24 @@ fun PlayerScreen(
     }
 
     val latestVideoBackend by rememberUpdatedState(videoBackend)
+    // The player only while it holds what this screen mounted. Every screen
+    // shares it, so another one (a play link opened beside this) can have put
+    // its own title there, and swiping the app away empties it.
+    val ownStream: () -> Player? = {
+        streamPlayer()?.takeIf {
+            it.holdsOwnStream(latestVideoBackend?.activeMountInstanceId, viewModel.uiState.value.contentId)
+        }
+    }
+    val samplePosition: () -> Unit = {
+        ownStream()?.let { stream ->
+            viewModel.onPositionChanged(
+                stream.currentPosition,
+                stream.duration,
+                stream.bufferedPosition.coerceAtLeast(0L),
+                renderedFrames = stream.renderedVideoFrames(),
+            )
+        }
+    }
     DisposableEffect(context) {
         val sessionToken = SessionToken(
             context,
@@ -1661,7 +1669,9 @@ fun PlayerScreen(
                     // Media3 emits this for completed seeks even while paused,
                     // when onIsPlayingChanged and playback-state callbacks can
                     // remain silent. Publish the settled engine position now.
-                    val stream = streamPlayer() ?: return
+                    // Emptying the player, or another screen's title on it, is a
+                    // jump as well, but not to where the viewer is in this one.
+                    val stream = ownStream() ?: return
                     viewModel.onPositionChanged(
                         newPositionMs,
                         stream.duration,
@@ -1750,17 +1760,16 @@ fun PlayerScreen(
         }
     }
 
-    // Lifecycle-bounded position ticker. It samples mounted media while paused
-    // too, so a paused seek settles within 500ms even on devices that omit a
-    // position-discontinuity callback. Lifecycle stop/controller disconnect
-    // still bounds the loop so it never polls a released Player.
-    LaunchedEffect(mediaController, lifecycleOwner) {
+    // Position ticker. It samples mounted media while paused too, so a paused
+    // seek settles within 500ms even on devices that omit a
+    // position-discontinuity callback. It keeps running while the phone is
+    // locked or another app is in front, because the sound does too and
+    // progress is saved from these samples.
+    LaunchedEffect(mediaController) {
         if (mediaController == null) return@LaunchedEffect
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            while (isActive) {
-                samplePosition()
-                delay(500)
-            }
+        while (isActive) {
+            samplePosition()
+            delay(500)
         }
     }
 
@@ -1959,8 +1968,8 @@ fun PlayerScreen(
     // Seeks from the lock screen, notification, headset and picture-in-picture
     // are the viewer's: a party asks its room, a Remote group its leader, and
     // otherwise the ViewModel can reach any part of the title, not just the
-    // stream that is playing. The position ticker rests while the phone is
-    // locked, so take a sample first: a skip counts from the last position the
+    // stream that is playing. The ticker's last sample can be half a second
+    // old, so take one first: a skip counts from the last position the
     // ViewModel saw.
     DisposableEffect(videoSeekRouter, viewModel, watchParty, devices) {
         val handler = object : VideoSeekRouter.Handler {

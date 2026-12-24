@@ -93,6 +93,10 @@ directly, so a seek from the lock screen, a recovery and the next episode get
 their stream then too. A Watch Party is suspended in the background and mounts
 when its screen returns.
 
+The position is sampled there as well, so the ten-second progress report, a
+download's saved position, Up Next and automatic skips follow the sound. Leaving
+the app also sends one report right away, since its process may end there.
+
 The player screens connect to the same session. They read position and buffer
 from the in-process player (`ActivePlayerHolder`), or remove the offset, and
 never seek through their MediaController: that seek would come back to them as

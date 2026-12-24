@@ -5791,10 +5791,21 @@ class PlayerViewModel(
 
     /**
      * The app left the foreground with this player open, and its process may
-     * die there. Saves the playing plan's summary so far; the next launch sends
-     * it unless the plan ends here first and sends its own.
+     * die there. Saves the position now, and the playing plan's summary so far;
+     * the next launch sends that unless the plan ends here first and sends its
+     * own. While [casting], the player here is paused where the receiver took
+     * over, and saving that again would put it over the receiver's position.
      */
-    fun onAppLeftForeground() {
+    fun onAppLeftForeground(casting: Boolean) {
+        if (!casting) {
+            sessionLifecycle.reportNow()
+            // A paused download saved its place when it paused. Saved again it would count as
+            // newer than what another device has played since.
+            val position = _uiState.value.position
+            if (kotlin.math.abs(position - lastRecordedPositionSec) >= 1.0) {
+                maybeRecordPosition(position, _uiState.value.duration, force = true)
+            }
+        }
         bufferingQualityController.runningSummary()?.let(playbackSessionManager::savePlanSummary)
     }
 
