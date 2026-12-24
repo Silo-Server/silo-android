@@ -8738,20 +8738,23 @@ class TvPlayerViewModel(
         val subtitlePersistenceReservation =
             subtitleTransactions.reserveDurableFinalPersistence()
         val state = _uiState.value
-        TvDetailTrackSelectionSession.rememberPlaybackReturn(
-            contentId = contentId,
-            fileId = state.selectedFileId ?: state.mediaFileId,
-            audio = null,
-            // A subtitle Auto chose isn't the viewer's: the page would show it
-            // ticked as a pick and start every later play with it.
-            subtitle = selectedSubtitleTrackIndex(state).takeUnless { playsAutomaticSubtitle(state) },
-            positionSeconds = state.position,
-            durationSeconds = state.duration.takeIf { it > 0.0 },
-        )
         // Recorded only while the launching identity is still current, so a
         // player left over from an earlier identity never replaces a newer return.
         val identityGeneration = launchIdentityGeneration
             ?.takeIf { it == identityTransitions?.generation?.value }
+        if (identityGeneration != null) {
+            TvDetailTrackSelectionSession.rememberPlaybackReturn(
+                identityGeneration = identityGeneration,
+                contentId = contentId,
+                fileId = state.selectedFileId ?: state.mediaFileId,
+                audio = null,
+                // A subtitle Auto chose isn't the viewer's: the page would show it
+                // ticked as a pick and start every later play with it.
+                subtitle = selectedSubtitleTrackIndex(state).takeUnless { playsAutomaticSubtitle(state) },
+                positionSeconds = state.position,
+                durationSeconds = state.duration.takeIf { it > 0.0 },
+            )
+        }
         state.seriesId?.takeIf {
             it.isNotBlank() && contentId.isNotBlank() && identityGeneration != null
         }?.let { seriesId ->

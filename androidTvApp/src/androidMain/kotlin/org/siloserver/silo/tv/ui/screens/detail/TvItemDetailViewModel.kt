@@ -1060,7 +1060,7 @@ class TvItemDetailViewModel(
         // its own selection from the playback return in [quietRefresh].
         val nextUpPlayed = _uiState.value.nextUpEpisode?.contentId
             ?.takeIf { it != contentId }
-            ?.let(TvDetailTrackSelectionSession::consumePlaybackReturn) != null
+            ?.let { TvDetailTrackSelectionSession.consumePlaybackReturn(identityTransitions.generation.value, it) } != null
         if (nextUpPlayed) _uiState.update {
             it.copy(
                 selectedNextUpAudioIndex = null,
@@ -1194,7 +1194,7 @@ class TvItemDetailViewModel(
         // A card seed has nothing to refresh; its full load is still running.
         if (_uiState.value.isProvisional) return
         val current = _uiState.value.detail ?: return
-        val consumedPlaybackReturn = TvDetailTrackSelectionSession.consumePlaybackReturn(contentId)
+        val consumedPlaybackReturn = TvDetailTrackSelectionSession.consumePlaybackReturn(identityTransitions.generation.value, contentId)
         consumedPlaybackReturn?.let { saved ->
             _uiState.update {
                 val returnedDetail = it.detail?.withPlaybackReturn(saved)
@@ -1709,6 +1709,7 @@ class TvItemDetailViewModel(
         }
         val state = _uiState.value
         TvDetailTrackSelectionSession.remember(
+            identityTransitions.generation.value,
             contentId,
             fileId,
             audio = null,
@@ -1727,6 +1728,7 @@ class TvItemDetailViewModel(
         _uiState.update { it.copy(selectedAudioIndex = index, audioPickedThisSession = index != null) }
         val state = _uiState.value
         TvDetailTrackSelectionSession.remember(
+            identityTransitions.generation.value,
             contentId,
             state.selectedFileId,
             index,
@@ -1744,6 +1746,7 @@ class TvItemDetailViewModel(
         _uiState.update { it.copy(selectedSubtitleIndex = index) }
         val state = _uiState.value
         TvDetailTrackSelectionSession.remember(
+            identityTransitions.generation.value,
             contentId,
             state.selectedFileId,
             state.selectedAudioIndex,
@@ -1900,7 +1903,7 @@ class TvItemDetailViewModel(
     }
 
     private fun seedSessionTrackSelection(detail: ItemDetail) {
-        val saved = TvDetailTrackSelectionSession.recall(contentId) ?: return
+        val saved = TvDetailTrackSelectionSession.recall(identityTransitions.generation.value, contentId) ?: return
         val state = _uiState.value
         val version = resolveTvTrackSelectionVersion(detail, saved.fileId, state.selectedEditionId, state.preferredQuality)
         val tracksBelongToVersion = saved.trackFileId == null || saved.trackFileId == version?.fileId
@@ -2967,7 +2970,7 @@ class TvItemDetailViewModel(
         handoff: EpisodeSelectionHandoff?,
         preferredQuality: String,
     ): ResolvedNextUpTrackSelection {
-        val session = TvDetailTrackSelectionSession.recall(episodeContentId)
+        val session = TvDetailTrackSelectionSession.recall(identityTransitions.generation.value, episodeContentId)
         val sourceSpecified = handoff?.source != null
         val carriedFileId = resolveEpisodeSourceIntent(handoff?.source, detail.versions)
         val sessionFileId = session?.fileId?.takeIf { fileId -> detail.versions.any { it.fileId == fileId } }
@@ -3215,6 +3218,7 @@ class TvItemDetailViewModel(
         val state = _uiState.value
         val nextUpContentId = state.nextUpEpisode?.contentId ?: return
         TvDetailTrackSelectionSession.remember(
+            identityTransitions.generation.value,
             nextUpContentId,
             state.selectedNextUpFileId,
             state.selectedNextUpAudioIndex,
@@ -3253,6 +3257,7 @@ class TvItemDetailViewModel(
         val selectedFileId = _uiState.value.selectedNextUpFileId
         val selectorRevision = nextUpSelectorRevision
         val refreshGeneration = nextUpPlaybackDetailGeneration
+        val identityGeneration = identityTransitions.generation.value
         val version = resolveTvTrackSelectionVersion(
             playbackDetail,
             selectedFileId,
@@ -3307,8 +3312,9 @@ class TvItemDetailViewModel(
             // Remember exactly the successfully-owned target snapshot. Never
             // reread the now-current UI after a suspension: it may be a carried
             // selection for a different episode.
-            remembered?.let { selection ->
+            remembered?.takeIf { identityTransitions.generation.value == identityGeneration }?.let { selection ->
                 TvDetailTrackSelectionSession.remember(
+                    identityGeneration = identityGeneration,
                     contentId = targetContentId,
                     fileId = selection.fileId,
                     audio = selection.audio,
@@ -3442,7 +3448,7 @@ class TvItemDetailViewModel(
             // Restore this title's pre-play track choices (QA 2026-07-08: a
             // manual subtitle selection reset on every return to the page —
             // season switches and detail re-entry build a fresh ViewModel).
-            TvDetailTrackSelectionSession.recall(contentId)?.let { saved ->
+            TvDetailTrackSelectionSession.recall(identityTransitions.generation.value, contentId)?.let { saved ->
                 _uiState.update {
                     it.copy(
                         selectedFileId = saved.fileId,
@@ -3608,7 +3614,24 @@ internal object TvDetailTrackSelectionSession {
 
     private val byContent = HashMap<String, Saved>()
 
+    /** The identity generation [byContent] was picked under. */
+    private var picksGeneration: Long? = null
+
+    /**
+     * The picks made under [identityGeneration]. They belong to the profile
+     * that made them, so another generation starts with none: this object
+     * outlives a profile or server switch.
+     */
+    private fun picks(identityGeneration: Long): HashMap<String, Saved> {
+        if (picksGeneration != identityGeneration) {
+            byContent.clear()
+            picksGeneration = identityGeneration
+        }
+        return byContent
+    }
+
     fun remember(
+        identityGeneration: Long,
         contentId: String,
         fileId: Int?,
         audio: Int?,
@@ -3616,10 +3639,11 @@ internal object TvDetailTrackSelectionSession {
         trackFileId: Int? = fileId,
     ) {
         if (contentId.isBlank()) return
-        byContent[contentId] = Saved(fileId, audio, subtitle, trackFileId)
+        picks(identityGeneration)[contentId] = Saved(fileId, audio, subtitle, trackFileId)
     }
 
     fun rememberPlaybackReturn(
+        identityGeneration: Long,
         contentId: String,
         fileId: Int?,
         audio: Int?,
@@ -3628,8 +3652,9 @@ internal object TvDetailTrackSelectionSession {
         durationSeconds: Double?,
     ) {
         if (contentId.isBlank() || !positionSeconds.isFinite() || positionSeconds < 0.0) return
-        val previous = byContent[contentId]
-        byContent[contentId] = Saved(
+        val picks = picks(identityGeneration)
+        val previous = picks[contentId]
+        picks[contentId] = Saved(
             // A playback return reports the resolved backing file, not a new
             // manual Version choice. Preserve Auto/explicit UI intent.
             fileId = previous?.fileId,
@@ -3650,7 +3675,7 @@ internal object TvDetailTrackSelectionSession {
         )
     }
 
-    fun recall(contentId: String): Saved? = byContent[contentId]
+    fun recall(identityGeneration: Long, contentId: String): Saved? = picks(identityGeneration)[contentId]
 
     /** The episode a series page selects when its playback closes. */
     internal data class SeriesReturn(
@@ -3677,11 +3702,12 @@ internal object TvDetailTrackSelectionSession {
      * Returns the pending player-exit progress once, while retaining the
      * session's file and track choices for later detail-screen recreation.
      */
-    fun consumePlaybackReturn(contentId: String): Saved? {
-        val saved = byContent[contentId]
+    fun consumePlaybackReturn(identityGeneration: Long, contentId: String): Saved? {
+        val picks = picks(identityGeneration)
+        val saved = picks[contentId]
             ?.takeIf { it.positionSeconds != null }
             ?: return null
-        byContent[contentId] = saved.copy(
+        picks[contentId] = saved.copy(
             positionSeconds = null,
             durationSeconds = null,
         )

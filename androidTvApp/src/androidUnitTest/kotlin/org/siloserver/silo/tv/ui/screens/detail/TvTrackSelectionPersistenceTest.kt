@@ -69,9 +69,10 @@ class TvTrackSelectionPersistenceTest {
     @Test
     fun playbackReturnLeavesAudioToTheSeriesChoice() {
         val contentId = "episode-playback-return-audio"
-        TvDetailTrackSelectionSession.remember(contentId, fileId = 22, audio = 1, subtitle = 0)
+        TvDetailTrackSelectionSession.remember(IDENTITY, contentId, fileId = 22, audio = 1, subtitle = 0)
 
         TvDetailTrackSelectionSession.rememberPlaybackReturn(
+            identityGeneration = IDENTITY,
             contentId = contentId,
             fileId = 22,
             audio = null,
@@ -82,8 +83,16 @@ class TvTrackSelectionPersistenceTest {
 
         // The player does not report audio, and the viewer may have picked
         // again there: the page's older pick must not come back as a selection.
-        assertNull(TvDetailTrackSelectionSession.recall(contentId)?.audio)
-        assertEquals(2, TvDetailTrackSelectionSession.recall(contentId)?.subtitle)
+        assertNull(TvDetailTrackSelectionSession.recall(IDENTITY, contentId)?.audio)
+        assertEquals(2, TvDetailTrackSelectionSession.recall(IDENTITY, contentId)?.subtitle)
+    }
+
+    @Test
+    fun anotherProfileStartsWithoutThePicksOfTheLast() {
+        TvDetailTrackSelectionSession.remember(IDENTITY, "movie", fileId = 22, audio = 1, subtitle = 0)
+
+        assertNull(TvDetailTrackSelectionSession.recall(IDENTITY + 1, "movie"))
+        assertNull(TvDetailTrackSelectionSession.consumePlaybackReturn(IDENTITY + 1, "movie"))
     }
 
     private fun version() = FileVersion(
@@ -99,6 +108,8 @@ class TvTrackSelectionPersistenceTest {
         ),
     )
 }
+
+private const val IDENTITY = 1L
 
 private class RecordingTrackSelectionPort : UserItemStatePort {
     var contentId: String? = null
