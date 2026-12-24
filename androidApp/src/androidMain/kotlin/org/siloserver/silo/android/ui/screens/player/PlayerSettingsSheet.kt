@@ -64,6 +64,8 @@ fun PlayerSettingsSheet(
     autoPlayNextEnabled: Boolean,
     onSetAutoPlayNext: (Boolean) -> Unit,
     hdrEnabled: Boolean,
+    /** True while an HDR switch loads the video again. */
+    hdrSwitchInFlight: Boolean,
     onSetHdrEnabled: (Boolean) -> Unit,
     dolbyVisionEnabled: Boolean,
     onSetDolbyVisionEnabled: (Boolean) -> Unit,
@@ -220,11 +222,18 @@ fun PlayerSettingsSheet(
 
                     PlayerSectionHeader(stringResource(CommonR.string.player_settings_sectionAdvanced))
                     PlayerGroup {
-                        PlayerSwitchRow(label = "HDR", checked = hdrEnabled, onCheckedChange = onSetHdrEnabled)
+                        PlayerSwitchRow(
+                            label = "HDR",
+                            checked = hdrEnabled,
+                            onCheckedChange = onSetHdrEnabled,
+                            enabled = !hdrSwitchInFlight,
+                        )
+                        // HDR off covers Dolby Vision too; its saved choice is kept.
                         PlayerSwitchRow(
                             label = "Dolby Vision",
-                            checked = dolbyVisionEnabled,
+                            checked = hdrEnabled && dolbyVisionEnabled,
                             onCheckedChange = onSetDolbyVisionEnabled,
+                            enabled = hdrEnabled,
                             separator = true,
                         )
                         PlayerValueRow(

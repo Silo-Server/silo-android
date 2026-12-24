@@ -371,8 +371,11 @@ fun PlaybackAdvancedSection(
     onDvProfile7HDR10FallbackChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // HDR off covers Dolby Vision too; its saved choices are kept.
+    val dolbyVisionOn = hdrEnabled && dolbyVisionEnabled
     SettingsSection(
         title = stringResource(CommonR.string.settings_playback_advanced),
+        footer = stringResource(CommonR.string.settings_video_hdrFooter),
         modifier = modifier,
     ) {
         SettingsSwitchRow(
@@ -383,10 +386,11 @@ fun PlaybackAdvancedSection(
         )
         SettingsSwitchRow(
             label = stringResource(CommonR.string.settingsManifest_player_dolby_vision_enabled_label),
-            checked = dolbyVisionEnabled,
+            checked = dolbyVisionOn,
             onCheckedChange = onDolbyVisionEnabledChanged,
+            enabled = hdrEnabled,
         )
-        if (dolbyVisionEnabled) {
+        if (dolbyVisionOn) {
             SettingsSwitchRow(
                 label = stringResource(CommonR.string.settings_video_dvProfile7Fallback),
                 checked = dvProfile7HDR10Fallback,

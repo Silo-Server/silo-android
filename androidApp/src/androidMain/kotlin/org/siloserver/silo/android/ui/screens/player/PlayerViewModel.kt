@@ -74,6 +74,7 @@ import org.siloserver.silo.common.player.StartParams
 import org.siloserver.silo.common.player.backend.VideoBackendCapabilities
 import org.siloserver.silo.common.player.reducePlayerStats
 import org.siloserver.silo.common.player.seek.PendingSeekPresentationGuard
+import org.siloserver.silo.common.player.seek.PlaybackReplanMountPosition
 import org.siloserver.silo.common.player.seek.PlaybackSeekDecision
 import org.siloserver.silo.common.player.seek.QuickSkipAccumulator
 import org.siloserver.silo.common.player.seek.SeekBoundsMs
@@ -81,6 +82,7 @@ import org.siloserver.silo.common.player.seek.SeekPositionDecision
 import org.siloserver.silo.common.player.seek.decideSeek
 import org.siloserver.silo.common.player.seek.isSameRouteSeekReanchorCandidate
 import org.siloserver.silo.common.player.seek.playerPositionForSource
+import org.siloserver.silo.common.player.seek.reaches
 import org.siloserver.silo.common.player.seek.replanMountPositionForSource
 import org.siloserver.silo.common.player.seek.sourcePositionForPlayer
 import org.siloserver.silo.common.player.video.VideoPlaybackSessionCoordinator
@@ -127,7 +129,9 @@ import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.authorizedMediaOriginSessionId
 import org.siloserver.silo.model.playback.SUBTITLE_HLS_RENDITION_FAILED_CLASSIFICATION
 import org.siloserver.silo.model.playback.PlaybackDelivery
+import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
+import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_CLEAR
 import org.siloserver.silo.model.playback.playbackQualityMenu
@@ -223,6 +227,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOf
@@ -233,6 +238,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.playback.orNullIfBlank
+import org.siloserver.silo.player.DolbyVisionPolicy
 import java.util.concurrent.atomic.AtomicBoolean
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
@@ -1563,8 +1569,13 @@ class PlayerViewModel(
         _mountedSubtitleMount.value = null
     }
 
+    /** This player has put a stream on, which stays there while another one loads. */
+    internal var hasMountedStream = false
+        private set
+
     internal fun onSubtitleMediaMountApplied(mount: MobileSubtitleMount) {
         _mountedSubtitleMount.value = mount
+        hasMountedStream = true
     }
 
     /** The text tracks of the last Media3 snapshot for [mount]. */
@@ -2420,6 +2431,7 @@ class PlayerViewModel(
                 if (!ownsLoad(loadOwner)) return@launch
                 val readyWatchOwner = catalogRepository.captureWatchAuthority()
                 if (!ownsLoad(loadOwner)) return@launch
+                hdrEnabledAtStart = playerSettingsStore.hdrEnabledFlow.first()
                 when (val playbackState = videoPlaybackCoordinator.start(
                     VideoPlaybackStartRequest(
                         remoteAttempt = remoteAttempt,
@@ -2886,6 +2898,7 @@ class PlayerViewModel(
             // not replace the owner of the playback on screen.
             trackChoiceOwner = watchOwner
             val mountGeneration = expectNextMediaMount()
+            val skippedTo = takeHeldSeek(playbackState.playbackPlan?.timeline)
             val preservesNextUp = nextUpTransitionGate.expectMount(
                 contentId = playbackState.contentId,
                 mountToken = mountGeneration,
@@ -2920,9 +2933,11 @@ class PlayerViewModel(
                 container = playbackState.container,
                 serverUrl = playbackState.serverUrl,
                 accessToken = playbackState.accessToken,
-                startPosition = playbackState.startPositionSeconds,
+                startPosition = skippedTo?.playerPositionSeconds ?: playbackState.startPositionSeconds,
                 mediaMountGeneration = mountGeneration,
-                position = playbackState.sourceStartPositionSeconds,
+                position = skippedTo?.sourcePositionSeconds
+                    ?: pendingNativeSeekAfterMount?.first
+                    ?: playbackState.sourceStartPositionSeconds,
                 // V3 source duration is authoritative. Zero means the plan did
                 // not declare one; neither catalog nor Media3 may substitute it.
                 duration = playbackState.durationSeconds?.takeIf { it > 0.0 } ?: 0.0,
@@ -3528,6 +3543,26 @@ class PlayerViewModel(
                 org.siloserver.silo.common.network.ServerReachabilityStatus.Reachable
         } == true
 
+    /** The HDR setting this playback started with. */
+    private var hdrEnabledAtStart = true
+
+    /**
+     * What to report when replanning [plan]'s session. A Watch Party keeps the
+     * HDR choice it started with until the next start. A plan that delivers HDR
+     * although HDR is off is one the server couldn't convert, so its replans
+     * keep reporting HDR.
+     */
+    private suspend fun replanCapabilities(
+        dolbyVision: DolbyVisionPolicy.Snapshot,
+        plan: PlaybackExecutionPlan?,
+    ): ClientCodecCapabilities {
+        val hdrEnabled = if (inRoom) hdrEnabledAtStart else playerSettingsStore.hdrEnabledFlow.first()
+        return capabilityDetector.detect(
+            dolbyVision = dolbyVision,
+            hdrEnabled = hdrEnabled || plan?.claims?.video?.isHdr == true,
+        )
+    }
+
     private fun startProtocolV3Replan(
         classification: String,
         notice: String,
@@ -3591,7 +3626,7 @@ class PlayerViewModel(
                 failedTrackType = failedTrackType,
                 allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             )
-            val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision)
+            val capabilities = replanCapabilities(dolbyVision, state.playbackPlan)
             val playbackContext = capabilityDetector.detectPlaybackContext(
                 formFactor = "mobile",
                 appVersion = BuildConfig.VERSION_NAME,
@@ -4196,6 +4231,23 @@ class PlayerViewModel(
         return mediaMountSequence
     }
 
+    /**
+     * Takes the skip held for the next mount when its stream can start there,
+     * so the mount does. A seek sent right after a mount can still reach the
+     * item before it and get lost. Null leaves the skip to run after the mount,
+     * where the server is asked for another stream.
+     */
+    private fun takeHeldSeek(timeline: PlaybackTimeline?): PlaybackReplanMountPosition? {
+        val target = pendingNativeSeekAfterMount?.first ?: return null
+        val mount = when {
+            timeline == null -> PlaybackReplanMountPosition(target, target)
+            timeline.reaches(target) -> timeline.replanMountPositionForSource(target)
+            else -> return null
+        }
+        pendingNativeSeekAfterMount = null
+        return mount
+    }
+
     /** Called synchronously after PlayerScreen has applied this mount to Media3. */
     fun shouldApplyMediaMount(generation: Long): Boolean =
         awaitingMediaMountGeneration == generation
@@ -4687,8 +4739,10 @@ class PlayerViewModel(
         if (!inRoom) mobileSubtitleTransactions.moveTo(targetSourceSec)
         val state = _uiState.value
         val mountPending = positionReportsBlockedForPendingLoad || awaitingMediaMountGeneration != null
-        if (mountPending && (state.sessionId == null || state.playbackPlan == null)) {
-            // Local/offline playback has no V3 attempt to re-anchor. Retain the
+        // The session on screen is being replaced, so nothing can be asked of it.
+        val replacing = !inRoom && positionReportsBlockedForPendingLoad && loadJob?.isActive == true
+        if (replacing || mountPending && (state.sessionId == null || state.playbackPlan == null)) {
+            // Local/offline playback has no V3 attempt to re-anchor either. Retain the
             // newest absolute target until the matching Media3 mount is applied.
             pendingNativeSeekAfterMount = targetSourceSec to immediate
             Log.i(
@@ -4962,8 +5016,8 @@ class PlayerViewModel(
                 var refreshedContext: org.siloserver.silo.model.playback.ClientPlaybackContext? = null
                 if (withdrawn.isNotEmpty()) {
                     val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
+                    val capabilities = replanCapabilities(dolbyVision, before.playbackPlan)
                     if (recoveryGeneration != playbackRecoveryGeneration) return
-                    val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision)
                     refreshedCapabilities = capabilities
                     refreshedContext = capabilityDetector.detectPlaybackContext(
                         formFactor = "mobile",
@@ -7977,9 +8031,75 @@ class PlayerViewModel(
         }
     }
 
+    /**
+     * HDR or SDR is decided in the server's plan, from what this device reports
+     * at load. So a playing HDR video is loaded again where it is, paused if it
+     * was paused, and the viewer sees the picture they just chose. Anything
+     * else has nothing to re-plan: an SDR video, a download, a device that
+     * can't show HDR either way, or a Watch Party, where the choice applies
+     * from the next start.
+     */
     fun onSetHdrEnabled(value: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setHdrEnabled(value) }
+        if (_hdrSwitchInFlight.value) return
+        _hdrSwitchInFlight.value = startingStream() != null || playingHdrVersion() != null
+        viewModelScope.launch {
+            try {
+                playerSettingsStore.setHdrEnabled(value)
+                if (!deviceShowsHdr()) return@launch
+                // A version being picked starts or gives way to the one before it
+                // first. Loading the playing one now would drop the pick.
+                val waited = awaitStartingStream()
+                val version = playingHdrVersion() ?: return@launch
+                // What started meanwhile may have read the new setting already.
+                if (waited && hdrEnabledAtStart == value) return@launch
+                restartInPlace(
+                    state = _uiState.value,
+                    version = version,
+                    // The same file again: pinned only if the playing session was.
+                    versionChosen = sessionLifecycle.sessionPinsVersion,
+                    keepPlace = true,
+                    // A download that finished meanwhile would bring HDR back. It is
+                    // still the better choice when the server can't be reached.
+                    streams = serverReachabilityMonitor.state.value.canUseServer,
+                )
+                awaitStartingStream()
+            } finally {
+                _hdrSwitchInFlight.value = false
+            }
+        }
     }
+
+    /** The version that streams now, when the HDR setting applies to it. */
+    private fun playingHdrVersion(): FileVersion? {
+        val state = _uiState.value
+        return state.versions.getOrNull(state.selectedVersionIndex)?.takeIf {
+            it.isHdrOrDolbyVision() && !inRoom && state.sessionId != null && state.playbackPlan != null
+        }
+    }
+
+    /** The restart or load that is about to change what plays. */
+    private fun startingStream(): Job? = restartJob?.takeIf { it.isActive } ?: loadJob?.takeIf { it.isActive }
+
+    /** Waits until nothing is starting, and says whether anything was. */
+    private suspend fun awaitStartingStream(): Boolean {
+        var waited = false
+        while (true) {
+            (startingStream() ?: return waited).join()
+            waited = true
+        }
+    }
+
+    /** Whether the screen and decoder show any HDR while the HDR setting is on. */
+    private suspend fun deviceShowsHdr(): Boolean =
+        capabilityDetector.detect(dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()).hdr
+
+    /** The newest [restartInPlace], which stops the playing session before its load begins. */
+    private var restartJob: Job? = null
+
+    private val _hdrSwitchInFlight = MutableStateFlow(false)
+
+    /** True while [onSetHdrEnabled] loads the video again; another press then does nothing. */
+    val hdrSwitchInFlight: StateFlow<Boolean> = _hdrSwitchInFlight.asStateFlow()
 
     /** Applies from the next playback start (capability payload is built per
      *  session); DV off plays base-layer HDR10, profile 5 stays DV. */
@@ -8049,6 +8169,7 @@ class PlayerViewModel(
         val pinned: Boolean,
         val qualityOverride: String?,
         val pickedQuality: PickedQuality?,
+        val streams: Boolean,
         val playIntentRevision: Long,
     )
 
@@ -8065,6 +8186,7 @@ class PlayerViewModel(
                 pinned = sessionLifecycle.sessionPinsVersion,
                 qualityOverride = sessionQualityOverride,
                 pickedQuality = sessionPickedQuality,
+                streams = lastLoadArgs?.streams == true,
                 playIntentRevision = playIntentRevision,
             )
         }
@@ -8078,6 +8200,29 @@ class PlayerViewModel(
             matches = { it.fileId == version.fileId },
             outstanding = { loadJob?.isActive == true || _uiState.value.isLoading },
         )
+        restartInPlace(
+            state = state,
+            version = version,
+            versionChosen = true,
+            onStartRefused = playing?.let { { reason: PlayerMessage -> restorePlayingVersion(it, reason) } },
+        )
+    }
+
+    /**
+     * Stops the playing session and loads [version] where it was, with the
+     * audio and subtitles that play now. The video plays from [state]'s
+     * position. With [keepPlace], a pause or a skip made while the session
+     * stops, which can take a while, counts too. [streams] never plays a
+     * download instead, and [onStartRefused] is passed to [loadContent].
+     */
+    private fun restartInPlace(
+        state: PlayerUiState,
+        version: FileVersion,
+        versionChosen: Boolean,
+        keepPlace: Boolean = false,
+        streams: Boolean = false,
+        onStartRefused: ((PlayerMessage) -> Unit)? = null,
+    ) {
         pendingVersionSwitchCarry = versionSwitchTrackChoices(state)
         val currentVersion = state.versions.getOrNull(state.selectedVersionIndex)
         val carriedAudioIndex = desiredAudio
@@ -8091,13 +8236,14 @@ class PlayerViewModel(
                     targetTracks = version.audioTracks.orEmpty(),
                 )
             }
-        viewModelScope.launch {
+        restartJob = viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
             if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) return@launch
+            val live = _uiState.value
             loadContent(
                 contentId = state.contentId,
                 preferredFileId = version.fileId,
-                versionChosen = true,
+                versionChosen = versionChosen,
                 // A catalog ordinal belongs to one file. Carry only an
                 // explicit choice that semantically resolves on the target;
                 // otherwise let that file's persisted/language/default chain
@@ -8108,10 +8254,12 @@ class PlayerViewModel(
                 // subtitle that plays now is carried by identity instead
                 // (versionSwitchTrackChoices) and resolved on the target.
                 initialSubtitleTrackIndex = null,
-                resumePositionOverride = state.position,
+                resumePositionOverride = if (keepPlace) live.position else state.position,
                 suppressResumeRewind = true,
                 preserveRouteIntent = true,
-                onStartRefused = playing?.let { { reason: PlayerMessage -> restorePlayingVersion(it, reason) } },
+                preservePaused = keepPlace && live.isPaused,
+                streams = streams,
+                onStartRefused = onStartRefused,
             )
         }
     }
@@ -8133,9 +8281,11 @@ class PlayerViewModel(
             contentId = state.contentId,
             preferredFileId = playing.fileId,
             versionChosen = playing.pinned,
+            streams = playing.streams,
             // The same file, so the track that played is named by its own index.
             initialAudioTrackIndex = selectedServerAudioTrackIndex(state.selectedAudioIndex, state.audioTracks),
-            resumePositionOverride = state.position,
+            // A skip made while the picked version loaded still counts.
+            resumePositionOverride = pendingNativeSeekAfterMount?.first ?: state.position,
             suppressResumeRewind = true,
             preserveRouteIntent = true,
             preservePaused = if (playIntentRevision == playing.playIntentRevision) state.isPaused else _uiState.value.isPaused,
@@ -8494,6 +8644,7 @@ class PlayerViewModel(
             localEndCreditsStartSeconds = offlineTracks?.endCreditsStartSeconds
             localIsEpisode = sidecar.mediaType == DownloadMediaType.TvShow.wire
             val mountGeneration = expectNextMediaMount()
+            val mountAt = takeHeldSeek(timeline = null)?.playerPositionSeconds ?: startPos
             val preservesNextUp = nextUpTransitionGate.expectMount(
                 contentId = contentId,
                 mountToken = mountGeneration,
@@ -8529,9 +8680,9 @@ class PlayerViewModel(
                 container = sidecar.container,
                 serverUrl = "",   // unused for local files
                 accessToken = "",
-                startPosition = startPos,
+                startPosition = mountAt,
                 mediaMountGeneration = mountGeneration,
-                position = startPos,
+                position = mountAt,
                 bufferedPosition = 0.0,
                 duration = watchDetail?.versions?.firstOrNull { v -> v.fileId == fileId }?.duration
                     ?: sidecar.durationSeconds

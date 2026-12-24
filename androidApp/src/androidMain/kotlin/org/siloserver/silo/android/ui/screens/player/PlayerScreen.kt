@@ -1512,7 +1512,7 @@ fun PlayerScreen(
                         if (provenance.isOutside && !lostSoundInGroup && !exitRequested && reportsOwnPlayWhenReady(
                                 player = activePlayerHolder.player.value,
                                 playWhenReady = playWhenReady,
-                                hasMounted = viewModel.mountedSubtitleMount.value != null,
+                                hasMounted = viewModel.hasMountedStream,
                                 activeMountInstanceId = latestVideoBackend?.activeMountInstanceId,
                             )
                         ) {
