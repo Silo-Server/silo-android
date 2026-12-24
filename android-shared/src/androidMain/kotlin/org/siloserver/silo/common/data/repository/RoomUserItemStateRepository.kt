@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.data.repository
 
+import android.os.SystemClock
 import androidx.room.withTransaction
 import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.data.db.entity.ContentItemStateEntity
@@ -294,7 +295,7 @@ class RoomUserItemStateRepository(
                 clientUpdatedAtMs = eventTimeMs,
                 serverUpdatedAtMs = null,
             )
-            userStateDao.upsert(row.copy(positionUpdatedAtMs = eventTimeMs))
+            userStateDao.upsert(row.copy(positionUpdatedAtMs = eventTimeMs, positionElapsedMs = SystemClock.elapsedRealtime()))
             if (!queueForServer) return@withTransaction true
 
             // Downloaded playback has no server session, so its progress waits in

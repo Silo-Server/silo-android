@@ -34,6 +34,7 @@ import org.siloserver.silo.repository.DownloadsRepository
 data class SeriesMonitorForm(
     val mode: SeriesMonitorMode = SeriesMonitorMode.Future,
     val quality: DownloadQuality = DownloadQuality.Original,
+    val deleteWatched: Boolean = false,
     val maxStorageBytes: Long = 0,
 )
 
@@ -106,6 +107,7 @@ class SeriesMonitorViewModel(
             val monitor = monitors.monitors.first().firstOrNull { it.seriesId == seriesId }
             _form.value = monitor?.toForm() ?: SeriesMonitorForm(
                 quality = downloads.capability.value.effectiveDefault(DownloadQuality.fromWire(settings.defaultDownloadQualityFlow.first())),
+                deleteWatched = settings.deleteWatchedForNewMonitorsFlow.first(),
             )
             downloads.refreshCapability()
             // The server may not offer Future Episodes.
@@ -124,7 +126,7 @@ class SeriesMonitorViewModel(
         monitors.save(
             seriesId, seriesTitle,
             SeriesMonitorOptions(
-                mode = form.mode.wire, maxStorageBytes = form.maxStorageBytes,
+                mode = form.mode.wire, deleteWatched = form.deleteWatched, maxStorageBytes = form.maxStorageBytes,
                 quality = form.quality.wire.takeIf { uiState.value.qualities.isNotEmpty() },
             ),
         )
@@ -159,6 +161,7 @@ class SeriesMonitorViewModel(
     private fun SeriesMonitor.toForm() = SeriesMonitorForm(
         mode = SeriesMonitorMode.fromWire(mode) ?: SeriesMonitorMode.Future,
         quality = DownloadQuality.fromWire(quality),
+        deleteWatched = deleteWatched,
         maxStorageBytes = maxStorageBytes,
     )
 }

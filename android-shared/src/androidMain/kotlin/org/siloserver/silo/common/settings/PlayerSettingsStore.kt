@@ -135,6 +135,10 @@ interface PlayerSettingsStore {
      *  time to set the WorkManager NetworkType constraint. */
     val downloadsWifiOnlyFlow: Flow<Boolean>
     val keepWatchedDownloadsFlow: Flow<Boolean>
+
+    /** Whether a new series monitor starts with Delete after watching on. */
+    val deleteWatchedForNewMonitorsFlow: Flow<Boolean>
+        get() = flowOf(false)
     val defaultDownloadQualityFlow: Flow<String>
 
     /**
@@ -307,6 +311,7 @@ interface PlayerSettingsStore {
     suspend fun setAppPackedAudioPassthrough(value: Boolean) = Unit
     suspend fun setDownloadsWifiOnly(value: Boolean)
     suspend fun setKeepWatchedDownloads(value: Boolean)
+    suspend fun setDeleteWatchedForNewMonitors(value: Boolean) = Unit
     suspend fun setDefaultDownloadQuality(value: String)
 
     suspend fun setPlaybackSpeed(value: Double)

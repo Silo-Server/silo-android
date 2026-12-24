@@ -18,8 +18,10 @@ import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.downloads.DownloadWaitReasons
 import org.siloserver.silo.common.downloads.LegacyDownloadImporter
+import org.siloserver.silo.common.downloads.RevokedDownloadCleanup
 import org.siloserver.silo.common.downloads.SeriesMonitorOverview
 import org.siloserver.silo.common.downloads.SeriesMonitors
+import org.siloserver.silo.common.downloads.WatchedEpisodeFiles
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.download.DownloadMediaType
 import org.siloserver.silo.model.download.DownloadRecord
@@ -113,6 +115,7 @@ internal class DownloadsPageFixture(
         val monitors = SeriesMonitors(
             api = DownloadMonitorV2Api(client, TokenManagerImpl(), NoDevice, ApiV2Gate.Unrestricted),
             db = db, downloads = repository, metadata = metadata, enqueuer = enqueuer, catalog = catalog, settings = settings, registry = servers,
+            watched = WatchedEpisodeFiles(db, metadata, storage), localCopies = RevokedDownloadCleanup(context, storage, metadata),
             authorities = object : DurableLoginAuthorityProvider {
                 override suspend fun snapshotDurableLoginAuthority(): DurableLoginAuthority? = null
             },

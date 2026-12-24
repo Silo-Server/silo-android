@@ -66,7 +66,7 @@ class SeriesMonitorsTest {
             failed,
         )
         val saved = listOf(DownloadSidecar(record = entry("saved", batch = "m1", file = 5), title = "Series", updatedAtMs = 1))
-        val monitor = SeriesMonitor("m1", "series", "future", null, emptyList(), 0, "original", true, "v1")
+        val monitor = SeriesMonitor("m1", "series", "future", null, emptyList(), false, 0, "original", true, "v1")
 
         assertEquals(mapOf(monitor to listOf(mine, failed)), newMonitoredEpisodes(registry, saved, synced = listOf(monitor)))
     }
@@ -125,6 +125,7 @@ class SeriesMonitorsTest {
         val servers = object : ServerRegistry by notFaked<ServerRegistry>() {
             override val activeEntry = MutableStateFlow<ServerEntry?>(null)
         }
+        val storage = DownloadStorage(context.filesDir)
         return SeriesMonitors(
             api = DownloadMonitorV2Api(server, tokens, login, gate),
             db = db,
@@ -132,9 +133,11 @@ class SeriesMonitorsTest {
             metadata = rows,
             enqueuer = DownloadEnqueuer(
                 context, downloads, servers, ProfileRepository(ProfileApi(server, gate), tokens), settings, catalog,
-                DownloadStorage(context.filesDir), rows, authorities = login, transitions = transitions, devices = login,
+                storage, rows, authorities = login, transitions = transitions, devices = login,
             ),
             catalog = catalog,
+            watched = WatchedEpisodeFiles(db, rows, storage),
+            localCopies = RevokedDownloadCleanup(context, storage, rows),
             settings = settings,
             registry = servers,
             authorities = login,

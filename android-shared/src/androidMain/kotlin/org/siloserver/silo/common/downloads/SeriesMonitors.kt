@@ -1,9 +1,11 @@
 package org.siloserver.silo.common.downloads
 
+import android.os.SystemClock
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -22,6 +24,7 @@ import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.data.db.entity.SeriesMonitorEntity
 import org.siloserver.silo.common.downloads.DownloadEnqueuer.CancelScope
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadSidecar
@@ -40,6 +43,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.apiv2.DownloadMonitorV2Api
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.DownloadsRepository
+import kotlin.time.Instant
 
 /**
  * The series this device keeps downloaded. The server stores the monitors and
@@ -57,6 +61,8 @@ class SeriesMonitors(
     private val metadata: DownloadMetadataStore,
     private val enqueuer: DownloadEnqueuer,
     private val catalog: CatalogRepository,
+    private val watched: WatchedEpisodeFiles,
+    private val localCopies: RevokedDownloadCleanup,
     private val settings: PlayerSettingsStore,
     private val registry: ServerRegistry,
     private val authorities: DurableLoginAuthorityProvider,
@@ -200,6 +206,8 @@ class SeriesMonitors(
         // Without permission to download, the server refuses every series; that says nothing about the series.
         if (capability?.canMonitorSeries != true) return capability != null
         val active = listed.filter { it.active }
+        // Sent before the sync: until then the server counts them towards a storage limit.
+        if (deleteWatched(run, active)) sendDeletes(run)
         val synced = mutableListOf<SeriesMonitor>()
         var complete = true
         for (monitor in active) {
@@ -356,6 +364,72 @@ class SeriesMonitors(
     }
 
     /**
+     * Deletes the episodes of [monitors] set to delete after watching that this
+     * profile finished since they were saved here. One that was watched before
+     * it was saved stays, and a file that plays several episodes always stays:
+     * the server lists it under the first one alone. The server doesn't register an
+     * episode deleted like this again while the series is monitored. True when it
+     * deleted something.
+     */
+    private suspend fun deleteWatched(run: Run, monitors: List<SeriesMonitor>): Boolean {
+        val ids = monitors.filter { it.deleteWatched }.mapTo(mutableSetOf()) { it.id }
+        val askedAtMs = System.currentTimeMillis()
+        // An answer from before this device has sent everything can't settle it. The next run asks again.
+        val episodes = savedEpisodes(run).filter {
+            it.record.batchId in ids && it.record.statusEnum() == DownloadStatus.Completed && it.savedAtMs != null &&
+                !watched.changedHere(run.owner, it.record.contentId, askedAtMs)
+        }
+        val oldestMs = episodes.mapNotNull { it.savedAtMs }.minOrNull() ?: return false
+        val askedAtElapsedMs = SystemClock.elapsedRealtime()
+        val finished = (api.finishedSince(Instant.fromEpochMilliseconds(oldestMs), run.authority.scope) as? ApiResult.Success)?.data ?: return false
+        val bootedAtMs = finished.answeredAtMs - askedAtElapsedMs
+        var deleted = false
+        for (episode in episodes) {
+            val finishedAtMs = finished.finishedAt[episode.record.contentId]?.toEpochMilliseconds() ?: continue
+            // First, so an episode finished before it was saved doesn't cost a request at every sync.
+            if (finishedAtMs <= (episode.savedAtMs ?: continue)) continue
+            if (!isDoneWith(run, episode)) continue
+            whileMonitored(run, episode.record.batchId.orEmpty(), { it.active && it.deleteWatched }) {
+                attempt(run) { if (deleteIfStillDone(run, episode, finishedAtMs, askedAtMs, bootedAtMs)) deleted = true }
+            }
+        }
+        return deleted
+    }
+
+    /**
+     * Whether the episode's own page, read now, still says watched and not started
+     * again, and that the file plays nothing else. The list can be minutes old by
+     * then. False also while the server can't say: the file stays until a later sync.
+     */
+    private suspend fun isDoneWith(run: Run, episode: DownloadSidecar): Boolean {
+        val page = detail(run, episode.record.contentId) as? ApiResult.Success ?: return false
+        val watch = page.data.userData ?: return false
+        if (!watch.played || (watch.positionSeconds ?: 0.0) > 0.0) return false
+        val file = page.data.versions.firstOrNull { it.fileId == episode.record.mediaFileId } ?: return false
+        return !EpisodeRange.isMultiEpisode(file)
+    }
+
+    private suspend fun deleteIfStillDone(run: Run, episode: DownloadSidecar, finishedAtMs: Long, askedAtMs: Long, bootedAtMs: Long): Boolean {
+        val (serverId, profileId, accountId) = run.owner
+        val fileId = episode.record.mediaFileId
+        val slot = DownloadSlotLocks.of(serverId, accountId, profileId, fileId)
+        // Its subtitles are being saved. That can take a while, and a stop would wait for this.
+        if (!slot.tryLock()) return false
+        try {
+            ensureOwner(run)
+            return watched.mayDelete(run.owner, episode, finishedAtMs, askedAtMs, bootedAtMs) && withContext(NonCancellable) {
+                // Saved first, as for every delete, so a later refresh finishes one that stops halfway.
+                downloads.enqueueDurableDelete(serverId, accountId, profileId, episode.record.id, fileId)
+                val gone = localCopies.removeLocked(serverId, accountId, profileId, episode.record.id, fileId)
+                Log.i(TAG, "deleted a watched episode gone=$gone")
+                gone
+            }
+        } finally {
+            slot.unlock()
+        }
+    }
+
+    /**
      * Gives each unfinished episode of a monitor what it should have: a job if it
      * fits under the series' storage limit, none if it doesn't. So this starts new
      * episodes, ones that lost their job, and ones held back until now. Only the
@@ -394,9 +468,11 @@ class SeriesMonitors(
         return started
     }
 
-    /** Runs [block] only while the monitor is still wanted. A stop waits for it, then sees what it saved. */
-    private suspend fun <T : Any> whileMonitored(run: Run, id: String, block: suspend () -> T): T? = listLock.withLock {
-        if (saved(run).any { it.id == id && !it.stopPending }) block() else null
+    /** Runs [block] only while the monitor is still wanted and [allows] it. A stop or an edit waits for it, then sees what it saved. */
+    private suspend fun <T : Any> whileMonitored(
+        run: Run, id: String, allows: (SeriesMonitorEntity) -> Boolean = { true }, block: suspend () -> T,
+    ): T? = listLock.withLock {
+        if (saved(run).any { it.id == id && !it.stopPending && allows(it) }) block() else null
     }
 
     /** One download that fails to start or stop doesn't end the run; the next one tries it again. */
@@ -527,12 +603,13 @@ class SeriesMonitors(
     private fun SeriesMonitor.toEntity(owner: CancelScope) = SeriesMonitorEntity(
         serverId = owner.serverId, accountId = owner.accountId, profileId = owner.profileId, id = id, seriesId = seriesId,
         seriesTitle = seriesTitle, mode = mode, targetSeason = targetSeason, seasonNumbers = seasonNumbers.joinToString(","),
+        deleteWatched = deleteWatched,
         maxStorageBytes = maxStorageBytes, quality = quality, active = active, etag = etag,
     )
 
     private fun SeriesMonitorEntity.toModel() = SeriesMonitor(
         id = id, seriesId = seriesId, mode = mode, targetSeason = targetSeason,
-        seasonNumbers = seasonNumbers.split(',').mapNotNull { it.toIntOrNull() },
+        seasonNumbers = seasonNumbers.split(',').mapNotNull { it.toIntOrNull() }, deleteWatched = deleteWatched,
         maxStorageBytes = maxStorageBytes, quality = quality, active = active, etag = etag, seriesTitle = seriesTitle,
     )
 

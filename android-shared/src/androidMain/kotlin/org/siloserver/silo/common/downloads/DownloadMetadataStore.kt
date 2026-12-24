@@ -63,6 +63,11 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
     suspend fun clearBatch(serverId: String, accountId: String, profileId: String, fileId: Int) =
         downloadDao.clearBatch(serverId, accountId, profileId, fileId)
 
+    /** [clearBatch] for several slots, all or none. */
+    suspend fun clearBatches(serverId: String, accountId: String, profileId: String, fileIds: List<Int>) = db.withTransaction {
+        fileIds.forEach { downloadDao.clearBatch(serverId, accountId, profileId, it) }
+    }
+
     suspend fun deleteSidecar(serverId: String, accountId: String, profileId: String, fileId: Int) {
         downloadDao.delete(serverId, accountId, profileId, fileId)
     }

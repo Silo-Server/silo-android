@@ -398,6 +398,9 @@ class AndroidPlayerSettingsStore(
         directOnlyAccounts.update { if (value == CONNECTION_PATH_DIRECT_ONLY) it + accountId else it - accountId }
     }
 
+    override val deleteWatchedForNewMonitorsFlow: Flow<Boolean> =
+        profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.DeleteWatchedForNewMonitors, false) }
+
     override val keepWatchedDownloadsFlow: Flow<Boolean> =
         profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.KeepWatchedDownloads, false) }
 
@@ -700,6 +703,9 @@ class AndroidPlayerSettingsStore(
 
     override suspend fun setDownloadsWifiOnly(value: Boolean) =
         writeBoolLocal(PlaybackSettingsKeys.DownloadsWifiOnly, value)
+
+    override suspend fun setDeleteWatchedForNewMonitors(value: Boolean) =
+        writeBoolLocal(PlaybackSettingsKeys.DeleteWatchedForNewMonitors, value)
 
     override suspend fun setKeepWatchedDownloads(value: Boolean) =
         writeBoolLocal(PlaybackSettingsKeys.KeepWatchedDownloads, value)

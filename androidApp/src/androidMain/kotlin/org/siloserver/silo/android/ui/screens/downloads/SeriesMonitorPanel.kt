@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -165,6 +167,17 @@ fun SeriesMonitorPanel(
             value = state.capability.labelFor(if (state.qualities.isEmpty()) DownloadQuality.Original else form.quality),
             choices = state.qualities.map { quality -> state.capability.labelFor(quality) to { viewModel.edit { it.copy(quality = quality) } } },
         )
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .toggleable(form.deleteWatched, role = Role.Switch) { on -> viewModel.edit { it.copy(deleteWatched = on) } }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(stringResource(R.string.downloads_settings_deleteWatched), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Switch(checked = form.deleteWatched, onCheckedChange = null)
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         ChoiceRow(
             label = stringResource(R.string.downloads_seriesSheet_storageLimit),

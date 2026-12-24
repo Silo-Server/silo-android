@@ -74,6 +74,7 @@ fun DownloadSidecar.toEntity(serverId: String, accountId: String, profileId: Str
         chaptersJson = chapters?.let { mappingJson.encodeToString(it) },
         resumeValidator = resumeValidator,
         failureCode = failureCode,
+        savedAtMs = savedAtMs,
         batchId = record.batchId,
         status = record.status,
         kind = record.kind,
@@ -133,6 +134,7 @@ fun DownloadEntity.toSidecar(): DownloadSidecar {
         chapters = chaptersJson?.let { runCatching { mappingJson.decodeFromString<List<VersionChapter>>(it) }.getOrNull() },
         resumeValidator = resumeValidator,
         failureCode = failureCode,
+        savedAtMs = savedAtMs,
         offlineTracks = offlineTracksJson?.let {
             runCatching { mappingJson.decodeFromString<OfflineTrackInfo>(it) }.getOrNull()
         },

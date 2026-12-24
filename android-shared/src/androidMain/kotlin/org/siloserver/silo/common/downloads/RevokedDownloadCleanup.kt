@@ -22,15 +22,20 @@ class RevokedDownloadCleanup(
     override suspend fun removeLocalCopy(serverId: String, accountId: String, profileId: String, recordId: String, mediaFileId: Int): Boolean {
         DownloadWorker.cancelTransferAndAwait(context, recordId)
         return DownloadSlotLocks.of(serverId, accountId, profileId, mediaFileId).withLock {
-            val row = metadataStore.readSidecar(serverId, accountId, profileId, mediaFileId)
-            if (row != null && row.record.id != recordId) return@withLock true
-            suspend fun deleteBytes() = withContext(Dispatchers.IO) {
-                storage.delete(serverId, accountId, profileId, mediaFileId) ||
-                    !storage.exists(serverId, accountId, profileId, mediaFileId)
-            }
-            // A new download writes its row without this lock, so check the row again with the removal.
-            if (row == null) deleteBytes()
-            else metadataStore.completePendingDeletion(serverId, accountId, profileId, mediaFileId, recordId) { deleteBytes() }
+            removeLocked(serverId, accountId, profileId, recordId, mediaFileId)
         }
+    }
+
+    /** [removeLocalCopy] for a caller that holds the slot's lock and knows that no transfer runs. */
+    suspend fun removeLocked(serverId: String, accountId: String, profileId: String, recordId: String, mediaFileId: Int): Boolean {
+        val row = metadataStore.readSidecar(serverId, accountId, profileId, mediaFileId)
+        if (row != null && row.record.id != recordId) return true
+        suspend fun deleteBytes() = withContext(Dispatchers.IO) {
+            storage.delete(serverId, accountId, profileId, mediaFileId) ||
+                !storage.exists(serverId, accountId, profileId, mediaFileId)
+        }
+        // A new download writes its row without this lock, so check the row again with the removal.
+        return if (row == null) deleteBytes()
+        else metadataStore.completePendingDeletion(serverId, accountId, profileId, mediaFileId, recordId) { deleteBytes() }
     }
 }

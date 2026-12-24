@@ -27,6 +27,11 @@ interface DirtyOperationDao {
         "AND targetContentId = :contentId AND opKind IN ('SET_WATCHED', 'SET_RATING')")
     suspend fun legacyPersonalCount(serverId: String, accountId: String, profileId: String, contentId: String): Int
 
+    /** Watched marks and ratings of the item, of any app version, that the server may not have yet. */
+    @Query("SELECT COUNT(*) FROM dirty_operations WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
+        "AND targetContentId = :contentId AND opKind IN ('SET_WATCHED', 'SET_RATING', 'PERSONAL_V2')")
+    suspend fun unresolvedPersonalCount(serverId: String, accountId: String, profileId: String, contentId: String): Int
+
     @Query("SELECT contentId FROM content_item_state WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +
         "AND contentId IN (:contentIds) AND watchedUpdatedAtMs >= :sinceMs " +
         "UNION SELECT contentId FROM user_item_state WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId " +

@@ -143,6 +143,9 @@ object PlaybackSettingsKeys {
      */
     const val KeepWatchedDownloads = "downloads.keep_watched"
 
+    /** Whether a new series monitor starts with Delete after watching on. Device-local, like the Apple apps. */
+    const val DeleteWatchedForNewMonitors = "downloads.default_delete_watched"
+
     /**
      * Local-only per-profile default for queued downloads. Values are
      * [org.siloserver.silo.model.download.DownloadQuality.wire] presets.
