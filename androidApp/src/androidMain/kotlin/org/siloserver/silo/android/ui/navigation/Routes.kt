@@ -409,13 +409,7 @@ sealed class Route(val route: String) {
     data object Watchlist : Route("watchlist")
     data object History : Route("history")
     data object PersonalLists : Route("personal_lists")
-    data class Collections(val libraryId: Int? = null) : Route(
-        if (libraryId != null) "collections?libraryId=$libraryId" else "collections"
-    ) {
-        companion object {
-            const val ROUTE = "collections?libraryId={libraryId}"
-        }
-    }
+    data object Collections : Route("collections")
 
 }
 

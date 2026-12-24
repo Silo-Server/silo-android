@@ -99,4 +99,6 @@ data class DownloadEntity(
     val seriesPosterThumbhash: String? = null,
     val posterIsEpisodeStill: Boolean? = null,
     val episodeUserDataJson: String? = null,
+    /** Why a `failed` download failed ([org.siloserver.silo.common.downloads.DownloadFailure.code]). */
+    val failureCode: String? = null,
 )

@@ -760,7 +760,7 @@ fun MainScreen(
                     sectionMenu = {
                         if (forYou != null) {
                             ForYouSectionMenu(forYou) {
-                                navController.navigate(Route.Collections().route) { launchSingleTop = true }
+                                navController.navigate(Route.Collections.route) { launchSingleTop = true }
                             }
                         }
                     },

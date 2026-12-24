@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -76,6 +77,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -149,14 +153,18 @@ import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrol
 import org.siloserver.silo.common.diagnostics.DiagnosticsListLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSurface
+import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.android.ui.screens.home.HomeSectionRow
 import org.siloserver.silo.android.ui.screens.home.HomeSectionsEditor
 import org.siloserver.silo.android.ui.util.formatCardDate
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogResponse
 import org.siloserver.silo.viewmodel.RecommendationMembershipRead
+import org.siloserver.silo.viewmodel.WatchedChanges
+import org.siloserver.silo.viewmodel.withWatched
 import org.siloserver.silo.viewmodel.withLocalContentState
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.profile.Profile
@@ -169,6 +177,7 @@ import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.HomeRealtimeCoordinator
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.SectionRepository
+import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.port.canServeCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -238,7 +247,7 @@ data class LibrariesUiState(
     val browseSort: CatalogSortField = DefaultLibraryBrowseSort,
     val catalogError: UiText? = null,
     val isLoadingCollections: Boolean = false,
-    val collections: List<LibraryCollection> = emptyList(),
+    val collectionSections: List<LibraryCollectionSection> = emptyList(),
     val collectionsError: UiText? = null,
     val librariesError: UiText? = null,
     /** The selected library's exact size under its Movies/Series scope; null until read, or when the server can't count it. */
@@ -329,6 +338,15 @@ class LibrariesViewModel(
     private val _uiState = MutableStateFlow(LibrariesUiState())
     val uiState: StateFlow<LibrariesUiState> = _uiState.asStateFlow()
     internal val memberships = personalDataRepository.memberships
+    private val watchedChanges = WatchedChanges(
+        scope = viewModelScope,
+        mediaActions = MediaActionsCoordinator(personalDataRepository),
+        onSaved = ::showSavedWatched,
+    )
+    /** Watched changes on Recommended cards that the server has not answered yet, by title. */
+    internal val pendingWatched: StateFlow<Map<String, WatchedChanges.Change>> = watchedChanges.pending
+    /** Every watched change saved here, oldest first; a page also gets the ones saved while it was being read. */
+    private var savedWatched = emptyList<Pair<String, Boolean>>()
     // Manifest rev 37: audiobook libraries are shown by default when present,
     // controlled via Settings > General > Features > Audiobooks.
     private var showAudiobooks = true
@@ -415,6 +433,53 @@ class LibrariesViewModel(
         !showAudiobooks && library.type.trim().lowercase() in setOf("audiobook", "audiobooks")
 
     fun refresh() = loadLibraries(reloadContent = true)
+
+    /** Shows the change on the title's Recommended cards at once and drops it if the write fails. */
+    fun setWatched(itemId: String, watched: Boolean) = watchedChanges.set(itemId, watched)
+
+    /** Puts a change the server saved into the pages already loaded, Browse included. */
+    private fun showSavedWatched(itemId: String, watched: Boolean) {
+        val change = itemId to watched
+        savedWatched = savedWatched + change
+        _uiState.update {
+            it.copy(
+                sections = it.sections.withWatched(listOf(change)),
+                catalogItems = it.catalogItems.withSavedWatched(listOf(change)),
+            )
+        }
+        letterJumpController.update { if (it.contentId == itemId) it.withWatched(watched) else it }
+        if (_uiState.value.filterState.dependsOnWatched) rereadBrowse()
+    }
+
+    /**
+     * The change can add titles to the Browse list or take some out: read it
+     * again, now if it is open and otherwise when it next is. A page of the old
+     * list still on its way is dropped.
+     */
+    private fun rereadBrowse() {
+        browseLoadedLibraryId = null
+        ++catalogRequestGeneration
+        _uiState.update { it.copy(isLoadingCatalog = false, isLoadingMoreCatalog = false) }
+        val state = _uiState.value
+        if (state.selectedTab == LibrariesSubtab.Browse) state.selectedLibraryId?.let { loadCatalog(it, reset = true, force = true) }
+    }
+
+    private fun List<BrowseItem>.withSavedWatched(changes: List<Pair<String, Boolean>>): List<BrowseItem> {
+        if (changes.isEmpty()) return this
+        val watched = changes.toMap()
+        return map { item -> watched[item.contentId]?.let(item::withWatched) ?: item }
+    }
+
+    fun toggleFavorite(itemId: String, favorite: Boolean) =
+        setMembership(itemId, MembershipPort.Kind.FAVORITE, favorite)
+
+    fun toggleWatchlist(itemId: String, inWatchlist: Boolean) =
+        setMembership(itemId, MembershipPort.Kind.WATCHLIST, inWatchlist)
+
+    private fun setMembership(itemId: String, kind: MembershipPort.Kind, present: Boolean) {
+        val intent = memberships.begin(itemId, kind, present)
+        viewModelScope.launch { memberships.perform(intent) }
+    }
 
     /**
      * The screen is on show: the tab was opened, a title or the player was
@@ -631,7 +696,7 @@ class LibrariesViewModel(
             it.copy(
                 sections = emptyList(),
                 catalogItems = emptyList(),
-                collections = emptyList(),
+                collectionSections = emptyList(),
                 availableFilters = null,
                 isLoadingSections = false,
                 isLoadingCatalog = false,
@@ -760,7 +825,7 @@ class LibrariesViewModel(
                 availableFilters = null,
                 preserveFilters = libraryId?.let { id -> browsePrefs?.preserveEnabled(id, mediaScope) } ?: true,
                 catalogError = null,
-                collections = emptyList(),
+                collectionSections = emptyList(),
                 collectionsError = null,
                 isLoadingCollections = false,
             )
@@ -895,6 +960,7 @@ class LibrariesViewModel(
         val mediaScope = _uiState.value.mediaScope
         val covers = changes
         val requestGeneration = ++recommendedRequestGeneration
+        val savedBefore = savedWatched.size
         recommendedJob?.cancel()
         recommendedJob = viewModelScope.launch {
             if (!isRecommendedRequestCurrent(requestGeneration, libraryId)) return@launch
@@ -957,6 +1023,7 @@ class LibrariesViewModel(
                     _uiState.update {
                         if (isRecommendedRequestCurrent(requestGeneration, libraryId, it)) {
                             it.withShelves(scoped, read, quiet)
+                                .let { page -> page.copy(sections = page.sections.withWatched(savedWatched.drop(savedBefore))) }
                         } else {
                             it
                         }
@@ -1014,6 +1081,7 @@ class LibrariesViewModel(
         val requestGeneration = ++catalogRequestGeneration
         val queryGeneration =
             if (reset) ++catalogQueryGeneration else catalogQueryGeneration
+        val savedBefore = savedWatched.size
         val offset = if (reset) 0 else requestState.catalogItems.size
         val limit = if (reset) requestState.firstPageLimit else catalogPageLimit
         viewModelScope.launch {
@@ -1065,14 +1133,15 @@ class LibrariesViewModel(
                     if (!isCatalogRequestCurrent(requestGeneration, requestIdentity)) return@launch
                     catalogContinuation = result.data.continuation
                     catalogPageLimit = limit
-                    if (reset) letterJumpController.seed(overlaid, result.data.windowCursor)
+                    val items = overlaid.withSavedWatched(savedWatched.drop(savedBefore))
+                    if (reset) letterJumpController.seed(items, result.data.windowCursor)
                     if (reset && !offline) changesRead[LibrariesSubtab.Browse] = covers
                     _uiState.update {
                         if (isCatalogRequestCurrent(requestGeneration, requestIdentity, it)) {
                             it.copy(
                                 isLoadingCatalog = false,
                                 isLoadingMoreCatalog = false,
-                                catalogItems = if (reset) overlaid else it.catalogItems + overlaid,
+                                catalogItems = if (reset) items else it.catalogItems + items,
                                 catalogTotal = result.data.total,
                                 browseFilteredTotal = if (reset) {
                                     result.data.total.takeIf { result.data.totalExact != false }
@@ -1140,6 +1209,7 @@ class LibrariesViewModel(
         val request = _uiState.value
         val identity = request.catalogIdentity(libraryId)
         val covers = changes
+        val savedBefore = savedWatched.size
         val generation = ++catalogRequestGeneration
         // Asked again after each page, since the grid can scroll on meanwhile.
         fun titlesWanted() = minOf(request.catalogItems.size, browseTitlesShown + pageSize)
@@ -1157,7 +1227,7 @@ class LibrariesViewModel(
         val fresh = overlayLocalState(pages.flatMap { it.items })
         val libraryHasItems = libraryHasItems(request, libraryId, fresh)
         if (!isCatalogRequestCurrent(generation, identity)) return
-        if (request.isTitleOrdered && !letterJumpController.refresh(request.letterQuery(libraryId), fresh, first.windowCursor)) {
+        if (request.isTitleOrdered && !letterJumpController.refresh(request.letterQuery(libraryId), fresh.withSavedWatched(savedWatched.drop(savedBefore)), first.windowCursor)) {
             return
         }
         if (!isCatalogRequestCurrent(generation, identity)) return
@@ -1166,7 +1236,7 @@ class LibrariesViewModel(
         changesRead[LibrariesSubtab.Browse] = covers
         _uiState.update {
             it.copy(
-                catalogItems = fresh,
+                catalogItems = fresh.withSavedWatched(savedWatched.drop(savedBefore)),
                 catalogTotal = first.total,
                 browseFilteredTotal = first.total.takeIf { first.totalExact != false },
                 catalogHasMore = last.hasMore,
@@ -1249,7 +1319,7 @@ class LibrariesViewModel(
         // Already shown, or already on its way (the early load the header
         // starts when a library opens).
         val current = _uiState.value
-        if (!force && collectionsLoadedLibraryId == libraryId && (current.collections.isNotEmpty() || current.isLoadingCollections)) {
+        if (!force && collectionsLoadedLibraryId == libraryId && (current.collectionSections.isNotEmpty() || current.isLoadingCollections)) {
             return
         }
         readCollections(libraryId, quiet = false)
@@ -1267,30 +1337,31 @@ class LibrariesViewModel(
                     it.copy(
                         isLoadingCollections = true,
                         collectionsError = null,
-                        collections = emptyList(),
+                        collectionSections = emptyList(),
                     )
                 } else {
                     it
                 }
             }
-            val result = sectionRepository.getLibraryCollections(libraryId)
+            val result = sectionRepository.getLibraryCollectionsGrouped(libraryId)
             if (quiet && result !is ApiResult.Success) return@launch
             when (result) {
                 is ApiResult.Success -> {
                     if (!isCollectionsRequestCurrent(requestGeneration, libraryId)) return@launch
                     changesRead[LibrariesSubtab.Collections] = covers
-                    browsePrefs?.rememberHasCollections(libraryId, result.data.isNotEmpty())
+                    val sections = result.data.toSections()
+                    browsePrefs?.rememberHasCollections(libraryId, sections.isNotEmpty())
                     _uiState.update {
                         if (isCollectionsRequestCurrent(requestGeneration, libraryId, it)) {
                             it.copy(
                                 isLoadingCollections = false,
-                                collections = result.data,
+                                collectionSections = sections,
                                 collectionsError = null,
                                 // The menu gains the section as soon as there
                                 // is something in it; losing it waits for the
                                 // library's next opening, so a section never
                                 // vanishes from under a finger.
-                                hasCollections = it.hasCollections || result.data.isNotEmpty(),
+                                hasCollections = it.hasCollections || sections.isNotEmpty(),
                             )
                         } else {
                             it
@@ -1478,7 +1549,7 @@ fun LibrariesScreen(
         }
         onDispose {}
     }
-    DisposableEffect(state.collections) {
+    DisposableEffect(state.collectionSections) {
         if (collectionsGridState.firstVisibleItemIndex == 0 && collectionsGridState.firstVisibleItemScrollOffset == 0) {
             collectionsGridState.requestScrollToItem(0)
         }
@@ -1571,8 +1642,10 @@ fun LibrariesScreen(
                         state.selectedTab == LibrariesSubtab.Recommended -> {
                             val actions by viewModel.memberships.actions.collectAsState()
                             val generation by viewModel.memberships.generation.collectAsState()
-                            val sections = remember(state.sections, state.membershipRead, actions, generation) {
+                            val pendingWatched by viewModel.pendingWatched.collectAsState()
+                            val sections = remember(state.sections, state.membershipRead, pendingWatched, actions, generation) {
                                 state.membershipRead?.project(state.sections, actions, generation, discover = false).orEmpty()
+                                    .withWatched(pendingWatched.map { (itemId, change) -> itemId to change.watched })
                             }
                             RecommendedTabContent(
                                 state = state.copy(sections = sections),
@@ -1599,6 +1672,9 @@ fun LibrariesScreen(
                                 },
                                 activeProfileId = activeProfile?.id,
                                 onCustomize = { editingRows = true },
+                                onSetWatched = viewModel::setWatched,
+                                onToggleFavorite = viewModel::toggleFavorite,
+                                onToggleWatchlist = viewModel::toggleWatchlist,
                             )
                         }
                         state.selectedTab == LibrariesSubtab.Browse -> {
@@ -1687,6 +1763,9 @@ private fun RecommendedTabContent(
     onCollectionClick: ((SectionCollectionCard) -> Unit)? = null,
     activeProfileId: String? = null,
     onCustomize: () -> Unit,
+    onSetWatched: (String, Boolean) -> Unit,
+    onToggleFavorite: (String, Boolean) -> Unit,
+    onToggleWatchlist: (String, Boolean) -> Unit,
 ) {
     val customizeRows = stringResource(CommonR.string.home_customize_rowsButton)
     val diagnosticsListSnapshot = remember(state.sections) {
@@ -1755,6 +1834,9 @@ private fun RecommendedTabContent(
                     HomeSectionRow(
                         section = section,
                         onItemClick = onItemClick,
+                        onSetWatched = onSetWatched,
+                        onToggleFavorite = onToggleFavorite,
+                        onToggleWatchlist = onToggleWatchlist,
                         onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
                         onCollectionClick = onCollectionClick,
                         activeProfileId = activeProfileId,
@@ -1998,20 +2080,20 @@ private fun CollectionsTabContent(
     onRetry: () -> Unit,
 ) {
     when {
-        state.isLoadingCollections && state.collections.isEmpty() -> {
+        state.isLoadingCollections && state.collectionSections.isEmpty() -> {
             PosterGridSkeleton(
                 progress = rememberShimmerProgress(),
                 modifier = Modifier.fillMaxSize().padding(top = topInset),
             )
         }
-        state.collectionsError != null && state.collections.isEmpty() -> {
+        state.collectionsError != null && state.collectionSections.isEmpty() -> {
             ErrorView(
                 message = state.collectionsError?.text() ?: stringResource(CommonR.string.collections_error_loadCollections),
                 onRetry = onRetry,
                 modifier = Modifier.fillMaxSize().padding(top = topInset),
             )
         }
-        state.collections.isEmpty() -> {
+        state.collectionSections.isEmpty() -> {
             EmptyStateView(
                 title = stringResource(CommonR.string.library_noCollections),
                 subtitle = stringResource(CommonR.string.library_noCollectionsBody),
@@ -2040,16 +2122,45 @@ private fun CollectionsTabContent(
                     bottom = 24.dp + LocalBottomChromeInset.current,
                 ),
             ) {
-                items(
-                    items = state.collections,
-                    key = { it.id },
-                    contentType = { "library-collection" },
-                ) { collection ->
-                    CollectionPosterCard(
-                        collection = collection,
-                        showItemCount = state.mediaScope == null,
-                        onClick = { onCollectionClick(collection) },
-                    )
+                state.collectionSections.forEachIndexed { index, section ->
+                    if (section.name.isNotEmpty()) {
+                        item(
+                            key = "heading:$index",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "library-collection-heading",
+                        ) {
+                            Text(
+                                text = section.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .padding(top = if (index == 0) 0.dp else 8.dp)
+                                    .semantics { heading() },
+                            )
+                        }
+                    } else if (index > 0) {
+                        // Without a row of their own, ungrouped collections would read as part of the group above.
+                        item(
+                            key = "gap:$index",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "library-collection-gap",
+                        ) {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    items(
+                        items = section.collections,
+                        key = { "$index:${it.id}" },
+                        contentType = { "library-collection" },
+                    ) { collection ->
+                        CollectionPosterCard(
+                            collection = collection,
+                            showItemCount = state.mediaScope == null,
+                            onClick = { onCollectionClick(collection) },
+                        )
+                    }
                 }
             }
             }

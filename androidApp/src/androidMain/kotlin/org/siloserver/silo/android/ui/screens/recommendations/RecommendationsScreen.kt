@@ -185,7 +185,13 @@ internal fun RecommendationsScreen(
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     items(sections, key = { it.id }) { section ->
-                        HomeSectionRow(section = section, onItemClick = onItemClick)
+                        HomeSectionRow(
+                            section = section,
+                            onItemClick = onItemClick,
+                            onSetWatched = viewModel::setWatched,
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onToggleWatchlist = viewModel::toggleWatchlist,
+                        )
                     }
                 }
             }

@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.downloads.rememberLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import org.siloserver.silo.common.R as CommonR
 import kotlinx.coroutines.launch
@@ -135,6 +136,7 @@ fun DownloadsScreen(
     }
     val context = LocalContext.current
     val strings = LocalResources.current
+    val withDownloadPermission = rememberLegacyPublicDownloadPermission()
     val coroutineScope = rememberCoroutineScope()
 
     // Surface delete/refresh failures — without this the error in uiState
@@ -154,7 +156,9 @@ fun DownloadsScreen(
                 )
             }
         },
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(snackbarHostState, Modifier.padding(bottom = LocalBottomChromeInset.current))
+        },
         containerColor = MaterialTheme.colorScheme.background,
         // Embedded in the tab shell (showTopBar = false) the shared floating
         // header already accounts for the status bar via contentTopPadding;
@@ -222,6 +226,13 @@ fun DownloadsScreen(
                             onRunNow = viewModel::runMonitoredDownloadsNow,
                         )
                     }
+
+                    renderNeedsAttention(
+                        items = state.needsAttention,
+                        retryingIds = state.retryingIds,
+                        onRetry = { item -> withDownloadPermission { viewModel.retryDownload(item) } },
+                        onDelete = { item -> viewModel.removeDownload(item.id) },
+                    )
 
                     if (state.sections.isNotEmpty()) {
                         item(contentType = "downloads-select-bar") {
@@ -372,11 +383,13 @@ private fun DownloadsTotalCard(
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 16.sp,
             )
-            Text(
-                text = pluralStringResource(CommonR.plurals.downloads_total_mediaTypes, sectionCount, sectionCount),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 13.sp,
-            )
+            if (sectionCount > 0) {
+                Text(
+                    text = pluralStringResource(CommonR.plurals.downloads_total_mediaTypes, sectionCount, sectionCount),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                )
+            }
         }
         Text(
             text = formatBytes(totalBytesUsed, currentFormatLocale()),

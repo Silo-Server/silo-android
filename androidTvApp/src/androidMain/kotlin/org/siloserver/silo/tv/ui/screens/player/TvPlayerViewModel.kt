@@ -1404,6 +1404,8 @@ class TvPlayerViewModel(
          * this text, the error screen offers Switch to Automatic.
          */
         val directUnavailableStop: String? = null,
+        /** The [error] that trying again cannot help with: the server said so, or the server is too old. */
+        val finalError: String? = null,
         val title: String = "",
         val seriesTitle: String? = null,
         val year: Int? = null,
@@ -3790,6 +3792,7 @@ class TvPlayerViewModel(
                                 reason = refusalReason,
                                 message = result.message,
                                 messageRes = result.messageRes,
+                                retryable = result.retryable,
                             )
                         } else when (loadFailureShown(result.directUnavailable, keepsCurrent = preserveCurrentPlaybackOnFailure)) {
                             LoadFailureShown.DIRECT_STOP -> failDirectUnavailable(requested = startPositionOverride)
@@ -3800,7 +3803,7 @@ class TvPlayerViewModel(
                             } else {
                                 failReplacementLoad(result.message, result.messageRes)
                             }
-                            LoadFailureShown.ERROR -> fail(result.message, result.messageRes)
+                            LoadFailureShown.ERROR -> fail(result.message, result.messageRes, retryable = result.retryable)
                         }
                     }
                     is VideoPlayerUiState.ServerUnreachable -> {
@@ -3941,13 +3944,14 @@ class TvPlayerViewModel(
         )
     }
 
-    private fun fail(message: String, @StringRes messageRes: Int? = null) {
+    private fun fail(message: String, @StringRes messageRes: Int? = null, retryable: Boolean = true) {
         nextUpTransitionGate.cancel()
         _uiState.update {
             it.copy(
                 isLoading = false,
                 error = message,
                 errorRes = messageRes?.let { res -> TvPlayerErrorRes(message, res) },
+                finalError = message.takeUnless { retryable },
                 showNextUp = false,
                 isNextUpTransitioning = false,
             )
@@ -4329,6 +4333,7 @@ class TvPlayerViewModel(
                                 // In a Watch Party the room decides first
                                 // whether everyone moves to another source.
                                 error = terminalMessage.takeIf { refusalContext == null },
+                                finalError = terminalMessage.takeUnless { decision.retryable },
                                 errorRes = terminalMessageRes
                                     ?.takeIf { refusalContext == null }
                                     ?.let { res -> TvPlayerErrorRes(terminalMessage, res) },
@@ -4350,6 +4355,7 @@ class TvPlayerViewModel(
                                 reason = decision.reason,
                                 message = terminalMessage,
                                 messageRes = terminalMessageRes,
+                                retryable = decision.retryable,
                             )
                         }
                     }
@@ -4362,6 +4368,7 @@ class TvPlayerViewModel(
                         _uiState.update {
                             it.copy(
                                 error = TvPlayerErrors.RECOVERY_UNSUPPORTED,
+                                finalError = TvPlayerErrors.RECOVERY_UNSUPPORTED,
                                 isLoading = false,
                                 isBuffering = false,
                             )
@@ -4581,6 +4588,9 @@ class TvPlayerViewModel(
         if (transportMountGate.suppressPositionReports) return
 
         val currentState = _uiState.value
+        // The error screen keeps the place it failed at: it has emptied the
+        // player, which would report the start of its stream.
+        if (currentState.error != null) return
         val timeline = currentState.playbackPlan?.timeline
         // Clamp reports against the server-declared runtime, never against
         // state.duration: while a server transcode/remux is still running the
@@ -4612,10 +4622,9 @@ class TvPlayerViewModel(
         if (positionDecision is SeekPositionDecision.Suppress) return
         val positionSec = (positionDecision as SeekPositionDecision.Publish).positionMs / 1000.0
         val skippingDamage = damageRecovery.pending(currentState.transportMountNonce)
-        if (currentState.error == TvPlayerErrors.DAMAGED_VIDEO) return
         if (skippingDamage) {
             // A requested start is not a resume point until video actually advances.
-            if ((!currentState.isPlaying && !atEnd) || currentState.error != null ||
+            if ((!currentState.isPlaying && !atEnd) ||
                 !damageRecovery.resumed(currentState.transportMountNonce, rawPositionSec, renderedFrames)
             ) return
             if (!atEnd) {
@@ -5960,13 +5969,13 @@ class TvPlayerViewModel(
                 if (roomContext?.selectionRevision == refusal.context.selectionRevision &&
                     _uiState.value.streamUrl == null && _uiState.value.error == null
                 ) {
-                    fail(refusal.message, refusal.messageRes)
+                    fail(refusal.message, refusal.messageRes, refusal.retryable)
                 }
             }
             return
         }
         if (roomContext?.selectionRevision != refusal.context.selectionRevision) return
-        fail(refusal.message, refusal.messageRes)
+        fail(refusal.message, refusal.messageRes, refusal.retryable)
     }
 
     /** A short in-player message (Watch Party notices share the remote-message toast). */
@@ -6904,6 +6913,9 @@ class TvPlayerViewModel(
         subtitle: List<PlayerTrackEntry>,
         video: List<PlayerTrackEntry>,
     ) {
+        // The error screen empties the player. Its empty list would read as
+        // subtitles Off, and the title page would start with that next time.
+        if (_uiState.value.error != null) return
         // videoQualities is the server-transcode ladder built at session load
         // (see loadContent) — NOT derived from the mounted adaptive variants, so
         // it is intentionally not touched here.
@@ -8729,6 +8741,7 @@ class TvPlayerViewModel(
                 timeline = current.playbackPlan?.timeline,
                 serverDurationSeconds = current.serverDuration,
                 allowPlayerDuration = current.playbackPlan == null,
+                failed = current.error != null,
             )
             current.copy(
                 position = snapshot.positionSeconds,
@@ -9224,19 +9237,23 @@ class TvPlayerViewModel(
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
         val staleSessionId = _uiState.value.sessionId
+        val generation = contentLoadGeneration
         // Share the version-switch single-flight guard: retry also restarts the
         // session, so a retry and a version pick must not run competing pipelines.
         versionSwitchJob?.cancel()
         versionSwitchJob = viewModelScope.launch {
             // Stop the previous server session first so a retry can't orphan it
             // until timeout (loadContent's adoptActiveSession replaces local
-            // reporter state but does not stop the old server session).
-            if (staleSessionId != null) {
+            // reporter state but does not stop the old server session). Through
+            // the lifecycle, whose stop carries the last position.
+            if (staleSessionId != null && !sessionLifecycle.stop(expectedSessionId = staleSessionId)) {
                 runCatching { playbackSessionManager.stopSession(staleSessionId) }
             }
             // Same stale-coroutine guard as onSelectFileVersion: safeApiCall
             // eats the cancellation, so check the flag before loading.
             coroutineContext.ensureActive()
+            // A room can have loaded its next title meanwhile.
+            if (generation != contentLoadGeneration) return@launch
             // Retry resumes exactly where it failed — no skip-back nudge.
             loadContent(
                 startPositionOverride = resumeAt,
@@ -9321,8 +9338,10 @@ internal fun resolveTvPlaybackExitSnapshot(
     timeline: PlaybackTimeline?,
     serverDurationSeconds: Double,
     allowPlayerDuration: Boolean = true,
+    /** Playback failed: the player's clock may belong to a stream whose [timeline] is gone. */
+    failed: Boolean = false,
 ): TvPlaybackExitSnapshot {
-    if (positionMs == null || durationMs == null || positionMs < 0L) {
+    if (failed || positionMs == null || durationMs == null || positionMs < 0L) {
         return TvPlaybackExitSnapshot(currentPositionSeconds, currentDurationSeconds)
     }
 

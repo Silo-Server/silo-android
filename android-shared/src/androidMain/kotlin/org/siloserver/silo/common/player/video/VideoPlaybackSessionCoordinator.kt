@@ -69,6 +69,7 @@ class VideoPlaybackSessionCoordinator(
                     terminalReason = result.terminalReason,
                     messageRes = result.messageRes,
                     directUnavailable = result.directUnavailable,
+                    retryable = result.retryable,
                 )
             }
             is VideoPlaybackStartResult.ServerUnreachable -> {

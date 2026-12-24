@@ -131,7 +131,6 @@ import org.siloserver.silo.viewmodel.SectionBrowseArgs
 import org.siloserver.silo.android.ui.screens.calendar.CalendarScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionsScreen
-import org.siloserver.silo.android.ui.screens.collections.LibraryCollectionsScreen
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailScreen
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailViewModel
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHandoff
@@ -309,6 +308,19 @@ private val MarqueeRoutes = setOf(
     Route.ChangeAccount.ROUTE,
     Route.PasswordChange.route,
 )
+
+/** Every [detailPage]. Opaque, so the page below can show whole while one of these moves. */
+private val DetailPageRoutes = setOf(
+    Route.AccountDetail.ROUTE,
+    Route.RequestDetail.ROUTE,
+    Route.CollectionDetail.ROUTE,
+    Route.BoxSet.ROUTE,
+    Route.ItemDetail.ROUTE,
+    Route.PersonDetail.ROUTE,
+)
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.leavesDetailPage(): Boolean =
+    initialState.destination.route in DetailPageRoutes
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -1098,6 +1110,19 @@ fun AppNavigation(
         },
         popExitTransition = {
             if (switchesTabs() || detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+        },
+        // The back gesture. Left unset, Navigation shrinks the page to a bare
+        // rectangle. A detail page slides off the page below it instead, and
+        // other pages keep the usual fades.
+        predictivePopEnterTransition = {
+            if (switchesTabs() || leavesDetailPage()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+        },
+        predictivePopExitTransition = { swipeEdge ->
+            when {
+                switchesTabs() || detailPull?.owns(initialState) == true -> ExitTransition.None
+                leavesDetailPage() -> slideOutWithBackSwipe(swipeEdge)
+                else -> fadeOut(tween(PageFadeDurationMs))
+            }
         },
     ) {
         // ---- Auth flow ----
@@ -2627,34 +2652,13 @@ fun AppNavigation(
                 },
             )
         }
-        composable(
-            route = Route.Collections.ROUTE,
-            arguments = listOf(
-                navArgument("libraryId") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
+        composable(Route.Collections.route) {
+            CollectionsScreen(
+                onBackClick = { navController.popBackStack() },
+                onCollectionClick = { collectionId ->
+                    navController.navigate(Route.CollectionDetail(collectionId).route)
                 },
-            ),
-        ) { backStackEntry ->
-            val libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull()
-            if (libraryId != null) {
-                LibraryCollectionsScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onCollectionClick = { collection ->
-                        navController.navigate(
-                            libraryCollectionDetailRoute(collection, libraryId),
-                        )
-                    },
-                )
-            } else {
-                CollectionsScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onCollectionClick = { collectionId ->
-                        navController.navigate(Route.CollectionDetail(collectionId).route)
-                    },
-                )
-            }
+            )
         }
 
     }

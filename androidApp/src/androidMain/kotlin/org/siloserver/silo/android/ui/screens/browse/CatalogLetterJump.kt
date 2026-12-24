@@ -78,6 +78,10 @@ class CatalogLetterJump(
      */
     private var windowCursor: String? = null
     private var lettersJob: Job? = null
+    /** The pager a [refresh] is filling, not on screen yet. */
+    private var refreshing: CatalogPositionPager? = null
+    /** Every [update] so far; a [refresh] also applies the ones made since its titles were read. */
+    private var updates = emptyList<(BrowseItem) -> BrowseItem>()
     /** Bumps on every reset; a read only answers for the reset that started it. */
     private var generation = 0
     private var serverHasIndex = true
@@ -139,6 +143,8 @@ class CatalogLetterJump(
         }
         lettersJob?.cancel()
         val myGeneration = generation
+        val updatesBefore = updates.size
+        fun currentItems() = updates.drop(updatesBefore).fold(items) { titles, change -> titles.map(change) }
         val result = repository.catalogLetters(query.libraryId, query.mediaType, query.order, query.queryGroups, query.match)
         if (result !is ApiResult.Success || myGeneration != generation) return false
         val index = result.data
@@ -150,18 +156,20 @@ class CatalogLetterJump(
         val previousCursor = this.windowCursor
         this.windowCursor = windowCursor
         val pager = pager(query, index)
-        pager.seed(items)
+        pager.seed(currentItems())
+        refreshing = pager
         var arrived = false
         try {
             arrived = pager.awaitTitlesOnScreen(shown.pager) && myGeneration == generation
         } finally {
+            if (refreshing === pager) refreshing = null
             if (!arrived) {
                 pager.cancel()
                 if (myGeneration == generation) this.windowCursor = previousCursor
             }
         }
         if (!arrived) return false
-        firstPage = items
+        firstPage = currentItems()
         shown.pager.cancel()
         _state.value = CatalogLetterJumpState(query, index, pager)
         return true
@@ -180,6 +188,14 @@ class CatalogLetterJump(
             } while (awaited != old.shown)
             true
         } ?: false
+
+    /** Apply [change] to the list's titles, whether already read or on their way. */
+    fun update(change: (BrowseItem) -> BrowseItem) {
+        updates = updates + change
+        firstPage = firstPage?.map(change)
+        _state.value?.pager?.update(change)
+        refreshing?.update(change)
+    }
 
     /** The finger is on [letter]: read where a jump there would land. */
     fun prepareJump(letter: String) {
