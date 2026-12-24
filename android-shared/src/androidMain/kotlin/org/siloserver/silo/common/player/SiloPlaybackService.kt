@@ -3,13 +3,12 @@ package org.siloserver.silo.common.player
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
-import android.view.KeyEvent
-import androidx.core.content.IntentCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +32,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.SeekIntervalStore
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.settings.SeekIntervalPair
+import org.koin.android.ext.android.getKoin
 import org.koin.android.ext.android.inject
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * `Player` / `MediaSession` contract plus the [positionMs] flow below.
  */
 @UnstableApi
-class SiloPlaybackService : MediaSessionService() {
+class SiloPlaybackService : MediaLibraryService() {
 
     companion object {
         const val ACTION_PIP_PLAY = "org.siloserver.silo.common.player.action.PIP_PLAY"
@@ -137,7 +137,10 @@ class SiloPlaybackService : MediaSessionService() {
     private val libassBridge: LibassBridge by inject()
     private val seekIntervalStore: SeekIntervalStore by inject()
 
-    private var mediaSession: MediaSession? = null
+    /** The phone app's library for Android Auto; null on TV. */
+    private val library: PlaybackLibrary? by lazy { getKoin().getOrNull() }
+
+    private var mediaSession: MediaLibrarySession? = null
     private var mediaSessionBitmapLoader: SiloMediaSessionBitmapLoader? = null
     private lateinit var scope: CoroutineScope
     private var positionJob: Job? = null
@@ -202,11 +205,11 @@ class SiloPlaybackService : MediaSessionService() {
             player = player,
             audiobookSeek = audiobookSeekRouter::seek,
         ) { seekIntervalStore.state.value }
-        mediaSession = MediaSession.Builder(this, sessionPlayer)
+        mediaSession = MediaLibrarySession.Builder(this, sessionPlayer, library?.callback ?: PlaybackLibraryCallback())
             .setBitmapLoader(bitmapLoader)
             .apply { appLaunchIntent()?.let { setSessionActivity(it) } }
-            .setCallback(ModeSwitchMediaButtonCallback)
             .build()
+            .also { library?.onSessionCreated(it) }
 
         positionJob = scope.launch {
             while (isActive) {
@@ -347,7 +350,7 @@ class SiloPlaybackService : MediaSessionService() {
         connectedControllerCount = mediaSession?.connectedControllers?.size ?: 0,
     )
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
         // Because our manifest advertises `MediaSessionService.SERVICE_INTERFACE`
         // and declares no MediaButtonReceiver, Media3 registers this service as
         // the session's media-button target using
@@ -427,6 +430,8 @@ class SiloPlaybackService : MediaSessionService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        // A car keeps showing and controlling an audiobook with the app gone.
+        if (library?.keepsPlayingWithoutApp() == true) return
         // Silo is a video player — when the user swipes the app away
         // we want playback (and audio) to end, not continue in the
         // background like a music app. Always tear down regardless of
@@ -451,6 +456,7 @@ class SiloPlaybackService : MediaSessionService() {
         }
         subtitleSyncPlayerListener = null
         scope.cancel()
+        library?.onSessionReleased()
         mediaSession?.run {
             // Release the unwrapped player: the factory's libass teardown
             // needs the ExoPlayer, not the session's forwarding wrapper.
@@ -468,27 +474,5 @@ class SiloPlaybackService : MediaSessionService() {
         val count = playerInstanceCount.decrementAndGet()
         android.util.Log.i(TAG, "Playback player released; live instance count = $count")
         super.onDestroy()
-    }
-}
-
-/**
- * Swallows a media-key pause that reaches the session while the HDMI link is
- * settling after a display mode switch; see [DisplayModeSwitchGuard]. Every
- * other media button falls through to Media3's own handling.
- */
-@UnstableApi
-private object ModeSwitchMediaButtonCallback : MediaSession.Callback {
-    override fun onMediaButtonEvent(
-        session: MediaSession,
-        controllerInfo: MediaSession.ControllerInfo,
-        intent: Intent,
-    ): Boolean {
-        val key = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-            ?: return false
-        return DisplayModeSwitchGuard.shouldIgnorePauseKey(
-            event = key,
-            playWhenReady = session.player.playWhenReady,
-            controllerPackage = controllerInfo.packageName,
-        )
     }
 }

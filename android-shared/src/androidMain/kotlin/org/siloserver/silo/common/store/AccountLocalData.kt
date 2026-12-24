@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import org.siloserver.silo.common.audiobook.LastPlayedAudiobookStore
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
 import org.siloserver.silo.common.settings.AccountDeviceSettings
 import org.siloserver.silo.model.server.ServerEntry
@@ -252,6 +253,7 @@ class AccountLocalData(
             ONBOARDING_PREFS,
             SERIES_AUTO_RESET_PREFS,
             AccountDeviceSettings.PREFS_NAME,
+            LastPlayedAudiobookStore.PREFS_NAME,
         ) + HASHED_CACHE_PREFS
 
         /**

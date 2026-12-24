@@ -49,6 +49,7 @@ import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.PlaybackWriteScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -2087,7 +2088,9 @@ class AudiobookPlayerViewModel(
         if (sessionId == null) return null
         if (stoppingSessionId == sessionId) return null
         stoppingSessionId = sessionId
-        return viewModelScope.launch {
+        // Started in place. The caller clears this view model next, and inside another
+        // main-thread coroutine a queued launch would be cancelled before it ran.
+        return viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 withContext(NonCancellable + Dispatchers.IO) {
                     playbackSessionLifecycle.stop(expectedSessionId = sessionId)

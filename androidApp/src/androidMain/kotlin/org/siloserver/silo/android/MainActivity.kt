@@ -31,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.lifecycleScope
+import org.siloserver.silo.android.auto.CarAccess
+import org.siloserver.silo.android.ui.screens.audiobook.AudiobookSessions
 import org.siloserver.silo.common.diagnostics.DiagnosticsLifecycleLogger
 import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
 import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
@@ -171,6 +173,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        get<AudiobookSessions>(AudiobookSessions::class.java).onPhoneOpened()
         consumedExternalRoute = savedInstanceState?.getString(STATE_CONSUMED_EXTERNAL_ROUTE)
         enableEdgeToEdge()
         maybeRequestNotificationPermission()
@@ -366,6 +369,11 @@ class MainActivity : ComponentActivity() {
         monitor.stopForeground()
         val store = get<PlayerSettingsStore>(PlayerSettingsStore::class.java)
         lifecycleScope.launch { store.flushPendingDeviceSettings() }
+    }
+
+    override fun onDestroy() {
+        get<AudiobookSessions>(AudiobookSessions::class.java).onPhoneClosed(forGood = isFinishing)
+        super.onDestroy()
     }
 
     override fun onUserLeaveHint() {
@@ -676,6 +684,7 @@ class MainActivity : ComponentActivity() {
                 // makes a protected profile ask for its PIN again.
                 get<ActiveProfileReset>(ActiveProfileReset::class.java).clearActiveProfile()
                 hasResolvedLaunchProfile = true
+                get<CarAccess>(CarAccess::class.java).phoneOpened = true
                 // Several accounts are saved: whose account comes first, with
                 // no profile open while Change Account shows.
                 return if (action == ProfileLaunchAction.AskWhichAccount) {
@@ -694,6 +703,7 @@ class MainActivity : ComponentActivity() {
         // Only once applied, as on the TV: an Activity recreated while this
         // was suspended must still apply the launch rule.
         hasResolvedLaunchProfile = true
+        get<CarAccess>(CarAccess::class.java).phoneOpened = true
         if (startsOnDownloads) return Route.Downloads.route
 
         // A warm start would otherwise bypass the tour gate entirely (e.g.
