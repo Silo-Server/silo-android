@@ -13,7 +13,6 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.RecommendationRepository
 import org.siloserver.silo.repository.port.MembershipPort
-import org.siloserver.silo.repository.port.PersonalWriteIntent
 import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -88,22 +87,32 @@ class RecommendationsViewModel(
 ) : ViewModel() {
 
     private val memberships = mediaActions?.memberships
-    private data class WatchedChange(val intent: PersonalWriteIntent, val watched: Boolean)
-    private val pendingWatched = MutableStateFlow<Map<String, WatchedChange>>(emptyMap())
 
     private val _uiState = MutableStateFlow(RecommendationsUiState())
+
+    private val watchedChanges = mediaActions?.let { coordinator ->
+        WatchedChanges(
+            scope = viewModelScope,
+            mediaActions = coordinator,
+            // The server also recalculates a series' episode counts.
+            onSettled = ::refresh,
+            onSaved = { itemId, watched ->
+                _uiState.update { it.copy(sections = it.sections.withWatched(listOf(itemId to watched))) }
+            },
+        )
+    }
 
     // The server rows stay as read while a watched write runs, so dropping a
     // failed change shows the latest read again.
     val uiState: StateFlow<RecommendationsUiState> = mediaActions?.let { coordinator ->
         val membership = coordinator.memberships
-        combine(_uiState, pendingWatched, membership.actions, membership.generation) { state, watched, actions, generation ->
+        combine(_uiState, checkNotNull(watchedChanges).pending, membership.actions, membership.generation) { state, watched, actions, generation ->
             val read = state.membershipRead ?: return@combine state
             if (read.generation != generation) return@combine state.copy(sections = emptyList(), tasteProfile = null, rowsOutdated = true)
             val pending = watched.filterValues { coordinator.isCurrent(it.intent) }
             state.copy(
                 sections = read.project(state.sections, actions, generation, discover = true)
-                    .withWatched(pending.mapValues { it.value.watched }),
+                    .withWatched(pending.map { (itemId, change) -> itemId to change.watched }),
             )
         }.stateIn(viewModelScope, SharingStarted.Eagerly, _uiState.value)
     } ?: _uiState.asStateFlow()
@@ -124,19 +133,7 @@ class RecommendationsViewModel(
 
     /** Shows the change on the card at once and drops it if the write fails. */
     fun setWatched(itemId: String, watched: Boolean) {
-        val coordinator = mediaActions ?: return
-        val intent = coordinator.beginWatched(itemId, watched)
-        pendingWatched.update { it + (itemId to WatchedChange(intent, watched)) }
-        viewModelScope.launch {
-            val result = coordinator.performPersonalWrite(intent)
-            if (pendingWatched.value[itemId]?.intent != intent) return@launch
-            if (result is ApiResult.Success && coordinator.isCurrent(intent)) {
-                _uiState.update { it.copy(sections = it.sections.withWatched(mapOf(itemId to watched))) }
-                // The server also recalculates a series' episode counts.
-                refresh()
-            }
-            pendingWatched.update { it - itemId }
-        }
+        watchedChanges?.set(itemId, watched)
     }
 
     fun toggleFavorite(itemId: String, favorite: Boolean) =
@@ -229,10 +226,20 @@ class RecommendationsViewModel(
 
 }
 
-/** [changes] maps a title's id to its new watched state. Either way the resume point is cleared, as the server does. */
-private fun List<ResolvedSection>.withWatched(changes: Map<String, Boolean>): List<ResolvedSection> {
+/**
+ * [changes] are titles' ids with their new watched state, oldest first. A
+ * series' change covers its episodes, so an episode takes the newest of its own
+ * and its series'. The resume point is cleared, as the server does.
+ */
+fun List<ResolvedSection>.withWatched(changes: List<Pair<String, Boolean>>): List<ResolvedSection> {
     if (changes.isEmpty()) return this
-    return map { section -> section.copy(items = section.items.map { it.withWatched(changes[it.contentId]) }) }
+    return map { section ->
+        section.copy(
+            items = section.items.map { item ->
+                item.withWatched(changes.lastOrNull { (id, _) -> id == item.contentId || id == item.seriesId }?.second)
+            },
+        )
+    }
 }
 
 private fun SectionItem.withWatched(watched: Boolean?): SectionItem =
