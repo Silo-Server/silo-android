@@ -16,6 +16,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,17 +24,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 
 /**
- * Full-screen error display with icon, message, and optional retry button.
+ * Full-screen error display with icon, message, and optional Retry and Back buttons.
  *
  * @param message Error description shown to the user.
  * @param onRetry When non-null, a "Retry" button is displayed.
  * @param modifier Optional modifier for the root layout.
+ * @param onBack When non-null, a "Back" button is displayed, for a screen with no back button of its own.
  */
 @Composable
 fun ErrorView(
     message: String,
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onBack: (() -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
@@ -78,6 +81,14 @@ fun ErrorView(
                 ),
             ) {
                 Text(stringResource(CommonR.string.common_retry))
+            }
+        }
+
+        if (onBack != null) {
+            Spacer(modifier = Modifier.height(8.dp))
+
+            TextButton(onClick = onBack) {
+                Text(stringResource(CommonR.string.common_back))
             }
         }
     }

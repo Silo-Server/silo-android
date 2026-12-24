@@ -122,6 +122,10 @@ class PlaybackSessionLifecycle(
     /** Session [pendingStopJob] is stopping; guarded by `pendingStopLock`. */
     private var pendingStopSessionId: String? = null
 
+    /** The stop of the last player that closed; see [PlaybackTeardownGate.announceStop]. */
+    @Volatile
+    private var playerStop: Job? = null
+
     /**
      * [reportPosition] runs outside the lifecycle mutex. Keep each sample and
      * its owner together so a rollback takes position and pause from the same
@@ -582,10 +586,18 @@ class PlaybackSessionLifecycle(
     suspend fun retireUnpublishedSession(sessionId: String): Boolean =
         stopOwnedSession(sessionId, unpublished = true)
 
+    /**
+     * A transfer can yield the source only after the native stop reached the server. [sessionId] is the
+     * session on screen: a replacement staged over it but not shown yet is rolled back first.
+     */
+    suspend fun stopForRemote(sessionId: String): Boolean =
+        stopOwnedSession(sessionId, unpublished = false, endStaged = true, requireReceipt = true)
+
     private suspend fun stopOwnedSession(
         expectedSessionId: String?,
         unpublished: Boolean,
         endStaged: Boolean = false,
+        requireReceipt: Boolean = false,
     ): Boolean {
         DiagnosticsPlaybackLogger.sessionEvent("session stop requested")
         return mutex.withLock {
@@ -598,9 +610,21 @@ class PlaybackSessionLifecycle(
                 // "no id" there let a stale stop cancel a live recovery.
                 val activeSessionId =
                     (_state.value as? SessionState.Active)?.session?.sessionId ?: lastAdoptedSessionId
-                if ((unpublished || activeSessionId != null) && activeSessionId != expectedSessionId) {
+                if ((requireReceipt || unpublished || activeSessionId != null) && activeSessionId != expectedSessionId) {
                     DiagnosticsPlaybackLogger.sessionEvent("session stop skipped, ownership moved")
                     return@withLock false
+                }
+            }
+            // Remote targets the session already on screen. Settle its publication
+            // under the same lock, or rollback would discard its stop result and
+            // report the predecessor's receipt instead.
+            if (requireReceipt) {
+                val replacement = pendingActiveSessionPublication?.replacementSessionId
+                if (replacement != null) {
+                    if (replacement != expectedSessionId || !sessionManager.confirmVideoSessionPublication(replacement)) {
+                        return@withLock false
+                    }
+                    pendingActiveSessionPublication = null
                 }
             }
             // Past the ownership guard: this stop is going to tear down, so any
@@ -650,6 +674,7 @@ class PlaybackSessionLifecycle(
 
             // A failed stop stays in the playback journal, which retries it before the next
             // start; the server expires the session if that never comes.
+            var confirmed = false
             if (sessionId != null && stopActiveSessionOnStop) {
                 val stopResult = if (sequencedStopWithFinalSample) {
                     sessionManager.stopSession(
@@ -660,6 +685,7 @@ class PlaybackSessionLifecycle(
                 } else {
                     sessionManager.stopSession(sessionId)
                 }
+                confirmed = sessionId == expectedSessionId && stopResult is ApiResult.Success
                 when (stopResult) {
                     is ApiResult.Error -> Log.w(TAG, "stopSession error: ${stopResult.code} ${stopResult.message}")
                     is ApiResult.NetworkError ->
@@ -676,7 +702,7 @@ class PlaybackSessionLifecycle(
             _notice.value = null
             _state.value = SessionState.Idle
             DiagnosticsPlaybackLogger.sessionEvent("session stopped")
-            true
+            !requireReceipt || confirmed
         }
     }
 
@@ -711,8 +737,9 @@ class PlaybackSessionLifecycle(
      * main thread for the full network timeout — an ANR on a slow link. The
      * lifecycle's own singleton scope outlives any ViewModel, and
      * [NonCancellable] keeps the stop running even if that scope is torn down.
+     * Returns the job that runs it.
      */
-    fun stopAsync(expectedSessionId: String? = null) {
+    fun stopAsync(expectedSessionId: String? = null): Job {
         val job = synchronized(pendingStopLock) {
             // Coalesce onto an in-flight stop only when it targets the same
             // session. Across different sessions the older job carries the older
@@ -752,6 +779,7 @@ class PlaybackSessionLifecycle(
             }
         }
         job.start()
+        return job
     }
 
     /**
@@ -762,6 +790,21 @@ class PlaybackSessionLifecycle(
     suspend fun awaitPendingStop() {
         val job = synchronized(pendingStopLock) { pendingStopJob } ?: return
         job.join()
+    }
+
+    internal fun expectPlayerStop(stop: Job) {
+        playerStop = stop
+    }
+
+    /**
+     * Waits until the closing player's stop has reached the server or failed.
+     * False when none was under way, so a read made before this call already
+     * had it.
+     */
+    suspend fun awaitPlayerExit(): Boolean {
+        val stop = playerStop?.takeIf { it.isActive } ?: return false
+        stop.join()
+        return true
     }
 
     // ---- Internal: progress reporter ----------------------------------------
@@ -789,6 +832,8 @@ class PlaybackSessionLifecycle(
             while (isActive) {
                 delay(PROGRESS_REPORT_INTERVAL_MS)
                 val sess = (_state.value as? SessionState.Active)?.session ?: continue
+                // The server lost it, and its replacement is on the way.
+                if (recoveringFromMissingSession == sess.sessionId) continue
                 if (lastStartParams?.preparingParty == true) continue
                 val sample = progress.get().takeIf { it.session?.sessionId == sess.sessionId } ?: continue
                 val pos = sample.position ?: continue
@@ -887,11 +932,13 @@ class PlaybackSessionLifecycle(
      * The session vanished server-side (404). Renewal is the owner's job: only
      * the ViewModel that planned this session can replan it through
      * [PlaybackSessionManager.startVideoSessionV3] and re-adopt the result, so
-     * the lifecycle persists the resume position and hands it over.
+     * the lifecycle hands it over, and the old session is never stopped: see
+     * [PlaybackSessionManager.dropLostSession].
      *
-     * The snapshot is written before the event because the owner's replan can
-     * fail — and if it does, this write is all that stands between the user and
-     * losing their place.
+     * A sequenced session needs no write of its own here. The server saved the
+     * place with every report it accepted. Any other one gets its snapshot
+     * before the event, because the owner's replan can fail — and if it does,
+     * that write is all that stands between the user and losing their place.
      */
     private fun handleSessionMissing(staleSessionId: String) {
         // Debounce: a flurry of 404s should only trigger one renewal.
@@ -907,7 +954,10 @@ class PlaybackSessionLifecycle(
             recoveryJob?.cancel()
             scope.launch(start = CoroutineStart.LAZY) {
                 if (!ownsProgressReply(staleSessionId)) return@launch
-                if (!sessionManager.isSequenced(staleSessionId)) {
+                if (sessionManager.isSequenced(staleSessionId)) {
+                    val dropped = sessionManager.dropLostSession(staleSessionId)
+                    if (dropped !is ApiResult.Success) Log.w(TAG, "the lost session stays in the journal: $dropped")
+                } else {
                     syncProgressSnapshot(
                         contentId = params.contentId,
                         position = persistencePosition,
@@ -932,6 +982,24 @@ class PlaybackSessionLifecycle(
         }
         job.start()
     }
+
+    /**
+     * Whether [result] failed because the server no longer has [sessionId],
+     * the session this lifecycle owns. Once that is known, every request for
+     * it fails for this reason, whatever its own answer says.
+     */
+    fun isSessionMissing(sessionId: String, result: ApiResult<*>): Boolean =
+        ownsSession(sessionId) && (
+            recoveringFromMissingSession == sessionId ||
+                isPlaybackSessionMissing(result, sequenced = sessionManager.isSequenced(sessionId))
+            )
+
+    /**
+     * Renews [sessionId], which a recovery request found missing before the
+     * progress report did ([isSessionMissing]), through the same
+     * [missingSessionEvents].
+     */
+    fun renewMissingSession(sessionId: String) = handleSessionMissing(sessionId)
 
     // ---- Internal: server-outage recovery -----------------------------------
 

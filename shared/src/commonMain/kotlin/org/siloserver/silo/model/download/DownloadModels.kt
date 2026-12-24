@@ -124,7 +124,8 @@ data class DownloadCaps(
  * POST /api/v2/downloads body. Either `episodeId` or `fileId` is set on
  * top of the always-required `contentId`. `series = true` requests batch
  * download of all episodes for a series content id (server expands and
- * returns one DownloadRecord per file under a shared batchId).
+ * returns one DownloadRecord per file under a shared batchId), and
+ * `seasonNumber` narrows that to one season; 0 is Specials.
  */
 @Serializable
 data class DownloadRequest(
@@ -138,6 +139,7 @@ data class DownloadRequest(
     val revision: Int? = null,
     @SerialName("status_event_at") val statusEventAt: String? = null,
     val caps: DownloadCaps? = null,
+    @SerialName("season_number") val seasonNumber: Int? = null,
 )
 
 /**

@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens
 
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
@@ -83,6 +85,7 @@ import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.screens.cast.SiloCastMiniBar
 import org.siloserver.silo.android.ui.screens.cast.showsMiniBar
 import org.siloserver.silo.android.ui.screens.audiobook.AudiobookMiniPlayer
+import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPreview
 import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.android.ui.screens.cast.rememberSiloCastArtwork
 import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
@@ -495,22 +498,15 @@ fun MainScreen(
     val remoteControl = TopBarRemoteControl(
         isActive = siloCastState.hasActiveSession,
         status = siloCastState.engagedStatus(),
-        onOpen = {
-            if (siloCastState.hasActiveSession) {
-                navController.navigate(Route.SiloCastRemote.route)
-            } else {
-                showSiloCastTargetPicker = true
-            }
-        },
-        onChooseTv = { showSiloCastTargetPicker = true },
-        onDisconnect = { siloCastController.disconnect() },
+        onOpen = { showSiloCastTargetPicker = true },
     )
     // Resolved here, above both cast-bar placements, so the bar keeps its
     // title and poster while it moves between them.
     val siloCastArtwork = rememberSiloCastArtwork(
         siloCastState.launch?.contentId ?: siloCastState.playbackState?.contentId,
     )
-    val activeAudiobook = LocalAudiobookSession.current?.active?.collectAsState()?.value
+    val audiobookSession = LocalAudiobookSession.current
+    val activeAudiobook = audiobookSession?.active?.collectAsState()?.value
     // The remote temporarily takes the audiobook player's place while casting.
     val bottomNavAccessory = when {
         siloCastState.showsMiniBar -> BottomNavAccessory(
@@ -732,6 +728,13 @@ fun MainScreen(
                             onItemClick = { item ->
                                 soloGuard.run {
                                     if (item.mediaType == org.siloserver.silo.model.download.DownloadMediaType.Audiobook) {
+                                        audiobookSession?.preview = AudiobookPreview(
+                                            contentId = item.contentId,
+                                            title = item.title,
+                                            author = null,
+                                            coverUrl = item.posterUrl,
+                                            coverThumbhash = item.posterThumbhash,
+                                        )
                                         navController.navigate(
                                             Route.AudiobookPlayer(item.contentId, item.fileId).route,
                                         )
@@ -790,6 +793,7 @@ fun MainScreen(
             if (showSiloCastTargetPicker) {
                 SiloCastTargetPickerSheet(
                     onDismiss = { showSiloCastTargetPicker = false },
+                    onOpenRemote = { navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true } },
                     controller = siloCastController,
                 )
             }

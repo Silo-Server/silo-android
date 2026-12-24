@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -37,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalViewConfiguration
@@ -197,6 +199,7 @@ fun MediaRow(
         // A row fling defers artwork presentation just like the parent feed's
         // vertical fling (the helper ORs in any deferral already in scope).
         val rowState = rememberLazyListState()
+        KeepFirstCardInView(rowState, rowItems.firstOrNull()?.item?.contentId)
         fun openDetail(item: SectionItem) {
             DetailSeeds.offer(item)
             // An episode opens on its series page, so hand off the series
@@ -414,6 +417,32 @@ internal fun MediaRowHeader(
             }
         }
     }
+}
+
+/**
+ * Keeps a row that is still on its first card there when a refresh puts
+ * another card first. The cards are keyed, so by itself the row follows the
+ * old first card and leaves the new one off screen. A row the viewer has
+ * scrolled, or is scrolling, stays where it is (iOS
+ * `HomeFeedRow.scrollAnchorId`). iOS rows settle on a whole card; these can
+ * rest anywhere, so a row counts as on its first card until half of it is gone.
+ */
+@Composable
+internal fun KeepFirstCardInView(state: LazyListState, firstCardKey: Any?) {
+    val shownFirstCardKey = remember(state) { arrayOf(firstCardKey) }
+    // Runs after the new cards are composed and before the row measures them,
+    // so the position read here is still the one on screen.
+    SideEffect {
+        val changed = shownFirstCardKey[0] != firstCardKey
+        shownFirstCardKey[0] = firstCardKey
+        if (changed && !state.isScrollInProgress && state.isOnFirstCard()) state.requestScrollToItem(0)
+    }
+}
+
+private fun LazyListState.isOnFirstCard(): Boolean {
+    if (firstVisibleItemIndex > 0) return false
+    val firstCard = layoutInfo.visibleItemsInfo.firstOrNull() ?: return true
+    return firstVisibleItemScrollOffset < firstCard.size / 2
 }
 
 private const val EXPLORE_ALL_KEY = "\u0000explore-all"

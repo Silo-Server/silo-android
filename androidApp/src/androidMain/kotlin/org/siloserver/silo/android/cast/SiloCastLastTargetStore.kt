@@ -17,6 +17,11 @@ data class SiloCastPersistedTarget(
     val serverId: String? = null,
     /** A Roku: when DNS-SD can't find it, the phone says "Open Silo on your Roku". */
     val isRoku: Boolean = false,
+    /**
+     * The Remote went there by itself with a film the viewer moved. Until they pick this TV, it gets no
+     * sign-in. Saved targets without this came from a pick.
+     */
+    val followed: Boolean = false,
 )
 
 interface SiloCastLastTargetStore {

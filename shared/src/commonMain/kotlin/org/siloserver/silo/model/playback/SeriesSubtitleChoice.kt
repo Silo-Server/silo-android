@@ -6,6 +6,7 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.catalog.WatchDetail
 import org.siloserver.silo.playback.decodeSubtitleIdentityPreference
+import org.siloserver.silo.playback.isSameLanguageVariant
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 
 /**
@@ -200,6 +201,15 @@ fun AutoSubtitleCandidate.matchesSignature(signature: SubtitleTrackSignature): B
         (signature.label.norm().isEmpty() || signature.label.norm() == signatureLabel.norm()) &&
         signature.forced == forced &&
         signature.hearingImpaired == isHearingImpaired()
+
+/**
+ * The track [signature] describes, or null when none does. When two regional
+ * variants both fit (untitled `pt-PT` and `pt-BR` files), it is the one in the
+ * signature's own variant.
+ */
+fun List<AutoSubtitleCandidate>.matching(signature: SubtitleTrackSignature): AutoSubtitleCandidate? =
+    filter { it.matchesSignature(signature) }
+        .minByOrNull { !isSameLanguageVariant(it.language, signature.language) }
 
 /**
  * Tie-break score between tracks that already match the wanted language (web

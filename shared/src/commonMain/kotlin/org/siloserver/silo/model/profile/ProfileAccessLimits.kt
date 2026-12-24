@@ -24,6 +24,11 @@ const val DEFAULT_CHILD_CONTENT_RATING = "PG"
  * restricted so the manager picks at least one) for the limits the user hasn't
  * set yet in this form, and turning it off clears them.
  *
+ * That happens only the first time a form enters each mode. [otherMode], also
+ * form state, holds the limits it left behind in the other one, so switching
+ * Child back restores them, as on iOS: an accidental on and off must not loosen
+ * a profile.
+ *
  * [requestsAllowed] follows the web Kids preset: Child turns requests off,
  * since request discovery browses titles outside the library, where parental
  * controls reach only partly.
@@ -41,8 +46,16 @@ data class ProfileAccessLimits(
     val librariesTouched: Boolean = false,
     val requestsAllowed: Boolean = true,
     val requestsTouched: Boolean = false,
+    val otherMode: ProfileAccessLimits? = null,
 ) {
     fun withChild(child: Boolean): ProfileAccessLimits {
+        if (child == isChild) return this
+        val left = copy(otherMode = null)
+        return (otherMode ?: presetFor(child)).copy(otherMode = left)
+    }
+
+    /** Child's kid-safe defaults over these limits, or no limits when it goes off. */
+    private fun presetFor(child: Boolean): ProfileAccessLimits {
         if (!child) return ProfileAccessLimits()
         val fillRating = !ratingTouched && maxContentRating == null
         val fillLibraries = !librariesTouched && !libraryRestrictionsEnabled

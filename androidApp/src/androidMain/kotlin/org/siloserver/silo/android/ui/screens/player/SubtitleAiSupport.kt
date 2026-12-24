@@ -6,6 +6,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.subtitles.SubtitleAiJobKind
 import org.siloserver.silo.model.subtitles.SubtitleAiQuota
+import org.siloserver.silo.playback.isSameLanguage
 
 // Mirrors web/src/player/components/SubtitleTranslateModal.tsx: external /
 // downloaded sources must be a server-parseable text format, while embedded
@@ -26,11 +27,12 @@ internal fun isTranslatableSource(track: PlayerSubtitleInfo): Boolean {
 }
 
 /**
- * Audio-mode job kind: same target as the audio language → plain
- * transcription; otherwise transcribe-then-translate (web parity).
+ * Audio-mode job kind: a target in the audio's own language → plain
+ * transcription; otherwise transcribe-then-translate. File metadata usually
+ * says `eng` where the language picker says `en`, so forms don't matter.
  */
 internal fun transcribeKindFor(audioLanguage: String?, targetLanguage: String): String =
-    if ((audioLanguage ?: "") == targetLanguage) {
+    if (isSameLanguage(audioLanguage, targetLanguage)) {
         SubtitleAiJobKind.Transcribe
     } else {
         SubtitleAiJobKind.TranscribeTranslate

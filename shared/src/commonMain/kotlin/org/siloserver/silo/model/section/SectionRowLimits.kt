@@ -34,13 +34,14 @@ val ResolvedSection.showsWholeList: Boolean
     }
 
 /**
- * Whether the row ends with an "Explore all" card. A non-featured row with
- * cards gets one unless it [showsWholeList], not only when its total exceeds
- * what it shows: Home drops titles another row already shows, so a row can
- * look complete while its full page holds more.
+ * Whether the row ends with an "Explore all" card. A row with cards gets one
+ * unless it [showsWholeList], not only when its total exceeds what it shows:
+ * Home drops titles another row already shows, so a row can look complete
+ * while its full page holds more. A featured row is no exception, because
+ * both apps draw it as an ordinary row.
  */
 val ResolvedSection.offersExploreAll: Boolean
-    get() = !featured && items.isNotEmpty() && !showsWholeList
+    get() = items.isNotEmpty() && !showsWholeList
 
 /**
  * The `item_limit` a section list request may carry, given the server's

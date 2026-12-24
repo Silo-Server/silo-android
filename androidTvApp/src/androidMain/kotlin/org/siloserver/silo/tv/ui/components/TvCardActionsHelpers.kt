@@ -1,7 +1,5 @@
 package org.siloserver.silo.tv.ui.components
 
-import android.content.Context
-import android.widget.Toast
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -9,8 +7,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
-import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.withWatched
@@ -22,8 +18,6 @@ import org.siloserver.silo.repository.withMembership
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
-import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.text
 
 /**
  * TV-side counterpart to
@@ -31,7 +25,7 @@ import org.siloserver.silo.common.i18n.text
  * Builds a [TvMediaCardActions] backed by [MediaActionsCoordinator] for grids
  * (catalog, library detail, search) whose ViewModels don't manage these
  * actions directly. Optimistic state is held in Compose; a failed watched
- * write rolls back and says so in a toast.
+ * write rolls back, and [org.siloserver.silo.common.ui.FailedChangeToasts] says so.
  */
 @Composable
 fun rememberTvBrowseItemCardActions(
@@ -39,7 +33,6 @@ fun rememberTvBrowseItemCardActions(
 ): Triple<TvMediaCardActions, MediaItemUserState, Double?> {
     val coordinator: MediaActionsCoordinator = koinInject()
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current.applicationContext
 
     // Key on userState too (phone parity): when refreshed data re-emits with a
     // changed userState, the card must reflect new watched/favorite/watchlist
@@ -48,13 +41,12 @@ fun rememberTvBrowseItemCardActions(
         mutableStateOf(item)
     }
 
-    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, context, scope) {
+    val actions = remember(item.contentId, item.userState, item.positionSeconds, coordinator, scope) {
         // The state before the latest watched change, put back if its write fails.
         var previous = state
         coordinator.tvCardActions(
             contentId = item.contentId,
             type = item.type,
-            context = context,
             scope = scope,
             onWatchedChanged = { watched ->
                 previous = state
@@ -85,13 +77,11 @@ fun MediaActionsCoordinator.withMembershipChanges(
 /**
  * Card actions for a row whose screen keeps the items' watched state itself,
  * such as a box set's movies: [onWatchedChanged] moves it at once and
- * [onWatchedWriteFailed] puts it back when the write fails, which a toast
- * on [context] then reports.
+ * [onWatchedWriteFailed] puts it back when the write fails.
  */
 fun MediaActionsCoordinator.tvCardActions(
     contentId: String,
     type: String?,
-    context: Context,
     scope: CoroutineScope,
     onWatchedChanged: (watched: Boolean) -> Unit,
     onWatchedWriteFailed: () -> Unit,
@@ -108,7 +98,6 @@ fun MediaActionsCoordinator.tvCardActions(
                 onWatchedWriteSucceeded()
             } else {
                 onWatchedWriteFailed()
-                showWatchedWriteFailed(context, watched, result)
             }
         }
     },
@@ -122,17 +111,3 @@ fun MediaActionsCoordinator.tvCardActions(
     },
     notInterestedId = notInterestedTarget(contentId, type),
 )
-
-// The menu has already closed, so without this the rollback is the only sign
-// that the write failed.
-private fun showWatchedWriteFailed(context: Context, watched: Boolean, result: ApiResult<*>) {
-    val detail = result.errorText(CommonR.string.shell_card_markFailedRetry).text(context)
-    Toast.makeText(
-        context,
-        context.getString(
-            if (watched) CommonR.string.shell_card_markWatchedFailed else CommonR.string.shell_card_markUnwatchedFailed,
-            detail,
-        ),
-        Toast.LENGTH_LONG,
-    ).show()
-}

@@ -48,7 +48,9 @@ import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.overlays.CardWatchStatus
 import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.common.ui.components.WatchProgressBar
+import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.section.episodeCardLabel
 import org.siloserver.silo.common.i18n.text
 
 /**
@@ -259,6 +261,19 @@ internal fun episodeCaption(
         // stays bare so its own script still sets the paragraph direction.
         else -> "$episodeTag \u2022 \u2068$title\u2069"
     }
+}
+
+/** A grid card's title, and the line under it when that isn't the year. */
+internal class CardCaption(val title: String, val line: String?)
+
+/** An episode leads with its series, then "S01E02 \u2022 Title", as in a Home row. */
+@Composable
+internal fun BrowseItem.cardCaption(): CardCaption {
+    val label = episodeCardLabel() ?: return CardCaption(title, line = null)
+    return CardCaption(
+        title = label.seriesTitle,
+        line = episodeCaption(seasonNumber, episodeNumber, label.episodeTitle, episodeLabels, airDate),
+    )
 }
 
 /**

@@ -223,15 +223,15 @@ internal fun tabForRoute(route: String): Tab? = Tab.entries.firstOrNull { it.rou
 
 // Sizes and gaps measured from the iOS 27 tab bar.
 private val BarHeight = 62.dp
-private val BarMargin = 21.dp
+internal val BarMargin = 21.dp
 private val BarTopMargin = 8.dp
 // Keep foldable/tablet chrome at the same physical footprint as the phone
 // capsule instead of stretching one tab item across the expanded window.
-private val BarExpandedMaxWidth = 380.dp
+internal val BarExpandedMaxWidth = 380.dp
 private val ExpandedWindowBreakpoint = 600.dp
 private val MinimizedSize = 48.dp
 private val MinimizedMargin = 28.dp
-private val AccessoryHeight = 48.dp
+internal val AccessoryHeight = 48.dp
 private val AccessoryGap = 8.dp
 private val InlineAccessoryGap = 14.dp
 private val SelectionInset = 4.dp
@@ -385,7 +385,7 @@ fun SiloBottomNavBar(
  * don't, so the bar stays clear of those.
  */
 @Composable
-private fun barBottomMargin(): Dp {
+internal fun barBottomMargin(): Dp {
     val inset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     return if (inset <= GestureInsetMax) BarMargin else inset + 8.dp
 }

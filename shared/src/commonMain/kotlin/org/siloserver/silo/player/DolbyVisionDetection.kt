@@ -1,5 +1,7 @@
 package org.siloserver.silo.player
 
+import org.siloserver.silo.model.catalog.FileVersion
+
 /**
  * Single source of truth for "does this source present as Dolby Vision?".
  * Mirrors how silo-apple recognizes Dolby Vision across its catalog and
@@ -70,3 +72,19 @@ object DolbyVisionDetection {
             ?.filter { it.isLetterOrDigit() }
             ?.takeIf { it.isNotBlank() }
 }
+
+/** Whether the file is Dolby Vision, by its codec or by what the server says of any video track. */
+fun FileVersion.isDolbyVision(): Boolean =
+    DolbyVisionDetection.isDolbyVision(videoCodec = codecVideo) ||
+        videoTracks.orEmpty().any { track ->
+            !track.dolbyVision.isNullOrBlank() ||
+                DolbyVisionDetection.isDolbyVision(
+                    dolbyVisionProfile = track.dolbyVisionProfile,
+                    hdrFormat = track.hdrFormat,
+                    videoCodec = track.codec,
+                )
+        }
+
+/** Whether the file has a high dynamic range of any kind. */
+fun FileVersion.isHdr(): Boolean =
+    hdr || videoTracks.orEmpty().any { it.hdr || !it.hdrFormat.isNullOrBlank() }

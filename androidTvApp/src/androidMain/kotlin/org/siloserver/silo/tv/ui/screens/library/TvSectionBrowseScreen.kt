@@ -86,6 +86,7 @@ fun TvSectionBrowseScreen(
             state.error != null -> TvErrorScreen(message = state.error!!.text(), onRetry = viewModel::retry)
             else -> TvCatalogGrid(
                 items = state.items,
+                playLibraryId = args.libraryId,
                 isLoading = state.isLoadingMore,
                 hasMore = state.hasMore,
                 onItemClick = { contentId ->

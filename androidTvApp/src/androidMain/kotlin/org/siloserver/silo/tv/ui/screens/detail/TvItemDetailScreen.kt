@@ -784,6 +784,15 @@ private fun TvDetailContent(
     val audiobookChapters = remember(audiobookTimeline, resources, configuration) {
         audiobookDisplayChapters(resources, audiobookTimeline, detail.versions)
     }
+    // What the Chapters button opens: chapters, or the parts of a book without any.
+    val audiobookPickerEntries = remember(audiobookChapters, audiobookParts, resources, configuration) {
+        audiobookChapters.map { TvAudiobookPickerEntry(it.title, it.startSeconds, it.endSeconds) }.ifEmpty {
+            audiobookParts.takeIf { it.size > 1 }.orEmpty().mapIndexed { index, part ->
+                val version = detail.versions.firstOrNull { it.fileId == part.fileId }
+                TvAudiobookPickerEntry(audiobookPartTitle(resources, version, index), part.startOffsetSeconds)
+            }
+        }
+    }
     val audiobookSeries = detail.audiobook?.series
     val audiobookOtherNarrations = detail.audiobook?.otherNarrations.orEmpty()
     val audiobookAlsoByAuthor = detail.audiobook?.related?.alsoByAuthor.orEmpty()
@@ -938,7 +947,8 @@ private fun TvDetailContent(
             runtimeMinutes = activeSeriesPlaybackDetail?.let { playbackDetail ->
                 selectedMediaRuntimeMinutes(playbackDetail, activeSeriesSelectedVersion)
             } ?: episode.runtime,
-            ratings = detail.titleRatings(),
+            // The episode's own scores, and none until its detail loads (tvOS heroRatings).
+            ratings = activeSeriesPlaybackDetail?.titleRatings().orEmpty(),
         )
     } ?: TvDetailMetadata.factsLine(
         resources = resources,
@@ -1167,6 +1177,7 @@ private fun TvDetailContent(
                             playFocus = playFocus,
                             onPlay = onPlay,
                             chapters = audiobookChapters.map { it.title to it.startSeconds },
+                            showsChapters = audiobookPickerEntries.isNotEmpty(),
                             totalSeconds = audiobookTotalSeconds,
                             pageSurface = pageSurfaceColor,
                             onOpenChapters = { chaptersDialogOpen = true },
@@ -1793,34 +1804,26 @@ private fun TvDetailContent(
             }
         }
 
-        if (chaptersDialogOpen && audiobookChapters.isNotEmpty()) {
-            TvOptionDialog(
-                title = stringResource(CommonR.string.detail_audiobook_chapters),
-                options = audiobookChapters.mapIndexed { index, chapter ->
-                    TvDialogOption(
-                        key = "chapter-$index",
-                        title = chapter.title,
-                        subtitle = listOf(
-                            chapter.partTitle,
-                            formatAudiobookTime(chapter.startSeconds),
-                        )
-                            .filter { it.isNotBlank() }
-                            .joinToString("  "),
-                        onClick = {
-                            chaptersDialogOpen = false
-                            // Jump to the chapter's whole-book (global) start with
-                            // no part fileId — the VM resolves the part.
-                            onPlay(
-                                detail.contentId,
-                                null,
-                                false,
-                                state.selectedAudioIndex,
-                                state.audioPickedThisSession,
-                                explicitTvSubtitleLaunchSelection(state.selectedSubtitleIndex),
-                                detail.type,
-                                chapter.startSeconds,
-                            )
-                        },
+        if (chaptersDialogOpen && audiobookPickerEntries.isNotEmpty()) {
+            TvAudiobookChapterPicker(
+                detail = detail,
+                entries = audiobookPickerEntries,
+                areChapters = audiobookChapters.isNotEmpty(),
+                totalSeconds = audiobookTotalSeconds,
+                isWatched = state.isWatched,
+                onSelect = { startSeconds ->
+                    chaptersDialogOpen = false
+                    // Jump to the whole-book (global) start with no part
+                    // fileId: the VM resolves the part.
+                    onPlay(
+                        detail.contentId,
+                        null,
+                        false,
+                        state.selectedAudioIndex,
+                        state.audioPickedThisSession,
+                        explicitTvSubtitleLaunchSelection(state.selectedSubtitleIndex),
+                        detail.type,
+                        startSeconds,
                     )
                 },
                 onDismiss = { chaptersDialogOpen = false },
@@ -3291,9 +3294,9 @@ private fun TvAudiobookDetailActionRow(
 
 private data class TvAudiobookDisplayChapter(
     val title: String,
-    val partTitle: String,
     /** Whole-book (global) start offset; the chapter tap seeks here. */
     val startSeconds: Double,
+    val endSeconds: Double?,
 )
 
 /**
@@ -3314,8 +3317,8 @@ private fun audiobookDisplayChapters(
             TvAudiobookDisplayChapter(
                 title = chapter.title?.trim()?.takeIf { it.isNotBlank() }
                     ?: resources.getString(CommonR.string.detail_audiobook_chapter, LocaleFormat.integer(chapter.index + 1)),
-                partTitle = resources.getString(CommonR.string.detail_audiobook_part, LocaleFormat.integer(chapter.trackIndex + 1)),
                 startSeconds = chapter.startSeconds,
+                endSeconds = chapter.endSeconds,
             )
         }
     }
@@ -3325,8 +3328,8 @@ private fun audiobookDisplayChapters(
     return file?.chapters.orEmpty().mapIndexed { index, chapter ->
         TvAudiobookDisplayChapter(
             title = audiobookChapterTitle(resources, index, chapter),
-            partTitle = "",
             startSeconds = chapter.startSeconds,
+            endSeconds = chapter.endSeconds,
         )
     }
 }
@@ -3343,10 +3346,11 @@ private fun audiobookChapterTitle(
  *  phone AudiobookDetailContent `partTitle`. */
 private fun audiobookPartTitle(resources: Resources, version: FileVersion?, position: Int): String {
     version?.fileName?.takeIf { it.isNotBlank() }?.let { return it }
-    val rawIndex = version?.presentationPartIndex ?: position
-    val displayIndex = if (rawIndex <= 0) rawIndex + 1 else rawIndex
-    return resources.getString(CommonR.string.detail_audiobook_part, LocaleFormat.integer(displayIndex))
+    return resources.getString(CommonR.string.detail_audiobook_part, LocaleFormat.integer(audiobookPartNumber(version, position)))
 }
+
+internal fun audiobookPartNumber(version: FileVersion?, position: Int): Int =
+    version?.presentationPartIndex?.let { if (it <= 0) it + 1 else it } ?: (position + 1)
 
 private fun audiobookPartSubtitle(resources: Resources, part: FileVersion?): String? =
     listOfNotNull(

@@ -6,6 +6,7 @@ import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPick
 import org.siloserver.silo.common.episodegaps.rememberEpisodeGapsController
 import org.siloserver.silo.common.episodegaps.rememberSeasonPicker
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
 import androidx.compose.ui.res.pluralStringResource
@@ -39,7 +40,6 @@ import org.siloserver.silo.android.ui.theme.SiloBackground
 import org.siloserver.silo.android.ui.util.rememberDominantColor
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
-import org.siloserver.silo.common.i18n.displayLowercaseFirst
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRange
@@ -73,6 +73,9 @@ fun SeriesDetailContent(
     episodes: List<EpisodeListItem>,
     episodesBySeason: Map<Int, List<EpisodeListItem>>,
     isLoadingEpisodes: Boolean,
+    /** Why the seasons or episodes are missing or old, with a way to read them again. */
+    episodesLoadError: UiText? = null,
+    onRetryEpisodes: () -> Unit = {},
     isFavorite: Boolean,
     isInWatchlist: Boolean,
     nextEpisodeLabel: String?,
@@ -91,8 +94,11 @@ fun SeriesDetailContent(
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
+    /** Says what Play does, where that is not to play or resume here. */
+    playLabel: String? = null,
     primaryProgress: Float?,
     onEpisodePlayClick: (String, Double?) -> Unit,
+    onEpisodePlayFromBeginning: (String) -> Unit,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: (String, Boolean) -> Unit,
     onSeasonSelected: (Int) -> Unit,
@@ -118,6 +124,9 @@ fun SeriesDetailContent(
     /** Series-level roll-up across ALL seasons: isDownloaded when every episode
      *  is downloaded, progress = downloaded/total fraction while partial. */
     seriesDownloadState: DetailDownloadState = DetailDownloadState(),
+    /** Downloads the season on screen; null where the server doesn't offer season downloads. */
+    onSeasonDownloadClick: ((Season) -> Unit)? = null,
+    isSeasonDownloaded: Boolean = false,
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
     trailerFetch: TrailerFetchState = TrailerFetchState.Hidden,
@@ -209,6 +218,10 @@ fun SeriesDetailContent(
     val shuffleableSelectedSeason = selectedSeason?.takeIf {
         onShuffleSeason != null && org.siloserver.silo.model.shuffle.canShuffleSeason(episodes)
     }
+    // A season the library has none of has nothing to download.
+    val downloadableSelectedSeason = selectedSeason?.takeIf {
+        onSeasonDownloadClick != null && selectedUnavailableSeason == null && it.episodeCount > 0
+    }
     val episodeCountSubtitle = selectedSeason?.episodeCount?.takeIf { it > 0 }?.let { count ->
         pluralStringResource(CommonR.plurals.detail_episodeCount, count, count, LocaleFormat.integer(count))
     }
@@ -267,6 +280,41 @@ fun SeriesDetailContent(
         }
     }
 
+    // A card's Play asks like the main one when its episode has a saved position.
+    var cardResume by remember(detail.contentId) { mutableStateOf<CardResume?>(null) }
+    val onCardPlayClick: (String, Double?) -> Unit = { contentId, position ->
+        // The shown episode plays the version picked on the page, as the main Play does.
+        val isShownEpisode = contentId == selectedEpisode?.contentId
+        val asks = if (isShownEpisode) onPlayFromBeginning != null else position != null
+        when {
+            asks -> cardResume = CardResume(contentId, position)
+            isShownEpisode -> onPlayClick()
+            else -> onEpisodePlayClick(contentId, null)
+        }
+    }
+    cardResume?.let { choice ->
+        // Read now, not at the tap: a return from the player can move the page to another episode.
+        val isShownEpisode = choice.contentId == selectedEpisode?.contentId
+        ResumePlaybackDialog(
+            stoppedAtLabel = if (isShownEpisode) {
+                resumeStoppedAtLabel
+            } else {
+                choice.position?.let(::formatResumeStoppedAt)
+            },
+            onResume = {
+                if (isShownEpisode) onPlayClick() else onEpisodePlayClick(choice.contentId, choice.position)
+            },
+            onPlayFromBeginning = {
+                if (isShownEpisode && onPlayFromBeginning != null) {
+                    onPlayFromBeginning()
+                } else {
+                    onEpisodePlayFromBeginning(choice.contentId)
+                }
+            },
+            onDismiss = { cardResume = null },
+        )
+    }
+
     val feedState = rememberDetailListState()
     // A picked season can change the hero's height (one with nothing to play
     // has no Play or version card): the season row stays where it was tapped,
@@ -317,7 +365,7 @@ fun SeriesDetailContent(
                     episodesBySeason = episodesBySeason,
                     isLoadingEpisodes = isLoadingEpisodes || awaitsUnavailableSeasonGaps,
                     onSeasonSelected = onSeasonSelected,
-                    onEpisodePlayClick = onEpisodePlayClick,
+                    onEpisodePlayClick = onCardPlayClick,
                     onEpisodeDetailClick = onEpisodeDetailClick,
                     onEpisodeWatchedChange = onEpisodeWatchedChange,
                     // A folded episode has no card; its row is the current one.
@@ -328,6 +376,8 @@ fun SeriesDetailContent(
                     tapToFocusEpisode = showsEpisodeDetails,
                     episodeLabels = detail.episodeLabels,
                     gapRail = gapRail,
+                    loadError = episodesLoadError,
+                    onRetry = onRetryEpisodes,
                 )
             }
         }
@@ -389,7 +439,7 @@ fun SeriesDetailContent(
                 val markedRow = foldedAnchor ?: selectedEpisode
                 val episodeWatched = markedRow?.userData?.played == true
                 HeroActionStack(
-                    primaryLabel = computePlayLabel(
+                    primaryLabel = playLabel ?: computePlayLabel(
                         resources,
                         detail,
                         nextEpisodeLabel = selectedEpisode?.let {
@@ -507,7 +557,12 @@ fun SeriesDetailContent(
                                     // downloading the whole series while it loads.
                                     enabled = selectedEpisodeContentId == null || onEpisodeDownloadClick != null,
                                     onClick = {
-                                        if (onEpisodeDownloadClick != null && onSeriesDownloadClick != null) {
+                                        val choices = listOfNotNull(
+                                            onEpisodeDownloadClick,
+                                            downloadableSelectedSeason,
+                                            onSeriesDownloadClick,
+                                        )
+                                        if (choices.size > 1) {
                                             showDownloadMenu = true
                                         } else {
                                             (onEpisodeDownloadClick ?: onSeriesDownloadClick)?.invoke()
@@ -529,6 +584,18 @@ fun SeriesDetailContent(
                                             onClick = {
                                                 showDownloadMenu = false
                                                 onEpisodeDownloadClick()
+                                            },
+                                        )
+                                    }
+                                    if (downloadableSelectedSeason != null && onSeasonDownloadClick != null) {
+                                        SiloDropdownMenuItem(
+                                            text = {
+                                                Text(seasonDownloadLabel(resources, downloadableSelectedSeason, isSeasonDownloaded))
+                                            },
+                                            enabled = !isSeasonDownloaded,
+                                            onClick = {
+                                                showDownloadMenu = false
+                                                onSeasonDownloadClick(downloadableSelectedSeason)
                                             },
                                         )
                                     }
@@ -624,12 +691,12 @@ internal fun seriesSeasonSectionTitle(resources: Resources, season: Season?): St
     season?.let { resources.getString(CommonR.string.detail_seasonEpisodes, phoneSeasonLabel(resources, it)) }
         ?: resources.getString(CommonR.string.detail_episodes_title)
 
-// Retained for formatter tests and non-visual accessibility copy even though
-// the iOS-aligned Episodes header no longer renders a season download button.
+// Retained for formatter tests and non-visual accessibility copy.
 internal fun seriesSeasonSectionLabel(resources: Resources, season: Season?): String =
     season?.let { phoneSeasonLabel(resources, it) } ?: resources.getString(CommonR.string.detail_episodes_title)
 
-internal fun seasonDownloadContentDescription(
+/** The Download menu's season item: "Download Season 2", or "Season 2 downloaded" once it is. */
+internal fun seasonDownloadLabel(
     resources: Resources,
     season: Season,
     isDownloaded: Boolean,
@@ -638,9 +705,12 @@ internal fun seasonDownloadContentDescription(
     return if (isDownloaded) {
         resources.getString(CommonR.string.detail_seasonDownloaded, label)
     } else {
-        resources.getString(CommonR.string.detail_downloadSeason, label.displayLowercaseFirst())
+        resources.getString(CommonR.string.detail_downloadSeason, label)
     }
 }
+
+/** An episode card's Play waiting for Resume or Play from Beginning. */
+private data class CardResume(val contentId: String, val position: Double?)
 
 private const val HeroFeedItemKey = "detail-hero"
 private const val EpisodesFeedItemKey = "detail-episodes"

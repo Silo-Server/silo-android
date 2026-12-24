@@ -14,6 +14,8 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
 import org.siloserver.silo.model.catalog.titleRatings
+import org.siloserver.silo.player.isDolbyVision
+import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.tv.ui.components.TvHeroFactToken
 import java.time.Instant
 import java.time.LocalDate
@@ -83,9 +85,8 @@ internal object TvDetailMetadata {
 
     /** Episode editorial facts used by the combined Series page. These mirror
      * tvOS: the episode's air date and runtime replace the Show facts, while
-     * version choices remain directly beneath the episode carousel. The Show's
-     * [ratings] stay, like its content-rating chip, so focusing an episode
-     * never drops the ratings row. */
+     * version choices remain directly beneath the episode carousel. [ratings]
+     * are the episode's own, never the Show's. */
     fun seriesEpisodeFactsLine(
         resources: Resources,
         episode: EpisodeListItem,
@@ -206,9 +207,9 @@ internal object TvDetailMetadata {
         val tokens = mutableListOf<TvHeroFactToken>()
         resolutionLabel(version.resolution)?.let { tokens += TvHeroFactToken.Chip(it) }
         when {
-            TvPlaybackFormatting.isDolbyVision(version) ->
+            version.isDolbyVision() ->
                 tokens += TvHeroFactToken.Chip("DOLBY VISION")
-            TvPlaybackFormatting.isHdr(version) ->
+            version.isHdr() ->
                 tokens += TvHeroFactToken.Chip("HDR")
         }
         primaryAudioLabel(version)?.let { tokens += TvHeroFactToken.Chip(it) }

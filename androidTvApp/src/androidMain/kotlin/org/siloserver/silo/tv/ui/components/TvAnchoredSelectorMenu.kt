@@ -639,8 +639,6 @@ private fun SelectorMenuRow(
                     text = option.detail,
                     style = TvPlayerType.RowDetail,
                     color = visual.content.copy(alpha = 0.6f),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }

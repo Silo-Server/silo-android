@@ -498,6 +498,7 @@ val androidModule = module {
             segmentSkipController = get(),
             sessionLifecycle = get(),
             sleepTimer = get(),
+            remoteDevices = get(),
             subtitlesRepository = get(),
             userItemStatePort = get(),
             finalPlaybackPositionWriter = get(),
@@ -526,12 +527,7 @@ val androidModule = module {
             catalogLanguage = get(),
         )
     }
-    viewModel {
-        RecommendationsViewModel(
-            get(), catalogLanguage = get(),
-            memberships = get<org.siloserver.silo.repository.PersonalDataRepository>().memberships,
-        )
-    }
+    viewModel { RecommendationsViewModel(get(), catalogLanguage = get(), mediaActions = get()) }
     viewModel { SearchViewModel(get()) }
     single {
         org.siloserver.silo.common.settings.BrowsePrefsStore(
@@ -557,6 +553,7 @@ val androidModule = module {
             getOrNull<org.siloserver.silo.repository.port.UserItemStatePort>() ?: org.siloserver.silo.repository.port.NoOpUserItemStatePort,
             seriesTrackChoiceWriter = get(),
             seriesPlaybackReturns = get(),
+            awaitPlayerExit = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()::awaitPlayerExit,
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
@@ -589,7 +586,7 @@ val androidModule = module {
             repository = get(),
             timezoneId = java.util.TimeZone.getDefault().id,
             todayProvider = { java.time.LocalDate.now().toString() },
-            filterStore = org.siloserver.silo.android.ui.screens.calendar.CalendarPrefsStore(androidContext()),
+            filterStore = org.siloserver.silo.common.calendar.CalendarPrefsStore(androidContext()),
         )
     }
     viewModel { params ->

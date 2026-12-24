@@ -54,6 +54,7 @@ sealed class TvHeroFactToken {
         val truncates: Boolean = false,
         val givesWayFirst: Boolean = false,
     ) : TvHeroFactToken()
+    /** A catalog string; an argument can be another one, such as the length in "23 min left". */
     data class ResToken(@StringRes val id: Int, val args: List<Any> = emptyList()) : TvHeroFactToken()
 
     /** Shared-module text (a sports episode's air date), resolved when drawn. */
@@ -121,7 +122,10 @@ internal fun TvFactsRow(
 
 /** The catalog string with its arguments, in the app language. */
 @Composable
-internal fun TvHeroFactToken.ResToken.resolved(): String = stringResource(id, *formatArgs(currentNumberLocale()))
+internal fun TvHeroFactToken.ResToken.resolved(): String {
+    val resolvedArgs = args.map { if (it is TvHeroFactToken.ResToken) it.resolved() else it }
+    return stringResource(id, *copy(args = resolvedArgs).formatArgs(currentNumberLocale()))
+}
 
 /** [TvHeroFactToken.ResToken.args] ready for a format string, numbers written for [locale]. */
 internal fun TvHeroFactToken.ResToken.formatArgs(locale: Locale): Array<Any> =

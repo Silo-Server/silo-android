@@ -101,7 +101,9 @@ fun PlayerSettingsSheet(
 
     val controller = rememberPlayerMenuController(onDismiss)
     var routeOrdinal by rememberSaveable { mutableIntStateOf(SettingsRoute.Root.ordinal) }
-    val route = SettingsRoute.entries[routeOrdinal]
+    // The active player may join a group while the speed menu is open.
+    val route = SettingsRoute.entries[routeOrdinal].takeUnless { it == SettingsRoute.Speed && !showPlaybackSpeed }
+        ?: SettingsRoute.Root
     val toRoot = { routeOrdinal = SettingsRoute.Root.ordinal }
     val handOff = { next: () -> Unit -> controller.dismiss(then = next) }
 
@@ -390,7 +392,7 @@ private fun PlayerStatsSnapshot.summaryLabel(): String {
 
 private fun isSameSpeed(a: Double, b: Double): Boolean = kotlin.math.abs(a - b) < 0.001
 
-private fun formatDelayMs(ms: Int): String = when {
+internal fun formatDelayMs(ms: Int): String = when {
     ms == 0 -> "0 ms"
     ms > 0 -> "+$ms ms"
     else -> "−${-ms} ms"

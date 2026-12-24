@@ -84,6 +84,7 @@ import org.siloserver.silo.tv.ui.components.TvMediaCardActions
 import org.siloserver.silo.tv.ui.components.TvMediaCardContextMenu
 import org.siloserver.silo.tv.ui.components.bidiIsolated
 import org.siloserver.silo.tv.ui.components.tvEpisodeCardWidth
+import org.siloserver.silo.tv.ui.components.tvPlayKey
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.TvRailScrollBehavior
 import org.siloserver.silo.tv.ui.theme.tvRailPinOnFocus
@@ -481,6 +482,10 @@ internal fun TvDetailEpisodeRail(
                         TvDetailHorizontalInset,
                     )
                     .then(edgeKeys)
+                    // Select already plays an episode on the Series page; Play does the same.
+                    .then(
+                        if (usesSeriesGeometry) Modifier.tvPlayKey(episode.contentId) { onEpisodeSelected(episode) } else Modifier,
+                    )
                     .onFocusChanged { focusState ->
                         if (focusState.isFocused) {
                             observedFocusedContentId = episode.contentId

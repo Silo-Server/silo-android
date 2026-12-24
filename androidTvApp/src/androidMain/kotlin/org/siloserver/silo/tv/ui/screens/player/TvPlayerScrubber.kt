@@ -474,8 +474,8 @@ fun TvPlayerScrubber(
                         }
                         .shadow(9.dp, cardShape, clip = false)
                         .clip(cardShape)
-                        .background(TvPlayerChrome.Smoke)
-                        .border(1.dp, TvPlayerChrome.PanelStroke, cardShape)
+                        .background(TvPlayerChrome.PanelGlass)
+                        .border(1.dp, TvPlayerChrome.GlassStroke, cardShape)
                         .padding(5.dp),
                 ) {
                     Image(
@@ -514,6 +514,7 @@ fun TvPlayerScrubber(
         }
         }
 
+        val timeStyle = TvPlayerType.Time.copy(shadow = TvPlayerChrome.TextShadow)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -522,7 +523,7 @@ fun TvPlayerScrubber(
         ) {
             Text(
                 text = formatScrubberTime(labelPositionSec),
-                style = TvPlayerType.Time,
+                style = timeStyle,
                 modifier = Modifier.weight(1f),
             )
             val remainingSec = (durationSec - labelPositionSec).coerceAtLeast(0.0)
@@ -536,7 +537,7 @@ fun TvPlayerScrubber(
                     remaining,
                     endTimeLabel,
                 ).joinToString(" · "),
-                style = TvPlayerType.Time.copy(color = TvPlayerChrome.Graphite),
+                style = timeStyle,
             )
         }
     }
@@ -551,8 +552,8 @@ private fun markerBandColor(kind: MarkerKind): Color = when (kind) {
 }
 
 /**
- * The bar as segments split at chapter starts. Gaps are dropped when a title
- * has so many short chapters that the segments would stop reading as bars.
+ * The bar as segments split at chapter starts. A start too close to the one
+ * before it, or to the end of the bar, gets no gap of its own.
  */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTvSegmentedTrack(
     chapterFractions: List<Float>,
@@ -567,10 +568,17 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTvSegmentedTrac
     val height = size.height
     val radius = androidx.compose.ui.geometry.CornerRadius(height / 2f)
     val gap = 2.dp.toPx()
-    val boundaries = chapterFractions.filter { it > 0.001f && it < 0.999f }.sorted()
-    val edges = (listOf(0f) + boundaries + listOf(1f)).map { it * width }
-    val useGaps = boundaries.isNotEmpty() && edges.zipWithNext().all { (a, b) -> b - a >= height * 2f + gap }
-    val segments = if (useGaps) edges.zipWithNext() else listOf(0f to width)
+    // Not taken from the bar's height: that grows on focus and during a seek,
+    // and the marks on show must not change with it.
+    val minSegment = gap * 2f
+    val edges = buildList {
+        add(0f)
+        chapterFractions.sorted().map { it * width }.forEach { start ->
+            if (start - last() >= minSegment && width - start >= minSegment) add(start)
+        }
+        add(width)
+    }
+    val segments = edges.zipWithNext()
     segments.forEachIndexed { index, (rawStart, rawEnd) ->
         val start = if (index == 0) rawStart else rawStart + gap / 2f
         val end = if (index == segments.lastIndex) rawEnd else rawEnd - gap / 2f
@@ -621,7 +629,7 @@ private fun formatScrubberTime(seconds: Double): String = formatTimelineClock(se
 private fun formatRemainingTime(secondsRemaining: Double): String =
     "−${formatTimelineClock(secondsRemaining.coerceAtLeast(0.0))}"
 
-private fun formatTimelineClock(seconds: Double): String {
+internal fun formatTimelineClock(seconds: Double): String {
     if (seconds <= 0 || seconds.isNaN()) return LocaleFormat.clock(0, 0, 0)
     val total = seconds.toInt()
     val h = total / 3600

@@ -174,6 +174,13 @@ class HomeViewModel(
                         // Invalidate reads that began before this save. A failed
                         // or partial refresh must keep the confirmed choices.
                         fetchGeneration++
+                        if (layout.isReset) {
+                            _uiState.update {
+                                it.copy(sections = emptyList(), hasHiddenRows = false, isLoading = true, isRefreshing = false)
+                            }
+                            loadSections()
+                            return@collect
+                        }
                         _uiState.update {
                             it.copy(
                                 sections = layout.arrange(it.sections),

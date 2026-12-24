@@ -7,7 +7,7 @@ import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.model.playback.withPendingSeriesSubtitleChoice
 import org.siloserver.silo.model.playback.withPendingSeriesAudioChoice
-import org.siloserver.silo.model.playback.matchesSignature
+import org.siloserver.silo.model.playback.matching
 import kotlinx.coroutines.flow.stateIn
 
 import androidx.lifecycle.ViewModel
@@ -331,7 +331,7 @@ internal fun sessionTracksConsistentWithSeriesChoice(
             signature != null -> {
                 val expected = org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates(
                     version.subtitleTracks.orEmpty(),
-                ).firstOrNull { it.matchesSignature(signature) }?.selectionIndex
+                ).matching(signature)?.selectionIndex
                 expected == null || index == expected
             }
             else -> true

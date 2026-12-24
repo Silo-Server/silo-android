@@ -1366,6 +1366,7 @@ fun PrimaryPillButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Filled.PlayArrow,
     /** Fraction of the pill shaded behind the icon and label. */
     progress: Float? = null,
     /**
@@ -1409,7 +1410,7 @@ fun PrimaryPillButton(
             ) {
                 // iOS PhonePrimaryPillButton: icon 17pt bold, label 17pt semibold, spacing 10.
                 Icon(
-                    imageVector = if (remoteStatus == null) Icons.Filled.PlayArrow else Icons.Filled.OndemandVideo,
+                    imageVector = if (remoteStatus == null) icon else Icons.Filled.OndemandVideo,
                     contentDescription = null,
                     modifier = Modifier.size(17.dp),
                 )
@@ -1685,6 +1686,7 @@ fun HeroActionStack(
     primaryProgress: Float? = null,
     /** See [PrimaryPillButton]'s `playsOnConnectedTv`. */
     playsOnConnectedTv: Boolean = true,
+    primaryIcon: ImageVector = Icons.Filled.PlayArrow,
 ) {
     var showResumeDialog by remember { mutableStateOf(false) }
     Column(
@@ -1698,6 +1700,7 @@ fun HeroActionStack(
                 onClick = { if (onPlayFromBeginning != null) showResumeDialog = true else onPlay() },
                 progress = primaryProgress,
                 playsOnConnectedTv = playsOnConnectedTv,
+                icon = primaryIcon,
             )
         }
         Row(
@@ -1773,30 +1776,48 @@ fun HeroActionStack(
     }
 
     if (showResumeDialog && onPlay != null && onPlayFromBeginning != null) {
-        val stoppedAt = resumeStoppedAtLabel
-        SiloDialog(
-            title = stringResource(CommonR.string.detail_resumeDialog_title),
-            message = stoppedAt?.let { stringResource(CommonR.string.detail_resumeDialog_stoppedAt, it) },
-            onDismissRequest = { showResumeDialog = false },
-            actions = listOf(
-                SiloDialogAction(
-                    label = stringResource(CommonR.string.detail_resumeDialog_resume),
-                    style = SiloDialogActionStyle.Primary,
-                    onClick = {
-                        showResumeDialog = false
-                        onPlay()
-                    },
-                ),
-                SiloDialogAction(
-                    label = stringResource(CommonR.string.detail_resumeDialog_playFromBeginning),
-                    onClick = {
-                        showResumeDialog = false
-                        onPlayFromBeginning()
-                    },
-                ),
-            ),
+        ResumePlaybackDialog(
+            stoppedAtLabel = resumeStoppedAtLabel,
+            onResume = onPlay,
+            onPlayFromBeginning = onPlayFromBeginning,
+            onDismiss = { showResumeDialog = false },
         )
     }
+}
+
+/**
+ * Asks whether to resume a partly watched title or play it from the
+ * beginning. Either choice closes the dialog first.
+ */
+@Composable
+internal fun ResumePlaybackDialog(
+    stoppedAtLabel: String?,
+    onResume: () -> Unit,
+    onPlayFromBeginning: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SiloDialog(
+        title = stringResource(CommonR.string.detail_resumeDialog_title),
+        message = stoppedAtLabel?.let { stringResource(CommonR.string.detail_resumeDialog_stoppedAt, it) },
+        onDismissRequest = onDismiss,
+        actions = listOf(
+            SiloDialogAction(
+                label = stringResource(CommonR.string.detail_resumeDialog_resume),
+                style = SiloDialogActionStyle.Primary,
+                onClick = {
+                    onDismiss()
+                    onResume()
+                },
+            ),
+            SiloDialogAction(
+                label = stringResource(CommonR.string.detail_resumeDialog_playFromBeginning),
+                onClick = {
+                    onDismiss()
+                    onPlayFromBeginning()
+                },
+            ),
+        ),
+    )
 }
 
 // ── Section header ────────────────────────────────────────────

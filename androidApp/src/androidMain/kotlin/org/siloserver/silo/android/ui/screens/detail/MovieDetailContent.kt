@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.detail
 import org.siloserver.silo.android.ui.navigation.rememberDetailListState
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.android.ui.screens.collections.rememberCollectionPicker
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.localizedResources
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.android.ui.components.MediaActionRow
@@ -86,6 +87,8 @@ fun MovieDetailContent(
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
+    /** Says what Play does, where that is not to play or resume here. */
+    playLabel: String? = null,
     primaryProgress: Float?,
     onFavoriteClick: () -> Unit,
     onWatchlistClick: () -> Unit,
@@ -105,6 +108,9 @@ fun MovieDetailContent(
     episodes: List<EpisodeListItem> = emptyList(),
     episodesBySeason: Map<Int, List<EpisodeListItem>> = emptyMap(),
     isLoadingEpisodes: Boolean = false,
+    /** Why the seasons or episodes are missing or old, with a way to read them again. */
+    episodesLoadError: UiText? = null,
+    onRetryEpisodes: () -> Unit = {},
     onSeasonSelected: (Int) -> Unit = {},
     onEpisodeDetailClick: (String) -> Unit = {},
     onEpisodeWatchedChange: (String, Boolean) -> Unit = { _, _ -> },
@@ -239,7 +245,7 @@ fun MovieDetailContent(
                 },
             ) {
                 HeroActionStack(
-                    primaryLabel = computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null),
+                    primaryLabel = playLabel ?: computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null),
                     onPlay = onPlayClick,
                     onPlayFromBeginning = onPlayFromBeginning,
                     resumeStoppedAtLabel = resumeStoppedAtLabel,
@@ -295,7 +301,7 @@ fun MovieDetailContent(
         // an empty (or failed) season must still show the chips so the user
         // can switch back, mirroring SeriesDetailContent. Gating on episodes
         // alone stranded the user with no way out of an empty season.
-        if (detail.type == "episode" && (seasons.isNotEmpty() || episodes.isNotEmpty() || isLoadingEpisodes)) {
+        if (detail.type == "episode" && (seasons.isNotEmpty() || episodes.isNotEmpty() || isLoadingEpisodes || episodesLoadError != null)) {
             item(contentType = "detail-episodes") {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     if (seasons.isNotEmpty()) {
@@ -330,6 +336,8 @@ fun MovieDetailContent(
                         showsSeasonSelector = false,
                         allowsSeasonPaging = false,
                         episodeLabels = detail.episodeLabels,
+                        loadError = episodesLoadError,
+                        onRetry = onRetryEpisodes,
                     )
                 }
             }

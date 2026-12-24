@@ -168,6 +168,8 @@ fun TvSkylineSectionFeed(
         if (it.isTvProgressRow()) TvRowStyle.Backdrop else TvRowStyle.Poster
     },
     cardActions: (ResolvedSection, SectionItem) -> TvMediaCardActions = { _, _ -> TvMediaCardActions() },
+    /** The one library this page shows; the remote's Play button starts titles in it. */
+    playLibraryId: Int? = null,
     /** A non-null action replaces [onItemClick] while preserving detail-return tracking. */
     clickActionForSection: (ResolvedSection, SectionItem) -> (() -> Unit)? = { _, _ -> null },
     /**
@@ -265,6 +267,7 @@ fun TvSkylineSectionFeed(
                     item = item,
                     rowTitle = section.title,
                     rowIdentity = section.id,
+                    isContinueWatching = section.isTvContinueWatchingRow(),
                 )
             }
         }
@@ -276,7 +279,7 @@ fun TvSkylineSectionFeed(
         initialMarqueeSeed?.rowIdentity,
     ) {
         val seed = initialMarqueeSeed ?: return@LaunchedEffect
-        marquee.seedInitialPreview(seed.item, seed.rowTitle, seed.rowIdentity)
+        marquee.seedInitialPreview(seed.item, seed.rowTitle, seed.rowIdentity, seed.isContinueWatching)
     }
 
     val rowBandState = rememberLazyListState()
@@ -479,7 +482,7 @@ fun TvSkylineSectionFeed(
     // collection card previews [item] as a stand-in built from its poster.
     val onItemFocused: (SectionItem, String, ResolvedSection, Int, Int) -> Unit =
         { item, returnItemId, section, rowIndex, itemIndex ->
-        marquee.preview(item, section.title, section.id)
+        marquee.preview(item, section.title, section.id, section.isTvContinueWatchingRow())
         focusedRowIndex = rowIndex
         focusedSectionId = section.id
         focusedItemIndex = itemIndex
@@ -1196,6 +1199,8 @@ fun TvSkylineSectionFeed(
                                 onItemFocused(item, section.tvReturnItemId(item), section, rowIndex, itemIndex)
                             },
                             cardActions = { item -> cardActions(section, item) },
+                            playKeyStartsCards = true,
+                            playLibraryId = section.libraryIdInt ?: playLibraryId,
                             longClickAction = { item ->
                                 longClickActionForSection(section, item)
                             },
@@ -1236,6 +1241,7 @@ private data class TvSkylineMarqueeSeed(
     val item: SectionItem,
     val rowTitle: String,
     val rowIdentity: String,
+    val isContinueWatching: Boolean,
 )
 
 /** The hero art box and the marquee logo slot in pixels at the display's density. */

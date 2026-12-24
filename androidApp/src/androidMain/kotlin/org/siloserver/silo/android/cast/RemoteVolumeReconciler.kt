@@ -39,6 +39,10 @@ internal class RemoteVolumeReconciler {
         pendingVolumes.clear()
     }
 
+    fun clearMute() {
+        pendingMutes.clear()
+    }
+
     fun clear() {
         pendingVolumes.clear()
         pendingMutes.clear()
