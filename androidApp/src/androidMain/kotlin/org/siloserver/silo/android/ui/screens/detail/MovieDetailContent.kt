@@ -29,6 +29,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -139,10 +142,12 @@ fun MovieDetailContent(
     val audioTracks = selectedVersion?.audioTracks.orEmpty()
     val subtitleTracks = selectedVersion?.subtitleTracks.orEmpty()
     val hasTrackSelectors = detail.versions.isNotEmpty()
+    var mediaInfoExpanded by rememberSaveable(detail.contentId) { mutableStateOf(false) }
     val target = MetadataTarget(detail.contentId, detail.type, detail.title, series = detail.seriesId)
     val hasOverflow = detail.type == "movie" || onSeriesClick != null || partyAction != null || (LocalManagement.current != null && target.supported)
 
     val resources = localizedResources()
+    val mediaInfo = remember(resources, selectedVersion) { mediaInfoOf(resources, selectedVersion) }
     val eyebrow = if (detail.type == "episode") {
         HeroMetadata.episodeEyebrow(resources, detail)
     } else {
@@ -403,6 +408,16 @@ fun MovieDetailContent(
         item(contentType = "detail-facts") {
             // Header renders inside DetailFactsList, gated on having facts.
             DetailFactsList(detail = detail, runtimeMinutes = selectedRuntimeMinutes)
+        }
+
+        if (mediaInfo != null) {
+            item(contentType = "detail-media-info") {
+                MediaInfoSection(
+                    info = mediaInfo,
+                    expanded = mediaInfoExpanded,
+                    onExpandedChange = { mediaInfoExpanded = it },
+                )
+            }
         }
 
         item(contentType = "detail-spacer") {

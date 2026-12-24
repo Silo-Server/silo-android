@@ -2158,7 +2158,12 @@ fun DetailFactsList(
 
     SectionHeader(title = stringResource(CommonR.string.detail_details))
     Spacer(modifier = Modifier.height(14.dp))
+    DetailFactRows(rows, modifier)
+}
 
+/** Label and value rows with a thin divider between them. */
+@Composable
+internal fun DetailFactRows(rows: List<Pair<String, String>>, modifier: Modifier = Modifier) {
     val labels = rows.map { (label, _) -> label.displayUppercase() }
     val labelStyle = LocalTextStyle.current.merge(FactLabelStyle)
     val labelColumnWidth = factLabelColumnWidth(labels, labelStyle)

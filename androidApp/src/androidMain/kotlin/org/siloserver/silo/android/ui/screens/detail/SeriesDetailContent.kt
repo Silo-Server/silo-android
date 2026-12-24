@@ -32,6 +32,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -210,6 +211,9 @@ fun SeriesDetailContent(
     // replacing it with a skeleton (and repainting different names) on every
     // horizontal episode selection.
     val resources = localizedResources()
+    val mediaInfoVersion = loadedSelectedEpisodeDetail?.versions?.getOrNull(selectedVersionIndex)
+    val mediaInfo = remember(resources, mediaInfoVersion) { mediaInfoOf(resources, mediaInfoVersion) }
+    var mediaInfoExpanded by rememberSaveable(detail.contentId) { mutableStateOf(false) }
     val seriesCastNames = remember(detail.contentId, detail.cast) {
         detail.cast.take(3).map { it.name }.takeIf { it.isNotEmpty() }?.joinToString(separator = ", ")
     }
@@ -676,11 +680,25 @@ fun SeriesDetailContent(
             DetailFactsList(detail = detail)
         }
 
-        item(contentType = "detail-similar") {
-            SimilarRail(
-                items = similarItems,
-                onSelect = onSimilarItemClick,
-            )
+        // Skip it when empty so it leaves no extra gap above Media Info.
+        if (similarItems.isNotEmpty()) {
+            item(contentType = "detail-similar") {
+                SimilarRail(
+                    items = similarItems,
+                    onSelect = onSimilarItemClick,
+                )
+            }
+        }
+
+        if (mediaInfo != null) {
+            item(contentType = "detail-media-info") {
+                MediaInfoSection(
+                    info = mediaInfo,
+                    expanded = mediaInfoExpanded,
+                    onExpandedChange = { mediaInfoExpanded = it },
+                    episodeCode = selectedEpisode?.let { episodeNumberText(resources, it, detail.episodeLabels) },
+                )
+            }
         }
 
         item(contentType = "detail-spacer") {
