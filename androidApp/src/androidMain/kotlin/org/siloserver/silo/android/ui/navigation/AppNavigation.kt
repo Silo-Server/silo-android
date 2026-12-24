@@ -59,6 +59,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import org.siloserver.silo.android.ui.components.LocalDownloadedContentIds
+import org.siloserver.silo.android.ui.components.rememberDownloadedContentIds
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -897,6 +899,7 @@ fun AppNavigation(
         LocalAudiobookSession provides audiobookSession,
         LocalTabBarMotion provides tabBarMotion,
         LocalGlassBackdrop provides glassBackdrop,
+        LocalDownloadedContentIds provides rememberDownloadedContentIds(),
     ) {
     // Menus open in their own window over this one, and their glass samples it.
     // It is only captured while a menu is open.

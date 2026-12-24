@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.ui.components.DownloadedMark
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.PosterGridSkeleton
@@ -402,6 +403,7 @@ fun MediaGridItem(
                 prefs = overlayState.prefs,
                 watchStatus = CardWatchStatus.of(userState),
             )
+            DownloadedMark(item.contentId)
         }
 
         androidx.compose.material3.Text(
