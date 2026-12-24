@@ -107,6 +107,7 @@ import org.siloserver.silo.tv.ui.components.bidiIsolated
 import org.siloserver.silo.tv.ui.components.rememberAmbientBackdropTintState
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFocusAcquisitionBudgetMillis
+import org.siloserver.silo.tv.ui.focus.TvFocusTargetState
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
 import org.siloserver.silo.tv.ui.focus.TvReturnRelocation
@@ -543,6 +544,7 @@ fun TvCalendarScreen(
                     shelfFocusRequest = 0
                     shelfFocusItemIndex = 0
                 },
+                isRestoringCard = { returnPending },
                 onItemFocused = { date, item, index, focused ->
                     if (focused) {
                         tintState.set(null, item.posterUrl)
@@ -1074,6 +1076,12 @@ private fun CalendarList(
     shelfFocusRequest: Int,
     shelfFocusItemIndex: Int,
     onShelfFocusConsumed: () -> Unit,
+    /**
+     * True while the screen brings focus back to a card and has scrolled to its
+     * day itself. Android can park focus on another day in between, and
+     * snapping to that one would undo the scroll.
+     */
+    isRestoringCard: () -> Boolean,
     onItemFocused: (date: String, item: CalendarItem, index: Int, focused: Boolean) -> Unit,
     onItemClicked: (date: String, item: CalendarItem, index: Int) -> Unit,
     onOpenItemDetailSelection: (
@@ -1094,7 +1102,7 @@ private fun CalendarList(
     val firstFocusableDayIndex = state.weekDates.indexOfFirst { state.itemsFor(it).isNotEmpty() }
     val onShelfFocused: (Int) -> Unit = { index ->
         // Item zero is the filter/week control shell.
-        if (!isReturningToControls) {
+        if (!isReturningToControls && !isRestoringCard()) {
             snapScope.launch { listState.animateScrollToItem(index + 1) }
         }
     }
@@ -1317,20 +1325,29 @@ private fun DayShelf(
     // — otherwise, after the shelf has been scrolled horizontally, the first
     // card may be off-screen and the request is dropped.
     val targetCardIndex = focusItemIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+    val targetItemId by rememberUpdatedState(items.getOrNull(targetCardIndex)?.contentId)
     var shelfHasFocus by remember { mutableStateOf(false) }
+    var focusedItemId by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(focusRequest) {
         if (focusRequest > 0 && items.isNotEmpty()) {
+            val requestedItemId = targetItemId
             rowState.scrollToItem(targetCardIndex)
             // onFocusApplied() retires the pending request. Retiring it after a
             // claim that was dropped loses the request entirely — nothing
             // focused and nothing left to retry it — so it now fires only on
-            // observed acquisition. The shelf already reports its own focus.
+            // observed acquisition. By the card, not the shelf: on the way back
+            // from a title, Android can park focus on another card of this shelf
+            // first. A reload can also take the card away or shift it. The ask
+            // ends there, and the screen asks again for where the card went.
             val landed = requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },
                 requestFocus = targetCardFocusRequester::requestFocus,
-                isFocused = { shelfHasFocus },
+                isFocused = { targetItemId == requestedItemId && focusedItemId == requestedItemId },
+                targetState = {
+                    if (targetItemId == requestedItemId) TvFocusTargetState.Ready else TvFocusTargetState.Disposed
+                },
             )
             if (landed == TvObservedFocusResult.Focused) onFocusApplied()
         }
@@ -1375,7 +1392,14 @@ private fun DayShelf(
                         // so one mechanism serves both a week-strip day
                         // selection and a restored return.
                         focusRequester = targetCardFocusRequester.takeIf { index == targetCardIndex },
-                        onFocusChanged = { focused -> onItemFocusChanged(item, index, focused) },
+                        onFocusChanged = { focused ->
+                            if (focused) {
+                                focusedItemId = item.contentId
+                            } else if (focusedItemId == item.contentId) {
+                                focusedItemId = null
+                            }
+                            onItemFocusChanged(item, index, focused)
+                        },
                         onClick = {
                             onItemClicked(item, index)
                             // Identity still comes from the event contentId,
