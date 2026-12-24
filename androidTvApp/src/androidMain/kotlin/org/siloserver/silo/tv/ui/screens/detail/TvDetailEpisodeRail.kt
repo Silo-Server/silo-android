@@ -183,6 +183,8 @@ internal fun TvDetailEpisodeRail(
     onDirectionUp: (() -> Boolean)? = null,
     usesSeriesGeometry: Boolean = false,
     carouselJump: TvEpisodeCarouselJump? = null,
+    /** Sits on the card focus enters the rail at, for the page to focus on a return. */
+    entryFocusRequester: FocusRequester? = null,
     hasPreviousEpisodes: Boolean = false,
     hasNextEpisodes: Boolean = false,
     carouselLoadError: Boolean = false,
@@ -223,7 +225,7 @@ internal fun TvDetailEpisodeRail(
     }
     // Default focus target: the remembered episode, falling back to current.
     // Mirrors tvOS's focusedEpisodeContentId plus its suggestedEpisode entry.
-    val defaultFocusRequester = remember { FocusRequester() }
+    val defaultFocusRequester = entryFocusRequester ?: remember { FocusRequester() }
     var observedFocusedContentId by remember { mutableStateOf<String?>(null) }
 
     // The jump can arrive before its season joins the continuous rail (the
