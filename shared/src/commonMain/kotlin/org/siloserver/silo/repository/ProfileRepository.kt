@@ -83,6 +83,10 @@ open class ProfileRepository(
     open suspend fun updateProfile(id: String, request: UpdateProfileRequest): ApiResult<Profile> =
         householdManagement.run { profileApi.updateProfile(id, request, it) }
 
+    /** Uploads a profile's picture, as the household manager while manage mode is on. */
+    open suspend fun uploadAvatar(id: String, jpeg: ByteArray): ApiResult<Profile> =
+        householdManagement.run { profileApi.uploadAvatar(id, jpeg, it) }
+
     /** Updates the selected profile as itself, even while manage mode is on. */
     suspend fun updateActiveProfile(request: UpdateProfileRequest): ApiResult<Profile> {
         val profileId = getActiveProfileId()

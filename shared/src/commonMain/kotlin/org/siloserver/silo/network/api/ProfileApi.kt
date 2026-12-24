@@ -2,6 +2,8 @@ package org.siloserver.silo.network.api
 
 import io.ktor.client.*
 import io.ktor.client.request.*
+import io.ktor.client.request.forms.MultiPartFormDataContent
+import io.ktor.client.request.forms.formData
 import io.ktor.http.*
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.profile.*
@@ -142,6 +144,20 @@ class ProfileApi(
             contentType(ContentType.Application.Json)
             setBody(update.toJsonObject())
         }.map { profile -> profile.toProfile() }
+
+    /** Replaces a profile's picture. Set only when [ProfilesResponse.avatarUploadEnabled]; never replayed. */
+    suspend fun uploadAvatar(id: String, jpeg: ByteArray, actingAs: HouseholdManager? = null): ApiResult<Profile> =
+        exchange<ProfileV2>(
+            "/api/v2/profiles/${id.encodeURLPathPart()}/avatar", HttpMethod.Put, HttpStatusCode.OK,
+            nonRetryable = true, actingAs = actingAs,
+        ) {
+            setBody(MultiPartFormDataContent(formData {
+                append("avatar", jpeg, Headers.build {
+                    append(HttpHeaders.ContentType, ContentType.Image.JPEG.toString())
+                    append(HttpHeaders.ContentDisposition, "filename=\"avatar.jpg\"")
+                })
+            }))
+        }.map { it.toProfile() }
 
     suspend fun deleteProfile(id: String, actingAs: HouseholdManager? = null): ApiResult<Unit> =
         exchange(
@@ -291,12 +307,14 @@ private data class ProfileCollectionV2(
     /** How many profiles the account may have; absent when the server did not say. */
     @SerialName("max_profiles") val maxProfiles: Int? = null,
     @SerialName("farm_avatars_supported") val farmAvatarsSupported: Boolean = false,
+    @SerialName("avatar_upload_enabled") val avatarUploadEnabled: Boolean = false,
     @SerialName("requests_allowed_supported") val requestsAllowedSupported: Boolean = false,
 ) {
     fun toResponse() = ProfilesResponse(
         profiles = items.map { it.toProfile() },
         maxProfiles = maxProfiles,
         farmAvatarsSupported = farmAvatarsSupported,
+        avatarUploadEnabled = avatarUploadEnabled,
         requestsAllowedSupported = requestsAllowedSupported,
     )
 }
