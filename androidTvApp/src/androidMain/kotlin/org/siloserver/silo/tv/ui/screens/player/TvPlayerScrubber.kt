@@ -83,12 +83,13 @@ import org.siloserver.silo.domain.player.MarkerTimeline
  * derive "tap" vs "hold" from press duration (a single short press without
  * a long-press timer firing = tap; a held press triggers timeline auto-seek).
  *
- * - **Tap left/right** (idle): ±10 s quick skip via [onSkipBack] / [onSkipForward].
- * - **Tap left/right** (timeline scrub): ±10 s nudge of the in-flight preview.
+ * - **Tap left/right** (playing): ±10 s quick skip via [onSkipBack] / [onSkipForward].
+ * - **Tap left/right** (paused): ±10 s step of a preview; nothing seeks until OK.
  * - **Hold left/right**: enter timeline auto-seek at 1x on the shared
  *   [TvSeekRateLadder]; tap again to step the rate, as on tvOS.
  * - **OK / Select**: play from an in-flight preview, otherwise toggle play/pause.
- * - **Back / Down**: cancel the preview / move focus to transport.
+ * - **Back / Down**: cancel the preview / move focus to transport, which drops a
+ *   preview over a paused picture and commits one over a playing one.
  *
  * Visual layout follows the spec: 7 dp track unfocused → 12 dp during
  * timeline scrub, 30 dp puck unfocused → 42 dp focused/scrubbing, chapter
@@ -126,8 +127,13 @@ fun TvPlayerScrubber(
     markers: MarkerTimeline = MarkerTimeline.EMPTY,
     onSkipBack: () -> Unit,
     onSkipForward: () -> Unit,
-    // Resolved video intervals; a tap while scrubbing nudges the preview by
-    // the same step the idle skip would take.
+    /**
+     * Steps the preview by this many seconds, opening it if needed. Taps use it
+     * while paused: Center pauses in one press, and the arrows then look for a
+     * spot without a mode of their own. Null in a Watch Party, where taps seek.
+     */
+    onNudgeScrub: ((Double) -> Unit)? = null,
+    // Resolved video intervals; a step of the preview is as long as the skip.
     skipBackSeconds: Int = 10,
     skipForwardSeconds: Int = 30,
     onBeginScrub: () -> Unit,
@@ -227,12 +233,13 @@ fun TvPlayerScrubber(
     }
 
     // Cancel any in-flight scrub on focus loss when the shell asks us to
-    // (HUD opens, screen exit). Otherwise treat blur as commit.
+    // (HUD opens, screen exit) or the picture is paused, where the viewer was
+    // only looking. Otherwise treat blur as commit.
     LaunchedEffect(isFocused) {
         if (!isFocused && (isScrubbing || isTimelineScrubbing)) {
             isTimelineScrubbing = false
             stopAutoSeek()
-            if (cancelOnBlur) onCancelScrub() else onCommitScrub()
+            if (cancelOnBlur || isPaused) onCancelScrub() else onCommitScrub()
         }
     }
 
@@ -297,22 +304,19 @@ fun TvPlayerScrubber(
                             val direction = if (event.key == Key.DirectionLeft) -1 else 1
                             if (isUp) {
                                 // Release before the first repeat: this was a
-                                // tap. An interval skip in idle, a nudge of the
-                                // in-flight preview, or a rate bump in auto-seek.
+                                // tap. An interval skip while playing, a step of
+                                // the preview while paused, or a rate bump in
+                                // auto-seek.
                                 if (pendingTapDirection == direction) {
                                     pendingTapDirection = 0
                                     when {
                                         autoSeekRate != 0 -> bumpRate(direction)
-                                        // Nudges match the transport skips,
-                                        // mirroring tvOS scrubForwardStep /
-                                        // scrubBackwardStep.
-                                        isTimelineScrubbing -> onUpdateScrub(
-                                            scrubPreviewSec + if (direction < 0) {
-                                                -skipBackSeconds.toDouble()
-                                            } else {
-                                                skipForwardSeconds.toDouble()
-                                            },
-                                        )
+                                        isPaused && onNudgeScrub != null && durationSec > 0 -> {
+                                            isTimelineScrubbing = true
+                                            onNudgeScrub(
+                                                if (direction < 0) -skipBackSeconds.toDouble() else skipForwardSeconds.toDouble(),
+                                            )
+                                        }
                                         direction < 0 -> onSkipBack()
                                         else -> onSkipForward()
                                     }

@@ -3587,7 +3587,7 @@ class TvPlayerViewModel(
                                     roomPlaying = false
                                 }
                                 _uiState.update {
-                                    it.copy(
+                                    it.withoutScrubPreview().copy(
                                 isLoading = false,
                                 error = null,
                                 contentId = contentId,
@@ -4971,7 +4971,7 @@ class TvPlayerViewModel(
         if (roomId != null) return
         resetPassOutStreak()
         playIntentRevision++
-        _uiState.update { it.copy(isPaused = !it.isPaused) }
+        _uiState.update { it.withPaused(!it.isPaused) }
     }
 
     /**
@@ -4981,8 +4981,18 @@ class TvPlayerViewModel(
      * `mediaController.playWhenReady`.
      */
     fun setPaused(paused: Boolean) {
-        _uiState.update { if (it.isPaused == paused) it else it.copy(isPaused = paused) }
+        _uiState.update { if (it.isPaused == paused) it else it.withPaused(paused) }
     }
+
+    private fun UiState.withPaused(paused: Boolean): UiState =
+        if (paused) copy(isPaused = true) else withoutScrubPreview().copy(isPaused = false)
+
+    /**
+     * Any real seek, play or new load ends the timeline's preview, whoever asked for it.
+     * One left up would show a place the picture is not at, and the next OK
+     * would jump there.
+     */
+    private fun UiState.withoutScrubPreview(): UiState = copy(isScrubbing = false, scrubPreviewSec = 0.0)
 
     /**
      * A viewer's deadband-free seek: it resets the still-watching count.
@@ -5055,7 +5065,7 @@ class TvPlayerViewModel(
         )
         val targetSec = pending.targetPositionMs / 1_000.0
         armSeekPresentation(pending.committedPositionMs ?: quickSkipOriginMs, pending.targetPositionMs, nowMs)
-        _uiState.update { it.copy(position = targetSec) }
+        _uiState.update { it.withoutScrubPreview().copy(position = targetSec) }
         if (startsBurst && canSeekAtOnce(targetSec)) {
             quickSkipAccumulator.commitNow()?.let { commit -> executeSeekTarget(commit.targetPositionMs / 1_000.0) }
         }
@@ -5103,7 +5113,7 @@ class TvPlayerViewModel(
             targetSourceMs = (target * 1_000.0).toLong().coerceAtLeast(0L),
             nowMs = nowMs,
         )
-        _uiState.update { it.copy(position = target) }
+        _uiState.update { it.withoutScrubPreview().copy(position = target) }
         executeSeekTarget(target)
     }
 
@@ -7378,6 +7388,18 @@ class TvPlayerViewModel(
         }
     }
 
+    /** Steps the preview by [deltaSec], opening it at the playback position when none is up. */
+    fun nudgeScrub(deltaSec: Double) {
+        _uiState.update {
+            val from = if (it.isScrubbing) it.scrubPreviewSec else it.position
+            it.copy(
+                isScrubbing = true,
+                scrubPreviewSec = clampTvScrubPreview(from + deltaSec, it.duration),
+                showControls = true,
+            )
+        }
+    }
+
     fun commitScrub(): Double {
         resetPassOutStreak()
         val target = _uiState.value.scrubPreviewSec
@@ -7386,7 +7408,7 @@ class TvPlayerViewModel(
     }
 
     fun cancelScrub() {
-        _uiState.update { it.copy(isScrubbing = false, scrubPreviewSec = 0.0) }
+        _uiState.update { it.withoutScrubPreview() }
     }
 
     fun setControlsVisible(visible: Boolean) {

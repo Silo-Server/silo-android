@@ -1255,10 +1255,10 @@ fun TvPlayerScreen(
         }
     }
 
-    // The last Back press a pill answered in the key bridge: [0] its downTime,
+    // The last Back press a pill or a scrub answered in the key bridge: [0] its downTime,
     // [1] the eventTime of its latest key event the bridge saw, [2] 1 until
     // the bridge sees it released. Where the system also delivers that press
-    // to the BackHandler below, the pill is already gone by then, so the
+    // to the BackHandler below, what took it is already gone by then, so the
     // handler has to recognise the press instead of acting on it again
     // (hiding the controls or leaving). The handler runs on release, which
     // can reach it before the bridge, so a press held past the window still
@@ -1320,10 +1320,16 @@ fun TvPlayerScreen(
     }
 
     DisposableEffect(viewModel, watchParty) {
-        // The downTime of the Back press a pill answered. The rest of that
-        // press is the pill's, even after the hidden pill has recomposed: its
+        // The downTime of the Back press a pill or a scrub answered. The rest of
+        // that press is theirs, even after the hidden pill has recomposed: its
         // UP must not reach the transport's Back below.
         var pillBackDownTime = -1L
+        fun claimBackPress(event: KeyEvent) {
+            pillBackDownTime = event.downTime
+            pillAnsweredBackPress[0] = event.downTime
+            pillAnsweredBackPress[1] = event.eventTime
+            pillAnsweredBackPress[2] = 1L
+        }
         val handler: (KeyEvent) -> Boolean = handler@{ event ->
             val playerState = viewModel.uiState.value
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
@@ -1510,6 +1516,18 @@ fun TvPlayerScreen(
                 return@handler false
             }
 
+            // Back drops a scrub's preview, and the whole press is spent on that:
+            // the BackHandler would find no scrub left and leave a paused player.
+            if (playerState.isScrubbing &&
+                event.keyCode == KeyEvent.KEYCODE_BACK &&
+                event.action == KeyEvent.ACTION_DOWN &&
+                event.repeatCount == 0
+            ) {
+                viewModel.cancelScrub()
+                claimBackPress(event)
+                return@handler true
+            }
+
             // Back takes a timed skip pill down and resolves its range.
             // Consumed so the press cannot also hide the controls or exit
             // playback; afterwards no timed pill is showing, so a second Back
@@ -1532,10 +1550,7 @@ fun TvPlayerScreen(
                 // pill has gone.
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     timedSkipPillDismiss()
-                    pillBackDownTime = event.downTime
-                    pillAnsweredBackPress[0] = event.downTime
-                    pillAnsweredBackPress[1] = event.eventTime
-                    pillAnsweredBackPress[2] = 1L
+                    claimBackPress(event)
                 }
                 return@handler true
             }
@@ -1552,10 +1567,7 @@ fun TvPlayerScreen(
             ) {
                 if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return@handler true
                 if (viewModel.onBufferingBack()) {
-                    pillBackDownTime = event.downTime
-                    pillAnsweredBackPress[0] = event.downTime
-                    pillAnsweredBackPress[1] = event.eventTime
-                    pillAnsweredBackPress[2] = 1L
+                    claimBackPress(event)
                     return@handler true
                 }
             }
@@ -1663,15 +1675,7 @@ fun TvPlayerScreen(
                 !playerState.showNextUp &&
                 !latestShowPartyPanel
             ) {
-                if (event.action == KeyEvent.ACTION_UP) {
-                    // While scrubbing, Back cancels the in-flight scrub (drop the
-                    // preview, keep playing) rather than hiding the whole overlay.
-                    if (playerState.isScrubbing) {
-                        viewModel.cancelScrub()
-                    } else {
-                        viewModel.setControlsVisible(false)
-                    }
-                }
+                if (event.action == KeyEvent.ACTION_UP) viewModel.setControlsVisible(false)
                 return@handler true
             }
 
@@ -2767,6 +2771,7 @@ fun TvPlayerScreen(
                             )
                         },
                         onUpdateScrub = { sec -> viewModel.updateScrubPreview(sec) },
+                        onNudgeScrub = if (watchParty == null) viewModel::nudgeScrub else null,
                         onCommitScrub = {
                             val targetSec = viewModel.commitScrub()
                             if (!canSeekInRoom) return@TvPlayerIdleOverlay
@@ -3449,6 +3454,7 @@ private fun TvPlayerIdleOverlay(
     onSkipForward: () -> Unit,
     onBeginScrub: () -> Unit,
     onUpdateScrub: (Double) -> Unit,
+    onNudgeScrub: ((Double) -> Unit)?,
     onCommitScrub: () -> Unit,
     onCancelScrub: () -> Unit,
     focusRequest: TvIdleOverlayFocusRequest,
@@ -3663,6 +3669,7 @@ private fun TvPlayerIdleOverlay(
                 onSkipForward = onSkipForward,
                 onBeginScrub = onBeginScrub,
                 onUpdateScrub = onUpdateScrub,
+                onNudgeScrub = onNudgeScrub,
                 onCommitScrub = onCommitScrub,
                 onCancelScrub = onCancelScrub,
                 onRequestFocus = scrubberFocus,
