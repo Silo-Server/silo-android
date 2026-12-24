@@ -57,6 +57,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -70,6 +71,16 @@ import org.koin.dsl.module
 
 /** The entry's id while it is signed in with a profile: what the bandwidth probe measures. */
 private fun ServerEntry?.signedInServerId(): String? = this?.takeIf { !it.profileId.isNullOrBlank() }?.id
+
+/**
+ * Each change of the open server, account or profile, with whether a profile is
+ * open and signed in after it. An expired account keeps its profile.
+ */
+private fun ServerRegistry.openProfileChanges(): Flow<Boolean> = activeEntry
+    .map { Triple(it?.id, it?.accountId, it?.profileId) }
+    .distinctUntilChanged()
+    .drop(1)
+    .map { (_, _, profileId) -> !profileId.isNullOrBlank() && activeAccount.value?.needsSignIn != true }
 
 /**
  * Phase 0 player infrastructure DI module.
@@ -393,6 +404,7 @@ val playerInfraModule = module {
         DefaultOverlayPrefsStore(
             repository = get<SettingsRepository>(),
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+            openProfileChanges = get<ServerRegistry>().openProfileChanges(),
         )
     }
 
@@ -409,6 +421,7 @@ val playerInfraModule = module {
             getServerUrl = { get<TokenManager>().getServerUrl() },
             getDeviceMetadata = { get<DeviceMetadataProvider>().current() },
             getActiveAccountId = { get<TokenManager>().getCurrentAccountId() },
+            openProfileChanges = get<ServerRegistry>().openProfileChanges(),
         )
     }
 
