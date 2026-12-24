@@ -101,6 +101,23 @@ internal fun detailDownloadStateForFile(
 }
 
 /**
+ * The version a title's Download button is about: the [shown] one, unless only
+ * another one is saved or on its way. The options sheet can download a version
+ * the page isn't showing.
+ */
+internal fun downloadButtonVersion(
+    shown: FileVersion?,
+    versions: List<FileVersion>,
+    records: List<DownloadRecord>,
+): FileVersion? {
+    fun hasDownload(version: FileVersion): Boolean {
+        val state = detailDownloadStateFor(version, records)
+        return state.isDownloaded || state.progress != null
+    }
+    return shown?.takeIf(::hasDownload) ?: versions.firstOrNull(::hasDownload) ?: shown
+}
+
+/**
  * True when every episode in [episodes] that has a file is saved on this device,
  * in any of its versions. A finished download whose file is gone doesn't count,
  * so the season can be downloaded again.
