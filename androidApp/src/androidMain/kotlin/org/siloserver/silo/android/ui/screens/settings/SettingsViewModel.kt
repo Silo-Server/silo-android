@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.model.profile.ActiveProfileStore
-import org.siloserver.silo.android.auth.SignOutTeardown
 import org.siloserver.silo.common.settings.AdvisoryAgeState
 import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
@@ -81,7 +80,6 @@ data class SettingsUiState(
     val activeProfile: Profile? = null,
     val serverName: String = "",
     val isLoadingUser: Boolean = false,
-    val loggedOut: Boolean = false,
 
     // Whether the canonical settings probe succeeded. Playback keeps working
     // from the local defaults either way.
@@ -220,7 +218,6 @@ class SettingsViewModel(
     private val cardPresentationStore: CardPresentationStore,
     private val seekIntervalStore: SeekIntervalStore,
     private val episodeSpoilerStore: EpisodeSpoilerStore,
-    private val signOutTeardown: SignOutTeardown,
     audiobookSettingsStore: AudiobookSettingsStore,
     private val downloadsRepository: DownloadsRepository? = null,
     private val serverRegistry: ServerRegistry? = null,
@@ -639,18 +636,6 @@ class SettingsViewModel(
      */
     private fun updateNotificationPreferences(update: NotificationPreferencesUpdate) {
         viewModelScope.launch { notificationsRepository.updatePreferences(update) }
-    }
-
-    fun logout() {
-        viewModelScope.launch {
-            // Pushes in-flight settings, then drops per-profile cached prefs so
-            // the next user doesn't see stale rows flash before the fresh fetch.
-            if (signOutTeardown.signOut()) _uiState.update { it.copy(loggedOut = true) }
-        }
-    }
-
-    fun onLogoutConsumed() {
-        _uiState.update { it.copy(loggedOut = false) }
     }
 
     // -- Playback --

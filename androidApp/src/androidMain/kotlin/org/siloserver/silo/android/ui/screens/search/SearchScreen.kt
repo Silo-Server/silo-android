@@ -3,14 +3,18 @@ package org.siloserver.silo.android.ui.screens.search
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Search
@@ -37,6 +41,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.android.ui.components.SiloTopBar
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.navigation.MediaMode
 import org.siloserver.silo.model.navigation.MediaModeCapabilities
@@ -212,6 +217,23 @@ fun SearchScreen(
                 )
             }
 
+            /** Fills the page, and scrolls clear of the tab bar when [content] does not fit above it. */
+            @Composable
+            fun ScrollingState(arrangement: Arrangement.Vertical, content: @Composable ColumnScope.() -> Unit) {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(min = maxHeight)
+                            .padding(bottom = LocalBottomChromeInset.current),
+                        verticalArrangement = arrangement,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        content = content,
+                    )
+                }
+            }
+
             when {
                 // Titles can answer before people do. Hold off on "No results"
                 // until both have, so a person-only match does not flash it.
@@ -248,13 +270,11 @@ fun SearchScreen(
                     )
                 }
                 state.error != null -> {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(32.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    ScrollingState(Arrangement.Center) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
                             Icon(
                                 imageVector = Icons.Default.ErrorOutline,
                                 contentDescription = null,
@@ -277,13 +297,12 @@ fun SearchScreen(
                 }
                 state.hasSearched && state.results.isEmpty() && state.people.isEmpty() &&
                     state.boxSets.isEmpty() && !state.isSearching -> {
-                    Column(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            SearchEmptyState(
-                                text = stringResource(CommonR.string.search_empty),
-                                subtitle = stringResource(CommonR.string.search_emptyBody),
-                            )
-                        }
+                    // The requests sit at the end of the page when there is room.
+                    ScrollingState(Arrangement.SpaceBetween) {
+                        SearchEmptyState(
+                            text = stringResource(CommonR.string.search_empty),
+                            subtitle = stringResource(CommonR.string.search_emptyBody),
+                        )
                         RequestSearchFooter()
                     }
                 }

@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.personal
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
@@ -15,6 +16,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.common.R as CommonR
 
@@ -59,6 +61,7 @@ fun PersonalListsScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxSize(),
+                        contentPadding = PaddingValues(0.dp).withTabBarRoom(),
                         query = query,
                         header = { state -> PersonalListControlsRow(controls = controls, total = state.total) },
                     )
@@ -71,6 +74,7 @@ fun PersonalListsScreen(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxSize(),
+                        contentPadding = PaddingValues(0.dp).withTabBarRoom(),
                         query = query,
                         header = { state -> PersonalListControlsRow(controls = controls, total = state.total) },
                     )

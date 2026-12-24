@@ -65,6 +65,9 @@ class RequestsFeatureStore(
     @kotlin.concurrent.Volatile
     private var generation: Int = 0
 
+    /** Who the answer is for, from [refreshFor]. */
+    private var person: Any? = null
+
     // Probes are numbered as they start, and an answer counts only if no newer
     // probe has answered yet: an older "available" can't undo a newer
     // "disabled", and a newer probe that fails doesn't discard an older answer.
@@ -87,6 +90,16 @@ class RequestsFeatureStore(
                 }
             }
         }
+    }
+
+    /**
+     * The probe a phone tab starts each time it opens. The answer already there
+     * stays up meanwhile, unless it was for another [person].
+     */
+    suspend fun refreshFor(person: Any) {
+        if (person != this.person) reset()
+        this.person = person
+        refresh()
     }
 
     suspend fun refresh() {
@@ -127,6 +140,7 @@ class RequestsFeatureStore(
 
     fun reset() {
         generation += 1
+        person = null
         repository.reset()
         _isEnabled.value = false
         _isKnownUnavailable.value = false

@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.personal
 
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.components.cardArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.cardCaption
 import org.siloserver.silo.viewmodel.DetailSeeds
@@ -102,6 +103,18 @@ private fun PersonalMediaTypeSelector(
             )
         }
     }
+}
+
+/** The end room a list needs on a page of its own, under the tab bar when it shows one. */
+@Composable
+internal fun PaddingValues.withTabBarRoom(): PaddingValues {
+    val layoutDirection = LocalLayoutDirection.current
+    return PaddingValues(
+        start = calculateStartPadding(layoutDirection),
+        top = calculateTopPadding(),
+        end = calculateEndPadding(layoutDirection),
+        bottom = calculateBottomPadding() + LocalBottomChromeInset.current,
+    )
 }
 
 @Composable

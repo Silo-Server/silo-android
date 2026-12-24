@@ -27,7 +27,7 @@ fun HistoryScreen(
     ) { padding ->
         HistoryGridContent(
             onItemClick = onItemClick,
-            contentPadding = padding,
+            contentPadding = padding.withTabBarRoom(),
         )
     }
 }

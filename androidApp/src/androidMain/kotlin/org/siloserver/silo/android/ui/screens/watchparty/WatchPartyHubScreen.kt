@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.watchparty
 
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.i18n.text
 import android.widget.Toast
 import androidx.compose.foundation.background
@@ -191,7 +192,7 @@ fun WatchPartyHubScreen(
                     .imePadding()
                     .navigationBarsPadding()
                     .padding(horizontal = WatchPartyMetrics.pageInset)
-                    .padding(bottom = 40.dp),
+                    .padding(bottom = 40.dp + LocalBottomChromeInset.current),
             ) {
                 HubHeadline(Modifier.padding(top = 24.dp))
 

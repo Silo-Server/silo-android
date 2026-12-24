@@ -27,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraphBuilder
@@ -129,11 +130,17 @@ internal fun slideOutWithBackSwipe(swipeEdge: Int): ExitTransition =
         if (swipeEdge == NavigationEvent.EDGE_RIGHT) -width else width
     }
 
+/** Whether [slideOutWithBackSwipe] moves the page to the start edge, where the sidebar is. */
+internal fun slidesTowardStart(swipeEdge: Int, layoutDirection: LayoutDirection): Boolean =
+    (swipeEdge == NavigationEvent.EDGE_RIGHT) == (layoutDirection == LayoutDirection.Ltr)
+
 /** Keep the gesture outside the moving surface, including the header and loading states. */
 internal fun NavGraphBuilder.detailPage(
     input: DetailPullNavigation?,
     route: String,
     arguments: List<NamedNavArgument> = emptyList(),
+    /** Set for a page that also opens inside a tab, where it keeps the tab bar (see [tabPage]). */
+    insideTabs: NavHostController? = null,
     content: @Composable AnimatedContentScope.(NavBackStackEntry) -> Unit,
 ) {
     composable(route, arguments) { entry ->
@@ -141,15 +148,16 @@ internal fun NavGraphBuilder.detailPage(
         val destination = this
         val page = remember(input, entry) { DetailPageState { input?.owns(entry) == true } }
         CompositionLocalProvider(LocalDetailPage provides page) {
-            val modifier = Modifier.fillMaxSize()
-            Box(
-                if (input == null) modifier else modifier.pullDownToDismiss(
-                    atTop = { page.feed?.canScrollBackward != true && input.canStart(entry) },
-                    onPullingChanged = { input.setPulling(entry, it) },
-                    onDismiss = { input.finish(entry) },
-                ),
-            ) {
-                destination.content(entry)
+            val fill = Modifier.fillMaxSize()
+            val modifier = if (input == null) fill else fill.pullDownToDismiss(
+                atTop = { page.feed?.canScrollBackward != true && input.canStart(entry) },
+                onPullingChanged = { input.setPulling(entry, it) },
+                onDismiss = { input.finish(entry) },
+            )
+            if (insideTabs == null) {
+                Box(modifier) { destination.content(entry) }
+            } else {
+                PageInTab(insideTabs, entry, modifier) { destination.content(entry) }
             }
         }
     }

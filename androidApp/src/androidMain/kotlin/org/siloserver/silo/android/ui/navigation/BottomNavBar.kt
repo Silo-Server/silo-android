@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
@@ -92,6 +93,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
@@ -228,13 +230,16 @@ private val LibraryStackIcon: ImageVector
  * older build could arrive holding them, and this does not repair that, so older
  * tab entries may be left underneath.
  */
-internal fun NavHostController.bottomMostTabRoute(): String? {
-    val tabRoutes = Tab.entries.mapTo(mutableSetOf()) { it.route }
-    return currentBackStack.value
-        .firstOrNull { entry -> entry.destination.route in tabRoutes }
-        ?.destination
-        ?.route
-}
+internal fun NavHostController.bottomMostTabRoute(): String? = tabRoutesOnStack().firstOrNull()
+
+/** The tab destination highest on the back stack: the tab the viewer is in, with or without a page over it. */
+internal fun NavHostController.topMostTabRoute(): String? = tabRoutesOnStack().lastOrNull()
+
+private fun NavHostController.tabRoutesOnStack(): List<String> =
+    entriesOnStack().mapNotNull { entry -> entry.destination.route?.takeIf { tabForRoute(it) != null } }
+
+/** Every page that is open, from the bottom up. The only place here that reads this restricted API. */
+internal fun NavHostController.entriesOnStack(): List<NavBackStackEntry> = currentBackStack.value
 
 /** The route's tab, if it is one. */
 internal fun tabForRoute(route: String): Tab? = Tab.entries.firstOrNull { it.route == route }
@@ -306,7 +311,8 @@ fun SiloBottomNavBar(
     minimizedToCurrentTab: Boolean = false,
     // Caller decides which tabs to render — used to hide the Downloads tab
     // when the user has no downloads in flight or on disk. Defaults to all
-    // tabs for backwards-compat.
+    // tabs for backwards-compat. None leaves out the capsule: the tabs are in
+    // the sidebar, and only the accessory card floats here.
     tabs: List<Tab> = Tab.entries.toList(),
     /** What holds the accessory slot, if anything. It rests above the capsule,
      *  and moves into the row beside the minimized control (iOS inline tab
@@ -346,18 +352,22 @@ fun SiloBottomNavBar(
 
         Layout(
             content = {
-                TabCapsule(
-                    currentTab = currentTab,
-                    onTabSelected = onTabSelected,
-                    hazeState = hazeState,
-                    minimized = minimizedToCurrentTab,
-                    progress = minimizeProgress,
-                    tabs = tabs,
-                    // Mobile shrinks toward the start edge; the expanded
-                    // foldable/tablet bar stays centred in both states.
-                    centered = isExpandedWindow,
-                    expandedWidth = barWidth,
-                )
+                if (tabs.isEmpty()) {
+                    Spacer(Modifier)
+                } else {
+                    TabCapsule(
+                        currentTab = currentTab,
+                        onTabSelected = onTabSelected,
+                        hazeState = hazeState,
+                        minimized = minimizedToCurrentTab,
+                        progress = minimizeProgress,
+                        tabs = tabs,
+                        // Mobile shrinks toward the start edge; the expanded
+                        // foldable/tablet bar stays centred in both states.
+                        centered = isExpandedWindow,
+                        expandedWidth = barWidth,
+                    )
+                }
                 // After the tabs, so it stays above the lens's backdrop.
                 if (shownAccessory != null) {
                     AccessoryCard(
@@ -375,7 +385,7 @@ fun SiloBottomNavBar(
             },
         ) { measurables, constraints ->
             val width = constraints.maxWidth
-            val rowHeight = BarHeight.roundToPx()
+            val rowHeight = if (tabs.isEmpty()) 0 else BarHeight.roundToPx()
             val row = measurables[0].measure(Constraints.fixed(width, rowHeight))
             val card = measurables.getOrNull(1)?.measure(Constraints(maxWidth = width))
             val q = inlineProgress.value
