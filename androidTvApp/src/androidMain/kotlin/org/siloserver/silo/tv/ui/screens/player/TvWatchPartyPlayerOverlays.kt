@@ -262,7 +262,9 @@ private fun TvWatchPartyPanel(
         opener = focus.focusedKey
         open()
     }
-    val anchor = room?.let { tvPartyAnchorKey(it, features, suggestions) } ?: PARTY_KEY_OPTIONS
+    val anchor = room
+        ?.let { tvPartyAnchorKey(it, features, suggestions, staged?.unavailable == true) }
+        ?: PARTY_KEY_OPTIONS
     // The focusable popup hands focus to its first control (the code pill)
     // on its own, so put it on Return to playback once the room is laid out.
     LaunchedEffect(anchor, room != null) {
