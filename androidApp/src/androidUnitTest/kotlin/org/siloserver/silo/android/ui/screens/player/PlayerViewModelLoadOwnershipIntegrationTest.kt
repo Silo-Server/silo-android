@@ -425,6 +425,52 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun aVersionThatCannotStartGivesWayToTheOneThatWasPlaying() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        val detail = org.siloserver.silo.model.catalog.WatchDetail(
+            contentId = "movie", type = "movie", title = "Movie",
+            versions = listOf(FileVersion(fileId = 1), FileVersion(fileId = 2)),
+        )
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-a").copy(watchDetail = detail, startPositionSeconds = 600.0))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+            viewModel.setPickedQuality("720p-medium")
+            viewModel.onPlayPause()
+            val playing = viewModel.uiState.value
+            assertTrue(playing.isPaused)
+
+            viewModel.onSelectVersion(1)
+            starter.awaitRequestCount(2)
+            assertEquals(2, starter.request(1).preferredFileId)
+            starter.complete(1, VideoPlaybackStartResult.Error("movie", "This version can't be played."))
+
+            starter.awaitRequestCount(3)
+            assertEquals(1, starter.request(2).preferredFileId)
+            assertFalse(starter.request(2).versionChosen)
+            assertEquals(playing.position, starter.request(2).resumePositionOverride)
+            assertEquals("720p-medium", starter.request(2).preferredQualityOverride)
+            assertNull(viewModel.uiState.value.error)
+            starter.complete(2, ready(starter.request(2), "session-c").copy(watchDetail = detail))
+            viewModel.awaitState { it.sessionId == "session-c" && !it.isLoading }
+            assertTrue(viewModel.uiState.value.isPaused)
+
+            // Another viewer signed in meanwhile: the old one's title must not start again.
+            viewModel.onSelectVersion(1)
+            starter.awaitRequestCount(4)
+            starter.complete(3, VideoPlaybackStartResult.Error("movie", MobilePlayerStartErrors.IDENTITY_CHANGED + "x"))
+            viewModel.awaitState { it.error != null && !it.isLoading }
+            assertEquals(4, starter.startedRequestCount)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun trackPicksHeldForANetworkMoveKeepTheirRouteIntent() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)

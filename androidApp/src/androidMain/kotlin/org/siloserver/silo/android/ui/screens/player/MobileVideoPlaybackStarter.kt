@@ -801,6 +801,11 @@ internal object MobilePlayerStartErrors {
         UNEXPECTED_PREFIX to CommonR.string.player_error_unexpected,
     )
 
+    /** The start failed over who is watching, or a newer start replaced it: no other file would do better. */
+    fun concernsViewer(text: String): Boolean =
+        text.startsWith(IDENTITY_UNAVAILABLE) || text.startsWith(IDENTITY_CHANGED) ||
+            text in setOf(METADATA_NEEDS_PROFILE, NO_PROFILE, NOT_AUTHENTICATED, SUPERSEDED)
+
     fun message(text: String): PlayerMessage {
         val code = listOf(IDENTITY_UNAVAILABLE, IDENTITY_CHANGED).firstOrNull(text::startsWith)
         val body = code?.let { text.removePrefix(it) } ?: text
