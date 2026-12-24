@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import org.siloserver.silo.common.ui.LanguageNames
 import org.siloserver.silo.common.player.allowsAudioDelay
 import org.siloserver.silo.common.player.video.markerSkipTarget
 import org.siloserver.silo.common.player.video.ManualMarkerKind
@@ -799,7 +798,7 @@ fun PlayerOverlay(
         if (subtitleSearchVisible) {
             SubtitleSearchSheet(
                 tools = subtitleTools,
-                defaultLanguage = LanguageNames.searchCode(state.preferredTextLanguage),
+                preferredLanguage = state.preferredTextLanguage,
                 onSearch = viewModel::searchSubtitles,
                 onDownload = viewModel::downloadSubtitle,
                 onDismiss = {
@@ -820,7 +819,8 @@ fun PlayerOverlay(
                 tools = subtitleTools,
                 subtitleTracks = state.subtitleTracks,
                 audioTracks = state.audioTracks,
-                defaultTargetLanguage = LanguageNames.searchCode(state.preferredTextLanguage),
+                spokenLanguage = state.audioTracks.getOrNull(state.selectedAudioIndex)?.language,
+                preferredLanguage = state.preferredTextLanguage,
                 onRefreshQuota = viewModel::refreshAiQuota,
                 onSubmit = viewModel::startAiJob,
                 onCancelJob = viewModel::cancelAiJob,

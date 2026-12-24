@@ -3091,6 +3091,7 @@ fun TvPlayerScreen(
                 if (!isInPictureInPictureMode && state.showSubtitleSearchDialog) {
                     TvSubtitleSearchDialog(
                         state = subtitleSearch,
+                        preferredLanguage = state.preferredTextLanguage,
                         onLanguageChanged = viewModel::setSubtitleSearchLanguage,
                         onSearch = viewModel::searchSubtitles,
                         onDownload = viewModel::downloadSubtitle,
@@ -3113,8 +3114,7 @@ fun TvPlayerScreen(
                         aiState = aiTranslate,
                         subtitleSources = translatableSubtitleSources,
                         audioSources = state.audioTracks,
-                        defaultTargetLanguage = state.preferredTextLanguage
-                            ?.takeIf { it.isNotBlank() } ?: "en",
+                        preferredLanguage = state.preferredTextLanguage,
                         onSubmit = viewModel::submitAiTranslate,
                         onCancelJob = viewModel::cancelAiTranslateJob,
                         onClearError = viewModel::clearAiTranslateError,
