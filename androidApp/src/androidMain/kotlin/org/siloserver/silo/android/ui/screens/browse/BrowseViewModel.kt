@@ -72,7 +72,7 @@ class BrowseViewModel(
     private val letterJumpController = CatalogLetterJump(
         scope = viewModelScope,
         repository = catalogRepository,
-        overlay = { overlayLocalState(it) },
+        overlay = ::overlayLocalState,
     )
     val letterJump: StateFlow<CatalogLetterJumpState?> = letterJumpController.state
 
@@ -174,19 +174,19 @@ class BrowseViewModel(
     }
 
     /**
-     * Overlay local optimistic watched/favorite onto the grid items (local non-null
-     * wins), so a mutation made offline — or just-made online before the next
-     * refresh — shows immediately instead of the stale server snapshot. Mirrors
+     * Overlay local optimistic watched/favorite onto the grid items, so a mutation
+     * made offline — or just-made online, after the read that started at [readAtMs] —
+     * shows immediately instead of the stale server snapshot. Mirrors
      * [org.siloserver.silo.viewmodel.HomeViewModel]. No-op on the default port.
      */
-    private suspend fun overlayLocalState(items: List<BrowseItem>): List<BrowseItem> {
+    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> {
         val ids = items.map { it.contentId }.distinct()
         if (ids.isEmpty()) return items
         val local: Map<String, LocalContentState> = userItemState.localContentStates(ids)
         if (local.isEmpty()) return items
         return items.map { item ->
             val ls = local[item.contentId] ?: return@map item
-            item.copy(userState = item.userState.withLocalContentState(ls))
+            item.copy(userState = item.userState.withLocalContentState(ls, readAtMs))
         }
     }
 
@@ -211,6 +211,7 @@ class BrowseViewModel(
             }
 
             val filters = currentState.filterState
+            var readAtMs = System.currentTimeMillis()
             val result = catalogRepository.browse(
                 libraryId = currentState.libraryId,
                 sort = filters.sort,
@@ -222,6 +223,8 @@ class BrowseViewModel(
                 queryGroups = CatalogFilterQueryBuilder.buildGroups(filters),
                 match = CatalogFilterQueryBuilder.matchParam(filters)
                     .takeIf { filters.hasActiveFilters },
+                // The saved page can predate any change made here.
+                onCached = { readAtMs = 0L },
             )
 
             when (result) {
@@ -229,7 +232,7 @@ class BrowseViewModel(
                     val response = result.data
                     // Overlay local optimistic watched/favorite so an offline mutation
                     // shows immediately on the cached grid (mirrors Home).
-                    val overlaid = overlayLocalState(response.items)
+                    val overlaid = overlayLocalState(response.items, readAtMs)
                     // An empty first page of a library only says this view matched
                     // nothing (#451): with nothing narrowing it, the page was the
                     // whole library; otherwise one unfiltered item decides.

@@ -746,9 +746,11 @@ class TvLibraryDetailViewModel(
                 return valid
             }
             var membershipWitnesses = mediaActions?.memberships?.readWitnesses().orEmpty()
+            var readAtMs = System.currentTimeMillis()
             val layoutResult = sectionRepository.getLibrarySections(libraryId, owner) {
                 // The offline layout can predate a confirmed change.
                 membershipWitnesses = emptySet()
+                readAtMs = 0L
             }
             if (!mayPublish()) return@launch
             val layout = when (layoutResult) {
@@ -825,7 +827,7 @@ class TvLibraryDetailViewModel(
             val rows = scoped.map { it.section }.visibleOnTv()
             val ids = rows.flatMap { row -> row.items.map { it.contentId } }.distinct()
             val displayed = if (ids.isEmpty()) rows else applyLocalStateOverlay(
-                rows, userItemState.localContentStates(ids), userItemState.localPlaybackProgressForContent(ids),
+                rows, userItemState.localContentStates(ids), userItemState.localPlaybackProgressForContent(ids), readAtMs,
             )
             if (!mayPublish()) return@launch
             recommendedOwner = owner

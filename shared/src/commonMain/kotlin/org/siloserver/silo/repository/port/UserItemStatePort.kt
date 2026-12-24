@@ -250,12 +250,15 @@ interface UserItemStatePort {
  * [watchedPending] is true while the server has not acknowledged the local
  * [watched] value yet (an unresolved watched op is still in the outbox). The
  * projection row outlives the acknowledgement, so a [watched] value alone does
- * not say whether the server's episode counts already reflect it.
+ * not say whether the server's episode counts already reflect it, or whether
+ * the title was played somewhere since. [watchedAtMs] is when it was marked, to
+ * compare with when the server was read.
  */
 data class LocalContentState(
     val watched: Boolean?,
     val favorite: Boolean?,
     val watchedPending: Boolean = false,
+    val watchedAtMs: Long? = null,
 )
 
 /** Local per-file track choices; null fields mean "no local override". */

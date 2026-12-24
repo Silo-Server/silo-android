@@ -39,6 +39,7 @@ import kotlin.time.TimeSource
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
+import org.siloserver.silo.util.wallClockMillis
 
 data class HomeUiState(
     val membershipReadWitnesses: Set<org.siloserver.silo.repository.MembershipActions.Intent> = emptySet(),
@@ -367,7 +368,7 @@ class HomeViewModel(
             ),
         )
         if (cached != null && cached.sections.isNotEmpty()) {
-            val overlaid = overlayLocalState(pendingLayout?.arrange(cached.sections) ?: cached.sections)
+            val overlaid = overlayLocalState(pendingLayout?.arrange(cached.sections) ?: cached.sections, cached.cachedAtMs)
             if (!mayPublish(owner, bootstrapGeneration)) return
             displayedOwner = owner
             _uiState.update { it.copy(isLoading = false, sections = overlaid, hasHiddenRows = overlaid.isEmpty(), error = null) }
@@ -398,13 +399,14 @@ class HomeViewModel(
      * cards. Local progress wins only when it is ahead of the server snapshot, so
      * an offline replay never makes the visible resume point move backwards.
      */
-    private suspend fun overlayLocalState(sections: List<ResolvedSection>): List<ResolvedSection> {
+    private suspend fun overlayLocalState(sections: List<ResolvedSection>, readAtMs: Long): List<ResolvedSection> {
         val ids = sections.flatMap { section -> section.items.map { it.contentId } }.distinct()
         if (ids.isEmpty()) return sections
         return applyLocalStateOverlay(
             sections = sections,
             contentStates = userItemState.localContentStates(ids),
             progressStates = userItemState.localPlaybackProgressForContent(ids),
+            readAtMs = readAtMs,
         )
     }
 
@@ -435,6 +437,7 @@ class HomeViewModel(
         // refresh fails we keep it rather than replacing it with a blocking error.
         val hadSections = _uiState.value.sections.isNotEmpty()
         val networkStarted = TimeSource.Monotonic.markNow()
+        var readAtMs = wallClockMillis()
         var observationReported = false
         fun report(outcome: HomeLoadOutcome, sections: List<ResolvedSection> = emptyList()) {
             if (observationReported) return
@@ -455,7 +458,7 @@ class HomeViewModel(
         // Only with no acknowledged membership change: a joined read may predate one, and
         // must not vouch for it through the witnesses captured above.
         val read = if (trigger == HomeLoadTrigger.INITIAL && membershipWitnesses.isEmpty() && (layoutRevision ?: 0L) == 0L) {
-            sectionRepository.getHomeSectionsJoiningRead(owner)
+            sectionRepository.getHomeSectionsJoiningRead(owner) { readAtMs = it }
         } else {
             sectionRepository.getHomeSections(owner)
         }
@@ -483,7 +486,7 @@ class HomeViewModel(
                 // Don't persist a partially-resolved home over a good cached one.
                 val fullyResolved = hydration.fullyResolved
 
-                val overlaid = overlayLocalState(resolved)
+                val overlaid = overlayLocalState(resolved, readAtMs)
                 val hasHiddenRows = if (!hasVisibleCards(resolved)) {
                     homeLayouts?.hasHiddenRows(owner) ?: _uiState.value.hasHiddenRows
                 } else false
@@ -532,7 +535,7 @@ class HomeViewModel(
                 ) {
                     cacheLock.withLock {
                         if (layoutRevision == homeLayoutChanges?.revision?.value) {
-                            homeCache.cacheHomeV2(resolved, owner, artworkFingerprint) {
+                            homeCache.cacheHomeV2(resolved, owner, artworkFingerprint, readAtMs) {
                                 generation == fetchGeneration && displayedOwner == owner
                             }
                         }
@@ -663,7 +666,7 @@ class HomeViewModel(
                     cacheLock.withLock {
                         val artworkFingerprint = homeCache.artworkFingerprint()
                         val cached = homeCache.getCachedHomeV2(owner) ?: return@withLock
-                        homeCache.cacheHomeV2(cached.sections.removingFromProgressRows { it.removed() }, owner, artworkFingerprint) {
+                        homeCache.cacheHomeV2(cached.sections.removingFromProgressRows { it.removed() }, owner, artworkFingerprint, cached.cachedAtMs) {
                             generation == fetchGeneration && displayedOwner == owner
                         }
                     }

@@ -61,7 +61,7 @@ class RoomHomeCacheRepository(
     override suspend fun artworkFingerprint(): String = artwork.cacheFingerprint(ArtworkSurface.HOME)
 
     override suspend fun cacheHomeV2(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?,
-        stillCurrent: () -> Boolean) {
+        readAtMs: Long, stillCurrent: () -> Boolean) {
         val profile = owner.profileId ?: return
         val account = owner.accountId.orEmpty()
         // Encoding suspends, so it runs before the ownership check, not between it and the write.
@@ -72,13 +72,13 @@ class RoomHomeCacheRepository(
         db.withTransaction {
             if (!stillCurrent()) return@withTransaction
             if (body.encodeToByteArray().size > MAX_CACHE_BYTES) scopedDao.delete(owner.serverId, account, profile, key)
-            else scopedDao.upsert(org.siloserver.silo.common.data.db.entity.CatalogCacheEntity(owner.serverId, account, profile, key, body, now()))
+            else scopedDao.upsert(org.siloserver.silo.common.data.db.entity.CatalogCacheEntity(owner.serverId, account, profile, key, body, readAtMs))
             if (key != legacy) scopedDao.delete(owner.serverId, account, profile, legacy)
         }
     }
 
     override suspend fun cacheHomeV2IfAbsent(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?,
-        stillCurrent: () -> Boolean) {
+        readAtMs: Long, stillCurrent: () -> Boolean) {
         val profile = owner.profileId ?: return
         val account = owner.accountId.orEmpty()
         val body = encode(sections)
@@ -87,7 +87,7 @@ class RoomHomeCacheRepository(
         val key = scopedKey(owner, artworkFingerprint)
         db.withTransaction {
             if (!stillCurrent() || scopedDao.get(owner.serverId, account, profile, key) != null) return@withTransaction
-            scopedDao.upsert(org.siloserver.silo.common.data.db.entity.CatalogCacheEntity(owner.serverId, account, profile, key, body, now()))
+            scopedDao.upsert(org.siloserver.silo.common.data.db.entity.CatalogCacheEntity(owner.serverId, account, profile, key, body, readAtMs))
         }
     }
 

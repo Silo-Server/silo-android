@@ -22,7 +22,7 @@ class StartupHomeV2Test {
     private var current = true
     private var listHook: () -> Unit = {}
     private val cache = object : HomeCachePort {
-        override suspend fun cacheHomeV2IfAbsent(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?, stillCurrent: () -> Boolean) {
+        override suspend fun cacheHomeV2IfAbsent(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?, readAtMs: Long, stillCurrent: () -> Boolean) {
             assertEquals(this@StartupHomeV2Test.owner, owner); assertTrue(stillCurrent()); writes++
         }
     }
