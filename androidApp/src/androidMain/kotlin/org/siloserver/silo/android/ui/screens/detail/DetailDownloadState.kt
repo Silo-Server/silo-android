@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadStatus
@@ -60,6 +61,22 @@ internal fun detailDownloadStateForFile(
         progress = progress,
         needsLocalRecovery = isMissingLocal,
     )
+}
+
+/**
+ * True when every episode in [episodes] that has a file is saved on this device,
+ * in any of its versions. A finished download whose file is gone doesn't count,
+ * so the season can be downloaded again.
+ */
+internal fun isSeasonDownloaded(
+    episodes: List<EpisodeListItem>,
+    completedFileIds: Set<Int>,
+    hasLocalMedia: (fileId: Int) -> Boolean,
+): Boolean {
+    val playable = episodes.filter { it.files.isNotEmpty() }
+    return playable.isNotEmpty() && playable.all { episode ->
+        episode.files.any { it.fileId in completedFileIds && hasLocalMedia(it.fileId) }
+    }
 }
 
 internal fun detailDownloadTapAction(

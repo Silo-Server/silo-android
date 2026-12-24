@@ -54,8 +54,7 @@ internal fun SiloGlassSheet(title: String, onDismiss: () -> Unit, content: @Comp
             SiloGlassCapsule(LocalGlassBackdrop.current?.content, Modifier.matchParentSize(), cornerRadius = SheetCornerRadius)
             Column(
                 Modifier.fillMaxWidth().heightIn(max = maxHeight).clip(RoundedCornerShape(SheetCornerRadius))
-                    // The glass samples the page without the scrim over it, so bright posters would wash out the text.
-                    .background(Color.Black.copy(alpha = 0.34f)),
+                    .background(GlassPanelScrim),
             ) {
                 Box(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text(
@@ -86,3 +85,6 @@ internal fun SiloGlassSheet(title: String, onDismiss: () -> Unit, content: @Comp
 }
 
 private val SheetCornerRadius = 36.dp
+
+/** Glass in a window of its own samples the page without the window's dim, so bright posters would wash out the text. */
+internal val GlassPanelScrim = Color.Black.copy(alpha = 0.34f)

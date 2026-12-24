@@ -36,6 +36,14 @@ fun resolvePlaybackStartPosition(
         ?: detailPosition?.takeIf { it.isFinite() && it > 0.0 }
         ?: 0.0
 
+/**
+ * Where an audiobook saved at [savedPosition] opens: there, unless that is
+ * within 5 s of the known end. That counts as finished, on the book's page too,
+ * so it starts over (null) rather than in silence at the last second.
+ */
+fun audiobookResumePosition(savedPosition: Double?, totalSeconds: Double?): Double? =
+    savedPosition?.takeUnless { totalSeconds != null && totalSeconds > 0.0 && it >= totalSeconds - 5.0 }
+
 /** Below this resume point we do not nudge backwards (too close to the start to matter). */
 const val MinResumeForRewindSeconds: Double = 30.0
 

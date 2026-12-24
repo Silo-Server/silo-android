@@ -22,7 +22,11 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -79,8 +83,16 @@ class SectionRepository(
     suspend fun getHomeSectionItems(id: String, owner: org.siloserver.silo.network.AuthScopeSnapshot) =
         sectionApi.getHomeSectionItems(id, owner, artwork.request(ArtworkSurface.HOME))
 
-    suspend fun dismissHomeItem(surface: String, itemId: String, anchor: String, owner: org.siloserver.silo.network.AuthScopeSnapshot) =
-        sectionApi.dismissHomeItem(surface, itemId, anchor, owner)
+    private val _dismissalFailures = MutableSharedFlow<ApiResult<Unit>>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Failed removals from Continue Watching or Next Up, for the app to report; the card stays where it is. */
+    val dismissalFailures: SharedFlow<ApiResult<Unit>> = _dismissalFailures.asSharedFlow()
+
+    suspend fun dismissHomeItem(surface: String, itemId: String, anchor: String, owner: org.siloserver.silo.network.AuthScopeSnapshot): ApiResult<Unit> {
+        val result = sectionApi.dismissHomeItem(surface, itemId, anchor, owner)
+        if (result !is ApiResult.Success && isHomeAuthorityCurrent(owner)) _dismissalFailures.tryEmit(result)
+        return result
+    }
 
     /** Scoped consumers never share the legacy Home request or its cache. */
     suspend fun loadScopedHomeSections(owner: org.siloserver.silo.network.AuthScopeSnapshot,

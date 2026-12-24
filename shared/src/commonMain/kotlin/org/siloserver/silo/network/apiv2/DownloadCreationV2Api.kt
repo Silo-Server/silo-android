@@ -108,6 +108,8 @@ class DownloadCreationV2Api(
         val batch = Uuid.random().toString()
         val fields = body(request)
         fields["series"] = JsonPrimitive(true)
+        // Sent whenever it is set: 0 is the Specials season, not "every season".
+        request.seasonNumber?.let { fields["season_number"] = JsonPrimitive(it) }
         fields["batch_id"] = JsonPrimitive(batch)
         // Explicit empty batch guards preserve ALL existing episode entries.
         fields["expected_entries"] = JsonObject(emptyMap())

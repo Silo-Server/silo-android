@@ -9,8 +9,11 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.player.aiSubtitleKind
 import org.siloserver.silo.player.aiSubtitleSourceLabel
+import org.siloserver.silo.player.titleWithoutSdhWords
 import org.siloserver.silo.player.trackLanguageDisplayName
+import org.siloserver.silo.player.isSubtitleReleaseName
 import org.siloserver.silo.player.trackLanguageEnglishName
+import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 import java.util.Locale
 
 /**
@@ -46,10 +49,13 @@ internal fun subtitleChoiceLabel(row: PlayerSubtitleInfo, position: Int, resourc
         language == null -> aiSubtitleSourceLabel(rawLabel)
         else -> null
     }
+    val sdh = (row.hearingImpaired == true || subtitleLabelIndicatesHearingImpaired(rawLabel)) &&
+        !subtitleLabelIndicatesHearingImpaired(title)
     val base = language ?: title ?: resources.getString(CommonR.string.options_track, LocaleFormat.integer(position + 1))
     val detail = buildList {
         aiKind?.let { add(it.displayName) }
         if (title != null && title != base) add(title)
+        if (sdh) add(resources.getString(CommonR.string.detail_trackSdh))
         if (format != null) add(format)
         if (row.forced == true) add(resources.getString(CommonR.string.detail_trackForced))
         if (row.isDefault == true) add(resources.getString(CommonR.string.detail_trackDefault))
@@ -78,7 +84,8 @@ internal fun subtitleFormatShortName(codec: String?): String? =
     }
 
 /**
- * A row label worth showing next to language+format: not blank, not a generic
+ * A row label worth showing next to language+format, without the SDH words the
+ * row's own mark shows: not blank, not a generic
  * runtime artifact label, not codec junk, not redundant with language, and
  * never a release/show filename.
  */
@@ -87,9 +94,10 @@ private fun meaningfulSubtitleRowTitle(
     language: String?,
     format: String?,
 ): String? {
-    val label = (row.catalogLabel ?: row.label)?.trim()?.takeIf { it.isNotBlank() } ?: return null
+    val label = titleWithoutSdhWords(row.catalogLabel ?: row.label) ?: return null
     val lowered = label.lowercase(Locale.US)
-    if (label.length > 28 || '[' in label || SUBTITLE_FILENAME_SUFFIXES.any(lowered::endsWith)) return null
+    // The track's own title: a label shortened for display can lose what marks a file name.
+    if (isSubtitleReleaseName((row.catalogLabel ?: row.label).orEmpty())) return null
     if (lowered in GENERIC_SUBTITLE_LABELS) return null
     if (language != null && lowered == language.lowercase(Locale.US)) return null
     // Server labels name the language in English, whatever the interface shows.
@@ -101,9 +109,6 @@ private fun meaningfulSubtitleRowTitle(
 }
 
 private val GENERIC_SUBTITLE_LABELS = setOf("server subtitle", "subtitle", "subtitles")
-private val SUBTITLE_FILENAME_SUFFIXES = listOf(
-    ".srt", ".ass", ".ssa", ".vtt", ".sub", ".sup", ".idx",
-)
 
 /**
  * Human labels for audio track rows ("English DTS 5.1", "Japanese AAC

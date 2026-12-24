@@ -75,6 +75,15 @@ class ProfileSectionsV2Api(
             }
         }) { }
 
+    /** Deletes every override of the page, so it follows the server's layout again. */
+    suspend fun reset(owner: AuthScopeSnapshot, libraryId: Int? = null): ApiResult<Unit> =
+        exchange<Unit, Unit>(owner, HttpStatusCode.NoContent, {
+            nonReplayingClient.delete("/api/v2/profile/sections") {
+                scoped(owner, libraryId)
+                singleAttempt()
+            }
+        }) { }
+
     private suspend inline fun <reified T, R> exchange(
         owner: AuthScopeSnapshot,
         status: HttpStatusCode,

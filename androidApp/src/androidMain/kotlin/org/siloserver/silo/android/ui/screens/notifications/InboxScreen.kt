@@ -224,9 +224,10 @@ private fun InboxCard(
                     text = title,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = if (card.isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                    // A card without a subtitle, such as "<title> is now available",
-                    // carries its whole message in the title.
-                    maxLines = if (subtitle.isNullOrBlank()) 2 else 1,
+                    // A card without a poster, such as "<title> was declined",
+                    // carries its message at the end of the title, so a long
+                    // name or large text must not cut it off.
+                    maxLines = if (card.isRich && !subtitle.isNullOrBlank()) 1 else 3,
                     overflow = TextOverflow.Ellipsis,
                 )
                 subtitle?.takeIf { it.isNotBlank() }?.let { subtitle ->

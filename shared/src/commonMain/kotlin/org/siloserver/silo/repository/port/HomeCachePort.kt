@@ -39,6 +39,9 @@ interface HomeCachePort {
         artworkFingerprint: String? = null, stillCurrent: () -> Boolean = { true }) {}
     suspend fun getCachedHomeV2(owner: org.siloserver.silo.network.AuthScopeSnapshot): HomeCacheSnapshot? = null
 
+    /** Forgets every saved Home of this owner's profile: any artwork width, any earlier identity generation. */
+    suspend fun clearHomeV2(owner: org.siloserver.silo.network.AuthScopeSnapshot) {}
+
     suspend fun cacheHome(sections: List<ResolvedSection>) {}
     suspend fun cacheHome(sections: List<ResolvedSection>, lease: HomeCacheWriteLease) {
         cacheHome(sections)

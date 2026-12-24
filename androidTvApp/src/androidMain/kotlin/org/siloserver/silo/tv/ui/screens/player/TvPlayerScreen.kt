@@ -1372,9 +1372,11 @@ fun TvPlayerScreen(
                 bufferingPillVisible = bufferingPill.isVisible,
                 qualityOffered = lowerQuality != null,
                 showNextUp = state.showNextUp,
+                nextUpKeepsWatching = !state.nextUpVideoEnded && !state.isNextUpTransitioning,
                 hudOpen = state.hudOpen,
                 partyPanelOpen = showPartyPanel,
                 showControls = state.showControls,
+                awaitingFirstFrame = state.awaitingFirstFrame,
                 paused = state.isPaused,
                 inWatchParty = watchParty != null,
                 // As it is at the press, like the rest: the composition can
@@ -1391,6 +1393,7 @@ fun TvPlayerScreen(
             TvPlayerBackStep.DismissIntroPrompt -> viewModel.onDismissIntroPrompt()
             TvPlayerBackStep.DismissSegmentPrompt -> viewModel.onDismissSegmentPrompt()
             TvPlayerBackStep.DismissQualityOffer -> qualityOffer.dismissed = true
+            TvPlayerBackStep.KeepWatching -> viewModel.dismissNextUp()
             TvPlayerBackStep.CloseHud -> viewModel.closeHUD()
             TvPlayerBackStep.ClosePartyPanel -> showPartyPanel = false
             TvPlayerBackStep.HideControls -> viewModel.setControlsVisible(false)
@@ -2914,6 +2917,9 @@ fun TvPlayerScreen(
                             playbackDetail = playbackDetail,
                             onPlaybackDetailChange = { playbackDetail = it },
                             title = state.title,
+                            seriesTitle = state.seriesTitle,
+                            year = state.year,
+                            overview = state.overview,
                             positionSec = clock.position,
                             durationSec = clock.duration,
                             seasonNumber = state.seasonNumber,
@@ -2964,7 +2970,8 @@ fun TvPlayerScreen(
                                 state.committedSubtitleIdentity !is SubtitleIdentity.ServerBurnIn,
                             onSubtitleDelayChanged = viewModel::onSubtitleDelayChanged,
                             subtitleAppearance = subtitleAppearance,
-                            onSubtitleAppearanceChanged = viewModel::onSetSubtitleAppearance,
+                            onEditSubtitleAppearance = viewModel::onEditSubtitleAppearance,
+                            subtitlesFollowSystemCaptions = subtitlesMatchDevice,
                             subtitleTextOpacitySupported = subtitleTextOpacitySupported,
                             subtitleBrightness = if (subtitleBrightnessSupported) {
                                 TvHudSubtitleBrightness(
@@ -3090,6 +3097,7 @@ fun TvPlayerScreen(
                 if (!isInPictureInPictureMode && state.showSubtitleSearchDialog) {
                     TvSubtitleSearchDialog(
                         state = subtitleSearch,
+                        preferredLanguage = state.preferredTextLanguage,
                         onLanguageChanged = viewModel::setSubtitleSearchLanguage,
                         onSearch = viewModel::searchSubtitles,
                         onDownload = viewModel::downloadSubtitle,
@@ -3112,8 +3120,7 @@ fun TvPlayerScreen(
                         aiState = aiTranslate,
                         subtitleSources = translatableSubtitleSources,
                         audioSources = state.audioTracks,
-                        defaultTargetLanguage = state.preferredTextLanguage
-                            ?.takeIf { it.isNotBlank() } ?: "en",
+                        preferredLanguage = state.preferredTextLanguage,
                         onSubmit = viewModel::submitAiTranslate,
                         onCancelJob = viewModel::cancelAiTranslateJob,
                         onClearError = viewModel::clearAiTranslateError,
@@ -3487,9 +3494,7 @@ private fun TvSiloCastPlayerRegistration(
             },
             setSubtitleSyncMs = viewModel::onSubtitleDelayChanged,
             setSubtitlePosition = { value ->
-                viewModel.onSetSubtitleAppearance(
-                    latestSiloCastSubtitleAppearance.copy(position = value.toSiloCastSubtitlePosition()),
-                )
+                viewModel.onEditSubtitleAppearance { it.copy(position = value.toSiloCastSubtitlePosition()) }
             },
             setVolume = { volume ->
                 latestSiloCastMediaController?.let { controller ->

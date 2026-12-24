@@ -53,7 +53,7 @@ val CONTENT_RATINGS = listOf("G", "PG", "PG-13", "R", "NC-17")
 val QUALITY_OPTIONS = listOf("Auto", "4K", "1080p", "720p", "480p")
 
 /** Available subtitle modes, shown through [subtitleModeLabel]. */
-val SUBTITLE_MODES = listOf("Off", "Default", "Always", "Forced Only")
+val SUBTITLE_MODES = listOf("Auto", "Off", "Default", "Always", "Forced Only")
 
 class CreateProfileViewModel(
     private val profileRepository: ProfileRepository,
@@ -152,7 +152,8 @@ class CreateProfileViewModel(
 
     fun onSubtitleModeSelected(mode: String) {
         _uiState.update {
-            it.copy(subtitleMode = if (mode == "Off") null else mode.lowercase().replace(" ", "_"))
+            // "Off" goes out as "off": for a missing mode the server applies its own default.
+            it.copy(subtitleMode = mode.lowercase().replace(" ", "_"))
         }
     }
 

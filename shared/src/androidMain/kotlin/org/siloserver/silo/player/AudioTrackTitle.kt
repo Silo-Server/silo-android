@@ -71,7 +71,7 @@ private val demuxerTrackName = Regex("""(?:audio\s+)?track\s*\d+""", RegexOption
  * A source on its own is no sign of one, so "Director's Commentary (Blu-ray)"
  * keeps its title.
  */
-private fun looksLikeReleaseName(title: String): Boolean =
+internal fun looksLikeReleaseName(title: String): Boolean =
     videoMarkers.any { title.contains(it, ignoreCase = true) } ||
         title.none(Char::isWhitespace) && year.containsMatchIn(title)
 

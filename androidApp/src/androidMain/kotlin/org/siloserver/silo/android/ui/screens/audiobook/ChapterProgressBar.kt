@@ -50,24 +50,27 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.components.LeftToRight
 import org.siloserver.silo.android.ui.util.formatClockTime
+import org.siloserver.silo.audiobook.AudiobookChapters
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.VersionChapter
 
 /**
  * Apple's `AudioScrubberSection`: a slim whole-book capsule with an
  * accent-gradient fill and a tick at each chapter after the first, then
- * elapsed and remaining time. A horizontal drag thickens the track, previews
- * the target in the time labels, ticks the haptics as it crosses a chapter,
- * and seeks once on release; a tap seeks where it lands, and a vertical swipe
- * is left to the scrolling page. With a keyboard or D-pad the track takes
- * focus (drawn thick) and Left and Right skip by the player's intervals, as
- * Apple's adjustable action does. [onSeek] receives whole-book seconds.
+ * elapsed time and the listening time left at [playbackSpeed]. A horizontal
+ * drag thickens the track, previews the target in the time labels, ticks the
+ * haptics as it crosses a chapter, and seeks once on release; a tap seeks
+ * where it lands, and a vertical swipe is left to the scrolling page. With a
+ * keyboard or D-pad the track takes focus (drawn thick) and Left and Right
+ * skip by the player's intervals, as Apple's adjustable action does. [onSeek]
+ * receives whole-book seconds.
  */
 @Composable
 fun ChapterProgressBar(
     chapters: List<VersionChapter>,
     positionSeconds: Double,
     durationSeconds: Double,
+    playbackSpeed: Float,
     accent: Color,
     skipBackSeconds: Int,
     skipForwardSeconds: Int,
@@ -91,7 +94,7 @@ fun ChapterProgressBar(
     val currentDuration by rememberUpdatedState(duration)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentPosition by rememberUpdatedState(positionSeconds)
-    val remaining = (duration - displayed).coerceAtLeast(0.0)
+    val remaining = AudiobookChapters.listeningTime(duration - displayed, playbackSpeed)
     val positionLabel = stringResource(CommonR.string.player_progress_position)
     val positionState = stringResource(
         CommonR.string.player_progress_positionState,

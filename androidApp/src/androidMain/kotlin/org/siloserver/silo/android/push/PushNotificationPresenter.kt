@@ -11,8 +11,11 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import org.siloserver.silo.android.MainActivity
-import org.siloserver.silo.android.R
 import org.siloserver.silo.android.ui.navigation.Route
+import org.siloserver.silo.android.ui.screens.notifications.requestApprovedTitle
+import org.siloserver.silo.android.ui.screens.notifications.requestDeclineReason
+import org.siloserver.silo.android.ui.screens.notifications.requestDeclinedTitle
+import org.siloserver.silo.android.ui.screens.notifications.resolve
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.AppLocales
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -95,7 +98,7 @@ class PushNotificationPresenter internal constructor(
             }
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(CommonR.drawable.ic_notification)
             .setContentTitle(content.title)
             .setContentText(content.body)
             .setSubText(attribution?.let(::tileSubtitle))
@@ -255,6 +258,17 @@ class PushNotificationPresenter internal constructor(
                 body = row.episodeTitle.ifBlank { null }
                     ?: row.seriesTitle.ifBlank { null }
                     ?: text.getString(CommonR.string.notifications_push_requestBody),
+                route = route,
+            )
+            NotificationType.RequestApproved -> PushNotificationContent(
+                title = requestApprovedTitle(row.reasonFlagsTyped.title).resolve(text.resources),
+                body = text.getString(CommonR.string.notifications_push_requestApprovedBody),
+                route = route,
+            )
+            NotificationType.RequestDeclined -> PushNotificationContent(
+                title = requestDeclinedTitle(row.reasonFlagsTyped.title).resolve(text.resources),
+                body = row.reasonFlagsTyped.reason?.let { requestDeclineReason(it).resolve(text.resources) }
+                    ?: text.getString(CommonR.string.notifications_push_requestDeclinedBody),
                 route = route,
             )
             NotificationType.WatchlistAvailable -> PushNotificationContent(

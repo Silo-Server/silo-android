@@ -49,6 +49,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +73,8 @@ import org.siloserver.silo.common.i18n.sectionTitle
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.ui.settings.description
+import org.siloserver.silo.common.ui.settings.label
 import org.siloserver.silo.common.ui.settings.rememberSectionLibraries
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.network.IdentityTransitionBarrier
@@ -82,6 +85,7 @@ import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel
+import org.siloserver.silo.viewmodel.HomeSwitch
 import org.siloserver.silo.viewmodel.SectionPageEditor
 
 @Composable
@@ -329,6 +333,9 @@ private fun SectionPanel(
                             }
                         }
                     }
+                    items(state.switches.entries.toList(), key = { it.key }) { (switch, on) ->
+                        HomeSwitchRow(switch, on, onToggle = { if (!closing) editor.setSwitch(switch, !on) })
+                    }
                     items(rows, key = { it.id }) { section ->
                         val visible = !section.hidden
                         val index = rows.indexOfFirst { it.id == section.id }
@@ -402,6 +409,29 @@ private fun HomeSectionsCard(content: @Composable () -> Unit) {
             .border(1.dp, Color.White.copy(alpha = 0.09f), shape),
     ) {
         content()
+    }
+}
+
+@Composable
+private fun HomeSwitchRow(switch: HomeSwitch, on: Boolean, onToggle: () -> Unit) {
+    val label = stringResource(switch.label)
+    val value = stringResource(if (on) CommonR.string.settings_on else CommonR.string.settings_off)
+    HomeSectionsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(label, color = Color.White, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
+                Text(
+                    stringResource(switch.description),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HomeSectionsControlButton(label = value, contentDescription = "$label, $value", onClick = onToggle)
+        }
     }
 }
 
@@ -597,6 +627,7 @@ private fun HomeSectionsControlButton(
                 if (label != null) {
                     Text(
                         text = label,
+                        modifier = Modifier.semantics { contentDescription?.let { this.contentDescription = it } },
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontSize = 14.sp,
                             lineHeight = 17.sp,

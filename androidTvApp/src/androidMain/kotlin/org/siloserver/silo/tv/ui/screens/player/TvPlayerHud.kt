@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -140,6 +139,7 @@ import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.QualityChoices
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
+import org.siloserver.silo.model.playback.PlaybackDelivery
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
@@ -228,6 +228,9 @@ internal fun TvPlayerHud(
     playbackDetail: TvPlaybackDetail?,
     onPlaybackDetailChange: (TvPlaybackDetail?) -> Unit,
     title: String,
+    seriesTitle: String?,
+    year: Int?,
+    overview: String?,
     positionSec: Double,
     durationSec: Double,
     seasonNumber: Int?,
@@ -268,7 +271,8 @@ internal fun TvPlayerHud(
     subtitleDelayEnabled: Boolean,
     onSubtitleDelayChanged: (Int) -> Unit,
     subtitleAppearance: SubtitleAppearance,
-    onSubtitleAppearanceChanged: (SubtitleAppearance) -> Unit,
+    onEditSubtitleAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
+    subtitlesFollowSystemCaptions: Boolean,
     /** False when the server is known to discard subtitle text opacity. */
     subtitleTextOpacitySupported: Boolean = true,
     /** Null hides the brightness rows (a server older than revision 32). */
@@ -439,8 +443,12 @@ internal fun TvPlayerHud(
             val activeVersion = fileVersions.firstOrNull { it.fileId == selectedFileId }
                 ?: fileVersions.firstOrNull()
             val infoPane: @Composable () -> Unit = {
+                val formatting = org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting
                 HudInfoPane(
                     title = title,
+                    seriesTitle = seriesTitle,
+                    year = year,
+                    overview = overview,
                     positionSec = positionSec,
                     durationSec = durationSec,
                     seasonNumber = seasonNumber,
@@ -449,6 +457,16 @@ internal fun TvPlayerHud(
                     airDate = airDate,
                     stats = stats,
                     playbackPlan = playbackPlan,
+                    // The track the Audio menu checks, by the name it has there.
+                    audioLabel = formatting.audioSummaryForOrdinal(
+                        version = activeVersion,
+                        ordinal = formatting.effectiveAudioOrdinal(
+                            tracks = activeVersion?.audioTracks.orEmpty(),
+                            planOrdinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex,
+                            version = activeVersion,
+                        ),
+                        text = org.siloserver.silo.tv.ui.screens.detail.rememberTvPlaybackText(),
+                    ),
                     subtitleLabel = subtitlePresentation.rows
                         .firstOrNull { row -> row.checked }
                         ?.let { row -> tvSubtitleRowParts(row.label).title }
@@ -491,7 +509,8 @@ internal fun TvPlayerHud(
                         subtitleDelayEnabled = subtitleDelayEnabled,
                         onSubtitleDelayChanged = onSubtitleDelayChanged,
                         appearance = subtitleAppearance,
-                        onAppearanceChanged = onSubtitleAppearanceChanged,
+                        onEditAppearance = onEditSubtitleAppearance,
+                        followsSystemCaptions = subtitlesFollowSystemCaptions,
                         showTextOpacity = subtitleTextOpacitySupported,
                         brightness = subtitleBrightness,
                         onPaneShown = onSubtitlesPaneShown,
@@ -795,13 +814,15 @@ private fun HudInfoPanel(content: @Composable () -> Unit) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = HudInfoTop),
+            .padding(vertical = HudInfoTop),
         contentAlignment = Alignment.TopCenter,
     ) {
         HudReadOnlyPanel(
             focusRequester = focus.requester,
             onFocusedChange = focus::onFocusedChange,
             modifier = Modifier.width(HudInfoWidth),
+            // A long synopsis runs past the screen; Up and Down page it.
+            scroll = rememberScrollState(),
             content = content,
         )
     }
@@ -977,7 +998,7 @@ private fun HudPlaybackMenu(
     val sleepTimerTitle = stringResource(CommonR.string.player_sleepTimer_title)
     val cancelTimerLabel = stringResource(CommonR.string.player_sleepTimer_cancel)
     val sleepOffLabel = stringResource(CommonR.string.player_sleepTimer_off)
-    val sleepPresetLabels = SLEEP_TIMER_PRESETS.map { sleepPresetLabel(it) }
+    val sleepPresetLabels = SLEEP_TIMER_PRESETS.map { hoursMinutesLabel(it) }
 
     HudMenuSection(header = null) {
         if (hasChapters) {
@@ -1214,7 +1235,8 @@ private fun HudSubtitlesMenu(
     subtitleDelayEnabled: Boolean,
     onSubtitleDelayChanged: (Int) -> Unit,
     appearance: SubtitleAppearance,
-    onAppearanceChanged: (SubtitleAppearance) -> Unit,
+    onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
+    followsSystemCaptions: Boolean,
     showTextOpacity: Boolean,
     brightness: TvHudSubtitleBrightness?,
     onPaneShown: () -> Unit,
@@ -1234,8 +1256,17 @@ private fun HudSubtitlesMenu(
     // Image (PGS/DVB) and burned-in tracks ignore most of the appearance block —
     // say so instead of offering rows that silently do nothing.
     val applicability = tvSubtitleAppearanceApplicability(presentation.committedIdentity)
+    // Use system captions takes everything but the font and position from the
+    // device, so those are the only two an edit here can change.
     val geometryEnabled = enabled && applicability.geometryApplies
-    val stylingEnabled = enabled && applicability.stylingApplies
+    val sizeApplies = applicability.geometryApplies && !followsSystemCaptions
+    val fontEnabled = enabled && applicability.stylingApplies
+    val stylingEnabled = fontEnabled && !followsSystemCaptions
+    val styleNote = if (followsSystemCaptions && applicability.geometryApplies) {
+        CommonR.string.player_subtitles_systemCaptionsNote
+    } else {
+        applicability.note
+    }
     // Brightness reaches text, image and ASS tracks alike; only a burn-in and
     // system-styled captions are out of its reach.
     val brightnessEnabled = enabled && applicability.brightnessApplies && brightness?.enabled == true
@@ -1392,7 +1423,11 @@ private fun HudSubtitlesMenu(
                 HudMenuSection(header = stringResource(CommonR.string.player_hud_subtitleStyle)) {
                     HudFocusedSettingRow(
                         label = stringResource(CommonR.string.player_hud_subtitleAppearance),
-                        value = subtitleAppearanceSummary(appearance),
+                        value = if (followsSystemCaptions) {
+                            stringResource(CommonR.string.player_subtitles_usingDevice)
+                        } else {
+                            subtitleAppearanceSummary(appearance)
+                        },
                         // Size and position are geometry, so the page is useful
                         // even when only geometry applies (image subtitles).
                         enabled = geometryEnabled,
@@ -1406,7 +1441,11 @@ private fun HudSubtitlesMenu(
                         val activeRangeName = stringResource(hudBrightnessRangeLabel(brightness.activeRange))
                         HudFocusedSettingRow(
                             label = stringResource(CommonR.string.player_subtitles_brightness),
-                            value = "$activeRangeName · ${brightness.brightness.forRange(brightness.activeRange)}%",
+                            value = if (followsSystemCaptions) {
+                                stringResource(CommonR.string.player_subtitles_usingDevice)
+                            } else {
+                                "$activeRangeName · ${brightness.brightness.forRange(brightness.activeRange)}%"
+                            },
                             enabled = brightnessEnabled,
                             focusRequester = brightnessRowFocus,
                             modifier = Modifier.trackPageFocus("root:brightness"),
@@ -1447,13 +1486,21 @@ private fun HudSubtitlesMenu(
         HudSubtitlePage.Appearance -> {
             HudSubtitlePreview(appearance = appearance, brightness = brightness?.effectivePercent ?: 100)
             HudMenuSection(header = stringResource(CommonR.string.player_hud_subtitleAppearance)) {
+                // Focus enters on the first row that can take it.
+                val entryRow = when {
+                    sizeApplies -> CommonR.string.player_subtitles_style_size
+                    applicability.stylingApplies -> CommonR.string.player_subtitles_style_font
+                    else -> CommonR.string.player_subtitles_style_position
+                }
+                fun entryFocus(row: Int) = pageEntryFocus.takeIf { row == entryRow }
+                fun entryModifier(row: Int) = if (row == entryRow) Modifier.trackPageFocus("page:entry") else Modifier
                 val subtitleSizeTitle = stringResource(CommonR.string.player_hud_subtitleSizeTitle)
                 HudFocusedSettingRow(
                     label = stringResource(CommonR.string.player_subtitles_style_size),
                     value = TvSubtitleAppearanceOptions.fontSizeLabel(appearance.fontSize, labelResources),
-                    enabled = geometryEnabled,
-                    focusRequester = pageEntryFocus,
-                    modifier = Modifier.trackPageFocus("page:entry"),
+                    enabled = enabled && sizeApplies,
+                    focusRequester = entryFocus(CommonR.string.player_subtitles_style_size),
+                    modifier = entryModifier(CommonR.string.player_subtitles_style_size),
                     onActivate = {
                         onPresentPicker(
                             HudPickerPresentation(
@@ -1461,8 +1508,8 @@ private fun HudSubtitlesMenu(
                                 options = fontSizes.map { HudPickerOption(it.first.name, it.second) },
                                 selectedId = appearance.fontSize.name,
                                 onSelect = { id ->
-                                    fontSizes.firstOrNull { it.first.name == id }?.let {
-                                        onAppearanceChanged(appearance.copy(fontSize = it.first))
+                                    fontSizes.firstOrNull { it.first.name == id }?.let { (size) ->
+                                        onEditAppearance { it.copy(fontSize = size) }
                                     }
                                 },
                             ),
@@ -1473,7 +1520,9 @@ private fun HudSubtitlesMenu(
                 HudFocusedSettingRow(
                     label = stringResource(CommonR.string.player_subtitles_style_font),
                     value = TvSubtitleAppearanceOptions.fontFamilyLabel(appearance.fontFamily, labelResources),
-                    enabled = stylingEnabled,
+                    enabled = fontEnabled,
+                    focusRequester = entryFocus(CommonR.string.player_subtitles_style_font),
+                    modifier = entryModifier(CommonR.string.player_subtitles_style_font),
                     onActivate = {
                         onPresentPicker(
                             HudPickerPresentation(
@@ -1481,8 +1530,8 @@ private fun HudSubtitlesMenu(
                                 options = fontFamilies.map { HudPickerOption(it.first, it.second) },
                                 selectedId = appearance.fontFamily,
                                 onSelect = { id ->
-                                    fontFamilies.firstOrNull { it.first == id }?.let {
-                                        onAppearanceChanged(appearance.copy(fontFamily = it.first))
+                                    fontFamilies.firstOrNull { it.first == id }?.let { (family) ->
+                                        onEditAppearance { it.copy(fontFamily = family) }
                                     }
                                 },
                             ),
@@ -1495,7 +1544,7 @@ private fun HudSubtitlesMenu(
                     selectedHex = appearance.fontColor,
                     swatchLabel = { hex -> TvSubtitleAppearanceOptions.fontColorLabel(hex, labelResources) },
                     enabled = stylingEnabled,
-                    onSelect = { hex -> onAppearanceChanged(appearance.copy(fontColor = hex)) },
+                    onSelect = { hex -> onEditAppearance { it.copy(fontColor = hex) } },
                 )
                 if (showTextOpacity) {
                     val textOpacityLabel = stringResource(CommonR.string.player_subtitles_style_textOpacity)
@@ -1513,7 +1562,7 @@ private fun HudSubtitlesMenu(
                                     ).map { HudPickerOption(it.toString(), "$it%") },
                                     selectedId = appearance.textOpacity.toString(),
                                     onSelect = { id ->
-                                        id.toIntOrNull()?.let { onAppearanceChanged(appearance.copy(textOpacity = it)) }
+                                        id.toIntOrNull()?.let { percent -> onEditAppearance { it.copy(textOpacity = percent) } }
                                     },
                                 ),
                             )
@@ -1533,8 +1582,8 @@ private fun HudSubtitlesMenu(
                                 options = backgroundStyles.map { HudPickerOption(it.first.name, it.second) },
                                 selectedId = appearance.backgroundStyle.name,
                                 onSelect = { id ->
-                                    backgroundStyles.firstOrNull { it.first.name == id }?.let {
-                                        onAppearanceChanged(appearance.copy(backgroundStyle = it.first))
+                                    backgroundStyles.firstOrNull { it.first.name == id }?.let { (style) ->
+                                        onEditAppearance { it.copy(backgroundStyle = style) }
                                     }
                                 },
                             ),
@@ -1547,7 +1596,7 @@ private fun HudSubtitlesMenu(
                     selectedHex = appearance.backgroundColor,
                     swatchLabel = { hex -> TvSubtitleAppearanceOptions.backgroundColorLabel(hex, labelResources) },
                     enabled = stylingEnabled,
-                    onSelect = { hex -> onAppearanceChanged(appearance.copy(backgroundColor = hex)) },
+                    onSelect = { hex -> onEditAppearance { it.copy(backgroundColor = hex) } },
                 )
                 val backgroundOpacityLabel = stringResource(CommonR.string.player_subtitles_style_backgroundOpacity)
                 HudFocusedSettingRow(
@@ -1564,7 +1613,7 @@ private fun HudSubtitlesMenu(
                                 ).map { HudPickerOption(it.toString(), "$it%") },
                                 selectedId = appearance.backgroundOpacity.toString(),
                                 onSelect = { id ->
-                                    id.toIntOrNull()?.let { onAppearanceChanged(appearance.copy(backgroundOpacity = it)) }
+                                    id.toIntOrNull()?.let { percent -> onEditAppearance { it.copy(backgroundOpacity = percent) } }
                                 },
                             ),
                         )
@@ -1575,7 +1624,7 @@ private fun HudSubtitlesMenu(
                     value = onOffLabel(appearance.textOutline),
                     enabled = stylingEnabled,
                     showsChevron = false,
-                    onActivate = { onAppearanceChanged(appearance.copy(textOutline = !appearance.textOutline)) },
+                    onActivate = { onEditAppearance { it.copy(textOutline = !it.textOutline) } },
                 )
                 if (appearance.textOutline) {
                     HudSwatchRow(
@@ -1584,7 +1633,7 @@ private fun HudSubtitlesMenu(
                         selectedHex = appearance.textOutlineColor,
                         swatchLabel = { hex -> TvSubtitleAppearanceOptions.outlineColorLabel(hex, labelResources) },
                         enabled = stylingEnabled,
-                        onSelect = { hex -> onAppearanceChanged(appearance.copy(textOutlineColor = hex)) },
+                        onSelect = { hex -> onEditAppearance { it.copy(textOutlineColor = hex) } },
                     )
                 }
                 val subtitlePositionTitle = stringResource(CommonR.string.player_hud_subtitlePositionTitle)
@@ -1593,6 +1642,8 @@ private fun HudSubtitlesMenu(
                     value = positions.firstOrNull { it.first == appearance.position }?.second
                         ?: appearance.position.name,
                     enabled = geometryEnabled,
+                    focusRequester = entryFocus(CommonR.string.player_subtitles_style_position),
+                    modifier = entryModifier(CommonR.string.player_subtitles_style_position),
                     onActivate = {
                         onPresentPicker(
                             HudPickerPresentation(
@@ -1600,15 +1651,15 @@ private fun HudSubtitlesMenu(
                                 options = positions.map { HudPickerOption(it.first.name, it.second) },
                                 selectedId = appearance.position.name,
                                 onSelect = { id ->
-                                    positions.firstOrNull { it.first.name == id }?.let {
-                                        onAppearanceChanged(appearance.copy(position = it.first))
+                                    positions.firstOrNull { it.first.name == id }?.let { (position) ->
+                                        onEditAppearance { it.copy(position = position) }
                                     }
                                 },
                             ),
                         )
                     },
                 )
-                applicability.note?.let { note -> HudNote(stringResource(note)) }
+                styleNote?.let { note -> HudNote(stringResource(note)) }
             }
         }
 
@@ -1824,54 +1875,31 @@ private fun HudChapterCard(
 }
 
 
-/**
- * The pane grid every two-column tab shares: 330 of 736dp on the left, a
- * 26dp gutter, the rest on the right. Each column scrolls on its own and
- * fades at the edge it scrolls past rather than cutting a row in half.
- */
+/** Info's two columns: 330 of 736dp on the left, a 26dp gutter, the rest on the right. The panel scrolls them together. */
 @Composable
 private fun HudColumns(
-    modifier: Modifier = Modifier,
-    /** Pinned above the left column's scroll, so a long list keeps its label. */
-    leftHeader: (@Composable () -> Unit)? = null,
     left: @Composable ColumnScope.() -> Unit,
     right: @Composable ColumnScope.() -> Unit,
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(HudPaneColumnGap),
     ) {
-        val leftScroll = rememberScrollState()
-        val rightScroll = rememberScrollState()
-        Column(modifier = Modifier.weight(HudLeftColumnWeight)) {
-            leftHeader?.invoke()
-            Column(
-                modifier = Modifier
-                    .hudFadingEdges(leftScroll)
-                    .verticalScroll(leftScroll),
-                content = left,
-            )
-        }
-        Column(
-            modifier = Modifier
-                .weight(HudRightColumnWeight)
-                .hudFadingEdges(rightScroll)
-                .verticalScroll(rightScroll),
-            content = right,
-        )
+        Column(modifier = Modifier.weight(HudLeftColumnWeight), content = left)
+        Column(modifier = Modifier.weight(HudRightColumnWeight), content = right)
     }
 }
 
 /**
- * Info pane — two-column Title + Stream layout mirroring tvOS. The Android
- * player state exposes far less metadata than the Apple PlayerViewModel, so we
- * omit rows we don't have (series eyebrow, year, overview, audio layout) rather
- * than invent data: Title = title + episode tag + runtime; Stream = HDR/route/
- * codec badges, current subtitle, current chapter.
+ * Info pane, laid out as on Apple TV: what is playing on the left, what is
+ * reaching the screen on the right. The exact figures are in Stats.
  */
 @Composable
 private fun HudInfoPane(
     title: String,
+    seriesTitle: String?,
+    year: Int?,
+    overview: String?,
     positionSec: Double,
     durationSec: Double,
     seasonNumber: Int?,
@@ -1881,6 +1909,7 @@ private fun HudInfoPane(
     airDate: String? = null,
     stats: PlayerStatsSnapshot,
     playbackPlan: PlaybackExecutionPlan?,
+    audioLabel: String?,
     subtitleLabel: String,
     chapters: List<VersionChapter>,
 ) {
@@ -1889,16 +1918,21 @@ private fun HudInfoPane(
     } else {
         null
     }
-    val routeLabel = stringResource(CommonR.string.player_hud_route)
+    val runtimeMinutes = (durationSec / 60).toInt()
+    val facts = listOfNotNull(
+        year?.let { LocaleFormat.integer(it, currentNumberLocale()) },
+        if (runtimeMinutes > 0) hoursMinutesLabel(runtimeMinutes) else null,
+    ).joinToString(" · ")
     val sourceLabel = stringResource(CommonR.string.player_hud_source)
     val alternateVersion = stringResource(CommonR.string.player_hud_alternateVersion)
     val videoLabel = stringResource(CommonR.string.player_hud_video)
-    val audioLabel = stringResource(CommonR.string.player_hud_audio)
+    val audioRowLabel = stringResource(CommonR.string.player_hud_audio)
     val subtitlesLabel = stringResource(CommonR.string.player_hud_subtitles)
+    val playbackLabel = stringResource(CommonR.string.player_hud_playback)
+    val playMethod = playbackPlan?.delivery?.let { stringResource(playMethodLabel(it)) }
     val chapterLabel = stringResource(CommonR.string.player_hud_chapter)
     val currentChapter = currentChapterTitle(chapters, positionSec)
     val streamRows = buildList<Pair<String, String>> {
-        stats.backendRoute?.let { add(routeLabel to it) }
         playbackPlan?.takeIf {
             it.requestedMediaFileId != null &&
                 it.effectiveMediaFileId != null &&
@@ -1908,11 +1942,12 @@ private fun HudInfoPane(
         // "AVC1.640029", "DTS-HD" rather than "AUDIO/VND.DTS.HD". Stats keeps
         // the raw strings for anyone who needs them.
         videoCodecShortName(stats.videoCodec)?.let { add(videoLabel to it) }
-        audioFormatShortName(stats.audioCodec)?.let { add(audioLabel to it) }
+        (audioLabel ?: audioFormatShortName(stats.audioCodec))?.let { add(audioRowLabel to it) }
         // The adapter's COMMITTED identity, exactly as the Subtitles tab reads
         // it. This used to ask Media3 which text track was selected, which is a
         // different authority — so the two tabs could and did disagree.
         add(subtitlesLabel to subtitleLabel)
+        playMethod?.let { add(playbackLabel to it) }
         currentChapter?.let { add(chapterLabel to it) }
     }
     val badges = buildList {
@@ -1927,8 +1962,8 @@ private fun HudInfoPane(
                 modifier = Modifier.padding(horizontal = HudRowPadding),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (episodeTag != null) {
-                    Text(text = episodeTag.displayUppercase(), style = TvPlayerType.Eyebrow)
+                seriesTitle?.takeIf { it.isNotBlank() }?.let {
+                    Text(text = it.uppercase(), style = TvPlayerType.Eyebrow)
                 }
                 Text(
                     text = title.ifBlank { stringResource(CommonR.string.player_hud_nowPlaying) },
@@ -1936,8 +1971,9 @@ private fun HudInfoPane(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (durationSec > 0) {
-                    Text(text = formatTime(durationSec), style = TvPlayerType.Figures)
+                episodeTag?.let { Text(text = it, style = TvPlayerType.Row) }
+                if (facts.isNotEmpty()) {
+                    Text(text = facts, style = TvPlayerType.Figures)
                 }
                 if (badges.isNotEmpty()) {
                     Row(
@@ -1947,15 +1983,29 @@ private fun HudInfoPane(
                         badges.forEach { badge -> HudChip(badge) }
                     }
                 }
+                overview?.takeIf { it.isNotBlank() }?.let {
+                    Text(text = it, style = TvPlayerType.Body, modifier = Modifier.padding(top = 4.dp))
+                }
             }
         },
         right = {
-            HudEyebrow(stringResource(CommonR.string.player_hud_stream))
+            HudEyebrow(stringResource(CommonR.string.player_hud_nowPlayingHeading))
             streamRows.forEach { (label, value) ->
                 HudReadOnlyRow(label = label, value = value)
             }
         },
     )
+}
+
+/** How the file reaches the TV. The route by name is in Stats. */
+@StringRes
+private fun playMethodLabel(delivery: PlaybackDelivery): Int = when (delivery) {
+    PlaybackDelivery.ORIGINAL_HTTP -> CommonR.string.player_stats_playMethodDirectPlay
+    PlaybackDelivery.SERVER_REMUX_HLS,
+    PlaybackDelivery.SERVER_REMUX_PROGRESSIVE,
+    -> CommonR.string.player_stats_playMethodRemuxed
+    PlaybackDelivery.SERVER_TRANSCODE_HLS -> CommonR.string.player_stats_playMethodTranscoded
+    PlaybackDelivery.CLIENT_LOCAL_NORMALIZATION -> CommonR.string.player_hud_deliveryPreparedOnTv
 }
 
 /** Media3 video codec ids / mimes → the short names users know. */
@@ -2112,7 +2162,7 @@ private fun formatSleepRemaining(totalSeconds: Int): String {
 }
 
 @Composable
-private fun sleepPresetLabel(minutes: Int): String = when {
+private fun hoursMinutesLabel(minutes: Int): String = when {
     minutes >= 60 && minutes % 60 != 0 -> stringResource(
         CommonR.string.catalog_runtimeHoursMinutes,
         LocaleFormat.integer(minutes / 60),
@@ -2221,10 +2271,14 @@ internal data class TvSubtitleRowParts(
 
 /**
  * Splits a [subtitleChoiceLabel] into its title, chips and detail. The label
- * writes "Forced" in the app language, so the caller passes that word
- * ([forcedLabel]) to find the chip in any language.
+ * writes "Forced" and "SDH" in the app language, so the caller passes those
+ * words ([forcedLabel], [sdhLabel]) to find the chips in any language.
  */
-internal fun tvSubtitleRowParts(label: String, forcedLabel: String = "Forced"): TvSubtitleRowParts {
+internal fun tvSubtitleRowParts(
+    label: String,
+    forcedLabel: String = "Forced",
+    sdhLabel: String = "SDH",
+): TvSubtitleRowParts {
     val separator = listOf(" — ", " • ").firstOrNull { it in label }
     val title = separator?.let { label.substringBefore(it) } ?: label
     val facts = separator
@@ -2234,7 +2288,11 @@ internal fun tvSubtitleRowParts(label: String, forcedLabel: String = "Forced"): 
         ?.filter(String::isNotEmpty)
         .orEmpty()
     fun chipName(fact: String): String? =
-        TvSubtitleChipNames[fact.lowercase(java.util.Locale.US)] ?: "Forced".takeIf { fact == forcedLabel }
+        TvSubtitleChipNames[fact.lowercase(java.util.Locale.US)] ?: when (fact) {
+            forcedLabel -> "Forced"
+            sdhLabel -> "SDH"
+            else -> null
+        }
     val chips = facts.mapNotNull(::chipName)
     val aiKind = facts.firstNotNullOfOrNull { fact -> TvSubtitleAiKinds[fact.lowercase(java.util.Locale.US)] }
     val detail = facts
@@ -2275,6 +2333,7 @@ private val TvSubtitleAiKindLabels = mapOf(
  * One inline subtitle track: a check column, the language with its chips,
  * and the format and source on the right. Select switches to it at once.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HudSubtitleTrackRow(
     row: TvSubtitleHudRow,
@@ -2291,10 +2350,10 @@ private fun HudSubtitleTrackRow(
     val isFocused by interactionSource.collectIsFocusedAsState()
     val colors = hudRowColors(focused = isFocused, current = row.checked)
     val forcedLabel = stringResource(CommonR.string.detail_trackForced)
-    val parts = remember(row.label, forcedLabel) { tvSubtitleRowParts(row.label, forcedLabel) }
+    val sdhLabel = stringResource(CommonR.string.detail_trackSdh)
+    val parts = remember(row.label, forcedLabel, sdhLabel) { tvSubtitleRowParts(row.label, forcedLabel, sdhLabel) }
     val unsupportedFormat = stringResource(CommonR.string.subtitle_trackUnsupportedFormat)
     val aiKind = parts.aiKind?.let { kind -> TvSubtitleAiKindLabels[kind]?.let { stringResource(it) } ?: kind }
-    // The AI kind leads so it survives the detail's ellipsis.
     val detail = listOfNotNull(
         aiKind,
         row.status ?: unsupportedFormat.takeIf { row.unplayable } ?: syncStatus,
@@ -2326,37 +2385,39 @@ private fun HudSubtitleTrackRow(
                 indication = null,
             ) { onSelect() }
             .semantics { selected = row.checked }
-            .padding(horizontal = HudRowPadding, vertical = 4.dp),
+            .padding(horizontal = HudRowPadding, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HudCheckSlot(checked = row.checked, tint = colors.content)
-        // The title side takes what the detail leaves; the detail is short
-        // ("SRT · External") and capped, so a long name ellipsizes first.
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = parts.title,
-                style = TvPlayerType.Row,
-                color = colors.content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            parts.chips.forEach { chip ->
-                Spacer(modifier = Modifier.width(6.dp))
-                HudChip(TvSubtitleChipLabels[chip]?.let { stringResource(it) } ?: chip, onPaper = isFocused)
+        // The detail sits at the end of the row ("SRT · External"). One that
+        // carries the track's own title and doesn't fit there moves to a
+        // second line, as on Apple TV, so the title is never cut short.
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = parts.title,
+                    style = TvPlayerType.Row,
+                    color = colors.content,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                parts.chips.forEach { chip ->
+                    Spacer(modifier = Modifier.width(6.dp))
+                    HudChip(TvSubtitleChipLabels[chip]?.let { stringResource(it) } ?: chip, onPaper = isFocused)
+                }
+                Spacer(modifier = Modifier.width(12.dp))
             }
-        }
-        if (detail != null) {
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = detail,
-                style = TvPlayerType.RowDetail,
-                color = colors.detail,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(max = 168.dp),
-            )
+            if (detail != null) {
+                Text(
+                    text = detail,
+                    style = TvPlayerType.RowDetail,
+                    color = colors.detail,
+                )
+            }
         }
     }
 }

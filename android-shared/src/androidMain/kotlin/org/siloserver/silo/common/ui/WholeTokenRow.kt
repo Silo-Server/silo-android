@@ -52,20 +52,27 @@ fun WholeTokenRow(
             kept.remove(kept.last { flags[it].dropRank == rank })
         }
 
-        // Then keep the leading tokens that fit. A shrinkable token takes the
-        // width left and handles its own overflow; any other stops the row.
+        // Then keep the leading tokens that fit. A shrinkable token gives up
+        // width for the tokens after it, down to a third of the width left.
+        // Past that it takes all of it and ends the row, as any other token
+        // that does not fit does.
         val shown = mutableListOf<Pair<Int, Int>>()
         var width = 0
         var previous: Int? = null
-        for (index in kept) {
+        for ((position, index) in kept.withIndex()) {
             val start = width + joinWidth(previous)
             val left = constraints.maxWidth - start
-            val fits = widths[index] <= left
-            if (!fits && !(flags[index].shrinkable && left > 0)) break
+            val shrunk = if (flags[index].shrinkable) {
+                (left - (widthOf(kept.drop(position)) - widths[index])).takeIf { it >= left / 3 }
+            } else {
+                null
+            }
+            val shownWidth = minOf(widths[index], shrunk ?: left)
+            if (shownWidth < widths[index] && !(flags[index].shrinkable && left > 0)) break
             previous?.let(::separatorAfter)?.let { shown += it to widths[it] }
-            shown += index to if (fits) widths[index] else left
-            if (!fits) break
-            width = start + widths[index]
+            shown += index to shownWidth
+            if (shownWidth < widths[index] && shrunk == null) break
+            width = start + shownWidth
             previous = index
         }
 
@@ -94,9 +101,9 @@ object WholeTokenRowScope {
     fun Modifier.dropFirst(rank: Int = 1): Modifier = this.then(TokenFlags(dropRank = rank.coerceAtLeast(1)))
 
     /**
-     * When this token does not fit whole, give it the width left instead of
-     * dropping it. The token must end its own overflow, usually with an
-     * ellipsis.
+     * When the row is too wide, narrow this token to make room for the ones
+     * after it, or give it the width left, instead of dropping it. The token
+     * must end its own overflow, usually with an ellipsis.
      */
     fun Modifier.shrinkable(): Modifier = this.then(TokenFlags(shrinkable = true))
 

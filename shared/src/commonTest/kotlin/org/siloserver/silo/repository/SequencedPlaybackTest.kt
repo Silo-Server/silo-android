@@ -656,4 +656,34 @@ class SequencedPlaybackTest {
             assertTrue(store.entries.single { it.sessionId == "session-1" }.terminal)
         } finally { c.close() }
     }
+
+    @Test fun aSessionTheServerLostIsNeverStoppedByALaterStartNorAfterARestart() = runTest {
+        val identity = Identity(); val store = Store(); var starts = 0
+        val stopped = mutableListOf<String>()
+        val c = client { req -> when (val path = req.url.encodedPath) {
+            "/api/v2/playback/capabilities" -> reply(caps())
+            "/api/v2/account/me" -> reply(account)
+            "/api/v2/playback/start" -> { starts++; reply(decision("session-$starts"), HttpStatusCode.Created) }
+            "/api/v2/playback/session-1/progress" ->
+                reply("""{"type":"https://siloserver.org/docs/api/v2/problems/not_found","title":"Not found","status":404}""", HttpStatusCode.NotFound)
+            else -> {
+                stopped += path.substringAfterLast('/')
+                val body = SiloJson.decodeFromString<PlaybackStopV2>(req.body.toByteArray().decodeToString())
+                reply("""{"outcome":"stopped","stop_id":"${body.stopId}"}""")
+            }
+        } }
+        fun process() = SequencedPlayback(PlaybackV2Api(c, ApiV2Gate.Unrestricted), identity, identity, store) { stopId }
+        try {
+            val runtime = process()
+            assertIs<ApiResult.Success<*>>(runtime.start(request()))
+            assertEquals(404, assertIs<ApiResult.Error>(runtime.progress("session-1", 600.0, false)).code)
+            runtime.dropLost("session-1")
+            assertIs<ApiResult.Success<*>>(runtime.start(request().copy(playbackAttemptId = "attempt-2")))
+            // The player lets go of both: only the one the server still has gets a stop.
+            runtime.stop("session-1", finalPosition = 600.0, finalIsPaused = false)
+            runtime.stop("session-2", finalPosition = 1_200.0, finalIsPaused = false)
+            assertIs<ApiResult.Success<*>>(process().start(request().copy(playbackAttemptId = "attempt-3")))
+            assertEquals(listOf("session-2"), stopped)
+        } finally { c.close() }
+    }
 }
