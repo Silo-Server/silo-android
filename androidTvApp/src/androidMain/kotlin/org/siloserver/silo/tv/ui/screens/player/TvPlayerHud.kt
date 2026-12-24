@@ -272,7 +272,8 @@ internal fun TvPlayerHud(
     subtitleDelayEnabled: Boolean,
     onSubtitleDelayChanged: (Int) -> Unit,
     subtitleAppearance: SubtitleAppearance,
-    onSubtitleAppearanceChanged: (SubtitleAppearance) -> Unit,
+    onEditSubtitleAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
+    subtitlesFollowSystemCaptions: Boolean,
     /** False when the server is known to discard subtitle text opacity. */
     subtitleTextOpacitySupported: Boolean = true,
     /** Null hides the brightness rows (a server older than revision 32). */
@@ -509,7 +510,8 @@ internal fun TvPlayerHud(
                         subtitleDelayEnabled = subtitleDelayEnabled,
                         onSubtitleDelayChanged = onSubtitleDelayChanged,
                         appearance = subtitleAppearance,
-                        onAppearanceChanged = onSubtitleAppearanceChanged,
+                        onEditAppearance = onEditSubtitleAppearance,
+                        followsSystemCaptions = subtitlesFollowSystemCaptions,
                         showTextOpacity = subtitleTextOpacitySupported,
                         brightness = subtitleBrightness,
                         onPaneShown = onSubtitlesPaneShown,
@@ -1234,7 +1236,8 @@ private fun HudSubtitlesMenu(
     subtitleDelayEnabled: Boolean,
     onSubtitleDelayChanged: (Int) -> Unit,
     appearance: SubtitleAppearance,
-    onAppearanceChanged: (SubtitleAppearance) -> Unit,
+    onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
+    followsSystemCaptions: Boolean,
     showTextOpacity: Boolean,
     brightness: TvHudSubtitleBrightness?,
     onPaneShown: () -> Unit,
@@ -1254,8 +1257,17 @@ private fun HudSubtitlesMenu(
     // Image (PGS/DVB) and burned-in tracks ignore most of the appearance block —
     // say so instead of offering rows that silently do nothing.
     val applicability = tvSubtitleAppearanceApplicability(presentation.committedIdentity)
+    // Use system captions takes everything but the font and position from the
+    // device, so those are the only two an edit here can change.
     val geometryEnabled = enabled && applicability.geometryApplies
-    val stylingEnabled = enabled && applicability.stylingApplies
+    val sizeApplies = applicability.geometryApplies && !followsSystemCaptions
+    val fontEnabled = enabled && applicability.stylingApplies
+    val stylingEnabled = fontEnabled && !followsSystemCaptions
+    val styleNote = if (followsSystemCaptions && applicability.geometryApplies) {
+        CommonR.string.player_subtitles_systemCaptionsNote
+    } else {
+        applicability.note
+    }
     // Brightness reaches text, image and ASS tracks alike; only a burn-in and
     // system-styled captions are out of its reach.
     val brightnessEnabled = enabled && applicability.brightnessApplies && brightness?.enabled == true
@@ -1412,7 +1424,11 @@ private fun HudSubtitlesMenu(
                 HudMenuSection(header = stringResource(CommonR.string.player_hud_subtitleStyle)) {
                     HudFocusedSettingRow(
                         label = stringResource(CommonR.string.player_hud_subtitleAppearance),
-                        value = subtitleAppearanceSummary(appearance),
+                        value = if (followsSystemCaptions) {
+                            stringResource(CommonR.string.player_subtitles_usingDevice)
+                        } else {
+                            subtitleAppearanceSummary(appearance)
+                        },
                         // Size and position are geometry, so the page is useful
                         // even when only geometry applies (image subtitles).
                         enabled = geometryEnabled,
@@ -1426,7 +1442,11 @@ private fun HudSubtitlesMenu(
                         val activeRangeName = stringResource(hudBrightnessRangeLabel(brightness.activeRange))
                         HudFocusedSettingRow(
                             label = stringResource(CommonR.string.player_subtitles_brightness),
-                            value = "$activeRangeName · ${brightness.brightness.forRange(brightness.activeRange)}%",
+                            value = if (followsSystemCaptions) {
+                                stringResource(CommonR.string.player_subtitles_usingDevice)
+                            } else {
+                                "$activeRangeName · ${brightness.brightness.forRange(brightness.activeRange)}%"
+                            },
                             enabled = brightnessEnabled,
                             focusRequester = brightnessRowFocus,
                             modifier = Modifier.trackPageFocus("root:brightness"),
@@ -1467,13 +1487,21 @@ private fun HudSubtitlesMenu(
         HudSubtitlePage.Appearance -> {
             HudSubtitlePreview(appearance = appearance, brightness = brightness?.effectivePercent ?: 100)
             HudMenuSection(header = stringResource(CommonR.string.player_hud_subtitleAppearance)) {
+                // Focus enters on the first row that can take it.
+                val entryRow = when {
+                    sizeApplies -> CommonR.string.player_subtitles_style_size
+                    applicability.stylingApplies -> CommonR.string.player_subtitles_style_font
+                    else -> CommonR.string.player_subtitles_style_position
+                }
+                fun entryFocus(row: Int) = pageEntryFocus.takeIf { row == entryRow }
+                fun entryModifier(row: Int) = if (row == entryRow) Modifier.trackPageFocus("page:entry") else Modifier
                 val subtitleSizeTitle = stringResource(CommonR.string.player_hud_subtitleSizeTitle)
                 HudFocusedSettingRow(
                     label = stringResource(CommonR.string.player_subtitles_style_size),
                     value = TvSubtitleAppearanceOptions.fontSizeLabel(appearance.fontSize, labelResources),
-                    enabled = geometryEnabled,
-                    focusRequester = pageEntryFocus,
-                    modifier = Modifier.trackPageFocus("page:entry"),
+                    enabled = enabled && sizeApplies,
+                    focusRequester = entryFocus(CommonR.string.player_subtitles_style_size),
+                    modifier = entryModifier(CommonR.string.player_subtitles_style_size),
                     onActivate = {
                         onPresentPicker(
                             HudPickerPresentation(
@@ -1481,8 +1509,8 @@ private fun HudSubtitlesMenu(
                                 options = fontSizes.map { HudPickerOption(it.first.name, it.second) },
                                 selectedId = appearance.fontSize.name,
                                 onSelect = { id ->
-                                    fontSizes.firstOrNull { it.first.name == id }?.let {
-                                        onAppearanceChanged(appearance.copy(fontSize = it.first))
+                                    fontSizes.firstOrNull { it.first.name == id }?.let { (size) ->
+                                        onEditAppearance { it.copy(fontSize = size) }
                                     }
                                 },
                             ),
@@ -1493,7 +1521,9 @@ private fun HudSubtitlesMenu(
                 HudFocusedSettingRow(
                     label = stringResource(CommonR.string.player_subtitles_style_font),
                     value = TvSubtitleAppearanceOptions.fontFamilyLabel(appearance.fontFamily, labelResources),
-                    enabled = stylingEnabled,
+                    enabled = fontEnabled,
+                    focusRequester = entryFocus(CommonR.string.player_subtitles_style_font),
+                    modifier = entryModifier(CommonR.string.player_subtitles_style_font),
                     onActivate = {
                         onPresentPicker(
                             HudPickerPresentation(
@@ -1501,8 +1531,8 @@ private fun HudSubtitlesMenu(
                                 options = fontFamilies.map { HudPickerOption(it.first, it.second) },
                                 selectedId = appearance.fontFamily,
                                 onSelect = { id ->
-                                    fontFamilies.firstOrNull { it.first == id }?.let {
-                                        onAppearanceChanged(appearance.copy(fontFamily = it.first))
+                                    fontFamilies.firstOrNull { it.first == id }?.let { (family) ->
+                                        onEditAppearance { it.copy(fontFamily = family) }
                                     }
                                 },
                             ),
@@ -1515,7 +1545,7 @@ private fun HudSubtitlesMenu(
                     selectedHex = appearance.fontColor,
                     swatchLabel = { hex -> TvSubtitleAppearanceOptions.fontColorLabel(hex, labelResources) },
                     enabled = stylingEnabled,
-                    onSelect = { hex -> onAppearanceChanged(appearance.copy(fontColor = hex)) },
+                    onSelect = { hex -> onEditAppearance { it.copy(fontColor = hex) } },
                 )
                 if (showTextOpacity) {
                     val textOpacityLabel = stringResource(CommonR.string.player_subtitles_style_textOpacity)
@@ -1533,7 +1563,7 @@ private fun HudSubtitlesMenu(
                                     ).map { HudPickerOption(it.toString(), "$it%") },
                                     selectedId = appearance.textOpacity.toString(),
                                     onSelect = { id ->
-                                        id.toIntOrNull()?.let { onAppearanceChanged(appearance.copy(textOpacity = it)) }
+                                        id.toIntOrNull()?.let { percent -> onEditAppearance { it.copy(textOpacity = percent) } }
                                     },
                                 ),
                             )
@@ -1553,8 +1583,8 @@ private fun HudSubtitlesMenu(
                                 options = backgroundStyles.map { HudPickerOption(it.first.name, it.second) },
                                 selectedId = appearance.backgroundStyle.name,
                                 onSelect = { id ->
-                                    backgroundStyles.firstOrNull { it.first.name == id }?.let {
-                                        onAppearanceChanged(appearance.copy(backgroundStyle = it.first))
+                                    backgroundStyles.firstOrNull { it.first.name == id }?.let { (style) ->
+                                        onEditAppearance { it.copy(backgroundStyle = style) }
                                     }
                                 },
                             ),
@@ -1567,7 +1597,7 @@ private fun HudSubtitlesMenu(
                     selectedHex = appearance.backgroundColor,
                     swatchLabel = { hex -> TvSubtitleAppearanceOptions.backgroundColorLabel(hex, labelResources) },
                     enabled = stylingEnabled,
-                    onSelect = { hex -> onAppearanceChanged(appearance.copy(backgroundColor = hex)) },
+                    onSelect = { hex -> onEditAppearance { it.copy(backgroundColor = hex) } },
                 )
                 val backgroundOpacityLabel = stringResource(CommonR.string.player_subtitles_style_backgroundOpacity)
                 HudFocusedSettingRow(
@@ -1584,7 +1614,7 @@ private fun HudSubtitlesMenu(
                                 ).map { HudPickerOption(it.toString(), "$it%") },
                                 selectedId = appearance.backgroundOpacity.toString(),
                                 onSelect = { id ->
-                                    id.toIntOrNull()?.let { onAppearanceChanged(appearance.copy(backgroundOpacity = it)) }
+                                    id.toIntOrNull()?.let { percent -> onEditAppearance { it.copy(backgroundOpacity = percent) } }
                                 },
                             ),
                         )
@@ -1595,7 +1625,7 @@ private fun HudSubtitlesMenu(
                     value = onOffLabel(appearance.textOutline),
                     enabled = stylingEnabled,
                     showsChevron = false,
-                    onActivate = { onAppearanceChanged(appearance.copy(textOutline = !appearance.textOutline)) },
+                    onActivate = { onEditAppearance { it.copy(textOutline = !it.textOutline) } },
                 )
                 if (appearance.textOutline) {
                     HudSwatchRow(
@@ -1604,7 +1634,7 @@ private fun HudSubtitlesMenu(
                         selectedHex = appearance.textOutlineColor,
                         swatchLabel = { hex -> TvSubtitleAppearanceOptions.outlineColorLabel(hex, labelResources) },
                         enabled = stylingEnabled,
-                        onSelect = { hex -> onAppearanceChanged(appearance.copy(textOutlineColor = hex)) },
+                        onSelect = { hex -> onEditAppearance { it.copy(textOutlineColor = hex) } },
                     )
                 }
                 val subtitlePositionTitle = stringResource(CommonR.string.player_hud_subtitlePositionTitle)
@@ -1613,6 +1643,8 @@ private fun HudSubtitlesMenu(
                     value = positions.firstOrNull { it.first == appearance.position }?.second
                         ?: appearance.position.name,
                     enabled = geometryEnabled,
+                    focusRequester = entryFocus(CommonR.string.player_subtitles_style_position),
+                    modifier = entryModifier(CommonR.string.player_subtitles_style_position),
                     onActivate = {
                         onPresentPicker(
                             HudPickerPresentation(
@@ -1620,15 +1652,15 @@ private fun HudSubtitlesMenu(
                                 options = positions.map { HudPickerOption(it.first.name, it.second) },
                                 selectedId = appearance.position.name,
                                 onSelect = { id ->
-                                    positions.firstOrNull { it.first.name == id }?.let {
-                                        onAppearanceChanged(appearance.copy(position = it.first))
+                                    positions.firstOrNull { it.first.name == id }?.let { (position) ->
+                                        onEditAppearance { it.copy(position = position) }
                                     }
                                 },
                             ),
                         )
                     },
                 )
-                applicability.note?.let { note -> HudNote(stringResource(note)) }
+                styleNote?.let { note -> HudNote(stringResource(note)) }
             }
         }
 
