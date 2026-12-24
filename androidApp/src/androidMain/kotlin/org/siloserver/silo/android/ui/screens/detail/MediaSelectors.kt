@@ -584,16 +584,18 @@ private fun formatVersionSubtitle(resources: Resources, version: FileVersion): S
     val parts = mutableListOf<String>()
     version.codecVideo?.let { parts.add(resources.getString(CommonR.string.detail_versionVideoCodec, it.uppercase())) }
     version.codecAudio?.let { parts.add(resources.getString(CommonR.string.detail_versionAudioCodec, it.uppercase())) }
-    if (version.fileSize > 0) {
-        val sizeMB = version.fileSize / (1024.0 * 1024.0)
-        val sizeStr = if (sizeMB >= 1024) {
-            resources.getString(CommonR.string.detail_sizeGb, String.format(LocaleFormat.locale(), "%.1f", sizeMB / 1024.0))
-        } else {
-            resources.getString(CommonR.string.detail_sizeMb, String.format(LocaleFormat.locale(), "%.0f", sizeMB))
-        }
-        parts.add(sizeStr)
-    }
+    formatFileSize(resources, version.fileSize)?.let(parts::add)
     return parts.joinToString(" \u00B7 ")
+}
+
+internal fun formatFileSize(resources: Resources, bytes: Long): String? {
+    if (bytes <= 0) return null
+    val sizeMB = bytes / (1024.0 * 1024.0)
+    return if (sizeMB >= 1024) {
+        resources.getString(CommonR.string.detail_sizeGb, String.format(LocaleFormat.locale(), "%.1f", sizeMB / 1024.0))
+    } else {
+        resources.getString(CommonR.string.detail_sizeMb, String.format(LocaleFormat.locale(), "%.0f", sizeMB))
+    }
 }
 
 private fun formatResolutionLabel(raw: String?): String? {
@@ -608,7 +610,7 @@ private fun formatResolutionLabel(raw: String?): String? {
     }
 }
 
-private fun formatVideoCodecLabel(raw: String?): String? {
+internal fun formatVideoCodecLabel(raw: String?): String? {
     val value = raw?.trim()?.lowercase() ?: return null
     return when {
         value.contains("hevc") || value.contains("h265") -> "HEVC"
@@ -618,7 +620,7 @@ private fun formatVideoCodecLabel(raw: String?): String? {
     }
 }
 
-private fun formatAudioCodecLabel(raw: String?): String? {
+internal fun formatAudioCodecLabel(raw: String?): String? {
     val value = raw?.trim()?.lowercase() ?: return null
     return when {
         value.contains("truehd") -> "TrueHD"
@@ -677,7 +679,7 @@ private fun formatPrimaryAudioSummary(resources: Resources, version: FileVersion
     }
 }
 
-private fun formatCompactAudioLayout(resources: Resources, track: AudioTrack): String? {
+internal fun formatCompactAudioLayout(resources: Resources, track: AudioTrack): String? {
     val layout = track.channelLayout?.trim()
     val lowered = layout?.lowercase()
     return when {

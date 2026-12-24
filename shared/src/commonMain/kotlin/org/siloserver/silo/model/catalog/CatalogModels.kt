@@ -492,6 +492,9 @@ data class VideoTrack(
     val bitrate: Int? = null,
     val hdr: Boolean = false,
     @SerialName("hdr_format") val hdrFormat: String? = null,
+    /** The server's class of the dynamic range: "SDR", "HDR10", "HDR10Plus", "HLG", "DOVIWithHDR10", … */
+    @SerialName("video_range_type") val videoRangeType: String? = null,
+    @SerialName("hdr10_plus") val hdr10Plus: Boolean = false,
     val profile: String? = null,
     val level: String? = null,
     @SerialName("bit_depth") val bitDepth: Int? = null,
