@@ -155,11 +155,21 @@ data class ItemDetailUiState(
     val selectedEditionId: String? = null,
     val hasExplicitAudioSelection: Boolean = false,
     val hasExplicitSubtitleSelection: Boolean = false,
+    /** The subtitle shown was restored from this device's memory, not picked on this page. */
+    val subtitleRestored: Boolean = false,
     /** The profile's subtitle language, listed first in the Subtitles picker; null when it has none. */
     val preferredSubtitleLanguage: String? = null,
     /** Server converts Kindle (mobi/azw/azw3) to EPUB, so they read in-app. */
     val kindleConversionAvailable: Boolean = false,
 ) {
+    /**
+     * The subtitle picked on this page (-1 is Off), which is all Play sends. A
+     * restored one is only shown: the player reads the same memory itself,
+     * checked against the server's newest answer.
+     */
+    val pickedSubtitleIndex: Int?
+        get() = selectedSubtitleIndex.takeIf { hasExplicitSubtitleSelection && !subtitleRestored }
+
     /** What to say above the episode rail when its seasons or episodes could not be read. */
     val seriesLoadError: UiText?
         get() = when {
@@ -1802,6 +1812,7 @@ class ItemDetailViewModel(
             it.copy(
                 selectedSubtitleIndex = index,
                 hasExplicitSubtitleSelection = true,
+                subtitleRestored = false,
             )
         }
         persistTrackSelection()
@@ -2027,6 +2038,7 @@ class ItemDetailViewModel(
                     selectedSubtitleIndex = if (it.hasExplicitSubtitleSelection) it.selectedSubtitleIndex
                     else subtitleOrdinal ?: it.selectedSubtitleIndex,
                     hasExplicitSubtitleSelection = it.hasExplicitSubtitleSelection || subtitleOrdinal != null,
+                    subtitleRestored = if (it.hasExplicitSubtitleSelection) it.subtitleRestored else subtitleOrdinal != null,
                     selectedAudioIndex = if (it.hasExplicitAudioSelection) it.selectedAudioIndex
                     else audioOrdinal ?: it.selectedAudioIndex,
                     hasExplicitAudioSelection = it.hasExplicitAudioSelection || audioOrdinal != null,

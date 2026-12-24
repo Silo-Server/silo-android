@@ -866,7 +866,7 @@ fun ItemDetailScreen(
                         val selectedEpisodeFileId = detailPlaybackFileId(
                             displayed = selectedEpisodeDisplayed,
                             pinned = state.hasExplicitVersionSelection,
-                            tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = selectedEpisode?.userData?.lastFileId,
                         )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
@@ -975,7 +975,7 @@ fun ItemDetailScreen(
                                         selectedEpisodeFileId,
                                         state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                         state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
-                                        state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
+                                        state.pickedSubtitleIndex,
                                         if (episodeMatchesEdition) selectedEpisodeResume else 0.0,
                                     )
                                 } ?: nextEpisode?.let {
@@ -1005,7 +1005,7 @@ fun ItemDetailScreen(
                                             selectedEpisodeFileId,
                                             state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                             state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
-                                            state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
+                                            state.pickedSubtitleIndex,
                                             fromBeginning = true,
                                         )
                                     } ?: nextEpisode?.let { ep ->
@@ -1172,7 +1172,7 @@ fun ItemDetailScreen(
                         val playbackFileId = detailPlaybackFileId(
                             displayed = selectedVersion,
                             pinned = state.hasExplicitVersionSelection,
-                            tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = detail.userData?.lastFileId,
                         )
                         val selectedLocalDownload = selectedVersion?.let { version ->
@@ -1243,7 +1243,7 @@ fun ItemDetailScreen(
                                     playbackFileId,
                                     state.hasExplicitVersionSelection && playbackFileId != null,
                                     explicitAudioIndex,
-                                    explicitSubtitleIndex,
+                                    state.pickedSubtitleIndex,
                                     if (savedPositionMatchesEdition(detail.userData, selectedVersion, detail.versions)) movieResume else 0.0,
                                 )
                             }),
@@ -1255,7 +1255,7 @@ fun ItemDetailScreen(
                                         playbackFileId,
                                         state.hasExplicitVersionSelection && playbackFileId != null,
                                         explicitAudioIndex,
-                                        explicitSubtitleIndex,
+                                        state.pickedSubtitleIndex,
                                         fromBeginning = true,
                                     )
                                 }
