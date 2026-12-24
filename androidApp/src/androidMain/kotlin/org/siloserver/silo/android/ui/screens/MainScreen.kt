@@ -64,6 +64,7 @@ import org.siloserver.silo.android.ui.metadata.LocalManagement
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavScrolledToTop
+import org.siloserver.silo.android.ui.navigation.LocalTabReselections
 import org.siloserver.silo.android.ui.navigation.SiloBottomNavBar
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -113,6 +114,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.viewmodel.HomeViewModel
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
@@ -249,6 +251,7 @@ fun MainScreen(
         navTracker.expand()
         bottomNavMinimizedState = false
     }
+    val tabReselections = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val bottomNavScrolledToTop: () -> Unit = remember(navTracker, tabHeader) {
         {
             navTracker.onScrolledToTop()
@@ -555,13 +558,14 @@ fun MainScreen(
                     hazeState = hazeState,
                     minimizedToCurrentTab = bottomNavMinimized,
                     onTabSelected = { tab ->
-                        if (tab == currentTab) {
-                            // The minimized control remains tappable. A tap on
-                            // the current tab expands the full capsule without
-                            // navigating or moving the page's scroll position.
+                        if (tab != currentTab) {
+                            switchTab(tab.route)
+                        } else if (bottomNavMinimized) {
+                            // The minimized control only expands the capsule;
+                            // the page keeps its scroll position.
                             expandBottomNav()
                         } else {
-                            switchTab(tab.route)
+                            tabReselections.tryEmit(Unit)
                         }
                     },
                     tabs = visibleTabs,
@@ -599,6 +603,7 @@ fun MainScreen(
                 LocalBottomNavScrolledToTop provides bottomNavScrolledToTop,
                 LocalBottomNavPageMovedItself provides navTracker::onPageMovedItself,
                 LocalTabHeaderCollapse provides tabHeader,
+                LocalTabReselections provides tabReselections,
             ) {
             // The tab content is the blur source for both the floating pill and
             // the shared top bar. Both effects sit outside this Box (bottomBar,

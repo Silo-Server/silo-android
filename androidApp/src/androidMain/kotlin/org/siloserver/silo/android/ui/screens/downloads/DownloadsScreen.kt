@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.downloads
 
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
@@ -185,6 +186,7 @@ fun DownloadsScreen(
                 val listState = rememberLazyListState()
                 ReportTabHeaderScrim(listState)
                 ReportBottomNavPageTop(listState)
+                OnTabReselected { listState.animateScrollToItem(0) }
                 DeferImagePresentationWhileScrolling(listState) {
                 LazyColumn(
                     state = listState,

@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.recommendations
 
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +65,7 @@ internal fun RecommendationsScreen(
     viewModel: RecommendationsViewModel,
 ) {
     val state by viewModel.uiState.collectAsState()
+    OnTabReselected(menu.scrollToTop)
     val sections = remember(state.sections, menu.media) {
         if (menu.media == ForYouMedia.All) state.sections else state.sections.mapNotNull { section ->
             val items = section.items.filter { menu.media.includes(it.type) }
