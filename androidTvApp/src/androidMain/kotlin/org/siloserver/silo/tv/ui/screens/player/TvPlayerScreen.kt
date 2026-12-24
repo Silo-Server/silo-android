@@ -176,6 +176,7 @@ import org.siloserver.silo.common.player.PlaybackPreflightListener
 import org.siloserver.silo.common.player.PlayerErrorMountAttribution
 import org.siloserver.silo.common.player.playerErrorMountAttribution
 import org.siloserver.silo.common.player.NoticeTone
+import org.siloserver.silo.common.player.EarlyEndReason
 import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.video.ManualMarkerKind
 import org.siloserver.silo.common.player.SessionState
@@ -1390,7 +1391,7 @@ fun TvPlayerScreen(
                 qualityOffered = lowerQuality != null,
                 showNextUp = state.showNextUp,
                 nextUpKeepsWatching = !state.nextUpVideoEnded && !state.isNextUpTransitioning &&
-                    state.nextUpStartFailure == null,
+                    (state.nextUpStartFailure == null || state.nextUpEarlyEnd != null),
                 hudOpen = state.hudOpen,
                 partyPanelOpen = showPartyPanel,
                 showControls = state.showControls,
@@ -3259,6 +3260,7 @@ fun TvPlayerScreen(
             shuffle = state.shuffle,
             nextUpVideoEnded = state.nextUpVideoEnded,
             nextUpStartFailure = state.nextUpStartFailure,
+            nextUpEarlyEnd = state.nextUpEarlyEnd,
             nextUpCountdownSeconds = state.nextUpCountdownSeconds,
             nextUpCountdownTotalSeconds = state.nextUpCountdownTotalSeconds,
             autoPlayNextEnabled = autoPlayNextEnabled,
@@ -4043,6 +4045,8 @@ private fun TvPlayerNextUpOverlay(
     videoEnded: Boolean,
     /** Why [nextEpisode] did not start when playback moved on to it. */
     startFailure: TvNextUpStartFailure?,
+    /** Why this item stopped before its end. */
+    earlyEnd: EarlyEndReason?,
     countdownSeconds: Int?,
     countdownTotalSeconds: Int,
     autoPlayEnabled: Boolean,
@@ -4062,6 +4066,9 @@ private fun TvPlayerNextUpOverlay(
     onDeckItems: List<TvOnDeckItem> = emptyList(),
     onPlayOnDeckItem: (TvOnDeckItem) -> Unit = {},
 ) {
+    // Nothing starts by itself then, so the room goes to the message and the
+    // buttons: the panel must show them without scrolling.
+    val hasMessage = startFailure != null || earlyEnd != null
     val primaryFocus = remember { FocusRequester() }
     var upNextHasFocus by remember { mutableStateOf(false) }
     LaunchedEffect(nextEpisode?.contentId, videoEnded) {
@@ -4165,7 +4172,7 @@ private fun TvPlayerNextUpOverlay(
                         modifier = Modifier
                             .weight(1f)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (hasMessage) 8.dp else 12.dp),
                     ) {
                         shuffle?.scopeLabel?.let { scope ->
                             Row(
@@ -4209,12 +4216,30 @@ private fun TvPlayerNextUpOverlay(
                             style = androidx.tv.material3.MaterialTheme.typography.labelLarge,
                         )
 
+                        // A failed start is the newer news, and only one message fits.
+                        earlyEnd?.takeIf { startFailure == null }?.let { reason ->
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                androidx.tv.material3.Text(
+                                    text = stringResource(reason.titleRes),
+                                    color = Color(0xFFFFB4AB),
+                                    style = androidx.tv.material3.MaterialTheme.typography.titleMedium,
+                                )
+                                androidx.tv.material3.Text(
+                                    text = stringResource(reason.textRes),
+                                    color = Color(0xFFFFB4AB),
+                                    style = androidx.tv.material3.MaterialTheme.typography.bodyMedium,
+                                )
+                            }
+                        }
                         if (nextEpisode != null) {
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 // A shuffled movie has no series line; its own title heads the panel.
                                 val heading = nextEpisode.seriesTitle?.takeIf { it.isNotBlank() }
                                     ?: nextEpisode.title.takeUnless { nextEpisode.isEpisode }
-                                heading?.let { title ->
+                                // Why an episode didn't start can take four lines in large text. It is
+                                // from the series on screen, so its own line names it; a shuffle's may not be.
+                                val showsHeading = startFailure == null || shuffle != null || !nextEpisode.isEpisode
+                                heading?.takeIf { showsHeading }?.let { title ->
                                     androidx.tv.material3.Text(
                                         text = title,
                                         color = Color.White,
@@ -4269,7 +4294,7 @@ private fun TvPlayerNextUpOverlay(
                                 }
                                 val hidesOverview = org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs.current
                                     .hidesOverview(nextEpisode.isUnwatched)
-                                nextEpisode.overview?.takeIf { it.isNotBlank() && !hidesOverview }?.let { overview ->
+                                nextEpisode.overview?.takeIf { it.isNotBlank() && !hidesOverview && !hasMessage }?.let { overview ->
                                     androidx.tv.material3.Text(
                                         text = overview,
                                         color = Color.White.copy(alpha = 0.58f),
@@ -4314,8 +4339,8 @@ private fun TvPlayerNextUpOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                             ) {
-                                // Moving on ended the stream behind this card.
-                                if (!videoEnded && startFailure == null) {
+                                // Moving on ended the stream behind this card; only an early end leaves more to watch.
+                                if (!videoEnded && (startFailure == null || earlyEnd != null)) {
                                     TvDialogActionRow(
                                         title = stringResource(CommonR.string.upNext_keepWatching),
                                         onClick = onKeepWatching,
@@ -4347,7 +4372,7 @@ private fun TvPlayerNextUpOverlay(
                             // visible.
                             var autoPlayToggleFocused by remember { mutableStateOf(false) }
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                androidx.tv.material3.Text(
+                                if (!hasMessage) androidx.tv.material3.Text(
                                     text = stringResource(
                                         if (autoPlayEnabled) CommonR.string.upNext_autoPlayOn else CommonR.string.upNext_autoPlayOff,
                                     ),
@@ -4362,7 +4387,7 @@ private fun TvPlayerNextUpOverlay(
                                 )
                                 if (shuffle != null) {
                                     var stopFocused by remember { mutableStateOf(false) }
-                                    androidx.tv.material3.Text(
+                                    if (!hasMessage) androidx.tv.material3.Text(
                                         text = "·",
                                         color = Color.White.copy(alpha = 0.54f),
                                         style = androidx.tv.material3.MaterialTheme.typography.labelMedium,
@@ -4405,6 +4430,7 @@ private fun TvPlayerNextUpOverlay(
                                     finishedTitle = finishedTitle,
                                     finishedIsEpisode = finishedIsEpisode,
                                     videoEnded = videoEnded,
+                                    stoppedEarly = earlyEnd != null,
                                     shuffling = shuffle != null,
                                     hasOnDeck = onDeckItems.isNotEmpty(),
                                 )
@@ -4455,23 +4481,27 @@ private fun TvNextUpFinishedText(
     finishedTitle: String?,
     finishedIsEpisode: Boolean,
     videoEnded: Boolean,
+    /** Why it stopped is the heading already. */
+    stoppedEarly: Boolean,
     shuffling: Boolean,
     hasOnDeck: Boolean,
 ) {
     val lookupFailed = lookup == TvNextUpLookup.Failed
     val nothingNext = lookup == TvNextUpLookup.NothingNext
     val title = finishedTitle?.takeIf { it.isNotBlank() && videoEnded && nothingNext && !shuffling }
-    androidx.tv.material3.Text(
-        text = when {
-            title != null -> stringResourceWithNames(CommonR.string.upNext_finishedTitle, title)
-            videoEnded -> stringResource(CommonR.string.upNext_endOfPlayback)
-            else -> stringResource(CommonR.string.upNext_almostFinished)
-        },
-        color = Color.White,
-        style = androidx.tv.material3.MaterialTheme.typography.headlineSmall,
-        maxLines = 2,
-        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-    )
+    if (!stoppedEarly) {
+        androidx.tv.material3.Text(
+            text = when {
+                title != null -> stringResourceWithNames(CommonR.string.upNext_finishedTitle, title)
+                videoEnded -> stringResource(CommonR.string.upNext_endOfPlayback)
+                else -> stringResource(CommonR.string.upNext_almostFinished)
+            },
+            color = Color.White,
+            style = androidx.tv.material3.MaterialTheme.typography.headlineSmall,
+            maxLines = 2,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        )
+    }
     val message = when {
         shuffling -> if (lookupFailed) CommonR.string.upNext_shuffleContinueFailed else CommonR.string.upNext_shuffleDone
         lookupFailed -> if (hasOnDeck) CommonR.string.upNext_lookupFailed else CommonR.string.upNext_lookupFailedAlone
@@ -5005,6 +5035,7 @@ private fun TvPlayerOverlays(
     finishedIsEpisode: Boolean,
     nextUpVideoEnded: Boolean,
     nextUpStartFailure: TvNextUpStartFailure?,
+    nextUpEarlyEnd: EarlyEndReason?,
     nextUpCountdownSeconds: Int?,
     nextUpCountdownTotalSeconds: Int,
     shuffle: TvShuffleUiState?,
@@ -5210,6 +5241,7 @@ private fun TvPlayerOverlays(
                     finishedIsEpisode = finishedIsEpisode,
                     videoEnded = nextUpVideoEnded,
                     startFailure = nextUpStartFailure,
+                    earlyEnd = nextUpEarlyEnd,
                     countdownSeconds = nextUpCountdownSeconds,
                     countdownTotalSeconds = nextUpCountdownTotalSeconds,
                     autoPlayEnabled = autoPlayNextEnabled,
@@ -5368,7 +5400,9 @@ private fun tvStartFailureText(failure: TvNextUpStartFailure, shuffling: Boolean
     if (shuffling) return stringResource(CommonR.string.upNext_nextPickFailed)
     // This reason says no more than the sentence around it.
     if (failure.message == TvPlayerErrors.PLAYBACK_FAILED) return stringResource(CommonR.string.upNext_startFailed)
-    val reason = failure.res?.let { stringResource(it) } ?: tvPlayerMessageText(failure.message)
+    // "Failed to start playback: " would say the same twice.
+    val reason = failure.res?.let { stringResource(it) }
+        ?: tvPlayerMessageText(failure.message.removePrefix(TvPlayerErrors.START_FAILED_PREFIX))
     return stringResource(
         if (hasOnDeck) CommonR.string.upNext_startFailedWithErrorOnDeck else CommonR.string.upNext_startFailedWithError,
         reason,
