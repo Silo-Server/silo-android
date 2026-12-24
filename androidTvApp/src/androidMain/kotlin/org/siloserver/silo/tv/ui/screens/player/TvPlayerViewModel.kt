@@ -6443,6 +6443,7 @@ class TvPlayerViewModel(
         if (videoEnded) {
             // An open Up Next, such as one the viewer opened, stays to choose from, as on Apple.
             if (_uiState.value.showNextUp) {
+                cancelNextUpCountdown()
                 _uiState.update { it.copy(nextUpVideoEnded = true) }
             } else {
                 _closeOnPlaybackEnd.trySend(Unit)
