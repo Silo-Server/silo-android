@@ -241,11 +241,16 @@ class SyncEngine(
      * over whatever another device saved since. From a slow clock it accepts a
      * new place without storing it, because the older one it has looks newer.
      *
+     * A place stamped later than this clock's present was stamped before the
+     * clock was set back, so today's offset says nothing about it: it keeps its
+     * own time, or it would pass for one played now.
+     *
      * One right answer serves until something has to be sent again, so listening
      * doesn't ask with every place it sends.
      */
     private suspend fun eventTimeMs(op: DirtyOperationEntity, scope: AuthScopeSnapshot): Long {
         if (op.attemptCount == 0 && clockAgreesWithServerId == op.serverId) return op.createdAtMs
+        if (op.createdAtMs > now()) return op.createdAtMs
         val offsetMs = (personalDataApi.serverClockOffsetMs(scope) as? ApiResult.Success)?.data ?: return op.createdAtMs
         val agrees = abs(offsetMs) <= MAX_CLOCK_SKEW_MS
         clockAgreesWithServerId = op.serverId.takeIf { agrees }
