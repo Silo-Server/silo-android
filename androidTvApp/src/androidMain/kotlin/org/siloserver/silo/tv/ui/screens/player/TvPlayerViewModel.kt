@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
@@ -8430,7 +8431,7 @@ class TvPlayerViewModel(
             val fileId = state.selectedFileId ?: state.mediaFileId
             val currentIsDolbyVision = state.fileVersions
                 .firstOrNull { it.fileId == fileId }
-                ?.let(org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting::isDolbyVision)
+                ?.isDolbyVision()
                 ?: (state.playbackPlan?.claims?.video?.dolbyVision == true)
             if (!currentIsDolbyVision) return@launch
             Log.i(TAG, "dolby_vision_toggle value=$value restart_in_place file_id=$fileId")
