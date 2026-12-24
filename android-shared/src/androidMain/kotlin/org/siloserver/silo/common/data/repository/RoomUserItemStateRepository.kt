@@ -659,6 +659,12 @@ class RoomUserItemStateRepository(
         }.toSet()
     }
 
+    override suspend fun hasWatchedMarkSince(sinceMs: Long): Boolean {
+        val snapshot = snapshotProvider() ?: return false
+        val profileId = snapshot.profileId ?: return false
+        return contentDao.hasWatchedMarkSince(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, sinceMs)
+    }
+
     // The queue says it, not the stored position: that stays after the server has the play, moves back
     // on a rewatch, and can belong to one part of a book.
     override fun finishedPlaysWaiting(): Flow<Set<String>> = flow {

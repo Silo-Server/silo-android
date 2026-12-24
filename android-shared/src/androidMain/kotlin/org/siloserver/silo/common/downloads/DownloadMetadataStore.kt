@@ -22,6 +22,12 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
 
     private val downloadDao = db.downloadDao()
 
+    /** The last [saveUserData] since the app started. Kept here so that it outlives the page. */
+    @Volatile var lastWatchRead: WatchRead? = null
+
+    /** [itemIds] are the titles whose answer nothing on this device was about to change. */
+    class WatchRead(val identityGeneration: Long, val elapsedAtMs: Long, val readAtMs: Long, val itemIds: Set<String>)
+
     suspend fun writeSidecar(serverId: String, accountId: String, profileId: String, sidecar: DownloadSidecar) {
         downloadDao.upsert(sidecar.toEntity(serverId, accountId, profileId))
     }

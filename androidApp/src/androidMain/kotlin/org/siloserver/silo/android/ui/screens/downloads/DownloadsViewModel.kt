@@ -11,6 +11,7 @@ import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadFailure
 import org.siloserver.silo.common.downloads.DownloadReclaimCandidate
 import org.siloserver.silo.common.downloads.DownloadReclaimPlan
+import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.common.downloads.DownloadReclaimPlanner
 import org.siloserver.silo.common.downloads.DownloadSlotLocks
 import org.siloserver.silo.common.downloads.DownloadStorage
@@ -389,7 +390,7 @@ private fun DownloadsUiState.with(content: DownloadsContent, totalBytesUsed: Lon
 class DownloadsViewModel(
     private val repository: DownloadsRepository,
     private val storage: DownloadStorage,
-    private val metadataStore: org.siloserver.silo.common.downloads.DownloadMetadataStore,
+    private val metadataStore: DownloadMetadataStore,
     private val serverRegistry: ServerRegistry,
     private val profileRepository: ProfileRepository,
     private val downloadEnqueuer: DownloadEnqueuer,
@@ -424,8 +425,6 @@ class DownloadsViewModel(
     private val watchRefreshLock = Mutex()
     /** What the profile has watched of each download in [metadataByRecordId], by record id. */
     @Volatile private var userDataByRecordId: Map<String, LeafItemUserData> = emptyMap()
-    private class WatchRead(val scope: DownloadScope, val elapsedAtMs: Long, val readAtMs: Long, val itemIds: Set<String>)
-    private var lastWatchRead: WatchRead? = null
     private val transferRates = DownloadTransferRates()
 
     init {
@@ -464,7 +463,6 @@ class DownloadsViewModel(
             refreshSubscriptionsInternal()
             val seeded = metadataByRecordId.values.toList()
             repository.seedFromSidecars(seeded.map { it.record })
-            launch { refreshWatchState() }
 
             val keep = seeded.map { it.record.id }.toSet()
             val (refreshServerId, refreshAccountId, refreshProfileId) = activeDownloadScope()
@@ -568,7 +566,8 @@ class DownloadsViewModel(
 
     /**
      * Reads what the profile has watched and saves it with the downloads, so it also holds offline and after a restart.
-     * [force] reads even right after another read, once one that is under way has ended.
+     * The list is the profile's whole history, so a read serves for [WATCH_READ_INTERVAL_MS] unless [watchReadHolds] says
+     * otherwise. [force] always reads, once a read that is under way has ended.
      */
     private suspend fun refreshWatchState(force: Boolean = false) {
         if (force) watchRefreshLock.lock() else if (!watchRefreshLock.tryLock()) return
@@ -577,17 +576,13 @@ class DownloadsViewModel(
             // The server's list leaves ebooks out.
             val downloads = metadataByRecordId.values.filter { it.resolveSidecarMediaType() != DownloadMediaType.Ebook }
             val itemIds = downloads.mapTo(mutableSetOf()) { it.watchedItemId }
-            val elapsedMs = SystemClock.elapsedRealtime()
-            // The first load and the page both ask. The list is the profile's whole history, so one read serves them; longer
-            // would miss a season marked meanwhile, which says nothing about its episodes on this device.
-            // Something played here since then isn't in it either.
-            val isFresh = !force && lastWatchRead?.let {
-                it.scope == scope && elapsedMs - it.elapsedAtMs < WATCH_READ_INTERVAL_MS && it.itemIds.containsAll(itemIds) &&
-                    userItemStatePort.contentIdsWithPendingOrNewerUserState(itemIds.toList(), it.readAtMs).isEmpty()
-            } == true
-            if (itemIds.isEmpty() || isFresh) return
+            if (itemIds.isEmpty()) return
             val owner = watchProgress.capture() ?: return
+            if (!force && watchReadHolds(owner.identityGeneration, downloads)) return
+            val elapsedMs = SystemClock.elapsedRealtime()
             val readAtMs = System.currentTimeMillis()
+            // The server may get these plays only after it answers.
+            val unsettled = userItemStatePort.contentIdsWithPendingOrNewerUserState(itemIds.toList(), readAtMs - WATCH_SETTLE_MS)
             // A failed read changes nothing.
             val progress = (watchProgress.list(owner) as? ApiResult.Success)?.data ?: return
             if (activeDownloadScope() != scope || !watchProgress.current(owner)) return
@@ -596,11 +591,23 @@ class DownloadsViewModel(
                 downloads.associate { it.record.mediaFileId to (progress[it.watchedItemId] ?: LeafItemUserData()) },
                 readAtMs,
             )
-            lastWatchRead = WatchRead(scope, elapsedMs, readAtMs, itemIds)
+            metadataStore.lastWatchRead =
+                DownloadMetadataStore.WatchRead(owner.identityGeneration, elapsedMs, readAtMs, itemIds - unsettled)
             publishSections(repository.records.value, forceReload = true)
         } finally {
             watchRefreshLock.unlock()
         }
+    }
+
+    /** Whether the last read still speaks for [downloads]: same sign-in and profile, recent, and nothing changed here since. */
+    private suspend fun watchReadHolds(identityGeneration: Long, downloads: List<DownloadSidecar>): Boolean {
+        val read = metadataStore.lastWatchRead ?: return false
+        return read.identityGeneration == identityGeneration &&
+            SystemClock.elapsedRealtime() - read.elapsedAtMs < WATCH_READ_INTERVAL_MS &&
+            downloads.all { it.userDataReadAtMs != null && it.watchedItemId in read.itemIds } &&
+            // Any mark counts: one on a season or series doesn't name the episodes it changed.
+            !userItemStatePort.hasWatchedMarkSince(read.readAtMs) &&
+            userItemStatePort.contentIdsWithPendingOrNewerUserState(downloads.map { it.watchedItemId }, read.readAtMs).isEmpty()
     }
 
     fun refresh() {
@@ -967,7 +974,10 @@ class DownloadsViewModel(
 
     companion object {
         private const val TAG = "DownloadsViewModel"
-        private const val WATCH_READ_INTERVAL_MS = 10_000L
+        /** As on iPhone. */
+        private const val WATCH_READ_INTERVAL_MS = 10 * 60_000L
+        /** How long the server may take to get the end of a play streamed here. */
+        private const val WATCH_SETTLE_MS = 10_000L
     }
 
     // ── Sectioning + grouping ─────────────────────────────────────────────

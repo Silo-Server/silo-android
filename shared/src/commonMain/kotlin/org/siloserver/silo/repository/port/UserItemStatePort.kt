@@ -245,6 +245,9 @@ interface UserItemStatePort {
     /** Local writes that must take precedence over a server read started at [sinceMs]. */
     suspend fun contentIdsWithPendingOrNewerUserState(contentIds: List<String>, sinceMs: Long): Set<String> = emptySet()
 
+    /** Whether the open profile marked anything watched or unwatched here since [sinceMs], a whole season or series included. */
+    suspend fun hasWatchedMarkSince(sinceMs: Long): Boolean = false
+
     /**
      * Downloads the open profile played to the end here and the server doesn't know about yet.
      * One leaves once the server has the play, or when it's marked watched or unwatched here.
