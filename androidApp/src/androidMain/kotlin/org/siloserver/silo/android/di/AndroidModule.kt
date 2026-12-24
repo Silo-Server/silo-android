@@ -527,12 +527,7 @@ val androidModule = module {
             catalogLanguage = get(),
         )
     }
-    viewModel {
-        RecommendationsViewModel(
-            get(), catalogLanguage = get(),
-            memberships = get<org.siloserver.silo.repository.PersonalDataRepository>().memberships,
-        )
-    }
+    viewModel { RecommendationsViewModel(get(), catalogLanguage = get(), mediaActions = get()) }
     viewModel { SearchViewModel(get()) }
     single {
         org.siloserver.silo.common.settings.BrowsePrefsStore(
