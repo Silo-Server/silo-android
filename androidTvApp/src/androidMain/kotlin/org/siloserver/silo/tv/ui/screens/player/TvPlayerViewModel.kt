@@ -4456,10 +4456,17 @@ class TvPlayerViewModel(
         else -> this?.takeIf { it.startsWith("audio/") }
     }
 
-    /** Whether the subtitle that plays was decided by Auto, not by the viewer. */
-    private fun playsAutomaticSubtitle(state: UiState): Boolean =
-        !manualSubtitleSelectionApplied &&
+    /**
+     * Whether the subtitle that plays was decided by Auto, not by the viewer. A title moved
+     * here from another screen names its subtitle without saying who chose it, so it counts
+     * as automatic until the viewer picks one here.
+     */
+    private fun playsAutomaticSubtitle(state: UiState): Boolean {
+        val movedHere = launchArgs.remotePlayback
+            ?.let { it.contentId == state.contentId && !it.subtitlePicked } == true
+        return (!manualSubtitleSelectionApplied || movedHere) &&
             autoSelectedSubtitleIdentity?.playsAs(state.committedSubtitleIdentity) == true
+    }
 
     internal fun selectedSubtitleTrackIndex(state: UiState): Int? {
         // A burn-in selects no text track: the captions are in the video, and

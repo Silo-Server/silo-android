@@ -2128,6 +2128,8 @@ class PlayerViewModel(
         remoteAttempt: String? = null,
         // Another screen sent this title here. It names the subtitle by the server's index.
         remote: Boolean = remoteAttempt != null,
+        // False when [initialSubtitleTrackIndex] only names what played on that other screen.
+        subtitlePicked: Boolean = true,
         // Never plays a download. A Remote group knows its screens by their server sessions.
         streams: Boolean = remote,
         // The viewer's Play or Resume, or an autoplay of the next item (Silo
@@ -2162,7 +2164,7 @@ class PlayerViewModel(
         // A restart of the same playback (a retry, a renewal, another version)
         // passes the track that was playing, which isn't a new pick.
         if (!preserveRouteIntent) {
-            openedWithSubtitlePick = initialSubtitleTrackIndex != null
+            openedWithSubtitlePick = initialSubtitleTrackIndex != null && subtitlePicked
             chosenSubtitles.remove(contentId)
         }
         browseLibraryId = libraryId
