@@ -20,6 +20,7 @@ import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.model.request.applyingFollowUpdate
 import org.siloserver.silo.model.request.toCreateMediaRequest
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.repository.RequestEvent
 import org.siloserver.silo.repository.RequestsRepository
 import org.siloserver.silo.repository.applyingRequestEvent
 
@@ -65,6 +66,8 @@ class PersonMissingTitlesController(
     private var capabilityJob: Job? = null
     private var pageJob: Job? = null
     private var cursor: String? = null
+    /** Requests that landed while the current page read is out, which its page may not know about. */
+    private val landed = mutableListOf<RequestEvent>()
 
     init {
         // Requests turned on or off, for the server or this profile, or a
@@ -76,6 +79,7 @@ class PersonMissingTitlesController(
         }
         scope.launch {
             repository.lastUpdate.drop(1).filterNotNull().collect { event ->
+                landed += event
                 _state.update { it.copy(items = it.items.applyingRequestEvent(event)) }
             }
         }
@@ -195,16 +199,14 @@ class PersonMissingTitlesController(
         val mediaType = _state.value.mediaType
         pageJob = scope.launch {
             do {
-                val lastUpdate = repository.lastUpdate.value
+                landed.clear()
                 val result = repository.personMissingTitles(personId, mediaType, cursor)
                 if (result !is ApiResult.Success) {
                     onRefused(result)
                     return@launch
                 }
                 val before = _state.value.items
-                // A request that landed while the page was out may be missing from it.
-                val missed = repository.lastUpdate.value?.takeIf { it != lastUpdate }
-                val page = result.data.items.let { if (missed == null) it else it.applyingRequestEvent(missed) }
+                val page = landed.fold(result.data.items) { items, event -> items.applyingRequestEvent(event) }
                 val items = (before + page).distinctBy { it.key }
                 cursor = result.data.page.nextCursor
                 _state.update { it.copy(items = items, hasMore = cursor != null) }

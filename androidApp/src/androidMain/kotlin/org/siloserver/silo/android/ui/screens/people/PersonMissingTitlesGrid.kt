@@ -145,7 +145,8 @@ private fun MissingTitleCard(
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val cardWidth = maxWidth
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            RequestMediaCard(item = item, onClick = onOpen, width = cardWidth)
+            // While a Request is out or unconfirmed, the title's page would offer it again.
+            RequestMediaCard(item = item, onClick = { if (!isRequesting) onOpen() }, width = cardWidth)
             if (item.request.requestable) {
                 RequestButton(title = item.title, isRequesting = isRequesting, onClick = onRequest)
             } else {

@@ -108,6 +108,22 @@ class PersonMissingTitlesControllerTest {
         assertFalse(controller.state.value.items.single().request.requestable)
     }
 
+    /** The server built the new filter's page before it had the requests: they must still show as requested. */
+    @Test
+    fun requestsThatLandWhileTheFilterChangesStayRequested() = runTest(UnconfinedTestDispatcher()) {
+        val api = PersonApi(page(1, 2), page(1, 2))
+        val controller = openList(api)
+        controller.state.value.items.forEach(controller::request)
+        api.pageHold = CompletableDeferred()
+
+        controller.select("movie")
+        api.created.complete(ApiResult.Success(record(0)))
+        api.pageHold?.complete(Unit)
+
+        assertEquals(listOf("movie-1", "movie-2"), controller.titles())
+        assertTrue(controller.state.value.items.none { it.request.requestable })
+    }
+
     private fun TestScope.openList(
         api: PersonApi,
         feature: RequestsFeatureStore? = null,
@@ -125,11 +141,15 @@ class PersonMissingTitlesControllerTest {
     private fun page(vararg ids: Int, next: String? = null) =
         ApiResult.Success(PersonMissingTitles(ids.map { RequestMediaResult("movie", it, "Title $it", request = RequestState(requestable = true)) }, PageInfo(next != null, next)))
 
+    private fun record(tmdbId: Int) =
+        MediaRequest("$tmdbId", mediaType = "movie", tmdbId = tmdbId, title = "", status = "pending", outcome = "active", createdAt = "", updatedAt = "")
+
     private class PersonApi(vararg pages: ApiResult<PersonMissingTitles>) : RequestsApi {
         private val pages = ArrayDeque(pages.toList())
         var capability = PersonMissingTitlesCapability("available", allowed = true)
         val cursors = mutableListOf<String?>()
         val created = CompletableDeferred<ApiResult<MediaRequest>>()
+        var pageHold: CompletableDeferred<Unit>? = null
         var creates = 0
         var requested = false
 
@@ -138,11 +158,13 @@ class PersonMissingTitlesControllerTest {
         override suspend fun personMissingTitlesCapability() = ApiResult.Success(capability)
         override suspend fun personMissingTitles(personId: Long, mediaType: String?, cursor: String?): ApiResult<PersonMissingTitles> {
             cursors += cursor
+            pageHold?.await()
             return pages.removeFirst()
         }
         override suspend fun create(request: CreateMediaRequest): ApiResult<MediaRequest> {
             creates++
-            return created.await()
+            val answer = created.await()
+            return if (answer is ApiResult.Success) ApiResult.Success(answer.data.copy(id = "${request.tmdbId}", tmdbId = request.tmdbId)) else answer
         }
         override suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> =
             ApiResult.Success(RequestMediaDetail(mediaType, tmdbId, title = "", request = RequestState(requestable = !requested)))
