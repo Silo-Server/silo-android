@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.profiles
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -153,6 +154,20 @@ fun TvProfileSelectionScreen(
     // not the first one.
     var pinOpenedBy by remember { mutableStateOf<String?>(null) }
     var showSignOutDialog by remember { mutableStateOf(false) }
+
+    // Which tile's Delete button has focus. A position, because deleting a
+    // profile leaves focus on the button of the one that took its place.
+    var focusedDelete by remember { mutableStateOf<Int?>(null) }
+    // Back leaves manage mode, as Done does. The PIN pad and the dialogs are
+    // their own windows and take Back first.
+    BackHandler(enabled = state.isManageMode) {
+        // The Delete buttons go away with manage mode, so hand their focus to
+        // the profile above.
+        val profile = focusedDelete?.let(state.profiles::getOrNull)
+        if (profile != null) tileFocusRequesters[profile.id]?.requestFocus()
+        viewModel.toggleManageMode()
+    }
+
     LaunchedEffect(state.pinProfile?.id) {
         val opened = state.pinProfile?.id
         if (opened != null) {
@@ -303,6 +318,12 @@ fun TvProfileSelectionScreen(
                         onProfileSelected = viewModel::onProfileSelected,
                         onEditProfile = { onEditProfile(it.id) },
                         onDeleteProfile = viewModel::requestDelete,
+                        onDeleteFocusChanged = { index, focused ->
+                            when {
+                                focused -> focusedDelete = index
+                                focusedDelete == index -> focusedDelete = null
+                            }
+                        },
                         onAdd = viewModel::onAddSelected,
                     )
 
@@ -466,6 +487,7 @@ private fun ProfileTileGrid(
     onProfileSelected: (Profile) -> Unit,
     onEditProfile: (Profile) -> Unit,
     onDeleteProfile: (Profile) -> Unit,
+    onDeleteFocusChanged: (index: Int, focused: Boolean) -> Unit,
     onAdd: () -> Unit,
 ) {
     val itemCount = profiles.size + 1
@@ -502,6 +524,7 @@ private fun ProfileTileGrid(
                                     if (isManageMode) onEditProfile(profile) else onProfileSelected(profile)
                                 },
                                 onDelete = { onDeleteProfile(profile) },
+                                onDeleteFocusChanged = { onDeleteFocusChanged(itemIndex, it) },
                                 modifier = Modifier
                                     .focusRequester(focusRequesterFor(profile.id))
                                     .onFocusChanged { if (it.isFocused) onProfileFocused(profile.id) },
@@ -542,6 +565,7 @@ private fun TvProfileTile(
     manageMode: Boolean,
     onClick: () -> Unit,
     onDelete: () -> Unit,
+    onDeleteFocusChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -608,7 +632,9 @@ private fun TvProfileTile(
                 kind = TvMarqueeButtonKind.Plain,
                 compact = true,
                 icon = Icons.Filled.Delete,
-                modifier = Modifier.padding(top = 4.dp),
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .onFocusChanged { onDeleteFocusChanged(it.hasFocus) },
             )
         }
     }

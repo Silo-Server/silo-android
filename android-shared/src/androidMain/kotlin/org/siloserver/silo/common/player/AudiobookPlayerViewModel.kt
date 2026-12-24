@@ -35,6 +35,7 @@ import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.ProgressPersistenceV3
+import org.siloserver.silo.model.playback.audiobookResumePosition
 import org.siloserver.silo.model.playback.resolvePlaybackStartPosition
 import org.siloserver.silo.model.playback.resolvePlaybackStartRequestPosition
 import org.siloserver.silo.common.player.seek.PlaybackSeekDecision
@@ -110,6 +111,11 @@ data class AudiobookPlayerUiState(
      *  player must not start a fresh one on its own. */
     val sessionEndedByServer: Boolean = false,
 ) {
+    /** Listening time left in the current chapter at this speed, or null without chapters. */
+    val chapterTimeLeftSeconds: Double?
+        get() = AudiobookChapters.chapterRemaining(chapters.toAudiobookChapters(), positionSeconds, durationSeconds)
+            ?.let { AudiobookChapters.listeningTime(it, playbackSpeed) }
+
     // While crossing parts the old URL can outlive its session. Only an
     // online book has a stitched timeline. A download has neither.
     internal fun needsStreamStop(access: Access, hasOnlineTimeline: Boolean): Boolean =
@@ -125,6 +131,11 @@ data class AudiobookPlayerUiState(
             stoppedForDirectOnly = stoppedForDirectOnly,
             sessionEndedByServer = sessionEndedByServer,
         )
+
+    /** The book or its stream is still starting: there is nothing to control
+     *  yet. A stopped book has no stream either, but it is paused. */
+    val isStarting: Boolean
+        get() = streamUrl == null && error == null && !isPaused
 
     val offerSwitchToAutomatic: Boolean
         get() = stoppedForDirectOnly && error != null
@@ -174,7 +185,7 @@ internal object AudiobookPlayerErrors {
     @StringRes
     fun res(english: String): Int? = when (english) {
         PLAYBACK_FAILED -> R.string.audiobook_error_playbackFailed
-        NETWORK -> R.string.audiobook_error_network
+        NETWORK -> R.string.catalog_error_network
         FILE_UNAVAILABLE -> R.string.audiobook_error_fileUnavailable
         NO_PLAYABLE_FILE -> R.string.audiobook_error_noPlayableFile
         NO_ACTIVE_PROFILE -> R.string.audiobook_error_noActiveProfile
@@ -525,7 +536,7 @@ class AudiobookPlayerViewModel(
             }
             is ApiResult.NetworkError -> if (isCurrent()) {
                 applyFailedSessionStart(
-                    playback.exception.message ?: AudiobookPlayerErrors.NETWORK,
+                    AudiobookPlayerErrors.NETWORK,
                     expectedSessionId = staleSessionId,
                 )
             }
@@ -579,6 +590,14 @@ class AudiobookPlayerViewModel(
         }
     }
 
+    /** Shows what the caller already knows about the book until its details load. */
+    fun showPreview(title: String, author: String?, coverUrl: String?, coverThumbhash: String?) {
+        _uiState.update {
+            if (!it.isLoading || it.title.isNotEmpty()) return@update it
+            it.copy(title = title, author = author, coverUrl = coverUrl, coverThumbhash = coverThumbhash)
+        }
+    }
+
     private fun loadDetail() {
         // Bump the start generation before the item-detail load so a slower,
         // older load can't overwrite the context of a newer one (Apple parity).
@@ -629,7 +648,7 @@ class AudiobookPlayerViewModel(
                         startFromBeginning -> 0.0
                         else -> null
                     }
-                    val resumePosition = if (explicitStartOverride != null) {
+                    val savedPosition = if (explicitStartOverride != null) {
                         _resumePosition.value = explicitStartOverride.takeIf { it > 0.0 }
                         null
                     } else {
@@ -641,10 +660,6 @@ class AudiobookPlayerViewModel(
                             isCurrent = { generation == startGeneration },
                         ).also { if (generation != startGeneration) return@launch }
                     }
-                    val requestStartPosition = resolvePlaybackStartRequestPosition(
-                        overridePosition = explicitStartOverride,
-                        detailPosition = resumePosition,
-                    )
                     // Captured before the download lookup suspends, so a profile
                     // switch meanwhile can't move this book's progress to it.
                     val writeScope = finalPlaybackPositionWriter.captureScope()
@@ -671,6 +686,11 @@ class AudiobookPlayerViewModel(
                     val wholeBookDuration = builtTimeline?.totalSeconds
                         ?: d.audiobook?.totalDurationSeconds?.toDouble()
                         ?: selectedVersion.duration
+                    val resumePosition = audiobookResumePosition(savedPosition, wholeBookDuration)
+                    val requestStartPosition = resolvePlaybackStartRequestPosition(
+                        overridePosition = explicitStartOverride,
+                        detailPosition = resumePosition,
+                    )
                     // OFFLINE multi-part gating: offline playback streams exactly
                     // ONE downloaded part file with no cross-part engine, so the
                     // player must run entirely in PART-LOCAL space — whole-book
@@ -776,7 +796,7 @@ class AudiobookPlayerViewModel(
                     loadTrack(atGlobalTime = startGlobal, autoplay = true)
                 }
                 is ApiResult.Error -> loadOfflineOnly(error = r.message)
-                is ApiResult.NetworkError -> loadOfflineOnly(error = r.exception.message)
+                is ApiResult.NetworkError -> loadOfflineOnly(error = AudiobookPlayerErrors.NETWORK)
             }
         }
     }
@@ -877,7 +897,7 @@ class AudiobookPlayerViewModel(
                 }
                 is ApiResult.NetworkError -> {
                     if (generation != loadGeneration) return@launch
-                    applyFailedSessionStart(playback.exception.message ?: AudiobookPlayerErrors.NETWORK)
+                    applyFailedSessionStart(AudiobookPlayerErrors.NETWORK)
                 }
             }
         }
@@ -925,7 +945,7 @@ class AudiobookPlayerViewModel(
                 applyFailedSessionStart(playback.message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED })
             }
             is ApiResult.NetworkError -> if (generation == startGeneration && !isClosing) {
-                applyFailedSessionStart(playback.exception.message ?: AudiobookPlayerErrors.NETWORK)
+                applyFailedSessionStart(AudiobookPlayerErrors.NETWORK)
             }
         }
     }
@@ -1212,10 +1232,25 @@ class AudiobookPlayerViewModel(
         // a bookmark, or the beginning), else resume from the local snapshot or
         // the server's position this device last saw.
         val explicitStart = requestedStartPosition ?: if (startFromBeginning) 0.0 else null
-        val resume = if (explicitStart != null) {
+        val start = if (explicitStart != null) {
             explicitStart.takeIf { it > 0.0 }.also { _resumePosition.value = it }
         } else {
             loadResumePositionSnapshot(cachedDetail?.userData?.positionSeconds, offline = true)
+        }
+        // Only the whole book's end means finished. When the cached detail doesn't
+        // show this file is the whole book, a place past the file's end has to
+        // reach the check below unchanged.
+        val bookTotal = cachedDetail?.audiobook?.totalDurationSeconds?.toDouble()
+        val isWholeBook = cachedDetail != null && isWholeBookFile(cachedDetail.versions, media.fileId, bookTotal)
+        val bookSeconds = when {
+            cachedTimeline != null && offlinePart != null -> cachedTimeline.totalSeconds
+            isWholeBook -> bookTotal ?: media.sidecar.durationSeconds
+            else -> null
+        }
+        val resume = if (explicitStart != null) {
+            start
+        } else {
+            audiobookResumePosition(start, bookSeconds).also { _resumePosition.value = it }
         }
         if (cachedTimeline != null && offlinePart != null) {
             suppressWholeBookPersistence = true
@@ -1431,7 +1466,7 @@ class AudiobookPlayerViewModel(
                     _uiState.value.sessionId == sessionId
                 ) {
                     applyFailedSessionStart(
-                        result.exception.message ?: AudiobookPlayerErrors.NETWORK,
+                        AudiobookPlayerErrors.NETWORK,
                         expectedSessionId = sessionId,
                     )
                 }
@@ -1459,6 +1494,15 @@ class AudiobookPlayerViewModel(
             return
         }
         _uiState.update { it.copy(isPaused = !it.isPaused) }
+    }
+
+    /** Carry on from where the book stopped: paused, or cut off by an error. */
+    fun play() {
+        val state = _uiState.value
+        when {
+            state.canRetryPlayback -> retryPlayback()
+            state.streamUrl != null -> _uiState.update { it.copy(isPaused = false) }
+        }
     }
 
     /**
@@ -1629,7 +1673,7 @@ class AudiobookPlayerViewModel(
                             !isClosing &&
                             _uiState.value.sessionId == sessionId
                         ) {
-                            _uiState.update { it.copy(error = result.exception.message ?: AudiobookPlayerErrors.SEEK_FAILED) }
+                            _uiState.update { it.copy(error = AudiobookPlayerErrors.NETWORK) }
                         }
                     }
                 }

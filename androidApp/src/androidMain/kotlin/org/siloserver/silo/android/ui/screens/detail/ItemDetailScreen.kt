@@ -5,6 +5,8 @@ import org.siloserver.silo.android.ui.components.TvRemoteIcon
 import org.siloserver.silo.android.ui.components.TopBarGlassButton
 import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
+import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPreview
+import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.ui.detailResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
@@ -43,6 +45,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -77,9 +80,13 @@ import org.siloserver.silo.model.ebook.chooseEbookVersion
 import org.siloserver.silo.model.ebook.isInAppReadableEbookVersion
 import org.siloserver.silo.model.ebook.isSupportedEbookVersion
 import org.siloserver.silo.model.download.DownloadQuality
+import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.labelFor
+import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.network.ServerRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.networkPreferredQualityFlow
@@ -266,7 +273,17 @@ fun ItemDetailScreen(
             }
         }
     }
+    val audiobookSession = LocalAudiobookSession.current
     val guardedAudiobookPlay: (String, Int?, Boolean, Double?) -> Unit = { contentId, fileId, fromStart, start ->
+        state.detail?.takeIf { it.contentId == contentId }?.let { book ->
+            audiobookSession?.preview = AudiobookPreview(
+                contentId = contentId,
+                title = AudiobookText.title(book),
+                author = book.audiobook?.authorNames,
+                coverUrl = book.posterUrl,
+                coverThumbhash = book.posterThumbhash,
+            )
+        }
         soloGuard.run { onAudiobookPlayClick(contentId, fileId, fromStart, start) }
     }
     val (partyActions, partyDialogs) = rememberWatchPartyDetailActions(
@@ -602,6 +619,14 @@ fun ItemDetailScreen(
                             onPlayClick = {
                                 guardedAudiobookPlay(detail.contentId, null, false, null)
                             },
+                            // Inside the guard, so the book stays paused if the
+                            // listener chooses to stay in their Watch Party.
+                            onResumeActiveClick = { player ->
+                                soloGuard.run {
+                                    player.play()
+                                    onAudiobookPlayClick(detail.contentId, null, false, null)
+                                }
+                            },
                             onPlayFromStartClick = {
                                 guardedAudiobookPlay(detail.contentId, null, true, null)
                             },
@@ -760,6 +785,18 @@ fun ItemDetailScreen(
                             }
                         }
 
+                        // Looks up a file per episode, so it runs off the main thread
+                        // and only when a download finishes, not on every progress step.
+                        val completedFileIds = remember(episodeDownloadRecords) {
+                            episodeDownloadRecords.filter { it.statusEnum() == DownloadStatus.Completed }
+                                .mapTo(mutableSetOf()) { it.mediaFileId }
+                        }
+                        val seasonDownloaded by produceState(false, state.episodes, completedFileIds) {
+                            value = withContext(Dispatchers.IO) {
+                                isSeasonDownloaded(state.episodes, completedFileIds) { localDownloadFor(it) != null }
+                            }
+                        }
+
                         // Key the dialog off the SAME source the Resume action uses
                         // below: whenever nextEpisode exists, Resume launches it with
                         // its own progress. Don't fall back to series-level progress
@@ -830,7 +867,10 @@ fun ItemDetailScreen(
                             episodes = state.episodes,
                             episodesBySeason = state.episodesBySeason,
                             // A card seed has no episodes yet; show placeholders, not "No episodes".
-                            isLoadingEpisodes = state.isLoadingEpisodes || (state.isProvisional && state.episodes.isEmpty()),
+                            isLoadingEpisodes = state.isLoadingEpisodes ||
+                                ((state.isProvisional || state.isLoadingSeasons) && state.episodes.isEmpty()),
+                            episodesLoadError = state.seriesLoadError,
+                            onRetryEpisodes = viewModel::retrySeriesHierarchy,
                             isFavorite = state.isFavorite,
                             isInWatchlist = state.isInWatchlist,
                             nextEpisodeLabel = nextEpisodeLabel,
@@ -910,6 +950,9 @@ fun ItemDetailScreen(
                             onEpisodePlayClick = { contentId, resumePositionSeconds ->
                                 guardedPlay(contentId, null, false, null, null, resumePositionSeconds)
                             },
+                            onEpisodePlayFromBeginning = { contentId ->
+                                guardedPlay(contentId, null, false, null, null, fromBeginning = true)
+                            },
                             onEpisodeDetailClick = { viewModel.selectSeriesEpisode(it) },
                             onEpisodeWatchedChange = { episodeContentId, watched ->
                                 viewModel.setEpisodeWatched(episodeContentId, watched)
@@ -967,6 +1010,14 @@ fun ItemDetailScreen(
                                 }
                             },
                             seriesDownloadState = seriesDownloadState,
+                            onSeasonDownloadClick = if (downloadCapability?.seasonDownload == true) {
+                                { season ->
+                                    runDownloadAction { viewModel.onSeasonDownloadTapped(season.seasonNumber) }
+                                }
+                            } else {
+                                null
+                            },
+                            isSeasonDownloaded = seasonDownloaded,
                             episodeDownloadState = episodeDownloadState,
                             onEpisodeDownloadClick = selectedEpisodeVersion?.let { version ->
                                 selectedEpisodeDetail?.let { episode ->
@@ -1199,6 +1250,8 @@ fun ItemDetailScreen(
                             episodes = state.episodes,
                             episodesBySeason = state.episodesBySeason,
                             isLoadingEpisodes = state.isLoadingEpisodes,
+                            episodesLoadError = state.seriesLoadError,
+                            onRetryEpisodes = viewModel::retrySeriesHierarchy,
                             onSeasonSelected = { viewModel.selectSeason(it) },
                             onEpisodeDetailClick = onEpisodeDetailClick,
                             onEpisodeWatchedChange = { episodeContentId, watched ->

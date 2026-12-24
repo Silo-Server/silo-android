@@ -119,6 +119,9 @@ fun TvMediaRow(
      *  their own header above a bare rail (e.g. the detail "More Like This" rail). */
     showHeader: Boolean = true,
     itemCardModifier: Modifier = Modifier,
+    /** Lets the remote's Play button start a focused card, in this library if set; see [tvCardPlayKey]. */
+    playKeyStartsCards: Boolean = false,
+    playLibraryId: Int? = null,
     upFocusRequester: FocusRequester? = null,
     onDirectionUp: (() -> Boolean)? = null,
     firstItemFocusRequester: FocusRequester? = null,
@@ -407,6 +410,12 @@ fun TvMediaRow(
                     if (index == 0) firstItemCardModifier else Modifier,
                 ).then(
                     slotFocusModifier(index, isRestoreFocusTarget),
+                ).then(
+                    if (playKeyStartsCards) {
+                        Modifier.tvCardPlayKey(item.contentId, item.type, playLibraryId, item.positionSeconds)
+                    } else {
+                        Modifier
+                    },
                 )
                 .then(
                     if (onItemFocused != null || onItemFocusedAtIndex != null) {

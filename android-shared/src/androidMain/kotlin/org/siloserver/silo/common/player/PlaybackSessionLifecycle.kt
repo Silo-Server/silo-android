@@ -122,6 +122,10 @@ class PlaybackSessionLifecycle(
     /** Session [pendingStopJob] is stopping; guarded by `pendingStopLock`. */
     private var pendingStopSessionId: String? = null
 
+    /** The stop of the last player that closed; see [PlaybackTeardownGate.announceStop]. */
+    @Volatile
+    private var playerStop: Job? = null
+
     /**
      * [reportPosition] runs outside the lifecycle mutex. Keep each sample and
      * its owner together so a rollback takes position and pause from the same
@@ -733,8 +737,9 @@ class PlaybackSessionLifecycle(
      * main thread for the full network timeout — an ANR on a slow link. The
      * lifecycle's own singleton scope outlives any ViewModel, and
      * [NonCancellable] keeps the stop running even if that scope is torn down.
+     * Returns the job that runs it.
      */
-    fun stopAsync(expectedSessionId: String? = null) {
+    fun stopAsync(expectedSessionId: String? = null): Job {
         val job = synchronized(pendingStopLock) {
             // Coalesce onto an in-flight stop only when it targets the same
             // session. Across different sessions the older job carries the older
@@ -774,6 +779,7 @@ class PlaybackSessionLifecycle(
             }
         }
         job.start()
+        return job
     }
 
     /**
@@ -784,6 +790,21 @@ class PlaybackSessionLifecycle(
     suspend fun awaitPendingStop() {
         val job = synchronized(pendingStopLock) { pendingStopJob } ?: return
         job.join()
+    }
+
+    internal fun expectPlayerStop(stop: Job) {
+        playerStop = stop
+    }
+
+    /**
+     * Waits until the closing player's stop has reached the server or failed.
+     * False when none was under way, so a read made before this call already
+     * had it.
+     */
+    suspend fun awaitPlayerExit(): Boolean {
+        val stop = playerStop?.takeIf { it.isActive } ?: return false
+        stop.join()
+        return true
     }
 
     // ---- Internal: progress reporter ----------------------------------------

@@ -1,8 +1,12 @@
 package org.siloserver.silo.repository
 
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -21,6 +25,9 @@ import org.siloserver.silo.repository.port.NoOpCatalogCachePort
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.repository.port.canServeCache
+
+/** A Mark as Watched ([watched]) or Mark as Unwatched that the server didn't take. */
+data class WatchedChangeFailure(val watched: Boolean, val result: ApiResult<Unit>)
 
 open class PersonalDataRepository(
     private val personalDataApi: PersonalDataApi,
@@ -194,6 +201,15 @@ open class PersonalDataRepository(
     open suspend fun setWatched(itemId: String, watched: Boolean): ApiResult<Unit> =
         writePersonal(org.siloserver.silo.repository.port.PersonalWrite.Watched(itemId, watched))
 
+    private val _watchedFailures = MutableSharedFlow<WatchedChangeFailure>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * The viewer's own watched changes that failed, from any screen; the app
+     * says so once. The screen that made the change puts its state back. A
+     * change a newer one replaced isn't reported, as that one now decides.
+     */
+    val watchedFailures: SharedFlow<WatchedChangeFailure> = _watchedFailures.asSharedFlow()
+
     private val personalDispatchMutex = Mutex()
     private val consumedPersonalIntents = mutableSetOf<Long>()
     private var personalSequence = 0L
@@ -221,7 +237,12 @@ open class PersonalDataRepository(
             return identityChanged()
         val admitted = personalDispatchMutex.withLock { consumedPersonalIntents.add(intent.sequence) }
         if (!admitted) return ApiResult.Error(0, "personal_write_consumed", "This action was already submitted. Its outcome will not be replayed.")
-        return dispatchPersonalWrite(intent)
+        val result = dispatchPersonalWrite(intent)
+        val command = intent.command
+        if (result !is ApiResult.Success && command is org.siloserver.silo.repository.port.PersonalWrite.Watched && isCurrent(intent)) {
+            _watchedFailures.tryEmit(WatchedChangeFailure(command.watched, result))
+        }
+        return result
     }
 
     private suspend fun dispatchPersonalWrite(intent: org.siloserver.silo.repository.port.PersonalWriteIntent): ApiResult<Unit> {

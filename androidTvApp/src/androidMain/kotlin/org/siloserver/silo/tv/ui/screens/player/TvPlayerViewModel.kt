@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
@@ -1402,6 +1403,7 @@ class TvPlayerViewModel(
         val title: String = "",
         val seriesTitle: String? = null,
         val year: Int? = null,
+        val overview: String? = null,
         val contentType: String? = null,
         /**
          * Artwork URL for Now Playing lock-screen / Bluetooth / Wear surfaces.
@@ -3622,6 +3624,7 @@ class TvPlayerViewModel(
                                 title = result.title,
                                 seriesTitle = result.seriesTitle,
                                 year = result.year,
+                                overview = result.watchDetail?.overview,
                                 contentType = result.contentType,
                                 artworkUrl = result.artworkUrl,
                                 sessionId = result.sessionId,
@@ -6771,6 +6774,9 @@ class TvPlayerViewModel(
     fun dismissNextUp() {
         if (nextUpTransitionGate.isActive) return
         autoAdvanceHandled = true
+        // Staying wins over a shuffle advance still waiting for the server:
+        // its late answer must not switch playback.
+        shuffleAdvanceJob?.cancel()
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
         _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }
@@ -8430,7 +8436,7 @@ class TvPlayerViewModel(
             val fileId = state.selectedFileId ?: state.mediaFileId
             val currentIsDolbyVision = state.fileVersions
                 .firstOrNull { it.fileId == fileId }
-                ?.let(org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting::isDolbyVision)
+                ?.isDolbyVision()
                 ?: (state.playbackPlan?.claims?.video?.dolbyVision == true)
             if (!currentIsDolbyVision) return@launch
             Log.i(TAG, "dolby_vision_toggle value=$value restart_in_place file_id=$fileId")
@@ -8486,8 +8492,14 @@ class TvPlayerViewModel(
      */
     val dolbyVisionSwitchInFlight: StateFlow<Boolean> = _dolbyVisionSwitchInFlight.asStateFlow()
 
-    fun onSetSubtitleAppearance(value: SubtitleAppearance) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleAppearance(value) }
+    /**
+     * Commits a subtitle-appearance change as a transform of the saved style.
+     * [subtitleAppearance] is the style on screen, which with Use system
+     * captions on is the device's; saving a copy of it would replace the
+     * viewer's own.
+     */
+    fun onEditSubtitleAppearance(transform: (SubtitleAppearance) -> SubtitleAppearance) {
+        viewModelScope.launch { playerSettingsStore.updateSubtitleAppearance(transform) }
     }
 
     /**

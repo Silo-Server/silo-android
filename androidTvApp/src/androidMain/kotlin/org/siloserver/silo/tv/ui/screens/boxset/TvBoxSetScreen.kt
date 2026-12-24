@@ -26,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
@@ -122,7 +121,6 @@ private fun BoxSetContent(
     // Each movie's card menu marks it watched or adds it to a list, as on the
     // library grid; the view model moves the hero's count and play target.
     val coordinator: MediaActionsCoordinator = koinInject()
-    val context = LocalContext.current.applicationContext
     val membershipActions by coordinator.memberships.actions.collectAsState()
     val movies = remember(detail.items, membershipActions) {
         detail.items.map { movie ->
@@ -131,11 +129,10 @@ private fun BoxSetContent(
             )
         }
     }
-    val cardActions = remember(coordinator, context, viewModel) {
+    val cardActions = remember(coordinator, viewModel) {
         { movie: SectionItem ->
             coordinator.tvCardActions(
                 contentId = movie.contentId,
-                context = context,
                 // The view model follows the write, so it runs as long as the view model does.
                 scope = viewModel.viewModelScope,
                 onWatchedChanged = { watched -> viewModel.onMovieWatchedChanged(movie.contentId, watched) },

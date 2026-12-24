@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.ui.LanguageNames
 import org.siloserver.silo.model.catalog.AudioTrack
@@ -74,7 +75,9 @@ fun AiTranslateSheet(
     tools: PlayerViewModel.SubtitleToolsUiState,
     subtitleTracks: List<PlayerSubtitleInfo>,
     audioTracks: List<AudioTrack>,
-    defaultTargetLanguage: String,
+    /** The language of the audio that plays. */
+    spokenLanguage: String?,
+    preferredLanguage: String?,
     onRefreshQuota: () -> Unit,
     onSubmit: (kind: String, sourceIndex: Int, sourceLanguage: String, targetLanguage: String) -> Unit,
     onCancelJob: () -> Unit,
@@ -97,7 +100,12 @@ fun AiTranslateSheet(
     }
     var sourceTrackPos by remember { mutableIntStateOf(0) } // position in sourceTracks
     var audioPos by remember { mutableIntStateOf(0) } // position in audioTracks (web's audioIndex)
-    var targetLanguage by remember { mutableStateOf(defaultTargetLanguage) }
+    var targetLanguage by remember { mutableStateOf(LanguageNames.translationCode(preferredLanguage)) }
+    val interfaceLocale = LocaleFormat.interfaceLocale()
+    val targetLanguages = remember(preferredLanguage, spokenLanguage, interfaceLocale) {
+        LanguageNames.translationChoices(preferredLanguage, spokenLanguage)
+    }
+    val unknownLanguage = stringResource(CommonR.string.detail_unknown)
 
     val quota = tools.quota
     val quotaExhausted = quota != null && quota.remaining <= 0
@@ -180,7 +188,7 @@ fun AiTranslateSheet(
                             options = sourceTracks.map { sub ->
                                 listOfNotNull(
                                     sub.label?.takeIf { it.isNotBlank() },
-                                    LanguageNames.displayName(sub.language),
+                                    LanguageNames.displayName(sub.language) ?: unknownLanguage,
                                 ).joinToString(" · ")
                             },
                             selected = sourceTrackPos.coerceIn(0, (sourceTracks.size - 1).coerceAtLeast(0)),
@@ -191,7 +199,7 @@ fun AiTranslateSheet(
                             label = stringResource(CommonR.string.player_aiTranslate_audioTrack),
                             options = audioTracks.map { track ->
                                 listOfNotNull(
-                                    LanguageNames.displayName(track.language),
+                                    LanguageNames.displayName(track.language) ?: unknownLanguage,
                                     track.channelLayout?.takeIf { it.isNotBlank() },
                                     track.title?.takeIf { it.isNotBlank() },
                                 ).joinToString(" · ")
@@ -204,12 +212,13 @@ fun AiTranslateSheet(
                     if (mode == AiMode.Subtitles || canTranslateTranscript) {
                         PickerRow(
                             label = stringResource(CommonR.string.player_aiTranslate_targetLanguage),
-                            options = LanguageNames.dropdownOptions.map { it.second },
-                            selected = LanguageNames.dropdownOptions
-                                .indexOfFirst { it.first == targetLanguage }
-                                .coerceAtLeast(0),
-                            onSelect = { targetLanguage = LanguageNames.dropdownOptions[it].first },
-                        )
+                            value = targetLanguages.first { it.code == targetLanguage }.name,
+                        ) { close ->
+                            LanguageMenuItems(targetLanguages) { code ->
+                                targetLanguage = code
+                                close()
+                            }
+                        }
                     } else {
                         Text(
                             text = stringResource(CommonR.string.player_aiTranslate_transcribeOnly),
@@ -329,6 +338,26 @@ private fun PickerRow(
     selected: Int,
     onSelect: (Int) -> Unit,
 ) {
+    PickerRow(label = label, value = options.getOrNull(selected) ?: "—") { close ->
+        options.forEachIndexed { index, option ->
+            SiloDropdownMenuItem(
+                text = { Text(option) },
+                onClick = {
+                    onSelect(index)
+                    close()
+                },
+            )
+        }
+    }
+}
+
+/** A labelled value that opens [menu]; a row in it calls `close` once picked. */
+@Composable
+private fun PickerRow(
+    label: String,
+    value: String,
+    menu: @Composable (close: () -> Unit) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
     Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)) {
         Text(
@@ -348,7 +377,7 @@ private fun PickerRow(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = options.getOrNull(selected) ?: "—",
+                    text = value,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -365,15 +394,7 @@ private fun PickerRow(
                 onDismissRequest = { expanded = false },
                 modifier = Modifier.heightIn(max = 320.dp),
             ) {
-                options.forEachIndexed { index, option ->
-                    SiloDropdownMenuItem(
-                        text = { Text(option) },
-                        onClick = {
-                            onSelect(index)
-                            expanded = false
-                        },
-                    )
-                }
+                menu { expanded = false }
             }
         }
     }

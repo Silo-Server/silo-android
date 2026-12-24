@@ -54,6 +54,9 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.ui.LanguageNames
+import org.siloserver.silo.playback.canonicalSubtitleLanguage
+import org.siloserver.silo.tv.ui.components.TvDialogOption
+import org.siloserver.silo.tv.ui.components.TvOptionDialog
 import org.siloserver.silo.model.subtitles.SubtitleResult
 import org.siloserver.silo.tv.ui.components.rememberTvDialogInitialFocus
 import org.siloserver.silo.tv.ui.theme.DarkBackground
@@ -61,38 +64,65 @@ import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
 
 /**
- * Language codes offered by the search/translate pickers — the shared
- * [LanguageNames] vocabulary the phone app uses, in the same display-name
- * order. Cycled left/right on a [TvDialogCyclerRow]; no text input anywhere
- * (TV constraint that put this feature in scope).
- */
-internal val TvSubtitleLanguageOptions: List<String> =
-    LanguageNames.dropdownOptions.map { it.first }
-
-/**
- * Picker position for a profile/track language code (2- or 3-letter).
- * Normalizes through [LanguageNames.searchCode], so every supported language
- * lands on itself and only unsupported codes fall back to English.
- */
-internal fun tvSubtitleLanguageIndex(code: String?): Int =
-    TvSubtitleLanguageOptions.indexOf(LanguageNames.searchCode(code))
-        .takeIf { it >= 0 } ?: TvSubtitleLanguageOptions.indexOf("en")
-
-/**
- * Whether a track's 2- or 3-letter code names the same language as a picker
- * code ("bul" vs "bg"). Unknown or missing source codes never match, since
- * [LanguageNames.searchCode] would otherwise map them to English.
+ * Whether a track's language is the one a picker code names, whatever the
+ * code's length or region ("bul" and "bg", "por" and "pt-BR"). A missing
+ * source language never matches.
  */
 internal fun tvIsSameLanguage(source: String?, target: String): Boolean {
-    val code = source?.trim()?.lowercase().orEmpty()
-    if (code.isEmpty()) return false
-    val normalized = LanguageNames.searchCode(code)
-    if (normalized == "en" && LanguageNames.displayName(code) != "English") return false
-    return normalized == LanguageNames.searchCode(target)
+    val language = canonicalSubtitleLanguage(source) ?: return false
+    return language == canonicalSubtitleLanguage(target)
 }
 
-/** Display name for a 2- or 3-letter code, fallback uppercased code. */
-internal fun tvLanguageDisplayName(code: String): String = LanguageNames.displayName(code)
+/** Wide enough for the AI dialog's language row to show "Spanish (Latin America)". */
+internal val TvLanguageDialogWidth = 440.dp
+
+/**
+ * The language row of the search and AI dialogs. Left and Right step through
+ * [choices]; Select opens them as a list, since the one wanted can be dozens
+ * of steps away.
+ */
+@Composable
+internal fun TvLanguageCyclerRow(
+    title: String,
+    choices: List<LanguageNames.Choice>,
+    selectedCode: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var listOpen by remember { mutableStateOf(false) }
+    val position = choices.indexOfFirst { it.code == selectedCode }.coerceAtLeast(0)
+    fun step(by: Int) = onSelect(choices[(position + by + choices.size) % choices.size].code)
+
+    // One child of the dialog's spaced column, open list or not.
+    Box {
+        TvDialogCyclerRow(
+            title = title,
+            value = choices[position].name,
+            onPrevious = { step(-1) },
+            onNext = { step(1) },
+            onClick = { listOpen = true },
+            modifier = modifier,
+        )
+        if (listOpen) {
+            TvOptionDialog(
+                title = title,
+                options = choices.mapIndexed { index, choice ->
+                    TvDialogOption(
+                        key = choice.code,
+                        title = choice.name,
+                        subtitle = choice.hint?.let { stringResource(it.label) },
+                        selected = index == position,
+                        onClick = {
+                            onSelect(choice.code)
+                            listOpen = false
+                        },
+                    )
+                },
+                onDismiss = { listOpen = false },
+            )
+        }
+    }
+}
 
 /**
  * Score bucket colors — web/mobile parity (SubtitleScoreBadge): >=70 green
@@ -137,6 +167,7 @@ internal fun subtitleProviderColor(provider: String): Color =
 @Composable
 fun TvSubtitleSearchDialog(
     state: SubtitleSearchUiState,
+    preferredLanguage: String?,
     onLanguageChanged: (String) -> Unit,
     onSearch: () -> Unit,
     onDownload: (SubtitleResult) -> Unit,
@@ -168,7 +199,9 @@ fun TvSubtitleSearchDialog(
             focusable = true,
             dismissOnBackPress = true,
             dismissOnClickOutside = true,
-            clippingEnabled = false,
+            // The language list opens over this window and measures itself
+            // against it: with this off the window has no edges.
+            clippingEnabled = true,
         ),
     ) {
         Box(
@@ -180,7 +213,7 @@ fun TvSubtitleSearchDialog(
             val panelShape = RoundedCornerShape(14.dp)
             Column(
                 modifier = Modifier
-                    .width(340.dp)
+                    .width(TvLanguageDialogWidth)
                     .background(color = DarkBackground.copy(alpha = 0.68f), shape = panelShape)
                     .border(0.6.dp, Color.White.copy(alpha = 0.20f), panelShape)
                     .padding(horizontal = 14.dp, vertical = 14.dp)
@@ -198,19 +231,14 @@ fun TvSubtitleSearchDialog(
                     modifier = Modifier.padding(horizontal = 8.dp),
                 )
 
-                val langIndex = tvSubtitleLanguageIndex(state.language)
-                TvDialogCyclerRow(
+                val interfaceLocale = LocaleFormat.interfaceLocale()
+                TvLanguageCyclerRow(
                     title = stringResource(CommonR.string.subtitleSearch_languageHeader),
-                    value = tvLanguageDisplayName(TvSubtitleLanguageOptions[langIndex]),
-                    onPrevious = {
-                        val prev = (langIndex - 1 + TvSubtitleLanguageOptions.size) %
-                            TvSubtitleLanguageOptions.size
-                        onLanguageChanged(TvSubtitleLanguageOptions[prev])
+                    choices = remember(preferredLanguage, interfaceLocale) {
+                        LanguageNames.searchChoices(preferredLanguage)
                     },
-                    onNext = {
-                        val next = (langIndex + 1) % TvSubtitleLanguageOptions.size
-                        onLanguageChanged(TvSubtitleLanguageOptions[next])
-                    },
+                    selectedCode = state.language,
+                    onSelect = onLanguageChanged,
                     modifier = Modifier.focusRequester(languageRowFocus),
                 )
 
@@ -418,7 +446,10 @@ private fun TvSubtitleResultRow(
                             result.downloads,
                             result.downloads,
                             LocaleFormat.integer(result.downloads),
-                        ) + " · " + tvLanguageDisplayName(result.language),
+                        ) + " · " + (
+                            LanguageNames.displayName(result.language)
+                                ?: stringResource(CommonR.string.detail_unknown)
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = if (isFocused) {
                             FocusedContent.copy(alpha = 0.70f)
@@ -453,13 +484,14 @@ internal fun TvDialogCyclerRow(
     onNext: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    onClick: () -> Unit = onNext,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val shape = RoundedCornerShape(16.dp)
 
     Surface(
-        onClick = { if (enabled) onNext() },
+        onClick = { if (enabled) onClick() },
         interactionSource = interactionSource,
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(

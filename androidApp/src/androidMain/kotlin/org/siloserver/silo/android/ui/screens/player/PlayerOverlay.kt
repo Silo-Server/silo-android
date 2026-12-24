@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
-import org.siloserver.silo.common.ui.LanguageNames
 import org.siloserver.silo.common.player.allowsAudioDelay
 import org.siloserver.silo.common.player.video.markerSkipTarget
 import org.siloserver.silo.common.player.video.ManualMarkerKind
@@ -401,7 +400,8 @@ fun PlayerOverlay(
                 seekEnabled = seekEnabled,
                 skipBackSeconds = seekIntervals.backSeconds,
                 skipForwardSeconds = seekIntervals.forwardSeconds,
-                onFastForwardHold = onFastForwardHold.takeIf { speedEnabled },
+                // Paused, 2x has nothing to speed up: a hold leaves the touch free for a drag, as on iOS.
+                onFastForwardHold = onFastForwardHold.takeIf { speedEnabled && !state.isPaused },
                 onPinchVideoGravity = stepVideoGravity,
                 onDismiss = handleBack,
                 // Only allow swipe-down-to-dismiss once playback is established —
@@ -740,6 +740,10 @@ fun PlayerOverlay(
                 // can no longer play anything shows Finished while open.
                 nextEpisode = state.nextEpisode
                     ?: retainedUpNextInfo.takeUnless { state.showUpNext && state.shuffle != null },
+                lookup = state.nextUpLookup,
+                finishedTitle = state.finishedTitle,
+                finishedItemIsEpisode = state.contentType == "episode",
+                starting = state.isNextUpTransitioning,
                 onVideoBoundsChanged = onNextUpVideoBoundsChanged,
                 spinnerVisible = spinnerVisible,
                 onDeckItems = state.onDeckItems,
@@ -799,7 +803,7 @@ fun PlayerOverlay(
         if (subtitleSearchVisible) {
             SubtitleSearchSheet(
                 tools = subtitleTools,
-                defaultLanguage = LanguageNames.searchCode(state.preferredTextLanguage),
+                preferredLanguage = state.preferredTextLanguage,
                 onSearch = viewModel::searchSubtitles,
                 onDownload = viewModel::downloadSubtitle,
                 onDismiss = {
@@ -820,7 +824,8 @@ fun PlayerOverlay(
                 tools = subtitleTools,
                 subtitleTracks = state.subtitleTracks,
                 audioTracks = state.audioTracks,
-                defaultTargetLanguage = LanguageNames.searchCode(state.preferredTextLanguage),
+                spokenLanguage = state.audioTracks.getOrNull(state.selectedAudioIndex)?.language,
+                preferredLanguage = state.preferredTextLanguage,
                 onRefreshQuota = viewModel::refreshAiQuota,
                 onSubmit = viewModel::startAiJob,
                 onCancelJob = viewModel::cancelAiJob,
@@ -862,6 +867,8 @@ fun PlayerOverlay(
                 tabletopPaneHeight = tabletopPaneHeight,
             )
         }
+
+        val subtitlesFollowSystemCaptions by viewModel.subtitleBrightnessState.matchesDevice.collectAsState()
 
         // Glass-style playback settings sheet (speed / aspect / HDR / auto-skip / auto-play)
         PlayerSettingsSheet(
@@ -906,7 +913,11 @@ fun PlayerOverlay(
             } else null,
             onRotate = onRotate,
             onLockTouches = onLockTouches,
-            subtitleStyleLabel = subtitleStyleSummary(viewModel.subtitleAppearance.collectAsState().value),
+            subtitleStyleLabel = if (subtitlesFollowSystemCaptions) {
+                stringResource(CommonR.string.player_subtitles_usingDevice)
+            } else {
+                subtitleStyleSummary(viewModel.subtitleAppearance.collectAsState().value)
+            },
             onOpenSubtitleStyle = {
                 settingsSheetVisible = false
                 subtitleStyleVisible = true
@@ -971,11 +982,12 @@ fun PlayerOverlay(
                     brightness = brightness.brightness.collectAsState().value,
                     activeRange = brightness.activeDynamicRange.collectAsState().value,
                     deviceOverride = brightness.deviceOverride.collectAsState().value,
-                    enabled = !brightness.matchesDevice.collectAsState().value,
+                    enabled = !subtitlesFollowSystemCaptions,
                     onChange = brightness::setBrightness,
                     onDeviceOverrideChanged = brightness::setDeviceOverride,
                 )
             },
+            followsSystemCaptions = subtitlesFollowSystemCaptions,
             onDismiss = { subtitleStyleVisible = false },
             onBack = {
                 subtitleStyleVisible = false

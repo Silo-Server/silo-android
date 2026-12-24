@@ -128,6 +128,11 @@ data class ItemDetailUiState(
      */
     val episodesBySeason: Map<Int, List<EpisodeListItem>> = emptyMap(),
     val isLoadingEpisodes: Boolean = false,
+    /** The season list has no answer yet, so the page can't say it has no episodes. */
+    val isLoadingSeasons: Boolean = false,
+    val seasonsLoadFailed: Boolean = false,
+    /** The season whose last episode read failed; a failed switch has already returned to the one before. */
+    val failedEpisodeSeasonNumber: Int? = null,
     /** First-file ids of EVERY episode across ALL seasons (loaded once for the
      *  series-level downloaded roll-up — the per-season `episodes` only covers
      *  the selected season). Empty until the background load completes. */
@@ -151,6 +156,14 @@ data class ItemDetailUiState(
     /** Server converts Kindle (mobi/azw/azw3) to EPUB, so they read in-app. */
     val kindleConversionAvailable: Boolean = false,
 ) {
+    /** What to say above the episode rail when its seasons or episodes could not be read. */
+    val seriesLoadError: UiText?
+        get() = when {
+            seasonsLoadFailed -> UiText.Res(CommonR.string.detail_error_loadSeasons)
+            failedEpisodeSeasonNumber != null -> UiText.Res(CommonR.string.detail_error_loadEpisodes)
+            else -> null
+        }
+
     // A season refresh can replace progress without replacing the loaded detail.
     // Episodes sharing a file also share the first episode's watch state.
     internal fun displayUserData(item: ItemDetail): LeafItemUserData? {
@@ -209,6 +222,8 @@ class ItemDetailViewModel(
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     /** Where the player leaves the episode a series page lands on after playback. */
     private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
+    /** Waits for a closing player's last write to reach the server; false when none was closing. */
+    private val awaitPlayerExit: suspend () -> Boolean = { false },
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -514,16 +529,15 @@ class ItemDetailViewModel(
 
     /** Series-level "Download series" — uses the server's batch endpoint
      *  (one POST → N records sharing a batchId). */
-    fun onSeriesDownloadTapped(downloadQuality: DownloadQuality? = null) {
+    fun onSeriesDownloadTapped() {
         val detail = _uiState.value.detail ?: return
-        viewModelScope.launch {
-            reportDownloadStart(
-                downloadEnqueuer.startSeries(
-                    seriesContentId = detail.contentId,
-                    downloadQualityOverride = downloadQuality,
-                ),
-            )
-        }
+        viewModelScope.launch { reportDownloadStart(downloadEnqueuer.startSeries(detail.contentId)) }
+    }
+
+    /** "Download Season N": the same batch endpoint, for one season (0 is Specials). */
+    fun onSeasonDownloadTapped(seasonNumber: Int) {
+        val detail = _uiState.value.detail ?: return
+        viewModelScope.launch { reportDownloadStart(downloadEnqueuer.startSeason(detail.contentId, seasonNumber)) }
     }
 
     init {
@@ -782,7 +796,10 @@ class ItemDetailViewModel(
         loadBoxSet(current)
         // A collection edited elsewhere (or one the title joined) shows on return.
         loadCollections(current)
-        if (current.type == "series") {
+        if (current.type == "series" && _uiState.value.seasonsLoadFailed) {
+            // The page never got its seasons, so it has no season to refresh.
+            loadSeasons(current.contentId)
+        } else if (current.type == "series") {
             refreshSeasonsQuietly(current.contentId, fresh = fresh || afterWatchedChange)
             if (!showsUnavailableSeason()) {
                 loadEpisodes(
@@ -894,6 +911,7 @@ class ItemDetailViewModel(
     }
 
     private fun loadSeasons(seriesId: String) {
+        _uiState.update { it.copy(isLoadingSeasons = true, seasonsLoadFailed = false) }
         viewModelScope.launch {
             // Continue Watching warms the parent series before navigation. Use
             // that fresh cache immediately only for that targeted route; direct
@@ -908,6 +926,7 @@ class ItemDetailViewModel(
                     val plan = result.data.seasons.initialSeasonDisplayPlan(initialSeasonNumber)
                     _uiState.update {
                         it.copy(
+                            isLoadingSeasons = false,
                             seasons = plan.seasons,
                             selectedSeasonNumber = plan.selectedSeasonNumber ?: 1,
                         )
@@ -923,7 +942,7 @@ class ItemDetailViewModel(
                         loadAllEpisodeFileIds(seriesId, plan.seasons)
                     }
                 }
-                else -> { /* Season load failure is non-critical */ }
+                else -> _uiState.update { it.copy(isLoadingSeasons = false, seasonsLoadFailed = true) }
             }
         }
     }
@@ -1006,6 +1025,7 @@ class ItemDetailViewModel(
         trailers.pause()
         routeActive = false
         allEpisodeFileIdsJob?.cancel()
+        refreshAfterExitJob?.cancel()
     }
 
     fun onRouteResumed() {
@@ -1035,12 +1055,17 @@ class ItemDetailViewModel(
             }
             if (_uiState.value.detail?.type == "series") {
                 unsettledReturn = seriesPlaybackReturns?.take(contentId)
-                settleSeriesPlaybackReturn()
+                if (unsettledReturn != null) {
+                    settleSeriesPlaybackReturn()
+                    staleSeasonNumbers += _uiState.value.episodesBySeason.keys
+                }
             }
             // The selected episode's effective fields predate the playback;
             // the parent refresh below does not re-read them.
             refreshSelectedEpisodeDetail()
         }
+        // Asked before the reads below, so a stop landing during them still counts.
+        if (wasPaused) refreshAfterPlayerExit()
         refreshOnReturn()
         settleReturnAfterRefresh()
         // A list that settled off screen waits for the season read just
@@ -1055,6 +1080,33 @@ class ItemDetailViewModel(
                     skipSeasonNumber = request.skipSeasonNumber,
                 )
             }
+        }
+    }
+
+    /** Seasons whose rows playback may have changed since they were read; opening one reads it again. */
+    private val staleSeasonNumbers = mutableSetOf<Int>()
+
+    private var refreshAfterExitJob: Job? = null
+
+    /**
+     * The player's stop also writes watch history and marks the later episodes
+     * of a multi-episode file, and it can land after the reads of
+     * [refreshOnReturn]. Reads the page again, fresh, once it has.
+     */
+    private fun refreshAfterPlayerExit() {
+        refreshAfterExitJob?.cancel()
+        refreshAfterExitJob = viewModelScope.launch {
+            if (!awaitPlayerExit()) return@launch
+            // Loads under way finish first: a fresh read has no cache to fall
+            // back on, and its failure would undo a season switch.
+            returnSettleJob?.join()
+            while (episodeLoadJob?.isActive == true) episodeLoadJob?.join()
+            staleSeasonNumbers += _uiState.value.episodesBySeason.keys
+            quietRefresh(fresh = true)
+            // The refresh skips an episode that is still loading, and that load
+            // may have read the position from before the stop.
+            while (selectedEpisodeLoadJob?.isActive == true) selectedEpisodeLoadJob?.join()
+            refreshSelectedEpisodeDetail(fresh = true)
         }
     }
 
@@ -1117,15 +1169,15 @@ class ItemDetailViewModel(
      *  episode detail (the episode's own season stays selected; no series
      *  download roll-up — that's a series-page concern). */
     private fun loadEpisodeSiblings(seriesId: String, seasonNumber: Int, episode: ItemDetail) {
-        _uiState.update { it.copy(selectedSeasonNumber = seasonNumber) }
+        _uiState.update { it.copy(selectedSeasonNumber = seasonNumber, seasonsLoadFailed = false) }
         loadEpisodes(seriesId, seasonNumber)
         viewModelScope.launch {
             when (val result = catalogRepository.getSeasons(seriesId, libraryId = libraryId)) {
                 is ApiResult.Success -> {
                     val seasons = result.data.seasons.sortedForDisplay()
-                    _uiState.update { it.copy(seasons = seasons) }
+                    _uiState.update { it.copy(seasons = seasons, seasonsLoadFailed = false) }
                 }
-                else -> { /* Season load failure is non-critical */ }
+                else -> _uiState.update { it.copy(seasonsLoadFailed = true) }
             }
 
             // An episode that carries its series poster and title needs no
@@ -1238,6 +1290,27 @@ class ItemDetailViewModel(
         loadEpisodes(seriesId, seasonNumber)
     }
 
+    /** Reads again whichever of the season list and a season's episodes failed. */
+    fun retrySeriesHierarchy() {
+        val state = _uiState.value
+        val detail = state.detail ?: return
+        if (state.seasonsLoadFailed) {
+            if (detail.type == "series") {
+                loadSeasons(detail.contentId)
+            } else {
+                detail.seriesId?.let { loadEpisodeSiblings(it, state.selectedSeasonNumber, detail) }
+            }
+            return
+        }
+        val seasonNumber = state.failedEpisodeSeasonNumber ?: return
+        if (seasonNumber != state.selectedSeasonNumber) {
+            selectSeason(seasonNumber)
+            return
+        }
+        val seriesId = if (detail.type == "series") detail.contentId else detail.seriesId ?: return
+        loadEpisodes(seriesId, seasonNumber, forceRefresh = true)
+    }
+
     /** Shows [seasonNumber], which the library has none of, with no episodes and none selected. */
     private fun showUnavailableSeason(seasonNumber: Int) {
         episodeLoadJob?.cancel()
@@ -1248,6 +1321,7 @@ class ItemDetailViewModel(
                 selectedSeasonNumber = seasonNumber,
                 episodes = emptyList(),
                 isLoadingEpisodes = false,
+                failedEpisodeSeasonNumber = null,
                 selectedEpisodeContentId = null,
                 selectedEpisodeDetail = null,
                 isLoadingSelectedEpisodeDetail = false,
@@ -1302,7 +1376,7 @@ class ItemDetailViewModel(
      * for its own detail (a completed download keeps it); a transient failure
      * keeps it.
      */
-    private fun refreshSelectedEpisodeDetail() {
+    private fun refreshSelectedEpisodeDetail(fresh: Boolean = false) {
         val state = _uiState.value
         val contentId = state.selectedEpisodeContentId ?: return
         if (state.selectedEpisodeDetail == null || state.isLoadingSelectedEpisodeDetail) return
@@ -1310,7 +1384,7 @@ class ItemDetailViewModel(
         val generation = ++selectedEpisodeLoadGeneration
         selectedEpisodeLoadJob = viewModelScope.launch {
             val owner = catalogRepository.captureWatchAuthority() ?: return@launch
-            val result = catalogRepository.getItemDetail(contentId, libraryId = libraryId)
+            val result = catalogRepository.getItemDetail(contentId, libraryId = libraryId, fresh = fresh)
             fun owns() = generation == selectedEpisodeLoadGeneration &&
                 _uiState.value.selectedEpisodeContentId == contentId
             if (!owns() || !catalogRepository.isWatchAuthorityCurrent(owner) || !owns()) return@launch
@@ -1430,6 +1504,7 @@ class ItemDetailViewModel(
                     selectedSeasonNumber = seasonNumber,
                     episodes = cachedEpisodes,
                     isLoadingEpisodes = false,
+                    failedEpisodeSeasonNumber = null,
                 )
             }
             ensureSeriesEpisodeSelection(cachedEpisodes)
@@ -1441,6 +1516,9 @@ class ItemDetailViewModel(
                     skipSeasonNumber = seasonNumber,
                 )
             }
+            if (seasonNumber in staleSeasonNumbers) {
+                loadEpisodes(seriesId, seasonNumber, forceRefresh = true, fresh = true)
+            }
             return
         }
         val descriptionRevision = episodeDescriptionRevisions[seasonNumber] ?: 0L
@@ -1448,6 +1526,7 @@ class ItemDetailViewModel(
             _uiState.update {
                 it.copy(
                     isLoadingEpisodes = true,
+                    failedEpisodeSeasonNumber = null,
                     episodes = if (it.selectedSeasonNumber == seasonNumber) {
                         cachedEpisodes.orEmpty()
                     } else {
@@ -1464,6 +1543,7 @@ class ItemDetailViewModel(
                 is ApiResult.Success -> {
                     val episodes = withLocalProgress(result.data.episodes)
                     loadedSeasonNumber = seasonNumber
+                    staleSeasonNumbers -= seasonNumber
                     episodeRebuildGenerations[seasonNumber] = (episodeRebuildGenerations[seasonNumber] ?: 0L) + 1
                     _uiState.update {
                         val current = it.episodesBySeason[seasonNumber].orEmpty().associateBy { row -> row.contentId }
@@ -1508,6 +1588,7 @@ class ItemDetailViewModel(
                         }
                         it.copy(
                             isLoadingEpisodes = false,
+                            failedEpisodeSeasonNumber = seasonNumber,
                             selectedSeasonNumber = fallbackSeasonNumber,
                             episodes = fallbackEpisodes,
                         )
@@ -2271,7 +2352,7 @@ class ItemDetailViewModel(
                     ) {
                         state
                     } else {
-                        val next = state.copy(seasons = seasons)
+                        val next = state.copy(seasons = seasons, seasonsLoadFailed = false)
                         if (state.selectsUnavailableSeason() && !next.selectsUnavailableSeason()) {
                             gainedSeason = state.selectedSeasonNumber
                         } else if (!state.selectsUnavailableSeason() && next.selectsUnavailableSeason()) {

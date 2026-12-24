@@ -28,6 +28,7 @@ import org.siloserver.silo.tv.ui.util.tvArtworkAspectRatioForMediaType
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
@@ -82,6 +83,8 @@ data class TvMarqueeContent(
      * be a landscape still.
      */
     val coverAspect: Float? = null,
+    /** The card is in a Continue Watching row, so the line ends with the time left. */
+    val isContinueWatching: Boolean = false,
 ) {
     /** Backdrop art for the root hero. Like tvOS, the section artwork is shown
      *  immediately; an episode can later upgrade to its higher-resolution series
@@ -109,7 +112,7 @@ data class TvMarqueeContent(
         if (hideStills == hidesStills && hideSynopsis == synopsisHidden) return this
         // Revealing needs the source item's artwork and text back.
         if ((hidesStills && !hideStills) || (synopsisHidden && !hideSynopsis)) {
-            return from(source, rowTitle = "", spoilers = prefs).copy(id = id)
+            return from(source, rowTitle = "", spoilers = prefs, isContinueWatching = isContinueWatching).copy(id = id)
         }
         // Hiding drops only what is now hidden, so explicit series artwork
         // (such as an enrichment backdrop) stays.
@@ -172,6 +175,7 @@ data class TvMarqueeContent(
             rowTitle: String,
             rowIdentity: String = rowTitle,
             spoilers: EpisodeSpoilerPrefs = EpisodeSpoilerPrefs.NONE,
+            isContinueWatching: Boolean = false,
         ): TvMarqueeContent {
             val isEpisode = item.type.equals("episode", ignoreCase = true)
             val unwatchedEpisode = isEpisode && EpisodeSpoilers.isUnwatched(item)
@@ -180,12 +184,14 @@ data class TvMarqueeContent(
             if (isEpisode) {
                 episodeToken(item.seasonNumber, item.episodeNumber, item.episodeLabels, item.airDate)?.let { meta += it }
                 if (item.title.isNotBlank()) meta += TvHeroFactToken.TextToken(item.title, truncates = true)
+                lengthText(item.runtime, item.durationSeconds)?.let { meta += it }
             } else {
                 if (item.year > 0) meta += TvHeroFactToken.NumberToken(LocaleInteger(item.year))
                 lengthText(item.runtime, item.durationSeconds)?.let { meta += it }
                 ExternalRatings.primary(item.ratingImdb, item.ratingTmdb)?.let { meta += TvHeroFactToken.ExternalRating(it) }
                 item.genres.firstOrNull { it.isNotBlank() }?.let { meta += TvHeroFactToken.TextToken(it) }
             }
+            if (isContinueWatching) timeLeftText(item.positionSeconds, item.durationSeconds)?.let { meta += it }
 
             val badges = item.contentRating
                 ?.takeIf { it.isNotBlank() }
@@ -236,6 +242,7 @@ data class TvMarqueeContent(
                     item.posterIsEpisodeStill
                 },
                 coverAspect = item.heroCoverAspect(),
+                isContinueWatching = isContinueWatching,
             )
         }
 
@@ -289,6 +296,14 @@ data class TvMarqueeContent(
             val duration = durationSeconds?.takeIf { it.isFinite() && it > 0.0 }
                 ?: return null
             return runtimeText((duration / 60.0).roundToInt())
+        }
+
+        /** "23 min left" for a started title under 95% watched, by tvOS's rule. */
+        private fun timeLeftText(positionSeconds: Double?, durationSeconds: Double?): TvHeroFactToken? {
+            if (positionSeconds == null || durationSeconds == null) return null
+            if (positionSeconds <= 0.0 || durationSeconds <= 0.0 || positionSeconds / durationSeconds >= 0.95) return null
+            val minutes = ceil((durationSeconds - positionSeconds) / 60.0).toInt()
+            return runtimeText(minutes)?.let { TvHeroFactToken.ResToken(CommonR.string.home_timeLeft, listOf(it)) }
         }
 
         private fun runtimeText(minutes: Int?): TvHeroFactToken? {
@@ -452,7 +467,7 @@ class TvFocusMarqueeState internal constructor() {
         }
 
     private fun TvMarqueeContent.withCurrentSpoilers(): TvMarqueeContent =
-        TvMarqueeContent.from(source, rowTitle = "", spoilers = spoilerPrefs).copy(id = id)
+        TvMarqueeContent.from(source, rowTitle = "", spoilers = spoilerPrefs, isContinueWatching = isContinueWatching).copy(id = id)
 
     /** Refresh retained watch state without another focus event or a new detail fetch. */
     internal fun refreshSources(rows: List<ResolvedSection>) {
@@ -461,15 +476,20 @@ class TvFocusMarqueeState internal constructor() {
             // A collection card previews its stand-in item (tvMarqueeItems).
             val item = row.tvMarqueeItems().firstOrNull { it.contentId == contentId } ?: return this
             if (item == source) return this
-            return TvMarqueeContent.from(item, row.title, row.id, spoilerPrefs)
+            return TvMarqueeContent.from(item, row.title, row.id, spoilerPrefs, isContinueWatching)
         }
         content = content?.refreshed()
         candidate = candidate?.refreshed()
     }
 
     /** Report card focus. The displayed content swaps on the next composition turn. */
-    fun preview(item: SectionItem, rowTitle: String, rowIdentity: String = rowTitle) {
-        val next = TvMarqueeContent.from(item, rowTitle, rowIdentity, spoilerPrefs)
+    fun preview(
+        item: SectionItem,
+        rowTitle: String,
+        rowIdentity: String = rowTitle,
+        isContinueWatching: Boolean = false,
+    ) {
+        val next = TvMarqueeContent.from(item, rowTitle, rowIdentity, spoilerPrefs, isContinueWatching)
         focusedMarqueeId = next.id
         // Focus is back on the already-displayed card: cancel any pending swap
         // so a brief A→B→A scrub within the debounce window can't commit a
@@ -486,9 +506,14 @@ class TvFocusMarqueeState internal constructor() {
      * is only for page entry: once focus has produced displayed or pending
      * content, the seed is ignored so it never fights real navigation.
      */
-    fun seedInitialPreview(item: SectionItem, rowTitle: String, rowIdentity: String = rowTitle) {
+    fun seedInitialPreview(
+        item: SectionItem,
+        rowTitle: String,
+        rowIdentity: String = rowTitle,
+        isContinueWatching: Boolean = false,
+    ) {
         if (focusedMarqueeId != null) return
-        val next = TvMarqueeContent.from(item, rowTitle, rowIdentity, spoilerPrefs)
+        val next = TvMarqueeContent.from(item, rowTitle, rowIdentity, spoilerPrefs, isContinueWatching)
         if (candidate?.id == next.id || content?.id == next.id) return
         candidate = next
     }

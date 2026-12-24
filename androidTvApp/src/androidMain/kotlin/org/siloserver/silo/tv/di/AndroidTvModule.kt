@@ -590,7 +590,7 @@ val androidTvModule = module {
         )
     }
     viewModel { org.siloserver.silo.tv.ui.screens.home.TvUpcomingViewModel(get()) }
-    viewModel { RecommendationsViewModel(get(), catalogLanguage = get()) }
+    viewModel { RecommendationsViewModel(get(), catalogLanguage = get(), mediaActions = get()) }
     // The Requests page loads its view models when it composes.
     viewModel { params ->
         RequestsViewModel(get(), loadOnInit = params.getOrNull<Boolean>() ?: true)
@@ -604,6 +604,9 @@ val androidTvModule = module {
             repository = get(),
             timezoneId = java.util.TimeZone.getDefault().id,
             todayProvider = { java.time.LocalDate.now().toString() },
+            filterStore = org.siloserver.silo.tv.ui.screens.calendar.TvCalendarFilterStore(
+                org.siloserver.silo.common.calendar.CalendarPrefsStore(androidContext()),
+            ),
         )
     }
     viewModel { org.siloserver.silo.tv.ui.screens.browse.TvBrowseViewModel(get()) }

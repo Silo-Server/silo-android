@@ -1,4 +1,4 @@
-package org.siloserver.silo.android.ui.screens.calendar
+package org.siloserver.silo.common.calendar
 
 import android.content.Context
 import org.siloserver.silo.viewmodel.CalendarFilterStore

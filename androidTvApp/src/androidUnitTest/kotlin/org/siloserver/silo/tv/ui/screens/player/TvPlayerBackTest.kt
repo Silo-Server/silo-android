@@ -13,6 +13,7 @@ class TvPlayerBackTest {
         bufferingPillVisible = false,
         qualityOffered = false,
         showNextUp = false,
+        nextUpKeepsWatching = false,
         hudOpen = false,
         partyPanelOpen = false,
         showControls = false,

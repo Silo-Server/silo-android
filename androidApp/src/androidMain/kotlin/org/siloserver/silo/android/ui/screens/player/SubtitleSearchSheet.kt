@@ -1,6 +1,5 @@
 package org.siloserver.silo.android.ui.screens.player
 
-import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -79,7 +78,7 @@ private fun scoreBadgeColor(score: Double): Color = when (scoreBadgeBucket(score
 @Composable
 fun SubtitleSearchSheet(
     tools: PlayerViewModel.SubtitleToolsUiState,
-    defaultLanguage: String,
+    preferredLanguage: String?,
     onSearch: (String) -> Unit,
     onDownload: (SubtitleResult) -> Unit,
     onDismiss: () -> Unit,
@@ -88,7 +87,9 @@ fun SubtitleSearchSheet(
     onBack: (() -> Unit)? = null,
     tabletopPaneHeight: Dp? = null,
 ) {
-    var selectedLanguage by remember { mutableStateOf(defaultLanguage) }
+    var selectedLanguage by remember { mutableStateOf(LanguageNames.searchCode(preferredLanguage)) }
+    val interfaceLocale = LocaleFormat.interfaceLocale()
+    val languages = remember(preferredLanguage, interfaceLocale) { LanguageNames.searchChoices(preferredLanguage) }
     var languageMenuExpanded by remember { mutableStateOf(false) }
 
     // On successful download return to the tracks sheet (via onBack) so the
@@ -125,7 +126,7 @@ fun SubtitleSearchSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = LanguageNames.displayName(selectedLanguage),
+                            text = languages.first { it.code == selectedLanguage }.name,
                             color = Color.White,
                             modifier = Modifier.weight(1f),
                         )
@@ -140,14 +141,9 @@ fun SubtitleSearchSheet(
                         onDismissRequest = { languageMenuExpanded = false },
                         modifier = Modifier.heightIn(max = 320.dp),
                     ) {
-                        LanguageNames.dropdownOptions.forEach { (code, label) ->
-                            SiloDropdownMenuItem(
-                                text = { Text(label) },
-                                onClick = {
-                                    selectedLanguage = code
-                                    languageMenuExpanded = false
-                                },
-                            )
+                        LanguageMenuItems(languages) { code ->
+                            selectedLanguage = code
+                            languageMenuExpanded = false
                         }
                     }
                 }
@@ -263,7 +259,7 @@ private fun SubtitleResultRow(
                     ?: ProviderBadge(result.provider.take(3).uppercase(), Color.Gray)
                 SubtitleBadgeText(text = badge.abbr, color = badge.color)
                 Text(
-                    text = LanguageNames.displayName(result.language),
+                    text = LanguageNames.displayName(result.language) ?: stringResource(CommonR.string.detail_unknown),
                     color = Color.White.copy(alpha = 0.6f),
                     fontSize = 12.sp,
                 )

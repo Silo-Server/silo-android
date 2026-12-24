@@ -4,6 +4,7 @@ import android.content.res.Resources
 import androidx.annotation.StringRes
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
+import org.siloserver.silo.common.i18n.getStringWithNames
 import org.siloserver.silo.model.notifications.NotificationType
 import org.siloserver.silo.model.notifications.NotificationRow
 import java.time.Instant
@@ -20,6 +21,9 @@ internal sealed interface InboxText {
     /** A catalog string with its arguments. */
     data class Resource(@StringRes val id: Int, val args: List<Any> = emptyList()) : InboxText
 
+    /** A catalog string around server text, which is isolated in a right-to-left interface. */
+    data class Named(@StringRes val id: Int, val name: String) : InboxText
+
     /** "S1E4 • The One": the episode tag (when both numbers are known) and its title. */
     data class Episode(val season: Int?, val episode: Int?, val title: String?) : InboxText
 
@@ -30,6 +34,7 @@ internal sealed interface InboxText {
 internal fun InboxText.resolve(resources: Resources): String = when (this) {
     is InboxText.Plain -> text
     is InboxText.Resource -> resources.getString(id, *args.toTypedArray())
+    is InboxText.Named -> resources.getStringWithNames(id, name)
     is InboxText.Episode -> {
         val tag = season?.let { s -> episode?.let { e -> resources.getString(CommonR.string.catalog_episodeTag, LocaleFormat.codeNumber(s), LocaleFormat.codeNumber(e)) } }
         listOfNotNull(tag, title).joinToString(" • ")
@@ -60,12 +65,14 @@ internal data class InboxCardModel(
  *
  * Episode rows render as a rich card (poster + series title + SxEy/episode
  * subtitle); every other type renders a posterless fallback card.
- * `watchlist.available` names the arrived title; the rest — including
+ * `watchlist.available` names the arrived title, and `request.approved` and
+ * `request.declined` name the requested one; the rest — including
  * unrecognized types — use a friendly type label.
  */
 internal fun inboxCardModel(row: NotificationRow, now: Instant): InboxCardModel {
     val isEpisode = row.type == NotificationType.EpisodeAvailable
     val isWatchlist = row.type == NotificationType.WatchlistAvailable
+    val flags = row.reasonFlagsTyped
     val seriesTitle = row.seriesTitle.ifBlank { null }
     val episodeTitle = row.episodeTitle.ifBlank { null }
     val posterUrl = row.posterUrl.ifBlank { null }
@@ -76,6 +83,7 @@ internal fun inboxCardModel(row: NotificationRow, now: Instant): InboxCardModel 
         isEpisode -> InboxText.Episode(row.seasonNumber, row.episodeNumber, episodeTitle).takeIf { hasTag || episodeTitle != null }
         // The title already names the arrived item.
         isWatchlist -> null
+        row.type == NotificationType.RequestDeclined -> flags.reason?.let(::requestDeclineReason)
         else -> (episodeTitle ?: seriesTitle)?.let(InboxText::Plain)
     }
 
@@ -85,6 +93,8 @@ internal fun inboxCardModel(row: NotificationRow, now: Instant): InboxCardModel 
         title = when {
             isEpisode -> seriesTitle?.let(InboxText::Plain) ?: InboxText.Resource(CommonR.string.notifications_type_newEpisode)
             isWatchlist -> watchlistAvailableTitle(seriesTitle)
+            row.type == NotificationType.RequestApproved -> requestApprovedTitle(flags.title)
+            row.type == NotificationType.RequestDeclined -> requestDeclinedTitle(flags.title)
             else -> fallbackTitleForType(row.rawType)
         },
         subtitle = subtitle,
@@ -100,6 +110,20 @@ internal fun inboxCardModel(row: NotificationRow, now: Instant): InboxCardModel 
 internal fun watchlistAvailableTitle(seriesTitle: String?): InboxText =
     seriesTitle?.let { InboxText.Resource(CommonR.string.notifications_type_watchlistAvailable, listOf(it)) }
         ?: InboxText.Resource(CommonR.string.notifications_type_watchlistAvailableUntitled)
+
+/** Title for a `request.approved` row; [title] names the requested movie or series. */
+internal fun requestApprovedTitle(title: String?): InboxText =
+    title?.let { InboxText.Named(CommonR.string.notifications_type_requestApproved, it) }
+        ?: InboxText.Resource(CommonR.string.web_notifications_inbox_requestApproved)
+
+/** Title for a `request.declined` row; [title] names the requested movie or series. */
+internal fun requestDeclinedTitle(title: String?): InboxText =
+    title?.let { InboxText.Named(CommonR.string.notifications_type_requestDeclined, it) }
+        ?: InboxText.Resource(CommonR.string.web_notifications_inbox_requestDeclined)
+
+/** "Reason: <the admin's message>" for a declined request. */
+internal fun requestDeclineReason(reason: String): InboxText =
+    InboxText.Named(CommonR.string.web_requests_hub_reason, reason)
 
 /** Friendly label for a wire `type` string, with a generic fallback. */
 internal fun fallbackTitleForType(type: String): InboxText = when (type) {
