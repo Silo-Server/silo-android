@@ -7,6 +7,7 @@ import org.siloserver.silo.common.R as CommonR
 
 enum class CatalogViewDensity(
     @StringRes val labelRes: Int,
+    /** The narrowest card on a phone; [org.siloserver.silo.android.ui.components.posterGridMinWidth] widens it on larger windows. */
     val minCardWidth: Dp,
 ) {
     Comfortable(CommonR.string.library_density_comfortable, 128.dp),

@@ -40,7 +40,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.overlays.CardOverlayVariant
 import org.siloserver.silo.common.overlays.CardOverlays
 import org.siloserver.silo.common.overlays.LocalCardOverlayUiState
@@ -91,7 +90,7 @@ fun BackdropCard(
     remainingMinutes: Int? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    width: Dp = 280.dp * LocalCardPresentation.current.posterSize.posterScale,
+    width: Dp = stillRowCardWidth(),
     userState: MediaItemUserState? = null,
     overlay: OverlayData? = null,
     actions: MediaCardActions = MediaCardActions(),
