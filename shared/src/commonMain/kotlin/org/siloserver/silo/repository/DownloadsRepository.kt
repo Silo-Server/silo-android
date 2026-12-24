@@ -151,13 +151,16 @@ class DownloadsRepository(
                 val revokedScope = if (serverId != null && profileId != null) Triple(serverId, scopeAccountId, profileId)
                     else authority?.scope?.let { owner -> owner.profileId?.let { Triple(owner.serverId, owner.accountId.orEmpty(), it) } }
                 val revoked = removeRevokedEntries(result.data.downloads, revokedScope, authority) ?: return changed()
+                val notHere = unfinishedWithoutLocalEntry(result.data.downloads)
                 val durable = deletions.allPendingRecordIds()
                 if (!localWrite(authority) {
                     val hidden = pendingDelete + durable + revoked
                     val serverList = result.data.downloads.filterNot { it.id in hidden }
                     _records.update { current ->
                         val local = current.associateBy { it.id }
-                        serverList.map { keepLocalCompletion(it, local[it.id]) } +
+                        // One in the cache may be so new that its local entry isn't written yet.
+                        serverList.filter { it.id !in notHere || it.id in local }
+                            .map { keepLocalCompletion(it, local[it.id]) } +
                             current.filter { it.id !in serverIds && it.id !in hidden && it.id in keepIdsAbsentFromServer }
                     }
                 }) return changed()
@@ -433,6 +436,19 @@ class DownloadsRepository(
         return server.copy(status = local.status, bytesSent = local.bytesSent, completedAt = server.completedAt ?: local.completedAt)
     }
 
+    /**
+     * Entries the server calls unfinished while this device has nothing of them:
+     * the local copy was removed while another profile was open, or the app's data
+     * was cleared. Nothing will finish them, so they don't count as downloading.
+     * The server keeps them, and hands them out again when the title is downloaded.
+     */
+    private suspend fun unfinishedWithoutLocalEntry(rows: List<DownloadRecord>): Set<String> =
+        rows.filter { it.statusEnum() in UNFINISHED && !hasLocalEntry(it.id) }.mapTo(mutableSetOf()) { it.id }
+
+    private suspend fun hasLocalEntry(id: String): Boolean = try {
+        revokedCleanup.hasLocalEntry(id)
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { true }
+
     /** Compare event times at the client's millisecond precision, regardless of timestamp shape. */
     private fun latestInstant(a: String?, b: String?): String? {
         val aMillis = a?.let(::parseRfc3339ToEpochMillis)
@@ -445,6 +461,7 @@ class DownloadsRepository(
     }
 
     private companion object {
+        val UNFINISHED = setOf(DownloadStatus.Preparing, DownloadStatus.Ready, DownloadStatus.Queued, DownloadStatus.Downloading)
         const val REVOKED_STATUS = "revoked"
     }
 

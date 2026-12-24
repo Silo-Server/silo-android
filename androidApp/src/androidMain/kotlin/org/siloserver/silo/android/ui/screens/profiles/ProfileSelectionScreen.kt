@@ -232,11 +232,10 @@ fun ProfileSelectionScreen(
         val deletingActive = profile.id == state.activeProfileId
         SiloConfirmDialog(
             title = stringResourceWithNames(CommonR.string.profiles_delete_titleQuoted, profile.name),
-            body = if (deletingActive) {
-                stringResource(CommonR.string.profiles_delete_activeBody)
-            } else {
-                stringResource(CommonR.string.profiles_delete_body)
-            },
+            body = listOfNotNull(
+                stringResource(if (deletingActive) CommonR.string.profiles_delete_activeBody else CommonR.string.profiles_delete_body),
+                if (state.deleteDialogHasDownloads) stringResource(CommonR.string.profiles_delete_downloads) else null,
+            ).joinToString(" "),
             confirmLabel = stringResource(CommonR.string.profiles_delete_action),
             onConfirm = viewModel::confirmDeleteProfile,
             onDismiss = viewModel::dismissDeleteDialog,

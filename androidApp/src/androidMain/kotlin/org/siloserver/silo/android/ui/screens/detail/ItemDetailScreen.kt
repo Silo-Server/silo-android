@@ -72,6 +72,7 @@ import org.siloserver.silo.model.settings.EpisodeSpoilers
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
 import org.siloserver.silo.android.ui.util.playbackResumePosition
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
+import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.common.downloads.DownloadOpenTarget
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
@@ -381,6 +382,7 @@ fun ItemDetailScreen(
     }
 
     val downloadStorage: DownloadStorage = koinInject()
+    val downloadMetadataStore: DownloadMetadataStore = koinInject()
     val serverRegistry: ServerRegistry = koinInject()
     // The auto-version PREVIEW must name the version playback will actually
     // pick, which depends on the preferred quality for the current network
@@ -794,11 +796,19 @@ fun ItemDetailScreen(
                             episodeNumberText(resources, ep, detail.episodeLabels)
                         }
                         val episodeDownloadRecords by viewModel.downloads.collectAsState()
+                        val savedFileIds by remember {
+                            downloadMetadataStore.completedFileIds(
+                                serverId = serverRegistry.activeServerId.value.orEmpty(),
+                                accountId = serverRegistry.activeAccountId.value.orEmpty(),
+                                profileId = serverRegistry.activeEntry.value?.profileId ?: DownloadEnqueuer.DEFAULT_PROFILE_ID,
+                            )
+                        }.collectAsState(null)
                         // Series-level roll-up across ALL seasons (state.allEpisodeFileIds
                         // is loaded in the background): ✓ only when every episode is
                         // downloaded; a partial fraction otherwise.
                         val seriesDownloadState = remember(
                             episodeDownloadRecords,
+                            savedFileIds,
                             state.allEpisodeFileIds,
                             state.allEpisodeIdsComplete,
                         ) {
@@ -806,8 +816,9 @@ fun ItemDetailScreen(
                             if (ids.isEmpty()) {
                                 DetailDownloadState()
                             } else {
+                                // The server also lists downloads whose file was removed from this device.
                                 val downloaded = ids.count {
-                                    detailDownloadStateForFile(it, episodeDownloadRecords).isDownloaded
+                                    detailDownloadStateForFile(it, episodeDownloadRecords, savedFileIds?.contains(it)).isDownloaded
                                 }
                                 // ✓ only when every season loaded AND every episode is
                                 // downloaded; otherwise show a partial fraction.

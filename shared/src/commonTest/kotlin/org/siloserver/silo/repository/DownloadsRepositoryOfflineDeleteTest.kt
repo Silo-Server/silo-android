@@ -116,7 +116,10 @@ class DownloadsRepositoryOfflineDeleteTest {
 
     private class FakeCleanup(private val log: MutableList<String>, var succeeds: Boolean) :
         org.siloserver.silo.repository.port.RevokedDownloadCleanupPort {
-        override suspend fun removeLocalCopy(serverId: String, accountId: String, profileId: String, recordId: String, mediaFileId: Int): Boolean {
+        override suspend fun removeLocalCopy(
+            serverId: String, accountId: String, profileId: String, recordId: String, mediaFileId: Int,
+            ifAllowed: suspend (delete: suspend () -> Boolean) -> Boolean,
+        ): Boolean {
             log += "local:$serverId/$profileId/$recordId/$mediaFileId"
             return succeeds
         }
