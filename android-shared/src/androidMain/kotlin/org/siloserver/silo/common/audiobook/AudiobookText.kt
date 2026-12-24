@@ -107,6 +107,13 @@ object AudiobookText {
         return LocaleFormat.clock(total / 3600, (total % 3600) / 60, total % 60)
     }
 
+    /** "The Arrival · 12m left", or 0:45 in the last minute. Apple `AudioChapterSubtitleLine`. */
+    fun chapterLine(resources: Resources, chapter: String, secondsLeft: Double?): String {
+        if (secondsLeft == null || secondsLeft <= 0) return chapter
+        val time = if (secondsLeft < 60) clock(secondsLeft.coerceAtLeast(1.0)) else runtime(resources, secondsLeft)
+        return "${isolate(resources, chapter)} · ${resources.getString(CommonR.string.detail_audiobook_timeLeft, time)}"
+    }
+
     /**
      * Apple `audiobookFacts`, label then value: who wrote and reads it, the
      * publisher, when it was released, how long it runs, and the file format.

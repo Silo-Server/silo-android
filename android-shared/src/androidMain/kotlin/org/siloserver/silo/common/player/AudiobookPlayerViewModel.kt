@@ -111,6 +111,11 @@ data class AudiobookPlayerUiState(
      *  player must not start a fresh one on its own. */
     val sessionEndedByServer: Boolean = false,
 ) {
+    /** Listening time left in the current chapter at this speed, or null without chapters. */
+    val chapterTimeLeftSeconds: Double?
+        get() = AudiobookChapters.chapterRemaining(chapters.toAudiobookChapters(), positionSeconds, durationSeconds)
+            ?.let { AudiobookChapters.listeningTime(it, playbackSpeed) }
+
     // While crossing parts the old URL can outlive its session. Only an
     // online book has a stitched timeline. A download has neither.
     internal fun needsStreamStop(access: Access, hasOnlineTimeline: Boolean): Boolean =

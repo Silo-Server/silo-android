@@ -69,6 +69,24 @@ object AudiobookChapters {
     }
 
     /**
+     * Seconds of audio left in the current chapter, or null without chapters.
+     * A chapter with no usable end of its own runs to the next later start,
+     * or to [totalSeconds] for the last one. A gap after a chapter's end
+     * leaves 0. Apple's `AudioPlaybackTimeline.chapterRemaining`.
+     */
+    fun chapterRemaining(chapters: List<AudiobookChapter>, positionSeconds: Double, totalSeconds: Double): Double? {
+        val current = currentChapter(chapters, positionSeconds) ?: return null
+        val limit = chapters.firstOrNull { it.startSeconds > current.startSeconds }?.startSeconds
+            ?: maxOf(current.startSeconds, totalSeconds)
+        val end = if (current.endSeconds > current.startSeconds) minOf(current.endSeconds, limit) else limit
+        return (end - maxOf(0.0, positionSeconds)).coerceAtLeast(0.0)
+    }
+
+    /** How long [seconds] of audio take to hear at [speed]. */
+    fun listeningTime(seconds: Double, speed: Float): Double =
+        if (speed > 0f) seconds.coerceAtLeast(0.0) / speed else seconds.coerceAtLeast(0.0)
+
+    /**
      * "Chapter N of M" label, one-based. Null when there are 0 or 1 chapters
      * (single-chapter / chapterless books hide the chapter header).
      */
