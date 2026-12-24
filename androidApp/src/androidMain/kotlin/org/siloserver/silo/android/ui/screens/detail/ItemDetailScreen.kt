@@ -32,7 +32,9 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.size
@@ -50,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
@@ -101,6 +104,7 @@ import org.siloserver.silo.network.AccessChangeSignals
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
+import org.siloserver.silo.metadata.descriptionTranslationOffer
 import org.siloserver.silo.model.feature.MetadataAiFeatureStore
 import org.siloserver.silo.model.metadata.MetadataAiOnView
 import org.siloserver.silo.common.thememusic.DetailThemeMusic
@@ -110,6 +114,7 @@ import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
 import org.siloserver.silo.model.catalog.pendingEpisodeTranslationLanguage
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.cast.engagedStatus
 import org.siloserver.silo.android.ui.components.SiloMenuHeader
 import org.siloserver.silo.android.ui.screens.player.PlaySource
@@ -563,8 +568,6 @@ fun ItemDetailScreen(
                 val metadataAiStatus by metadataAiStore.status.collectAsState()
                 val translationPhase by viewModel.translationPhase.collectAsState()
                 val translatingSeasonContentId by viewModel.translatingSeasonContentId.collectAsState()
-                val translationEligible = metadataAiStatus.onView != MetadataAiOnView.Off &&
-                    detail.pendingTranslationLanguage != null
                 // `auto` on-view mode fires once per (content, language); the
                 // controller latches so recompositions can't re-queue jobs. Leaving
                 // the page stops a translation, so coming back asks again.
@@ -595,20 +598,34 @@ fun ItemDetailScreen(
                         }
                     }
                 }
-                val translationSlot: (@Composable () -> Unit)? = if (translationEligible &&
-                    (metadataAiStatus.onView == MetadataAiOnView.Button ||
-                        translationPhase != DescriptionTranslationPhase.Idle)
-                ) {
+                val seasonTranslationPhase by viewModel.seasonTranslationPhase.collectAsState()
+                val seasonTranslationContentId by viewModel.seasonTranslationContentId.collectAsState()
+                val shownSeasonContentId = state.seasons
+                    .firstOrNull { it.seasonNumber == state.selectedSeasonNumber }
+                    ?.contentId
+                val translationOffer = descriptionTranslationOffer(
+                    mode = metadataAiStatus.onView,
+                    item = translationPhase.takeIf { detail.pendingTranslationLanguage != null },
+                    season = when {
+                        detail.type != "series" || pendingEpisodeLanguage == null -> null
+                        seasonTranslationContentId == shownSeasonContentId -> seasonTranslationPhase
+                        else -> DescriptionTranslationPhase.Idle
+                    },
+                )
+                val showsMachineTranslated = translationOffer != DescriptionTranslationPhase.Translating &&
+                    hasMachineTranslatedOverview(detail.machineTranslatedFields) && !detail.overview.isNullOrBlank()
+                val translationSlot: (@Composable () -> Unit)? = if (translationOffer != null || showsMachineTranslated) {
                     {
-                        DescriptionTranslationSection(
-                            phase = translationPhase,
-                            onTranslate = { viewModel.translateDescription() },
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (showsMachineTranslated) DetailMachineTranslatedLabel()
+                            translationOffer?.let {
+                                DescriptionTranslationSection(phase = it, onTranslate = viewModel::translateDescriptions)
+                            }
+                        }
                     }
-                } else if (hasMachineTranslatedOverview(detail.machineTranslatedFields) &&
-                    !detail.overview.isNullOrBlank()
-                ) {
-                    { DetailMachineTranslatedLabel() }
                 } else {
                     null
                 }
