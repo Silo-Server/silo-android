@@ -135,11 +135,13 @@ import org.siloserver.silo.domain.player.IntroAutoSkipState
 import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.domain.player.settlingFalseEdges
 import org.siloserver.silo.model.catalog.AudioTrack
+import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.domain.player.MarkerKind
 import org.siloserver.silo.domain.player.MarkerTimeline
 import org.siloserver.silo.domain.player.NextUpPrompt
 import org.siloserver.silo.model.catalog.MarkerSegment
+import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.TimeRange
 import org.siloserver.silo.model.catalog.isExtraItemType
 import org.siloserver.silo.model.catalog.VersionChapter
@@ -210,6 +212,7 @@ import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 import org.siloserver.silo.repository.SubtitlesRepository
 import org.siloserver.silo.repository.port.PlaybackWriteScope
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
+import org.siloserver.silo.repository.port.canServeCache
 import org.siloserver.silo.tv.ui.screens.detail.TvDetailTrackSelectionSession
 import org.siloserver.silo.watchtogether.RoomPlayerObservation
 import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
@@ -876,6 +879,20 @@ data class NextEpisodeState(
     val isEpisode: Boolean = true,
 )
 
+/** What Up Next says while it has no [NextEpisodeState]. */
+enum class TvNextUpLookup {
+    Loading,
+
+    /** The server confirmed that nothing follows, or the item is a movie. */
+    NothingNext,
+
+    /** The server could not be asked; the end of the item asks again. */
+    Failed,
+
+    /** An episode without its season or episode number, so what follows can't be told. */
+    Unknown,
+}
+
 /**
  * Set while a shuffle plays: the Up Next overlay announces the server's random
  * pick from the scope [scopeLabel] names, and no sequential next episode is
@@ -1086,6 +1103,8 @@ class TvPlayerViewModel(
         const val NEXT_UP_COUNTDOWN_SECONDS = 10
         // A room player sample older than this cannot vouch for buffered media.
         private const val ROOM_SAMPLE_MAX_AGE_MS = 1_000L
+        // How close to the end counts as the end when a file has no credits marker.
+        private const val FINISHED_TOLERANCE_SECONDS = 10.0
         // How long a coordinated source fallback may take before the original
         // refusal is shown after all.
         private const val ROOM_FALLBACK_WAIT_MS = 15_000L
@@ -1565,6 +1584,14 @@ class TvPlayerViewModel(
         /** The playing episode's air date from /watch, YYYY-MM-DD. */
         val episodeAirDate: String? = null,
         val nextEpisode: NextEpisodeState? = null,
+        val nextUpLookup: TvNextUpLookup = TvNextUpLookup.NothingNext,
+        /**
+         * The series or movie Up Next may call finished: playback reached its
+         * end credits or its end. Null otherwise, as for a stream that stopped
+         * early or a title with another part still to come. Set only in the
+         * copy the screen reads, which has no position ([withoutPlaybackClock]).
+         */
+        val finishedTitle: String? = null,
         // Up Next's On Deck row: other items in progress (tvOS parity).
         val onDeckItems: List<TvOnDeckItem> = emptyList(),
         val stillWatchingPrompt: Boolean = false,
@@ -1607,6 +1634,17 @@ class TvPlayerViewModel(
         /** The marker occurrences the skip controls and Up Next read. */
         val markerTimeline: MarkerTimeline by lazy {
             MarkerTimeline.resolve(markerSegments, intro = intro, credits = credits, recap = recap, preview = preview)
+        }
+
+        /** [finishedTitle], worked out while this state still has its position. */
+        internal fun titleIfFinished(): String? {
+            if (!nextUpVideoEnded || duration <= 0.0) return null
+            val isEpisode = contentType == "episode"
+            val end = markerTimeline.endCreditsStart(duration, isEpisode) ?: (duration - FINISHED_TOLERANCE_SECONDS)
+            if (position < end) return null
+            val fileId = selectedFileId ?: mediaFileId
+            if (org.siloserver.silo.playback.nextPlaybackPartFileId(fileVersions, fileId) != null) return null
+            return if (isEpisode) seriesTitle else title
         }
     }
 
@@ -2294,6 +2332,8 @@ class TvPlayerViewModel(
     private var shuffleNextPartFileId: Int? = null
     // Once per item: the server re-checks the next pick when the overlay opens.
     private var shuffleRefreshedForPostRoll = false
+    // Counts the reads of the shuffle, so only the latest one's answer shows.
+    private var shuffleReads = 0
     private var shuffleAdvanceJob: Job? = null
     private var shufflePickJob: Job? = null
     private var shuffleMessageJob: Job? = null
@@ -6282,31 +6322,55 @@ class TvPlayerViewModel(
             resolveShuffleNext()
             return
         }
-        val state = _uiState.value
-        val seriesId = state.seriesId ?: return
-        val curSeason = state.seasonNumber ?: return
-        val curEpisode = state.episodeNumber ?: return
-        val forContentId = state.contentId
         resolveNextEpisodeJob?.cancel()
+        val state = _uiState.value
+        val seriesId = state.seriesId
+        val curSeason = state.seasonNumber
+        val curEpisode = state.episodeNumber
+        if (seriesId == null || curSeason == null || curEpisode == null) {
+            // An episode without its numbers has an order nobody can check: the
+            // server leaves a special's season out. A movie simply has no next.
+            val lookup = if (state.contentType == "episode") TvNextUpLookup.Unknown else TvNextUpLookup.NothingNext
+            _uiState.update { it.copy(nextUpLookup = lookup) }
+            return
+        }
+        val forContentId = state.contentId
+        _uiState.update { it.copy(nextUpLookup = TvNextUpLookup.Loading) }
         resolveNextEpisodeJob = viewModelScope.launch {
+            fun endWithout(lookup: TvNextUpLookup) {
+                ensureActive()
+                _uiState.update { if (it.contentId != forContentId) it else it.copy(nextUpLookup = lookup) }
+            }
+            // A cached list still finds a next episode the app already knew,
+            // but only the server can say that nothing follows.
+            var allLive = true
+            suspend fun episodesOf(season: Int): List<EpisodeListItem>? {
+                val answer = catalogRepository.getEpisodes(seriesId, season, launchArgs.libraryId, fresh = true)
+                if (answer is ApiResult.Success) return answer.data.episodes
+                allLive = false
+                if (!answer.canServeCache()) return null
+                return catalogRepository.getCachedEpisodes(seriesId, season, launchArgs.libraryId)?.episodes
+            }
+            suspend fun seasons(): List<Season>? {
+                val answer = catalogRepository.getSeasons(seriesId, launchArgs.libraryId, fresh = true)
+                if (answer is ApiResult.Success) return answer.data.seasons
+                allLive = false
+                if (!answer.canServeCache()) return null
+                return catalogRepository.getCachedSeasons(seriesId, launchArgs.libraryId)?.seasons
+            }
             // Current season MUST load — otherwise the pool could contain only
             // the next season and we'd skip the rest of this one. Bail (no
             // auto-advance) on failure.
-            val currentSeasonEpisodes =
-                (catalogRepository.getEpisodes(seriesId, curSeason, libraryId = launchArgs.libraryId) as? ApiResult.Success)
-                    ?.data?.episodes ?: return@launch
-            val pool = currentSeasonEpisodes.toMutableList()
+            val pool = episodesOf(curSeason)?.toMutableList() ?: return@launch endWithout(TvNextUpLookup.Failed)
             // Next regular season is best-effort — its failure just means no
             // cross-season rollover, never a skip within the current season.
-            val nextRegularSeason = (catalogRepository.getSeasons(seriesId, libraryId = launchArgs.libraryId) as? ApiResult.Success)
-                ?.data?.seasons
+            seasons()
                 ?.filter { !it.isSpecials && it.seasonNumber > curSeason }
                 ?.minByOrNull { it.seasonNumber }
-            if (nextRegularSeason != null) {
-                (catalogRepository.getEpisodes(seriesId, nextRegularSeason.seasonNumber, libraryId = launchArgs.libraryId) as? ApiResult.Success)
-                    ?.data?.episodes?.let { pool += it }
-            }
-            val next = nextEpisodeAfter(pool, curSeason, curEpisode) ?: return@launch
+                ?.let { episodesOf(it.seasonNumber) }
+                ?.let { pool += it }
+            val next = nextEpisodeAfter(pool, curSeason, curEpisode)
+                ?: return@launch endWithout(if (allLive) TvNextUpLookup.NothingNext else TvNextUpLookup.Failed)
             val nextState = NextEpisodeState(
                 contentId = next.contentId,
                 seasonNumber = next.seasonNumber,
@@ -6417,6 +6481,8 @@ class TvPlayerViewModel(
             // upgrades to videoEnded, keep the strongest (ended) flag.
             val ended = videoEnded || (pendingApproachingEndVideoEnded == true)
             pendingApproachingEndVideoEnded = ended
+            // The lookup ran as the item started; the network may be back.
+            if (_uiState.value.nextUpLookup == TvNextUpLookup.Failed) resolveNextEpisode()
             // If the stream has genuinely ended (STATE_ENDED) we still surface
             // the end-of-playback overlay now — there may be no next episode at
             // all (last episode / movie). We deliberately do NOT latch
@@ -6773,28 +6839,32 @@ class TvPlayerViewModel(
         if (shuffleNextPartFileId != null) return
         resolveNextEpisodeJob?.cancel()
         // The advance that started this item already returned its next pick.
-        if (shuffle.latest?.current?.contentId == forContentId) {
+        if (shuffle.latest?.current?.contentId == forContentId && shuffle.nextPickAfter(forContentId) != null) {
             publishShuffleNext(forContentId)
             return
         }
-        resolveNextEpisodeJob = viewModelScope.launch {
-            shuffle.refresh()
-            publishShuffleNext(forContentId)
+        resolveNextEpisodeJob = readShuffleNext(shuffle, forContentId)
+    }
+
+    /** Reads the shuffle and shows its next pick. A read that a newer one replaced shows nothing. */
+    private fun readShuffleNext(shuffle: org.siloserver.silo.playback.ShufflePlayback, forContentId: String): Job {
+        val read = ++shuffleReads
+        _uiState.update { it.copy(nextUpLookup = TvNextUpLookup.Loading) }
+        return viewModelScope.launch {
+            val answered = shuffle.refresh() is ApiResult.Success || shuffle.exhausted
+            if (read != shuffleReads) return@launch
+            publishShuffleNext(forContentId, if (answered) TvNextUpLookup.NothingNext else TvNextUpLookup.Failed)
         }
     }
 
     /** Re-reads the shuffle as the overlay opens: the server replaces a next pick that can no longer play. */
     private fun refreshShuffleNext() {
         val shuffle = shufflePlayback ?: return
-        val forContentId = _uiState.value.contentId
-        viewModelScope.launch {
-            shuffle.refresh()
-            publishShuffleNext(forContentId)
-        }
+        readShuffleNext(shuffle, _uiState.value.contentId)
     }
 
-    /** Shows the shuffle's pick after [forContentId], or the finished state when there is none. */
-    private fun publishShuffleNext(forContentId: String) {
+    /** Shows the shuffle's pick after [forContentId], or [withoutPick] when there is none. */
+    private fun publishShuffleNext(forContentId: String, withoutPick: TvNextUpLookup = TvNextUpLookup.NothingNext) {
         val shuffle = shufflePlayback ?: return
         if (_uiState.value.contentId != forContentId || nextUpTransitionGate.isActive) return
         val next = shuffle.nextPickAfter(forContentId)?.let { pick ->
@@ -6817,6 +6887,7 @@ class TvPlayerViewModel(
         _uiState.update {
             it.copy(
                 nextEpisode = next,
+                nextUpLookup = withoutPick,
                 shuffle = it.shuffle?.copy(scopeLabel = shuffle.scopeLabel ?: it.shuffle.scopeLabel),
             )
         }
@@ -9430,7 +9501,7 @@ data class PlaybackClock(
 )
 
 internal fun TvPlayerViewModel.UiState.withoutPlaybackClock(): TvPlayerViewModel.UiState =
-    copy(position = 0.0, duration = 0.0)
+    copy(position = 0.0, duration = 0.0, finishedTitle = titleIfFinished())
 
 internal fun TvPlayerViewModel.UiState.toPlaybackClock(): PlaybackClock =
     PlaybackClock(position = position, duration = duration)
