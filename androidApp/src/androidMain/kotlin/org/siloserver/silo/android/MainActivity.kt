@@ -560,14 +560,12 @@ class MainActivity : ComponentActivity() {
 
         // Automatic reopens the last tile (multi-account spec §4.2), whichever
         // server and account it is on. The registry normally still has that
-        // account active; it differs only when a sign-in for another account
-        // was left unfinished. A tile that is gone falls through to the picker.
+        // account active; it differs when another account was opened, or its
+        // sign-in left unfinished, before a profile was chosen there. A tile
+        // that is gone falls through to the picker.
         if (processStart && launchPreferences.state.value.behavior == ProfileLaunchBehavior.Automatic) {
-            val tile = launchPreferences.restorableTile(registry.accounts.value)
-            if (tile != null &&
-                (tile.serverId != registry.activeServerId.value || tile.accountId != registry.activeAccountId.value)
-            ) {
-                authRepository.switchToAccount(tile.serverId, tile.accountId)
+            launchPreferences.tileElsewhere(registry.accounts.value, registry.activeAccountId.value)?.let { (tile, opensProfile) ->
+                authRepository.switchToAccount(tile.serverId, tile.accountId, keepsProfile = opensProfile)
             }
         }
 

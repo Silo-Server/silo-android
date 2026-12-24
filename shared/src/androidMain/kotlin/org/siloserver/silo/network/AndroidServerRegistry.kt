@@ -237,7 +237,7 @@ class AndroidServerRegistry(
                     } else {
                         mostRecentAccount(remainingAccounts, resolvedActive)
                     },
-                )
+                ).closingLastProfile(editor)
                 editor.putString(KEY_REGISTRY_STATE, json.encodeToString(next))
                 check(commitEditor(editor)) { "unable to durably remove server" }
                 applyStateLocked(next)
@@ -253,7 +253,9 @@ class AndroidServerRegistry(
         }
     }
 
-    override suspend fun switchTo(serverId: String) {
+    override suspend fun switchTo(serverId: String) = switchTo(serverId, keepsProfile = false)
+
+    override suspend fun switchTo(serverId: String, keepsProfile: Boolean) {
         identityTransitions.changing(IdentityTransitionKind.SERVER_SWITCH) {
             mutex.withLock {
                 if (state.entries.none { it.id == serverId }) return@withLock
@@ -262,12 +264,12 @@ class AndroidServerRegistry(
                         entry.copy(lastUsedAtEpochMs = System.currentTimeMillis())
                     } else entry
                 }
-                persistAndApplyLocked(updated, serverId)
+                persistAndApplyLocked(updated, serverId, keepsProfile)
             }
         }
     }
 
-    override suspend fun switchToAccount(serverId: String, accountId: String?) {
+    override suspend fun switchToAccount(serverId: String, accountId: String?, keepsProfile: Boolean) {
         identityTransitions.changing(IdentityTransitionKind.SERVER_SWITCH) {
             mutex.withLock {
                 if (state.entries.none { it.id == serverId }) return@withLock
@@ -284,6 +286,7 @@ class AndroidServerRegistry(
                         activeServerId = serverId,
                         activeAccountId = accountId,
                     ),
+                    keepsProfile,
                 )
             }
         }
@@ -487,18 +490,36 @@ class AndroidServerRegistry(
         _activeEntry.value = derived.firstOrNull { it.id == resolvedActive }
     }
 
-    private fun persistAndApplyLocked(entries: List<ServerEntry>, activeServerId: String?) {
+    private fun persistAndApplyLocked(entries: List<ServerEntry>, activeServerId: String?, keepsProfile: Boolean = false) {
         val accountId = if (activeServerId == state.activeServerId) {
             state.activeAccountId
         } else {
             mostRecentAccount(state.accounts, activeServerId)
         }
-        persistAndApplyLocked(state.copy(entries = entries, activeServerId = activeServerId, activeAccountId = accountId))
+        persistAndApplyLocked(
+            state.copy(entries = entries, activeServerId = activeServerId, activeAccountId = accountId),
+            keepsProfile,
+        )
     }
 
-    private fun persistAndApplyLocked(next: RegistryState) {
-        prefs.edit().putString(KEY_REGISTRY_STATE, json.encodeToString(next)).apply()
-        applyStateLocked(next)
+    private fun persistAndApplyLocked(next: RegistryState, keepsProfile: Boolean = false) {
+        val editor = prefs.edit()
+        val saved = if (keepsProfile) next else next.closingLastProfile(editor)
+        editor.putString(KEY_REGISTRY_STATE, json.encodeToString(saved)).apply()
+        applyStateLocked(saved)
+    }
+
+    /**
+     * This state, saved through [editor], with the profile last open on its
+     * active account closed (its id and PIN proof) when that account isn't
+     * the open one yet: nobody has chosen a profile there.
+     */
+    private fun RegistryState.closingLastProfile(editor: SharedPreferences.Editor): RegistryState {
+        val serverId = activeServerId ?: return this
+        val accountId = activeAccountId?.takeIf { it != state.activeAccountId } ?: return this
+        editor.remove(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_PROFILE_ID))
+        editor.remove(accountScopedKey(serverId, accountId, EncryptedTokenManagerImpl.KEY_PROFILE_TOKEN))
+        return copy(accounts = accounts.map { if (it.localAccountId == accountId) it.copy(profileId = null) else it })
     }
 
     private fun mostRecentAccount(accounts: List<AccountEntry>, serverId: String?): String? =

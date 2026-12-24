@@ -17,6 +17,7 @@ import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.android.push.tolerateFailure
 import org.siloserver.silo.android.ui.navigation.hasOtherSession
 import org.siloserver.silo.common.downloads.DownloadSummary
+import org.siloserver.silo.common.ui.marquee.SignInHandoff
 import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ServerRegistry
@@ -198,7 +199,8 @@ class ServerListViewModel(
         viewModelScope.launch {
             // Switch the registry + token scope (so the destination screen never
             // reads stale tokens) and probe the target server.s contract.
-            authRepository.switchToServer(serverId)
+            // Its profile stays: Profile Selection decides below.
+            authRepository.switchToServer(serverId, keepsProfile = true)
 
             // Route to the deepest screen the new server's stored credentials
             // can populate. Mirrors MainActivity.resolveStartDestination so a
@@ -304,18 +306,13 @@ class ServerListViewModel(
         val promotedId = serverRegistry.activeServerId.value
         if (wasActive && promotedId != null) {
             authRepository.switchToServer(promotedId)
-            // A promotion is a server switch too: when Profile Selection
-            // asks, the promoted server's saved profile needs choosing
-            // (and its PIN) again, so leave for Who's Watching rather
-            // than back to a shell that would reopen it. Without a
-            // saved profile there is nothing to protect.
-            val hasProfile = !tokenManager.getAccessToken().isNullOrBlank() &&
-                !(serverRegistry.activeEntry.value?.profileId ?: tokenManager.getProfileId()).isNullOrBlank()
-            val destination = when {
-                tokenManager.getAccessToken().isNullOrBlank() -> destinationWithoutAccount()
-                !hasProfile -> ServerSwitchDestination.ProfileSelection
-                activeProfileReset.clearIfSelectionRequired() -> ServerSwitchDestination.ProfileSelection
-                else -> ServerSwitchDestination.Home
+            // The removal left no profile open there: Who's Watching asks,
+            // whatever Profile Selection says, as after Change Account.
+            val destination = if (tokenManager.getAccessToken().isNullOrBlank()) {
+                destinationWithoutAccount()
+            } else {
+                SignInHandoff.skipsSingleProfilePicker = true
+                ServerSwitchDestination.ProfileSelection
             }
             _uiState.update { it.copy(switchedTo = destination) }
         } else if (wasActive) {

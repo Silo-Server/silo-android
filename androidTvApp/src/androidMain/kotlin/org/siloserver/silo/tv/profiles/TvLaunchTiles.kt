@@ -40,10 +40,10 @@ internal suspend fun ServerRegistry.onlyOpenTileIsActive(tokenManager: TokenMana
 /**
  * Automatic reopens the last tile, whichever server and account it is on
  * (spec §4.2), when no profile is open: someone switched accounts in the
- * picker and left before choosing. The tile opens only where that needs no
- * PIN: the account still holds the profile with its PIN proof, or the profile
- * has no PIN. Otherwise the picker shows. Switching tiles clears Watch Next
- * and seeds it for the new one.
+ * picker and left before choosing. Only a profile without a PIN opens.
+ * Otherwise the picker shows, on the account
+ * [ProfileLaunchPreferences.tileElsewhere] says. Switching tiles clears Watch
+ * Next and seeds it for the new one.
  */
 internal suspend fun restoreLastTile(
     registry: ServerRegistry,
@@ -57,13 +57,14 @@ internal suspend fun restoreLastTile(
     val tile = launchPreferences.restorableTile(registry.accounts.value) ?: return
     val account = registry.accounts.value.firstOrNull { it.localAccountId == tile.accountId } ?: return
     if (account.needsSignIn) return
-    val remembered = account.profileId == tile.profileId
-    val cached = account.cachedProfiles.firstOrNull { it.id == tile.profileId }
-    if (!remembered && cached?.hasPin != false) return
-    val switching = registry.activeServerId.value != tile.serverId || registry.activeAccountId.value != tile.accountId
+    val switching = registry.activeAccountId.value != tile.accountId
     if (switching) {
-        authRepository.switchToAccount(tile.serverId, tile.accountId)
-        if (registry.activeAccountId.value != tile.accountId) return
+        val opensProfile = launchPreferences.tileElsewhere(registry.accounts.value, registry.activeAccountId.value)
+            ?.opensProfile ?: return
+        authRepository.switchToAccount(tile.serverId, tile.accountId, keepsProfile = opensProfile)
+        if (!opensProfile || registry.activeAccountId.value != tile.accountId) return
+    } else if (account.cachedProfiles.none { it.id == tile.profileId && !it.hasPin }) {
+        return
     }
     if (tokenManager.getProfileId() != tile.profileId) profileRepository.selectProfile(tile.profileId)
     if (switching) {

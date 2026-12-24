@@ -164,6 +164,9 @@ data class LaunchTile(
     val profileId: String,
 )
 
+/** A [tile] on another account than the active one. Its account opens with the profile, or at its Who's Watching. */
+data class LaunchTileElsewhere(val tile: LaunchTile, val opensProfile: Boolean)
+
 /**
  * Device-wide Profile Selection setting. It is never sent to the server, so a
  * choice on this device leaves every other device alone (silo-apple
@@ -268,6 +271,21 @@ class ProfileLaunchPreferences(
             ?: return null
         if (account.cachedProfiles.isNotEmpty() && account.cachedProfiles.none { it.id == tile.profileId }) return null
         return tile
+    }
+
+    /**
+     * What Automatic opens at launch when [restorableTile] is not on the
+     * active account; null keeps the active one. A profile known to have no
+     * PIN opens again. Any other is chosen at Who's Watching: on the account
+     * that is active now, or on the tile's own when none is, as after a
+     * sign-in for another account was left unfinished.
+     */
+    fun tileElsewhere(accounts: List<AccountEntry>, activeAccountId: String?): LaunchTileElsewhere? {
+        val tile = restorableTile(accounts)?.takeIf { it.accountId != activeAccountId } ?: return null
+        val account = accounts.first { it.localAccountId == tile.accountId }
+        val opensProfile = account.cachedProfiles.any { it.id == tile.profileId && !it.hasPin } &&
+            (account.profileId == null || account.profileId == tile.profileId)
+        return LaunchTileElsewhere(tile, opensProfile).takeIf { opensProfile || activeAccountId == null }
     }
 
     /** Sign-out deletes the account's launch memory: drop [lastTile] if its account is gone. */

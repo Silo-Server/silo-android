@@ -102,7 +102,7 @@ class ServerListViewModelRemovalTest {
         val api = ProfileApi(http, ApiV2Gate.Unrestricted)
         val viewModel = ChangeAccountViewModel(
             registry, AuthRepository(AuthApi(http, ApiV2Gate.Unrestricted), activation, registry), tokens,
-            ProfileRepository(api, tokens), AccountProfilesRefresher(registry, api, tokens), {}, { resets++ },
+            AccountProfilesRefresher(registry, api, tokens), {}, { resets++ },
         )
         try {
             viewModel.onAddAccount("cabin")

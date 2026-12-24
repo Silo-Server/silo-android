@@ -30,10 +30,12 @@ import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -462,6 +464,18 @@ fun AppNavigation(
         }
     }
 
+    // Same per-profile teardown as Switch Profile. Call it after leaving the
+    // shell, so the shell does not repaint first.
+    fun clearProfileCaches() {
+        overlayPrefsStore.clear()
+        activeProfileStore.reset()
+        cardPresentationStore.clear()
+        seekIntervalStore.clear()
+        episodeSpoilerStore.clear()
+        titleArtStore.clear()
+        advisoryAgeStore.clear()
+    }
+
     // The server stopped accepting the active profile's PIN proof (an admin
     // changed the account's access). The recovery has already cleared the
     // stale profile selection, but not the sign-in; send the user to the
@@ -499,15 +513,7 @@ fun AppNavigation(
                             popUpTo(0) { inclusive = true }
                             launchSingleTop = true
                         }
-                        // Same per-profile teardown as Switch Profile, after
-                        // leaving the shell so it does not repaint first.
-                        overlayPrefsStore.clear()
-                        activeProfileStore.reset()
-                        cardPresentationStore.clear()
-                        seekIntervalStore.clear()
-                        episodeSpoilerStore.clear()
-                        titleArtStore.clear()
-                        advisoryAgeStore.clear()
+                        clearProfileCaches()
                     }
                 }
             }
@@ -553,6 +559,17 @@ fun AppNavigation(
     // start route MainActivity chose. Look beneath the top too: Manage
     // Servers over Home would otherwise let Back reach Home with no profile
     // chosen, and every stack of profile screens has a tab at its root.
+    //
+    // Then keep looking. A move to another account closes its profile in the
+    // same save, and the step that would have opened the picker can be
+    // cancelled while the server is still being checked. Ask who's watching
+    // instead of leaving a profile's screens up with none open. Leave the
+    // screen to a flow that chooses it itself: a notification opening its own
+    // profile, Profile Selection, "Sign out & remove server", the switcher
+    // while it is open, Switch Profile, and the PIN prompt above, which waits
+    // behind playback and reading.
+    val profileAwayTracker: ProfileAwayTracker = koinInject()
+    val externalRoute by rememberUpdatedState(pendingExternalRoute)
     LaunchedEffect(navController) {
         val restoredRoute = navController.currentBackStackEntryFlow.first().destination.route
         val restoresProfileScreens = (restoredRoute != null && restoredRoute !in ProfileFreeRoutes) ||
@@ -569,6 +586,37 @@ fun AppNavigation(
                 launchSingleTop = true
             }
         }
+        merge(
+            navController.currentBackStackEntryFlow,
+            serverRegistry.activeAccount,
+            snapshotFlow { externalRoute to switcherOpenOver },
+            profileSwitchTeardown.switching,
+            profileAwayTracker.selectionRequired,
+            signOutTeardown.removingServer,
+            // Also looks again when a cast ends: until then its profile is the open one.
+            profileVerificationRecovery.promptChecks,
+        ).collect {
+            if (tokenManager.getAccessToken().isNullOrBlank() || !tokenManager.getProfileId().isNullOrBlank()) {
+                return@collect
+            }
+            val opensOwnProfile = (externalRoute?.scope as? ExternalRouteScope.Identity)?.switchesToTile == true
+            val chosenElsewhere = opensOwnProfile || profileAwayTracker.selectionRequired.value ||
+                signOutTeardown.removingServer.value || profileVerificationRecovery.pending.value != null ||
+                profileSwitchTeardown.switching.value ||
+                (switcherOpenOver != null && switcherOpenOver == navController.currentBackStackEntry?.id)
+            val signedIn = serverRegistry.activeAccount.value?.needsSignIn == false
+            val route = navController.currentBackStackEntry?.destination?.route
+            if (chosenElsewhere || !signedIn || route == null ||
+                route in ProfileFreeRoutes || route in ProfilePromptDeferredRoutes
+            ) {
+                return@collect
+            }
+            navController.navigate(Route.ProfileSelection.route) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
+            }
+            clearProfileCaches()
+        }
     }
 
     // Profile Selection's return rule (silo-apple `applyProfileReturnPolicy`):
@@ -576,7 +624,6 @@ fun AppNavigation(
     // Watching replaces whatever was on screen; with several accounts saved,
     // Change Account does. Playback that kept going in the background never
     // raises the request (see ProfileAwayTracker).
-    val profileAwayTracker: ProfileAwayTracker = koinInject()
     val profileLaunchPreferences: ProfileLaunchPreferences = koinInject()
     val activeProfileReset: ActiveProfileReset = koinInject()
     val downloadStorage: DownloadStorage = koinInject()
@@ -765,6 +812,7 @@ fun AppNavigation(
     val notificationTileSwitch = remember {
         org.siloserver.silo.android.push.NotificationTileSwitch(
             authRepository, serverRegistry, tokenManager, profileRepository, activeProfileReset, playerSettingsStore,
+            profileLaunchPreferences,
         )
     }
 
@@ -1419,10 +1467,9 @@ fun AppNavigation(
                                 pairingScope.launch {
                                     authRepository.switchToServer(resolved.entry.id)
                                     // Following a link is not choosing the
-                                    // profile last open there: it needs
-                                    // choosing (and its PIN) again, which
-                                    // routes through the picker below.
-                                    activeProfileReset.clearActiveProfile()
+                                    // profile last open there: the switch
+                                    // closed it, so the picker below asks.
+                                    clearSwitchedIdentityCaches()
                                     // Re-queue ONLY if the target server will send
                                     // the user through auth: that flow ends at
                                     // profile selection, whose popUpTo(0) wipes this
