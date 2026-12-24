@@ -59,15 +59,18 @@ import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.SubtitleTrack
+import org.siloserver.silo.model.playback.isHearingImpaired
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
 import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
+import org.siloserver.silo.player.titleWithoutSdhWords
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.trackLanguageEnglishName
 import org.siloserver.silo.playback.autoVersion
 import org.siloserver.silo.playback.hasResumePoint
 import org.siloserver.silo.playback.selectDetailPlaybackVersion
+import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 
 /**
  * One iOS-style row inside [PlaybackSelectorCard]. Icon + group label lead,
@@ -522,8 +525,9 @@ fun formatAudioLabel(resources: Resources, track: AudioTrack?): String {
 fun formatSubtitleLabel(resources: Resources, track: SubtitleTrack?): String {
     if (track == null) return resources.getString(CommonR.string.detail_off)
     val parts = mutableListOf<String>()
-    trackHeadline(track.language, track.title)?.let { parts.add(it) }
+    subtitleHeadline(track)?.let { parts.add(it) }
     if (track.forced) parts.add(resources.getString(CommonR.string.detail_trackForced))
+    if (track.showsSdhMark()) parts.add(resources.getString(CommonR.string.detail_trackSdh))
     return parts.joinToString(" \u00B7 ").ifBlank { resources.getString(CommonR.string.detail_trackFallback) }
 }
 
@@ -708,8 +712,16 @@ private fun buildAudioBadges(resources: Resources, track: AudioTrack): List<Stri
     return badges
 }
 
+/** [trackHeadline] without the SDH words, which the row's own mark shows. */
+private fun subtitleHeadline(track: SubtitleTrack): String? =
+    trackHeadline(track.language, titleWithoutSdhWords(track.title))
+
+/** SDH by the server's flag or the title, unless the title still says it another way ("CC"). */
+private fun SubtitleTrack.showsSdhMark(): Boolean =
+    isHearingImpaired() && !subtitleLabelIndicatesHearingImpaired(titleWithoutSdhWords(title))
+
 private fun formatSubtitleTitle(resources: Resources, track: SubtitleTrack, index: Int): String {
-    return trackHeadline(track.language, track.title) ?: track.title
+    return subtitleHeadline(track) ?: titleWithoutSdhWords(track.title)
         ?: resources.getString(CommonR.string.detail_track, LocaleFormat.integer(index + 1))
 }
 
@@ -723,6 +735,7 @@ private fun formatSubtitleSubtitle(resources: Resources, track: SubtitleTrack): 
 private fun buildSubtitleBadges(resources: Resources, track: SubtitleTrack): List<String> {
     val badges = mutableListOf<String>()
     if (track.forced) badges.add(resources.getString(CommonR.string.detail_trackForced))
+    if (track.showsSdhMark()) badges.add(resources.getString(CommonR.string.detail_trackSdh))
     if (track.isDefault) badges.add(resources.getString(CommonR.string.detail_trackDefault))
     return badges
 }
