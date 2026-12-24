@@ -727,13 +727,12 @@ fun AppNavigation(
         )
     }
 
-    // The server switch's per-profile teardown: the previous identity's
-    // overlays, active profile and card presentation must not render under
-    // the next one.
+    // The server switch's per-profile teardown: the previous identity's active
+    // profile must not render under the next one. The overlay, card presentation
+    // and seek interval stores have already reset themselves and are loading for
+    // the new one; clearing them here would drop that.
     fun clearSwitchedIdentityCaches() {
-        overlayPrefsStore.clear()
         activeProfileStore.reset()
-        cardPresentationStore.clear()
     }
 
     // For a profile opened without the picker, which would otherwise re-hydrate.

@@ -11,9 +11,12 @@ import org.siloserver.silo.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -101,9 +104,17 @@ interface OverlayPrefsStore {
     fun clear()
 }
 
+/**
+ * [openProfileChanges] emits whenever the open server, account or profile
+ * changes, with whether a profile is open afterwards. The store starts over on
+ * each one: signing in to another server through Add Server calls nothing that
+ * would [clear] it, and it kept the previous profile's badges until the next
+ * foreground refresh. An edit in that time saved them to the new profile.
+ */
 class DefaultOverlayPrefsStore(
     private val repository: SettingsRepository,
     private val scope: CoroutineScope,
+    openProfileChanges: Flow<Boolean> = emptyFlow(),
 ) : OverlayPrefsStore {
 
     private val _enabled = MutableStateFlow(true)
@@ -195,6 +206,15 @@ class DefaultOverlayPrefsStore(
     // coroutine) is visible to the drain without taking `writeMutex`.
     @Volatile
     private var writeGeneration: Int = 0
+
+    init {
+        scope.launch {
+            openProfileChanges.collectLatest { open ->
+                clear()
+                if (open) hydrateIfNeeded()
+            }
+        }
+    }
 
     override suspend fun hydrateIfNeeded() {
         if (hasHydrated || _isLoading.value) return
