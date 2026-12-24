@@ -48,12 +48,12 @@ class EditProfilePhotoSaveTest {
             }))
             try {
                 val repo = object : ProfileRepository(ProfileApi(client, ApiV2Gate.Unrestricted), TokenManagerImpl()) {
-                    override suspend fun uploadAvatar(id: String, jpeg: ByteArray): ApiResult<Profile> {
+                    override suspend fun uploadAvatar(id: String, jpeg: ByteArray, openedIn: Int): ApiResult<Profile> {
                         writes += "photo"
                         return ApiResult.Success(Profile(id = id, name = "Reader", avatar = "upload:new"))
                     }
 
-                    override suspend fun updateProfile(id: String, request: UpdateProfileRequest): ApiResult<Profile> {
+                    override suspend fun updateProfile(id: String, request: UpdateProfileRequest, openedIn: Int): ApiResult<Profile> {
                         writes += "update ${request.name} avatar=${request.avatar}"
                         return ApiResult.Success(Profile(id = id, name = "Reader"))
                     }

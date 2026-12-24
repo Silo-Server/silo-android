@@ -60,6 +60,9 @@ class TvEditProfileViewModel(
     private val _uiState = MutableStateFlow(TvEditProfileUiState(profileId = profileId))
     val uiState: StateFlow<TvEditProfileUiState> = _uiState.asStateFlow()
 
+    /** The management session this form was opened in; it saves in no other. */
+    private val managementSession = profileRepository.householdManagement.generation
+
     /** All profiles from [loadProfile], kept for the rename duplicate check. */
     private var existingProfiles: List<Profile> = emptyList()
 
@@ -241,7 +244,7 @@ class TvEditProfileViewModel(
                 requestsAllowedSupported = requestsAllowedSupported,
             )
 
-            when (val result = profileRepository.updateProfile(current.profileId, request)) {
+            when (val result = profileRepository.updateProfile(current.profileId, request, managementSession)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(isSaving = false, saveSuccess = true) }
                 }

@@ -183,7 +183,7 @@ class TvProfileSelectionViewModel(
         viewModelScope.launch {
             profileRepository.householdManagement.isActive.collect { active ->
                 if (!active && _uiState.value.isManageMode) {
-                    _uiState.update { it.copy(isManageMode = false, deleteCandidate = null) }
+                    _uiState.update { it.copy(isManageMode = false, openAddProfile = false, deleteCandidate = null) }
                 }
             }
         }
@@ -519,6 +519,7 @@ class TvProfileSelectionViewModel(
             // Pin the answer to the identity that was asked. TV can install a
             // temporary remote-playback identity mid-flight, and this profile's
             // proof must never land in that overlay.
+            val managementSession = profileRepository.householdManagement.generation
             val scope = profileRepository.captureIdentityScope()
             val r = profileRepository.verifyPin(profile.id, pin)
             // Cancelling (or picking another profile) during the round trip
@@ -536,7 +537,10 @@ class TvProfileSelectionViewModel(
                     if (token != null && forManagement) {
                         // An account or server change during the round trip
                         // voids this answer; the reload shows the new identity.
-                        if (!profileRepository.identityScopeUnchanged(scope)) {
+                        // So does a return that asks who's watching.
+                        if (!profileRepository.identityScopeUnchanged(scope) ||
+                            profileRepository.householdManagement.generation != managementSession
+                        ) {
                             onPinDialogDismissed()
                             loadProfiles()
                             return@launch
