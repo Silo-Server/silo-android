@@ -5,6 +5,8 @@ import org.siloserver.silo.android.ui.components.TvRemoteIcon
 import org.siloserver.silo.android.ui.components.TopBarGlassButton
 import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
+import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPreview
+import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.ui.detailResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
@@ -271,7 +273,17 @@ fun ItemDetailScreen(
             }
         }
     }
+    val audiobookSession = LocalAudiobookSession.current
     val guardedAudiobookPlay: (String, Int?, Boolean, Double?) -> Unit = { contentId, fileId, fromStart, start ->
+        state.detail?.takeIf { it.contentId == contentId }?.let { book ->
+            audiobookSession?.preview = AudiobookPreview(
+                contentId = contentId,
+                title = AudiobookText.title(book),
+                author = book.audiobook?.authorNames,
+                coverUrl = book.posterUrl,
+                coverThumbhash = book.posterThumbhash,
+            )
+        }
         soloGuard.run { onAudiobookPlayClick(contentId, fileId, fromStart, start) }
     }
     val (partyActions, partyDialogs) = rememberWatchPartyDetailActions(

@@ -67,6 +67,15 @@ data class AudiobookPlaybackRequest(
     }
 }
 
+/** What the page a book is opened from already shows of it (Apple `AudioPlaybackPreview`). */
+data class AudiobookPreview(
+    val contentId: String,
+    val title: String,
+    val author: String?,
+    val coverUrl: String?,
+    val coverThumbhash: String?,
+)
+
 /** The audiobook playing now, and the player view model that runs it. */
 class ActiveAudiobook(
     val request: AudiobookPlaybackRequest,
@@ -102,6 +111,9 @@ class AudiobookSessionViewModel(
     val active: StateFlow<ActiveAudiobook?> = _active.asStateFlow()
 
     private var store: ViewModelStore? = null
+
+    /** Set just before a page opens the player, which shows it while the book loads. */
+    var preview: AudiobookPreview? = null
     private var currentIdentity: Any? = null
     private var sessionIdentity: Any? = null
 
@@ -132,6 +144,8 @@ class AudiobookSessionViewModel(
                 createPlayer(request.savedState()) as T
         }
         val player = ViewModelProvider(newStore, factory)[AudiobookPlayerViewModel::class.java]
+        preview?.takeIf { it.contentId == request.contentId }
+            ?.let { player.showPreview(it.title, it.author, it.coverUrl, it.coverThumbhash) }
         store = newStore
         sessionIdentity = currentIdentity
         _active.value = ActiveAudiobook(request, player, openedBy = entryId)

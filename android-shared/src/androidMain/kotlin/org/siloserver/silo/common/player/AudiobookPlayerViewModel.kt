@@ -127,6 +127,11 @@ data class AudiobookPlayerUiState(
             sessionEndedByServer = sessionEndedByServer,
         )
 
+    /** The book or its stream is still starting: there is nothing to control
+     *  yet. A stopped book has no stream either, but it is paused. */
+    val isStarting: Boolean
+        get() = streamUrl == null && error == null && !isPaused
+
     val offerSwitchToAutomatic: Boolean
         get() = stoppedForDirectOnly && error != null
 
@@ -175,7 +180,7 @@ internal object AudiobookPlayerErrors {
     @StringRes
     fun res(english: String): Int? = when (english) {
         PLAYBACK_FAILED -> R.string.audiobook_error_playbackFailed
-        NETWORK -> R.string.audiobook_error_network
+        NETWORK -> R.string.catalog_error_network
         FILE_UNAVAILABLE -> R.string.audiobook_error_fileUnavailable
         NO_PLAYABLE_FILE -> R.string.audiobook_error_noPlayableFile
         NO_ACTIVE_PROFILE -> R.string.audiobook_error_noActiveProfile
@@ -526,7 +531,7 @@ class AudiobookPlayerViewModel(
             }
             is ApiResult.NetworkError -> if (isCurrent()) {
                 applyFailedSessionStart(
-                    playback.exception.message ?: AudiobookPlayerErrors.NETWORK,
+                    AudiobookPlayerErrors.NETWORK,
                     expectedSessionId = staleSessionId,
                 )
             }
@@ -577,6 +582,14 @@ class AudiobookPlayerViewModel(
                 speedSeeded = true
                 _uiState.update { it.copy(playbackSpeed = savedDefault.coerceIn(0.5f, 3.0f)) }
             }
+        }
+    }
+
+    /** Shows what the caller already knows about the book until its details load. */
+    fun showPreview(title: String, author: String?, coverUrl: String?, coverThumbhash: String?) {
+        _uiState.update {
+            if (!it.isLoading || it.title.isNotEmpty()) return@update it
+            it.copy(title = title, author = author, coverUrl = coverUrl, coverThumbhash = coverThumbhash)
         }
     }
 
@@ -778,7 +791,7 @@ class AudiobookPlayerViewModel(
                     loadTrack(atGlobalTime = startGlobal, autoplay = true)
                 }
                 is ApiResult.Error -> loadOfflineOnly(error = r.message)
-                is ApiResult.NetworkError -> loadOfflineOnly(error = r.exception.message)
+                is ApiResult.NetworkError -> loadOfflineOnly(error = AudiobookPlayerErrors.NETWORK)
             }
         }
     }
@@ -879,7 +892,7 @@ class AudiobookPlayerViewModel(
                 }
                 is ApiResult.NetworkError -> {
                     if (generation != loadGeneration) return@launch
-                    applyFailedSessionStart(playback.exception.message ?: AudiobookPlayerErrors.NETWORK)
+                    applyFailedSessionStart(AudiobookPlayerErrors.NETWORK)
                 }
             }
         }
@@ -927,7 +940,7 @@ class AudiobookPlayerViewModel(
                 applyFailedSessionStart(playback.message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED })
             }
             is ApiResult.NetworkError -> if (generation == startGeneration && !isClosing) {
-                applyFailedSessionStart(playback.exception.message ?: AudiobookPlayerErrors.NETWORK)
+                applyFailedSessionStart(AudiobookPlayerErrors.NETWORK)
             }
         }
     }
@@ -1448,7 +1461,7 @@ class AudiobookPlayerViewModel(
                     _uiState.value.sessionId == sessionId
                 ) {
                     applyFailedSessionStart(
-                        result.exception.message ?: AudiobookPlayerErrors.NETWORK,
+                        AudiobookPlayerErrors.NETWORK,
                         expectedSessionId = sessionId,
                     )
                 }
@@ -1655,7 +1668,7 @@ class AudiobookPlayerViewModel(
                             !isClosing &&
                             _uiState.value.sessionId == sessionId
                         ) {
-                            _uiState.update { it.copy(error = result.exception.message ?: AudiobookPlayerErrors.SEEK_FAILED) }
+                            _uiState.update { it.copy(error = AudiobookPlayerErrors.NETWORK) }
                         }
                     }
                 }
