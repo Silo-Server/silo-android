@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.timelineOffsetMs
 import org.siloserver.silo.common.player.video.MarkerSkipTarget
 import android.os.Handler
 import android.os.Looper
@@ -211,11 +212,16 @@ internal class TvWatchPartyScreenController(
         departed = true
     }
 
-    /** Publish what the player is actually doing. */
+    /**
+     * Publish what the player is actually doing. [player] is the
+     * MediaController, which reports the title's time; the sample is the
+     * stream's.
+     */
     fun sample(player: Player) {
+        val offsetMs = player.currentMediaItem?.timelineOffsetMs ?: 0L
         viewModel.onRoomPlayerSample(
-            positionMs = player.currentPosition,
-            bufferedPositionMs = player.bufferedPosition,
+            positionMs = player.currentPosition - offsetMs,
+            bufferedPositionMs = player.bufferedPosition - offsetMs,
             playWhenReady = player.playWhenReady,
             isPlaying = player.isPlaying,
             playbackState = player.playbackState,

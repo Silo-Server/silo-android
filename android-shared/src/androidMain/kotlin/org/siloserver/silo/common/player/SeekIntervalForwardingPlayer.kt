@@ -23,8 +23,12 @@ val LEGACY_PLAYER_SEEK_INTERVALS = SeekIntervalPair(backSeconds = 10, forwardSec
  * follow the profile-wide seek intervals without rebuilding the player.
  *
  * ExoPlayer's own increments are fixed at build time, so they stay as the
- * pre-revision-9 behavior: when [intervals] answers null the call falls
- * through to the wrapped player unchanged.
+ * pre-revision-9 behavior when [intervals] answers null.
+ *
+ * Positions and durations are the title's, not the stream's: a server remux
+ * starts part way in and its player counts from there. Video skips and seeks
+ * go to [videoSkip] and [videoSeek] first (see [VideoSeekRouter]); without a
+ * handler they stay within the playing stream.
  *
  * On an audiobook item with profile intervals, [audiobookSeek] gets the seek
  * first so it can cross part files (see [AudiobookSeekRouter]); the
@@ -35,6 +39,8 @@ val LEGACY_PLAYER_SEEK_INTERVALS = SeekIntervalPair(backSeconds = 10, forwardSec
 class SeekIntervalForwardingPlayer(
     player: Player,
     private val audiobookSeek: (SeekDirection) -> Boolean = { false },
+    private val videoSeek: (titleSeconds: Double) -> Boolean = { false },
+    private val videoSkip: (deltaSeconds: Double) -> Boolean = { false },
     private val intervals: () -> SeekIntervalState,
 ) : ForwardingPlayer(player) {
 
@@ -42,23 +48,87 @@ class SeekIntervalForwardingPlayer(
 
     private fun activePair(): SeekIntervalPair? = resolve(intervals(), mediaType())
 
+    private fun offsetMs(): Long = currentMediaItem?.timelineOffsetMs ?: 0L
+
+    override fun getCurrentPosition(): Long = super.getCurrentPosition() + offsetMs()
+
+    override fun getContentPosition(): Long = super.getContentPosition() + offsetMs()
+
+    override fun getBufferedPosition(): Long = super.getBufferedPosition() + offsetMs()
+
+    override fun getContentBufferedPosition(): Long = super.getContentBufferedPosition() + offsetMs()
+
+    override fun getDuration(): Long = titleDuration(super.getDuration())
+
+    override fun getContentDuration(): Long = titleDuration(super.getContentDuration())
+
+    /**
+     * The title's own length. Without one, a stream the server is still writing
+     * only knows how much there is so far, so its length stays unknown.
+     */
+    private fun titleDuration(streamDurationMs: Long): Long =
+        currentMediaItem?.mediaMetadata?.durationMs?.takeIf { it > 0L }
+            ?: if (streamDurationMs == C.TIME_UNSET || isCurrentMediaItemDynamic) {
+                C.TIME_UNSET
+            } else {
+                streamDurationMs + offsetMs()
+            }
+
+    /**
+     * Media3 calls a playlist the server is still writing live, and the system
+     * then shows no time and no seek bar for it. Silo only plays whole titles.
+     */
+    override fun isCurrentMediaItemLive(): Boolean = false
+
+    override fun seekTo(positionMs: Long) {
+        if (!routesToAudiobook() && videoSeek(positionMs.coerceAtLeast(0L) / 1000.0)) return
+        super.seekTo((positionMs - offsetMs()).coerceAtLeast(0L))
+    }
+
+    override fun seekTo(mediaItemIndex: Int, positionMs: Long) {
+        // One item is ever queued. C.TIME_UNSET asks for its default position.
+        if (mediaItemIndex == currentMediaItemIndex && positionMs != C.TIME_UNSET) {
+            seekTo(positionMs)
+        } else {
+            super.seekTo(mediaItemIndex, positionMs)
+        }
+    }
+
+    /** The wrapped player would go to the start of its stream, not of the title. */
+    override fun seekToPrevious() {
+        if (routesToAudiobook()) {
+            seekBack()
+        } else if (!isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
+            super.seekToPrevious()
+        } else {
+            seekTo(0L)
+        }
+    }
+
+    /** One video is ever queued. On a growing stream the wrapped player would jump to its live edge. */
+    override fun seekToNext() {
+        if (routesToAudiobook()) seekForward()
+    }
+
     override fun getSeekBackIncrement(): Long = activePair()?.backMs ?: super.getSeekBackIncrement()
 
     override fun getSeekForwardIncrement(): Long =
         activePair()?.forwardMs ?: super.getSeekForwardIncrement()
 
     override fun seekBack() {
-        val pair = activePair() ?: return super.seekBack()
+        if (routesToAudiobook() && activePair() == null) return super.seekBack()
         if (routesToAudiobook() && audiobookSeek(SeekDirection.Back)) return
         if (!isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
-        seekTo(clampedTarget(currentPosition, -pair.backMs, duration))
+        if (!routesToAudiobook() && videoSkip(-seekBackIncrement / 1000.0)) return
+        seekTo(clampedTarget(currentPosition, -seekBackIncrement, duration))
     }
 
     override fun seekForward() {
-        val pair = activePair() ?: return super.seekForward()
+        if (routesToAudiobook() && activePair() == null) return super.seekForward()
         if (routesToAudiobook() && audiobookSeek(SeekDirection.Forward)) return
         if (!isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) return
-        seekTo(clampedTarget(currentPosition, pair.forwardMs, duration))
+        if (!routesToAudiobook() && videoSkip(seekForwardIncrement / 1000.0)) return
+        seekTo(clampedTarget(currentPosition, seekForwardIncrement, duration))
     }
 
     private fun routesToAudiobook(): Boolean = mediaType() == MediaMetadata.MEDIA_TYPE_AUDIO_BOOK
@@ -113,12 +183,8 @@ class SeekIntervalForwardingPlayer(
         }
     }
 
-    override fun seekToPrevious() = if (routesToAudiobook()) seekBack() else super.seekToPrevious()
-
     override fun seekToPreviousMediaItem() =
         if (routesToAudiobook()) seekBack() else super.seekToPreviousMediaItem()
-
-    override fun seekToNext() = if (routesToAudiobook()) seekForward() else super.seekToNext()
 
     override fun seekToNextMediaItem() =
         if (routesToAudiobook()) seekForward() else super.seekToNextMediaItem()

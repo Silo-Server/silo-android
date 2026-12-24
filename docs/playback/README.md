@@ -64,6 +64,40 @@ feature token has the same name.
   HDMI/eARC chain, and AVR. A decoded frame alone does not prove correct HDR or
   passthrough output.
 
+## The title's time in system controls
+
+A server remux, or a transcode whose playlist is still growing, starts part way
+through the title and its player counts from there. The plan's
+`timeline_offset_seconds` travels in the media item's metadata, and the session
+player (`SeekIntervalForwardingPlayer`) adds it, so the lock screen,
+notification, headset and Assistant see the title's own position and length.
+Media3 calls a playlist without an end tag live and publishes no position or seek
+bar for it, so the session player also reports that its item is not live. If the
+plan gives no length either, the length of such a stream stays unknown.
+
+Only the session player's getters are in the title's time. Media3 passes the
+positions in `onPositionDiscontinuity` on as the player gave them, so those are
+the stream's.
+
+Their seeks, and picture-in-picture skips, go through `VideoSeekRouter` to the
+player screen, whose view model can ask the server for a new stream. In a Watch
+Party the screen asks the room. With no screen registered, the seek stays within
+the playing stream.
+Skips travel as skips, not positions, so quick ones add up while a new stream
+loads. A pause from these controls reaches the view model too, so the new stream
+starts paused.
+
+The phone goes on playing while it is locked or another app is in front, but its
+composition stops. `mountStreams` therefore mounts from the view model's state
+directly, so a seek from the lock screen, a recovery and the next episode get
+their stream then too. A Watch Party is suspended in the background and mounts
+when its screen returns.
+
+The player screens connect to the same session. They read position and buffer
+from the in-process player (`ActivePlayerHolder`), or remove the offset, and
+never seek through their MediaController: that seek would come back to them as
+one from outside.
+
 ## Native embedded subtitles
 
 Android advertises `embedded_subtitles_v1` only when the original-HTTP delivery

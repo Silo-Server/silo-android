@@ -159,6 +159,7 @@ import org.siloserver.silo.common.player.streamMayTakeLocalRoute
 import org.siloserver.silo.common.player.videoPlayerViewport
 import org.siloserver.silo.common.player.videoViewportBounds
 import org.siloserver.silo.common.player.ActivePlayerHolder
+import org.siloserver.silo.common.player.VideoSeekRouter
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.DisplayHdrProbe
 import org.siloserver.silo.common.player.playbackDisplayId
@@ -714,9 +715,11 @@ fun TvPlayerScreen(
             exitRequested = true
             if (leaveRoom) watchParty?.leave()
             mediaController?.let { controller ->
+                // The player's own clock: the MediaController reports the title's time.
+                val stream = activePlayerHolder.player.value
                 viewModel.stopSessionForExitAsync(
-                    positionMs = controller.currentPosition,
-                    durationMs = controller.duration.coerceAtLeast(0L),
+                    positionMs = stream?.currentPosition ?: 0L,
+                    durationMs = stream?.duration?.coerceAtLeast(0L) ?: 0L,
                 )
                 controller.pause()
                 controller.stop()
@@ -2217,6 +2220,8 @@ fun TvPlayerScreen(
                     if (reason == Player.DISCONTINUITY_REASON_SEEK &&
                         oldPosition.mediaItemIndex == newPosition.mediaItemIndex
                     ) {
+                        // The session passes these on as the player gave them:
+                        // they are the stream's, unlike its getters.
                         party.onSeekDiscontinuity(oldPosition.positionMs, newPosition.positionMs)
                     }
                     // Restoring an outside seek marks it pending before the
@@ -2315,6 +2320,7 @@ fun TvPlayerScreen(
         state.transportMountNonce,
     ) {
         val controller = mediaController ?: return@LaunchedEffect
+        val stream = activePlayerHolder.player.value ?: return@LaunchedEffect
         val sessionId = state.sessionId ?: return@LaunchedEffect
         val streamUrl = state.streamUrl ?: return@LaunchedEffect
         val sessionKey = mountedPlaybackKey(sessionId, streamUrl, state.playbackPlan, state.transportMountNonce)
@@ -2327,7 +2333,7 @@ fun TvPlayerScreen(
                 // is still arriving.
                 viewModel.bufferingQualityAdapter.sampleBuffer(
                     SystemClock.elapsedRealtime(),
-                    controller.bufferedPosition.coerceAtLeast(0L),
+                    stream.bufferedPosition.coerceAtLeast(0L),
                 )
                 val reason = startupStallDetector.sample(
                     sessionKey = sessionKey,
@@ -2335,8 +2341,8 @@ fun TvPlayerScreen(
                     playWhenReady = controller.playWhenReady,
                     isPlaying = controller.isPlaying,
                     isBuffering = controller.playbackState == Player.STATE_BUFFERING,
-                    currentPositionMs = controller.currentPosition.coerceAtLeast(0L),
-                    bufferedPositionMs = controller.bufferedPosition.coerceAtLeast(0L),
+                    currentPositionMs = stream.currentPosition.coerceAtLeast(0L),
+                    bufferedPositionMs = stream.bufferedPosition.coerceAtLeast(0L),
                     decoderInputBufferCount = decoderCounters?.queuedInputBufferCount ?: 0,
                     decoderRenderedOutputBufferCount = decoderCounters?.renderedOutputBufferCount ?: 0,
                     decoderSkippedOutputBufferCount = decoderCounters?.skippedOutputBufferCount ?: 0,
@@ -2383,18 +2389,18 @@ fun TvPlayerScreen(
                     playWhenReady = controller.playWhenReady,
                     isPlaying = controller.isPlaying,
                     isReady = controller.playbackState == Player.STATE_READY,
-                    currentPositionMs = controller.currentPosition.coerceAtLeast(0L),
-                    durationMs = controller.duration.coerceAtLeast(0L),
+                    currentPositionMs = stream.currentPosition.coerceAtLeast(0L),
+                    durationMs = stream.duration.coerceAtLeast(0L),
                     renderedOutputBufferCount = decoderCounters?.renderedOutputBufferCount,
                     decoderCountersToken = decoderCounters,
                 )) {
                     PostResumeVideoStallDetector.Signal.SeekBack -> {
-                        val target = (controller.currentPosition - PostResumeVideoStallDetector.SEEK_BACK_MS)
+                        val target = (stream.currentPosition - PostResumeVideoStallDetector.SEEK_BACK_MS)
                             .coerceAtLeast(0L)
                         // A local recovery action, never a room seek.
                         issuedSeeks.note(target)
                         watchParty?.recordIssuedSeek(target)
-                        controller.seekTo(target)
+                        stream.seekTo(target)
                         viewModel.onRuntimeCorrection(
                             "runtime_correction_applied",
                             "client_post_resume_video_recovery_v1",
@@ -2402,14 +2408,14 @@ fun TvPlayerScreen(
                         )
                     }
                     PostResumeVideoStallDetector.Signal.Reprepare -> {
-                        val position = controller.currentPosition.coerceAtLeast(0L)
+                        val position = stream.currentPosition.coerceAtLeast(0L)
                         val resume = controller.playWhenReady
                         controller.stop()
                         playerViewRef?.player = null
                         surfaceRecoveryGeneration++
                         issuedSeeks.note(position)
                         watchParty?.recordIssuedSeek(position)
-                        controller.seekTo(position)
+                        stream.seekTo(position)
                         controller.prepare()
                         if (resume) controller.play()
                         viewModel.onRuntimeCorrection(
@@ -3458,6 +3464,37 @@ private fun TvPlayerCommandEffects(
             watchParty?.recordIssuedSeek(targetMs)
             player.seekTo(targetMs)
         }
+    }
+
+    // Seeks from the system's media controls and Assistant are the viewer's: a
+    // party asks its room, a Remote group its leader, and otherwise the
+    // ViewModel can reach any part of the title, not just the stream that is
+    // playing.
+    val videoSeekRouter: VideoSeekRouter = koinInject()
+    val devices: RemoteDevices = koinInject()
+    DisposableEffect(videoSeekRouter, viewModel, watchParty, devices) {
+        val handler = object : VideoSeekRouter.Handler {
+            override fun seek(titleSeconds: Double): Boolean {
+                if (watchParty != null) {
+                    watchParty.seek(titleSeconds)
+                } else if (!devices.transport(viewModel.uiState.value.sessionId, "seek", titleSeconds)) {
+                    viewModel.seekImmediate(titleSeconds)
+                }
+                return true
+            }
+
+            override fun skip(deltaSeconds: Double): Boolean {
+                if (watchParty != null) return false
+                val live = viewModel.uiState.value
+                val target = (devices.relativeSeekOrigin(live.sessionId, live.position) + deltaSeconds)
+                    .coerceAtLeast(0.0)
+                    .let { if (live.duration > 0.0) it.coerceAtMost(live.duration) else it }
+                if (!devices.transport(live.sessionId, "seek", target)) viewModel.onSkipBy(deltaSeconds)
+                return true
+            }
+        }
+        videoSeekRouter.register(handler)
+        onDispose { videoSeekRouter.unregister(handler) }
     }
 
     // Apply per-profile playback speed to the MediaController (a Watch Party
