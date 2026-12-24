@@ -341,7 +341,7 @@ class AndroidPlayerSettingsStoreTest {
         assertEquals(250, store.subtitleSyncMsFlow.first())
         assertTrue(store.subtitleUsesDeviceOverrideFlow.first())
         assertFalse(store.dolbyVisionEnabledFlow.first())
-        assertTrue(store.matchContentFrameRateFlow.first())
+        assertEquals(true, store.matchContentFrameRateFlow.first())
         assertTrue(store.forceHdrPassthroughFlow.first())
         assertTrue(store.trueBlackBarsFlow.first())
         assertTrue(store.appPackedAudioPassthroughFlow.first())

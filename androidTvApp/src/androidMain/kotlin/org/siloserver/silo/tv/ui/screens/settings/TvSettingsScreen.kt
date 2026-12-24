@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -101,6 +102,7 @@ import androidx.tv.material3.Text
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.SystemFrameRatePreference
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.appLanguageOptions
 import org.siloserver.silo.common.i18n.displayUppercase
@@ -1751,6 +1753,13 @@ private fun TvPlaybackAdvancedPane(
     onTrueBlackBarsChanged: (Boolean) -> Unit,
     onAppPackedAudioPassthroughChanged: (Boolean) -> Unit,
 ) {
+    // Read again on return: the viewer may come back from the TV's settings.
+    val context = LocalContext.current
+    var tvMatchesFrameRate by remember { mutableStateOf(SystemFrameRatePreference.alwaysMatches(context)) }
+    LifecycleResumeEffect(context) {
+        tvMatchesFrameRate = SystemFrameRatePreference.alwaysMatches(context)
+        onPauseOrDispose { }
+    }
     TvSettingsPaneList {
         item {
             SettingsGroup(title = stringResource(CommonR.string.settings_playback_advanced)) {
@@ -1780,8 +1789,10 @@ private fun TvPlaybackAdvancedPane(
                 }
                 SettingsToggleRow(
                     label = stringResource(CommonR.string.settings_video_matchFrameRate),
-                    checked = state.matchContentFrameRate,
+                    checked = state.matchContentFrameRate ?: tvMatchesFrameRate,
                     onCheckedChange = onMatchContentFrameRateChanged,
+                    caption = stringResource(CommonR.string.settings_video_matchFrameRateFollowsTv)
+                        .takeIf { state.matchContentFrameRate == null && SystemFrameRatePreference.isAvailable },
                 )
                 SettingsToggleRow(
                     label = stringResource(CommonR.string.settings_video_forceHdrPassthrough),

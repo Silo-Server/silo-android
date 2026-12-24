@@ -355,11 +355,15 @@ class AndroidPlayerSettingsStore(
     override val dolbyVisionEnabledFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.DolbyVisionEnabled, true) }
 
-    // Default OFF — Apple TV's "Match Content" defaults off because the HDMI
-    // mode switch black-screens for 1-2s on entry/exit (Apple parity,
-    // QA 2026-07-08).
-    override val matchContentFrameRateFlow: Flow<Boolean> =
-        profileScopedFlow(false) { p, s -> p.boolFor(s, PlaybackSettingsKeys.MatchContentFrameRate, false) }
+    // Null until the viewer chooses, and the TV's own setting decides (Apple TV
+    // follows its "Match Content" too). A stored false alone is no choice: a
+    // refresh writes the contract default into the same slot. A stored true is
+    // one, also from before overrides were recorded.
+    override val matchContentFrameRateFlow: Flow<Boolean?> =
+        profileScopedFlow(null) { p, s ->
+            val key = PlaybackSettingsKeys.MatchContentFrameRate
+            p.boolFor(s, key, false).takeIf { it || key in p[deviceOverridesKey(s)].orEmpty() }
+        }
 
     override val pictureInPictureEnabledFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.PictureInPictureEnabled, true) }

@@ -99,7 +99,8 @@ interface PlayerSettingsStore {
     val hdrEnabledFlow: Flow<Boolean>
     val dvProfile7HDR10FallbackFlow: Flow<Boolean>
     val dolbyVisionEnabledFlow: Flow<Boolean>
-    val matchContentFrameRateFlow: Flow<Boolean>
+    /** The viewer's own choice on this device; null until they make one, when the TV's setting decides. */
+    val matchContentFrameRateFlow: Flow<Boolean?>
     val pictureInPictureEnabledFlow: Flow<Boolean>
 
     /** See [org.siloserver.silo.model.settings.PlaybackSettingsKeys.ForceHdrPassthrough]. */

@@ -180,6 +180,7 @@ import org.siloserver.silo.common.player.video.ManualMarkerKind
 import org.siloserver.silo.common.player.SessionState
 import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.common.player.SiloPlaybackService
+import org.siloserver.silo.common.player.SystemFrameRatePreference
 import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.player.SubtitleManager
@@ -2278,14 +2279,17 @@ fun TvPlayerScreen(
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         pictureInPictureVideoWidth = videoSize.width
                         pictureInPictureVideoHeight = videoSize.height
-                        // Gated like Apple TV's "Match Content" (default off):
-                        // the HDMI mode switch black-screens briefly, so it is
-                        // the viewer's choice (QA 2026-07-08).
-                        if (viewModel.matchContentFrameRate.value) {
+                        // The HDMI mode switch black-screens briefly, so it is
+                        // the viewer's choice: Silo's switch once they have
+                        // used it, else the TV's own setting, as on Apple TV.
+                        // The TV's setting allows a new refresh rate only.
+                        val viewerChoice = viewModel.matchContentFrameRate.value
+                        if (viewerChoice ?: SystemFrameRatePreference.alwaysMatches(context)) {
                             hdrDisplayController.applyForMedia(
                                 videoWidth = videoSize.width,
                                 videoHeight = videoSize.height,
                                 frameRateHz = frameRate,
+                                keepResolution = viewerChoice == null,
                             )
                         }
                     }

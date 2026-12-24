@@ -2436,8 +2436,9 @@ class TvPlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val trueBlackBars: StateFlow<Boolean> = playerSettingsStore.trueBlackBarsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
-    val matchContentFrameRate: StateFlow<Boolean> = playerSettingsStore.matchContentFrameRateFlow
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    /** Null when the viewer hasn't chosen: the TV's own setting decides. */
+    val matchContentFrameRate: StateFlow<Boolean?> = playerSettingsStore.matchContentFrameRateFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
     // Effective = custom appearance unless "Match Device Settings" is on
     // (then the OS captioning style, tvOS parity).
     val subtitleAppearance: StateFlow<SubtitleAppearance> = playerSettingsStore.effectiveSubtitleAppearanceFlow

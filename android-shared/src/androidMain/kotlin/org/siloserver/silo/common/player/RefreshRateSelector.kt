@@ -61,7 +61,8 @@ internal object RefreshRateSelector {
         return if (isIntegerMultiple(mode, frameRateHz)) rateDelta else rateDelta + 10_000f
     }
 
-    private fun isIntegerMultiple(mode: Display.Mode, frameRateHz: Float): Boolean {
+    /** Whether [mode] shows every frame for the same time. */
+    fun isIntegerMultiple(mode: Display.Mode, frameRateHz: Float): Boolean {
         val ratio = mode.refreshRate / frameRateHz
         return ratio >= 0.99f && abs(ratio - ratio.roundToInt()) < 0.05f
     }

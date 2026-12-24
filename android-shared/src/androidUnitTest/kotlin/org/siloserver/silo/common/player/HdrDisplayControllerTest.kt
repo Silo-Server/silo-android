@@ -37,6 +37,12 @@ class HdrDisplayControllerTest {
     }
 
     @Test
+    fun followingTheTvKeepsItsResolution() {
+        assertEquals(1, appliedModeFor(tvModes, 1920, 1080, 23.976f))
+        assertEquals(3, appliedModeFor(tvModes, 1920, 1080, 23.976f, keepResolution = true))
+    }
+
+    @Test
     fun judderFreeRefreshOutranksResolution() {
         val modes = listOf(
             mode(1, 1920, 1080, 23.976f),
@@ -61,12 +67,13 @@ class HdrDisplayControllerTest {
         width: Int,
         height: Int,
         frameRate: Float,
+        keepResolution: Boolean = false,
     ): Int {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         ShadowDisplayManager.setSupportedModes(Display.DEFAULT_DISPLAY, *modes.toTypedArray())
         val controller = HdrDisplayController()
         controller.attach(activity)
-        controller.applyForMedia(width, height, frameRate)
+        controller.applyForMedia(width, height, frameRate, keepResolution)
         return activity.window.attributes.preferredDisplayModeId
     }
 
