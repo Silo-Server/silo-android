@@ -229,7 +229,12 @@ internal fun TvNotInterestedList(
                                     )
                                     HomeSectionsControlButton(
                                         label = stringResource(CommonR.string.common_retry),
-                                        onClick = viewModel::loadMore,
+                                        onClick = {
+                                            // Loading removes this button. The last title is next to it,
+                                            // and the new ones appear right below.
+                                            state.items.lastOrNull()?.let { rowFocusRequesters[it.contentId]?.requestFocus() }
+                                            viewModel.loadMore()
+                                        },
                                         onFocusChanged = { if (it) leaveRows() },
                                     )
                                 }
