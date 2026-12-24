@@ -779,13 +779,11 @@ fun AppNavigation(
         if (profile != null && profileCover.profile == null) {
             // Home goes in once the cover hides it.
             profileCover.show(profile)
-            if (tokenManager.getProfileId() != profile.id) {
+            if (tokenManager.getProfileId() != profile.id || profileAwayTracker.selectionRequired.value) {
                 profileCover.hide()
                 return
             }
         }
-        // A chosen profile ends any away interval (silo-apple `remember`).
-        profileLaunchPreferences.clearBackgroundedAt()
         // The switch dropped the per-profile card and seek-interval caches;
         // re-hydrate for the profile just picked. The providers above the
         // graph only re-run when the profile id itself changes, so re-selecting
@@ -821,6 +819,8 @@ fun AppNavigation(
     // profile closes, because closing it resets its cards, and before the
     // switcher does, so the screen below doesn't show in between.
     fun openChosenProfile(choice: ProfileChoice) {
+        // As the picker does. Not after the waits below: leaving Silo during them starts a new interval.
+        profileLaunchPreferences.clearBackgroundedAt()
         navScope.launch {
             profileCover.show(choice.profile)
             switcherOpenOver = null
@@ -879,9 +879,9 @@ fun AppNavigation(
         }
     }
 
-    // Server setup made its server active. The switcher opens setup over a profile's screens.
+    // Server setup made its server active. The switcher and Settings › Accounts open setup over a profile's screens.
     fun leaveServerSetup(next: String) {
-        val overProfile = navController.previousBackStackEntry?.destination?.route?.let(::tabForRoute) != null
+        val overProfile = Tab.entries.any { tab -> runCatching { navController.getBackStackEntry(tab.route) }.isSuccess }
         when {
             !overProfile -> navController.navigate(next) { popUpTo(Route.ServerSetup.route) { inclusive = true } }
             next == Route.ProfileSelection.route -> leaveForActiveAccount()
@@ -1586,7 +1586,11 @@ fun AppNavigation(
                 pickerActivity?.finish()
             }
             ProfileSelectionScreen(
-                onNavigateToHome = { profile -> navScope.launch { openHome(profile) } },
+                onNavigateToHome = { profile ->
+                    // A chosen profile ends any away interval (silo-apple `remember`).
+                    profileLaunchPreferences.clearBackgroundedAt()
+                    navScope.launch { openHome(profile) }
+                },
                 startsManaging = entry.savedStateHandle.get<Boolean>(StartsManagingKey) == true,
                 onManagingStarted = { entry.savedStateHandle.remove<Boolean>(StartsManagingKey) },
                 onNavigateToCreateProfile = {
@@ -2817,24 +2821,20 @@ fun AppNavigation(
         }
         if (switcherOpenOver != null && switcherOpenOver == currentEntry?.id) {
             val close = { switcherOpenOver = null }
+            // An account switch that failed can have moved the account already: then only its picker may open.
+            val closeThen: (() -> Unit) -> Unit = { next ->
+                close()
+                val account = serverRegistry.activeServerId.value to serverRegistry.activeAccountId.value
+                if (switcherAccount != null && switcherAccount != account) leaveForActiveAccount() else next()
+            }
             // Its view models last as long as the sheet, not the activity.
             CompositionLocalProvider(LocalViewModelStoreOwner provides rememberViewModelStoreOwner()) {
                 ProfileSwitcherSheet(
-                    onDismiss = {
-                        close()
-                        val account = serverRegistry.activeServerId.value to serverRegistry.activeAccountId.value
-                        if (switcherAccount != null && switcherAccount != account) leaveForActiveAccount()
-                    },
+                    onDismiss = { closeThen {} },
                     onBusyChange = { switcherBusy = it },
                     onOpenProfile = ::openChosenProfile,
-                    onAddProfile = {
-                        close()
-                        addProfile()
-                    },
-                    onManageProfiles = {
-                        close()
-                        openPicker(startsManaging = true)
-                    },
+                    onAddProfile = { closeThen(addProfile) },
+                    onManageProfiles = { closeThen { openPicker(startsManaging = true) } },
                     onAccountDestination = { destination ->
                         close()
                         when (destination) {
@@ -2842,15 +2842,9 @@ fun AppNavigation(
                             ChangeAccountDestination.Picker, ChangeAccountDestination.CurrentPicker -> openPickerAsRoot()
                         }
                     },
-                    onAddServer = {
-                        close()
-                        navController.navigate(Route.ServerSetup.route)
-                    },
+                    onAddServer = { closeThen { navController.navigate(Route.ServerSetup.route) } },
                     // The picker hands over to the password change.
-                    onPasswordChangeRequired = {
-                        close()
-                        switchProfile()
-                    },
+                    onPasswordChangeRequired = { closeThen(switchProfile) },
                 )
             }
         }

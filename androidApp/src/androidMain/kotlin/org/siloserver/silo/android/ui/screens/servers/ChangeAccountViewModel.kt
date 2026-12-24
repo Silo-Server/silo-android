@@ -146,18 +146,22 @@ class ChangeAccountViewModel(
                 }
                 if (!switched) _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } catch (cancel: CancellationException) {
-                // The screen closed, but the switch itself finishes. The
-                // account must not open on its remembered profile without a PIN.
-                if (accountId != null && registry.activeServerId.value == serverId && registry.activeAccountId.value == accountId) {
-                    withContext(NonCancellable) { profileRepository.clearProfile() }
-                }
+                // The screen closed, but the switch itself finishes.
+                closeProfileOf(serverId, accountId)
                 throw cancel
             } catch (_: Exception) {
+                closeProfileOf(serverId, accountId)
                 _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } finally {
                 _uiState.update { it.copy(isWorking = false) }
             }
         }
+    }
+
+    /** A switch that did not end normally may still have made the account active, with its remembered profile open. */
+    private suspend fun closeProfileOf(serverId: String, accountId: String?) {
+        if (accountId == null || registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return
+        withContext(NonCancellable) { profileRepository.clearProfile() }
     }
 
     fun onDestinationConsumed() {
