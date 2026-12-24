@@ -74,6 +74,7 @@ import org.siloserver.silo.common.player.StartParams
 import org.siloserver.silo.common.player.backend.VideoBackendCapabilities
 import org.siloserver.silo.common.player.reducePlayerStats
 import org.siloserver.silo.common.player.seek.PendingSeekPresentationGuard
+import org.siloserver.silo.common.player.seek.PlaybackReplanMountPosition
 import org.siloserver.silo.common.player.seek.PlaybackSeekDecision
 import org.siloserver.silo.common.player.seek.QuickSkipAccumulator
 import org.siloserver.silo.common.player.seek.SeekBoundsMs
@@ -81,6 +82,7 @@ import org.siloserver.silo.common.player.seek.SeekPositionDecision
 import org.siloserver.silo.common.player.seek.decideSeek
 import org.siloserver.silo.common.player.seek.isSameRouteSeekReanchorCandidate
 import org.siloserver.silo.common.player.seek.playerPositionForSource
+import org.siloserver.silo.common.player.seek.reaches
 import org.siloserver.silo.common.player.seek.replanMountPositionForSource
 import org.siloserver.silo.common.player.seek.sourcePositionForPlayer
 import org.siloserver.silo.common.player.video.VideoPlaybackSessionCoordinator
@@ -129,6 +131,7 @@ import org.siloserver.silo.model.playback.SUBTITLE_HLS_RENDITION_FAILED_CLASSIFI
 import org.siloserver.silo.model.playback.PlaybackDelivery
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
+import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.LEARNED_LIMIT_CLEAR
 import org.siloserver.silo.model.playback.playbackQualityMenu
@@ -1566,8 +1569,13 @@ class PlayerViewModel(
         _mountedSubtitleMount.value = null
     }
 
+    /** This player has put a stream on, which stays there while another one loads. */
+    internal var hasMountedStream = false
+        private set
+
     internal fun onSubtitleMediaMountApplied(mount: MobileSubtitleMount) {
         _mountedSubtitleMount.value = mount
+        hasMountedStream = true
     }
 
     /** The text tracks of the last Media3 snapshot for [mount]. */
@@ -2890,6 +2898,7 @@ class PlayerViewModel(
             // not replace the owner of the playback on screen.
             trackChoiceOwner = watchOwner
             val mountGeneration = expectNextMediaMount()
+            val skippedTo = takeHeldSeek(playbackState.playbackPlan?.timeline)
             val preservesNextUp = nextUpTransitionGate.expectMount(
                 contentId = playbackState.contentId,
                 mountToken = mountGeneration,
@@ -2924,9 +2933,11 @@ class PlayerViewModel(
                 container = playbackState.container,
                 serverUrl = playbackState.serverUrl,
                 accessToken = playbackState.accessToken,
-                startPosition = playbackState.startPositionSeconds,
+                startPosition = skippedTo?.playerPositionSeconds ?: playbackState.startPositionSeconds,
                 mediaMountGeneration = mountGeneration,
-                position = pendingNativeSeekAfterMount?.first ?: playbackState.sourceStartPositionSeconds,
+                position = skippedTo?.sourcePositionSeconds
+                    ?: pendingNativeSeekAfterMount?.first
+                    ?: playbackState.sourceStartPositionSeconds,
                 // V3 source duration is authoritative. Zero means the plan did
                 // not declare one; neither catalog nor Media3 may substitute it.
                 duration = playbackState.durationSeconds?.takeIf { it > 0.0 } ?: 0.0,
@@ -4218,6 +4229,23 @@ class PlayerViewModel(
         // first frame. Complete Next Up only from the replacement mount.
         nextUpTransitionGate.expectMount(_uiState.value.contentId, mediaMountSequence)
         return mediaMountSequence
+    }
+
+    /**
+     * Takes the skip held for the next mount when its stream can start there,
+     * so the mount does. A seek sent right after a mount can still reach the
+     * item before it and get lost. Null leaves the skip to run after the mount,
+     * where the server is asked for another stream.
+     */
+    private fun takeHeldSeek(timeline: PlaybackTimeline?): PlaybackReplanMountPosition? {
+        val target = pendingNativeSeekAfterMount?.first ?: return null
+        val mount = when {
+            timeline == null -> PlaybackReplanMountPosition(target, target)
+            timeline.reaches(target) -> timeline.replanMountPositionForSource(target)
+            else -> return null
+        }
+        pendingNativeSeekAfterMount = null
+        return mount
     }
 
     /** Called synchronously after PlayerScreen has applied this mount to Media3. */
@@ -8616,6 +8644,7 @@ class PlayerViewModel(
             localEndCreditsStartSeconds = offlineTracks?.endCreditsStartSeconds
             localIsEpisode = sidecar.mediaType == DownloadMediaType.TvShow.wire
             val mountGeneration = expectNextMediaMount()
+            val mountAt = takeHeldSeek(timeline = null)?.playerPositionSeconds ?: startPos
             val preservesNextUp = nextUpTransitionGate.expectMount(
                 contentId = contentId,
                 mountToken = mountGeneration,
@@ -8651,9 +8680,9 @@ class PlayerViewModel(
                 container = sidecar.container,
                 serverUrl = "",   // unused for local files
                 accessToken = "",
-                startPosition = startPos,
+                startPosition = mountAt,
                 mediaMountGeneration = mountGeneration,
-                position = pendingNativeSeekAfterMount?.first ?: startPos,
+                position = mountAt,
                 bufferedPosition = 0.0,
                 duration = watchDetail?.versions?.firstOrNull { v -> v.fileId == fileId }?.duration
                     ?: sidecar.durationSeconds
