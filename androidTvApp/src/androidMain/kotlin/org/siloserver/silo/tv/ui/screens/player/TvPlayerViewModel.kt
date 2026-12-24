@@ -3587,7 +3587,7 @@ class TvPlayerViewModel(
                                     roomPlaying = false
                                 }
                                 _uiState.update {
-                                    it.copy(
+                                    it.withoutScrubPreview().copy(
                                 isLoading = false,
                                 error = null,
                                 contentId = contentId,
@@ -4988,7 +4988,7 @@ class TvPlayerViewModel(
         if (paused) copy(isPaused = true) else withoutScrubPreview().copy(isPaused = false)
 
     /**
-     * Any real seek or play ends the timeline's preview, whoever asked for it.
+     * Any real seek, play or new load ends the timeline's preview, whoever asked for it.
      * One left up would show a place the picture is not at, and the next OK
      * would jump there.
      */
