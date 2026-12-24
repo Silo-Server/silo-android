@@ -89,10 +89,24 @@ class TvTrackSelectionPersistenceTest {
 
     @Test
     fun anotherProfileStartsWithoutThePicksOfTheLast() {
-        TvDetailTrackSelectionSession.remember(IDENTITY, "movie", fileId = 22, audio = 1, subtitle = 0)
+        fun playedByTheFirst() = TvDetailTrackSelectionSession.rememberPlaybackReturn(
+            identityGeneration = IDENTITY,
+            contentId = "movie",
+            fileId = 22,
+            audio = null,
+            subtitle = 2,
+            positionSeconds = 37.0,
+            durationSeconds = 120.0,
+        )
 
-        assertNull(TvDetailTrackSelectionSession.recall(IDENTITY + 1, "movie"))
+        playedByTheFirst()
         assertNull(TvDetailTrackSelectionSession.consumePlaybackReturn(IDENTITY + 1, "movie"))
+
+        playedByTheFirst()
+        assertNull(TvDetailTrackSelectionSession.recall(IDENTITY + 1, "movie"))
+
+        playedByTheFirst()
+        assertEquals(37.0, TvDetailTrackSelectionSession.consumePlaybackReturn(IDENTITY, "movie")?.positionSeconds)
     }
 
     private fun version() = FileVersion(
