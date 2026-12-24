@@ -190,6 +190,7 @@ internal fun CollectionPosterRow(
             HorizontalBiasViewConfiguration(baseViewConfiguration)
         }
         val rowState = rememberLazyListState()
+        KeepFirstCardInView(rowState, uniqueCards.firstOrNull()?.rowKey)
         DeferImagePresentationWhileScrolling(rowState) {
             CompositionLocalProvider(LocalViewConfiguration provides rowViewConfiguration) {
                 LazyRow(
