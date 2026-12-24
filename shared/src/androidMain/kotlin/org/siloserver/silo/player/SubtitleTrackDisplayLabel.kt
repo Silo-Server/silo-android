@@ -170,6 +170,8 @@ fun titleWithoutSdhWords(title: String?): String? =
         ?.replace(sdhWords, " ")
         ?.replace(emptyBrackets, " ")
         ?.replace(Regex("""\s+"""), " ")
+        // "speaker names (SDH)." must not become "speaker names ."
+        ?.replace(Regex(""" (?=\.)"""), "")
         ?.trim(' ', '-', '·', ',', '/', '|', ':')
         ?.takeIf { it.isNotEmpty() }
 
