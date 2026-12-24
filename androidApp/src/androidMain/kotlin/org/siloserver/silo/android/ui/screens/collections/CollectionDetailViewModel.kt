@@ -63,7 +63,6 @@ class CollectionDetailViewModel(
     private var dialogJob: kotlinx.coroutines.Job? = null
     private var editor: CollectionEditor<Collection>? = null
     private var draftEdited = false
-    private var unconfirmed = false
     private var collectionId: String = ""
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
@@ -284,7 +283,7 @@ class CollectionDetailViewModel(
         pagingJob?.cancel()
         pagingJob = viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, isLoadingMore = false) }
-            if (_uiState.value.collection == null) loadMetadata()
+            loadMetadata()
             when (val result = collectionRepository.getItems(collectionId, limit = pageSize).map { continuation = it.continuation; it.catalog }) {
                 is ApiResult.Success -> {
                     _uiState.update {
@@ -335,9 +334,6 @@ class CollectionDetailViewModel(
         dialogJob?.cancel()
         editor = null
         _uiState.update { it.copy(dialog = null, editorReady = false, dialogError = null) }
-        // A rename whose answer was lost may have gone through.
-        if (unconfirmed) viewModelScope.launch { loadMetadata() }
-        unconfirmed = false
     }
 
     fun setDraftName(name: String) {
@@ -356,7 +352,6 @@ class CollectionDetailViewModel(
             when {
                 result is ApiResult.Success -> {
                     editor = result.data
-                    unconfirmed = false
                     // It may have been renamed elsewhere. An untouched draft follows, so saving
                     // it can't put the old name back; a typed one stays.
                     val name = result.data.value.name
@@ -399,9 +394,8 @@ class CollectionDetailViewModel(
             val result = send()
             if (result.isGone()) finishDelete()
             if (_uiState.value.dialog == null) return@launch
-            unconfirmed = result.mayHaveApplied()
             val changed = result is ApiResult.Error && result.code == 412
-            val reload = unconfirmed || changed
+            val reload = changed || result.mayHaveApplied()
             if (reload) editor = null
             val error = if (changed) uiText(CommonR.string.error_precondition_failed) else result.errorText(fallback)
             _uiState.update { it.copy(isSaving = false, editorReady = !reload, dialogError = error) }
