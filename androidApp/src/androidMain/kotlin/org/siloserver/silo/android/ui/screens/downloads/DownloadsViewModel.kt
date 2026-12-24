@@ -394,17 +394,27 @@ class DownloadsViewModel(
     private val _uiState = MutableStateFlow(DownloadsUiState(isLoading = true))
     val uiState: StateFlow<DownloadsUiState> = _uiState.asStateFlow()
 
-    /** Sidecar map keyed by record id. Refreshed on every records
-     *  emission via [reloadSidecarMetadata]. */
-    @Volatile private var metadataByRecordId: Map<String, DownloadSidecar> = emptyMap()
+    /** What the page last read, all of it for one owner; see [reloadSidecarMetadata]. */
+    @Volatile private var saved = SavedDownloads(owner = null)
 
-    /** `(serverId, accountId, profileId)` scope each fileId's sidecar lives under,
-     *  captured during the same walk that loads [metadataByRecordId] so
-     *  [toItem] doesn't re-walk the filesystem per record per emission. */
-    @Volatile private var scopeByFileId: Map<Int, DownloadScope> = emptyMap()
+    /** Sidecar map keyed by record id. */
+    private val metadataByRecordId: Map<String, DownloadSidecar> get() = saved.byRecordId
+
+    /** Whose downloads the page shows; null while it shows none. Main thread only. */
+    private var shownOwner: DownloadScope? = null
 
     /** The slot owner of a download. Two accounts on one server can share a profile id. */
     private data class DownloadScope(val serverId: String, val accountId: String, val profileId: String)
+
+    /** The active owner, with the [DownloadsRepository.ownerGeneration] that holds for as long as it stays active. */
+    private data class ActiveOwner(val scope: DownloadScope, val generation: Long)
+
+    /** Replaced as a whole, so the rows of two owners never mix. */
+    private data class SavedDownloads(
+        val owner: DownloadScope?,
+        val byRecordId: Map<String, DownloadSidecar> = emptyMap(),
+        val subscriptions: List<DownloadSubscriptionUiItem> = emptyList(),
+    )
 
     // All publication tokens are owned by the main-thread ViewModel scope.
     private var sectionsGeneration = 0L
@@ -434,16 +444,13 @@ class DownloadsViewModel(
             // first metadata read, so pre-cutover downloads aren't briefly missing
             // on a cold start. Memoized — a no-op once the app-start pass has run.
             legacyImporter.awaitImport(System.currentTimeMillis())
-            // Finish any offline delete interrupted by a crash between the durable
-            // tombstone and the on-device cleanup (idempotent byte/metadata delete).
-            finishPendingDeletions()
             // The capture saves artwork after the completed status the records
             // collector reloads on, so a later artwork write needs its own
             // reload. Subscribed before the initial read below, so the dropped
             // first emission describes the state that read also sees.
             launch {
                 metadataStore.savedArtworkChanges().drop(1).collect {
-                    publishSections(repository.records.value, forceReload = true)
+                    publishSections(forceReload = true)
                 }
             }
             // A permanent worker failure is written only to Room: the server
@@ -452,38 +459,81 @@ class DownloadsViewModel(
             // process can fail between it and the initial read below.
             launch {
                 metadataStore.failedRecordIdChanges().dropWhile { it.isEmpty() }.collect {
-                    publishSections(repository.records.value, forceReload = true)
+                    publishSections(forceReload = true)
                 }
             }
-            // Backfill + initial sidecar read.
-            reloadSidecarMetadata()
-            refreshSubscriptionsInternal()
-            val seeded = metadataByRecordId.values.toList()
-            repository.seedFromSidecars(seeded.map { it.record })
-            launch { refreshEpisodeWatchState() }
+            // The profile picker opens over this page, so another profile can become
+            // active while it is up, during the first read or long after it.
+            launch { repository.ownerGeneration.drop(1).collect { load() } }
+            load()
 
-            val keep = seeded.map { it.record.id }.toSet()
-            val (refreshServerId, refreshAccountId, refreshProfileId) = activeDownloadScope()
-            launch {
-                val result = repository.refresh(
-                    keepIdsAbsentFromServer = keep,
-                    serverId = refreshServerId,
-                    profileId = refreshProfileId,
-                    accountId = refreshAccountId,
-                )
-                if (result is ApiResult.Success) publishSections(repository.records.value, forceReload = true)
-            }
-
-            repository.records.collect { records -> publishSections(records) }
+            repository.records.collect { publishSections() }
         }
     }
 
+    /** Shows the active owner's saved downloads, adds them to the list the whole app shares, and asks the server for changes. */
+    private suspend fun load() {
+        // Finish any offline delete interrupted by a crash between the durable
+        // tombstone and the on-device cleanup (idempotent byte/metadata delete).
+        // Before the refresh below, which drops the tombstone once the server's
+        // record is gone, and with it the only pointer to the files.
+        val finishedFor = finishPendingDeletions()
+        publishSections(forceReload = true)
+        val page = saved
+        // Another owner became active meanwhile. Their own load follows, and
+        // starts with their interrupted deletes.
+        if (page.owner != finishedFor) return
+        val (serverId, accountId, profileId) = finishedFor
+        val keep = repository.seedSaved(serverId, accountId, profileId) { page.byRecordId.values.map { it.record } }
+        viewModelScope.launch { refreshEpisodeWatchState() }
+        viewModelScope.launch {
+            val result = repository.refresh(
+                keepIdsAbsentFromServer = keep,
+                serverId = serverId,
+                profileId = profileId,
+                accountId = accountId,
+            )
+            if (result is ApiResult.Success) publishSections(forceReload = true)
+        }
+    }
+
+    /** Read under the owner lock: a switch raises the generation before it writes the new profile. */
+    private suspend fun activeOwner(): ActiveOwner {
+        while (true) {
+            val generation = repository.ownerGeneration.value
+            repository.whileOwner(generation) { ActiveOwner(activeDownloadScope(), generation) }?.let { return it }
+        }
+    }
+
+    /** Changes the page only while [owner] is still the active one. Returns whether it did. */
+    private suspend fun showFor(owner: ActiveOwner, change: (DownloadsUiState) -> DownloadsUiState): Boolean =
+        repository.whileOwner(owner.generation) { _uiState.update(change); true } == true
+
     /**
-     * Rebuilds the tab from [records] and the Room sidecars and publishes it.
+     * Rebuilds the tab from the shared records and the Room sidecars and publishes
+     * it. The only way downloads reach the page: it reads again when the active
+     * owner is not the one the sidecars were read for, and publishes nothing that
+     * was built for someone else.
      * [forceReload] re-reads the sidecars even when no record is new or newly
      * completed (a later sidecar write, such as saved artwork).
      */
-    private suspend fun publishSections(records: List<DownloadRecord>, forceReload: Boolean = false) = sectionsLock.withLock {
+    private suspend fun publishSections(forceReload: Boolean = false) {
+        // Before the lock: a build under way can take a while, and until it ends
+        // the page would keep showing the last owner's titles.
+        val active = activeOwner().scope
+        if (shownOwner != null && shownOwner != active) {
+            shownOwner = null
+            _uiState.update { DownloadsUiState(isLoading = true, keepWatchedDownloads = it.keepWatchedDownloads) }
+        }
+        sectionsLock.withLock {
+            while (!publishSectionsOnce(forceReload)) Unit
+        }
+    }
+
+    /** False when another owner became active meanwhile, so nothing was published. */
+    private suspend fun publishSectionsOnce(forceReload: Boolean): Boolean {
+        val owner = activeOwner()
+        val records = repository.records.value
         val generation = ++sectionsGeneration
         // Room is the source of truth for what's downloaded locally; the
         // tab is built from the Room sidecars (which always carry
@@ -503,8 +553,10 @@ class DownloadsViewModel(
             val recordIds = records.mapTo(mutableSetOf()) { it.id }
             val droppedSaved = (publishedRecordIds - recordIds).any { it in metadataByRecordId }
             publishedRecordIds = recordIds
-            if (forceReload || droppedSaved || unseenCompletions.isNotEmpty() || records.any { it.id !in metadataByRecordId }) {
-                reloadSidecarMetadata()
+            if (forceReload || saved.owner != owner.scope || droppedSaved || unseenCompletions.isNotEmpty() ||
+                records.any { it.id !in metadataByRecordId }
+            ) {
+                reloadSidecarMetadata(owner)
                 // Reload once per disagreement: a row the server holds as
                 // completed while it downloads again locally must not
                 // re-read Room on every progress tick.
@@ -514,12 +566,14 @@ class DownloadsViewModel(
             }
             buildContent(records.associateBy { it.id })
         }
-        if (generation != sectionsGeneration) return@withLock
-        _uiState.update {
+        // A delete started meanwhile; it publishes when it is done.
+        if (generation != sectionsGeneration) return true
+        return showFor(owner) {
+            shownOwner = owner.scope
             // Leaves any delete/refresh failure alone — refresh() and
             // clearError() manage the error lifecycle explicitly;
             // a progress tick must not wipe it before it's shown.
-            it.with(content).copy(isLoading = false)
+            it.with(content).copy(isLoading = false, subscriptions = saved.subscriptions)
         }
     }
 
@@ -528,15 +582,7 @@ class DownloadsViewModel(
             // Before the first load the sidecars aren't read yet, and
             // publishing would show the empty state: wait for that load.
             if (_uiState.value.isLoading) _uiState.first { !it.isLoading }
-            else sectionsLock.withLock {
-                val generation = ++sectionsGeneration
-                val content = withContext(Dispatchers.IO) {
-                    buildContent(repository.records.value.associateBy { it.id })
-                }
-                if (generation == sectionsGeneration) {
-                    _uiState.update { it.with(content).copy(isLoading = false) }
-                }
-            }
+            else publishSections()
             refreshEpisodeWatchState()
         }
     }
@@ -569,14 +615,7 @@ class DownloadsViewModel(
             if (activeDownloadScope() != scope || !catalogRepository.isWatchAuthorityCurrent(owner)) return
             serverEpisodeWatchState = ServerEpisodeWatchState(scope,
                 serverEpisodeWatchState?.takeIf { it.scope == scope }?.snapshots.orEmpty() + snapshots)
-            sectionsLock.withLock {
-                val generation = ++sectionsGeneration
-                val content = withContext(Dispatchers.IO) { buildContent(repository.records.value.associateBy { it.id }) }
-                if (activeDownloadScope() == scope && catalogRepository.isWatchAuthorityCurrent(owner) &&
-                    generation == sectionsGeneration) {
-                    _uiState.update { it.with(content).copy(isLoading = false) }
-                }
-            }
+            publishSections()
         } finally {
             watchRefreshLock.unlock()
         }
@@ -584,20 +623,24 @@ class DownloadsViewModel(
 
     fun refresh() {
         viewModelScope.launch {
-            reloadSidecarMetadata()
-            refreshSubscriptionsInternal()
+            publishSections(forceReload = true)
             launch { refreshEpisodeWatchState() }
-            val keep = metadataByRecordId.keys
-            val (serverId, accountId, profileId) = activeDownloadScope()
+            val page = saved
+            val owner = activeOwner()
+            // Another owner became active meanwhile; their own load follows.
+            if (page.owner != owner.scope) return@launch
+            val keep = page.byRecordId.keys
+            val (serverId, accountId, profileId) = owner.scope
             when (val r = repository.refresh(keepIdsAbsentFromServer = keep, serverId = serverId, profileId = profileId, accountId = accountId)) {
                 is ApiResult.Success -> {
                     _uiState.update { it.copy(error = null) }
                     // A refresh can remove revoked downloads' local copies, which
                     // only the Room sidecars show; re-read them.
-                    publishSections(repository.records.value, forceReload = true)
+                    publishSections(forceReload = true)
                 }
+                // Says nothing about the downloads of an owner who became active since.
                 is ApiResult.Error, is ApiResult.NetworkError ->
-                    _uiState.update { it.copy(error = r.downloadsError(CommonR.string.downloads_error_refresh)) }
+                    showFor(owner) { it.copy(error = r.downloadsError(CommonR.string.downloads_error_refresh)) }
             }
         }
     }
@@ -643,7 +686,6 @@ class DownloadsViewModel(
                 }
             }
 
-            refreshSubscriptionsInternal()
             refresh()
             _uiState.update {
                 it.copy(
@@ -656,8 +698,9 @@ class DownloadsViewModel(
 
     fun calculateReclaimWatched() {
         viewModelScope.launch {
+            val owner = activeOwner()
             val plan = buildReclaimWatchedPlan()
-            _uiState.update { it.copy(reclaimPlan = plan) }
+            showFor(owner) { it.copy(reclaimPlan = plan) }
         }
     }
 
@@ -667,7 +710,8 @@ class DownloadsViewModel(
 
     fun reclaimWatched() {
         viewModelScope.launch {
-            val plan = _uiState.value.reclaimPlan ?: buildReclaimWatchedPlan()
+            // Only what the user was asked about: a profile switch clears the plan.
+            val plan = _uiState.value.reclaimPlan ?: return@launch
             if (plan.count == 0) {
                 _uiState.update { it.copy(reclaimPlan = null) }
                 return@launch
@@ -682,8 +726,9 @@ class DownloadsViewModel(
     /** Idempotently complete on-device cleanup for any durable delete tombstone
      *  in the active scope — covers a crash between tombstone enqueue and byte
      *  deletion. The server side is replayed by [repository.refresh]'s reconcile. */
-    private suspend fun finishPendingDeletions() {
-        val (serverId, accountId, profileId) = activeDownloadScope()
+    private suspend fun finishPendingDeletions(): DownloadScope {
+        val owner = activeOwner().scope
+        val (serverId, accountId, profileId) = owner
         val pending = runCatching { repository.pendingDeletionsForScope(serverId, accountId, profileId) }
             .getOrElse { emptyList() }
         for (p in pending) {
@@ -697,6 +742,7 @@ class DownloadsViewModel(
                 }
             }
         }
+        return owner
     }
 
     /** Clear a surfaced error once the UI has shown it (e.g. after the
@@ -717,7 +763,7 @@ class DownloadsViewModel(
         _uiState.update { it.copy(retryingIds = it.retryingIds + item.id) }
         viewModelScope.launch {
             try {
-                val scope = scopeByFileId[fileId] ?: activeDownloadScope()
+                val scope = saved.owner ?: activeDownloadScope()
                 val result = downloadEnqueuer.retry(
                     item.id, fileId,
                     DownloadEnqueuer.CancelScope(scope.serverId, scope.profileId, scope.accountId),
@@ -726,7 +772,7 @@ class DownloadsViewModel(
                     _uiState.update { it.copy(error = result.downloadsError(CommonR.string.detail_error_downloadStart)) }
                 }
                 // The new status is on the saved row, which a known record id doesn't re-read.
-                publishSections(repository.records.value, forceReload = true)
+                publishSections(forceReload = true)
             } finally {
                 _uiState.update { it.copy(retryingIds = it.retryingIds - item.id) }
             }
@@ -766,16 +812,19 @@ class DownloadsViewModel(
     private suspend fun removeRecords(ids: List<String>, unlessFinished: Set<String> = emptySet()) {
         if (ids.isEmpty()) return
         ++sectionsGeneration
-        val activeScope = activeDownloadScope()
+        // The page as the user saw it: a switch meanwhile must not point these ids at another owner.
+        val page = saved
+        val scope = page.owner ?: activeDownloadScope()
+        val (serverId, accountId, profileId) = scope
 
         var firstError: DownloadsText? = null
         var keptFinished = false
         for (id in ids) {
             val record = repository.records.value.firstOrNull { it.id == id }
-            val sidecar = metadataByRecordId[id]
+            val sidecar = page.byRecordId[id]
+            // A question that outlived a profile switch: this owner has no such download.
+            if (record == null && sidecar == null) continue
             val fileId = record?.mediaFileId ?: sidecar?.record?.mediaFileId
-            val scope = fileId?.let { scopeByFileId[it] } ?: activeScope
-            val (serverId, accountId, profileId) = scope
             if (id in unlessFinished && fileId != null) {
                 // Look before stopping the worker, which may still be saving subtitles
                 // for a finished file, and again after, when it can no longer finish.
@@ -803,8 +852,7 @@ class DownloadsViewModel(
             // emits on repository.records and the collector rebuilds sections from
             // metadataByRecordId — if the entry were still present the deleted row would
             // survive that emission, and no later emission is guaranteed.
-            metadataByRecordId = metadataByRecordId - id
-            if (fileId != null) scopeByFileId = scopeByFileId - fileId
+            saved = saved.copy(byRecordId = saved.byRecordId - id)
             removingRecordIds = removingRecordIds + id
             try {
                 repository.enqueueDurableDelete(serverId, accountId, profileId, id, fileId)
@@ -812,10 +860,14 @@ class DownloadsViewModel(
                     // A subtitle refresh rewrites this slot's files and row
                     // under the same lock, so it cannot write the row back.
                     DownloadSlotLocks.of(serverId, accountId, profileId, fileId).withLock {
-                        withContext(Dispatchers.IO) {
-                            storage.delete(serverId, accountId, profileId, fileId)
+                        // Another download of the same file may have taken the slot since the page was read.
+                        val row = metadataStore.readSidecar(serverId, accountId, profileId, fileId)
+                        if (row == null || row.record.id == id) {
+                            withContext(Dispatchers.IO) {
+                                storage.delete(serverId, accountId, profileId, fileId)
+                            }
+                            metadataStore.deleteSidecar(serverId, accountId, profileId, fileId)
                         }
-                        metadataStore.deleteSidecar(serverId, accountId, profileId, fileId)
                     }
                 }
             } finally {
@@ -839,27 +891,12 @@ class DownloadsViewModel(
                 }
             }
         }
-        // A kept download has a newer row than the one the page last read.
-        if (keptFinished) reloadSidecarMetadata()
-        val (serverId, accountId, profileId) = activeDownloadScope()
         // repository.delete() filters an already-filtered list, so the records
         // StateFlow conflates it and the collector never re-emits — rebuild the tree
         // here or the deleted rows stay on screen until the next refresh.
-        val generation = ++sectionsGeneration
-        val (content, bytesUsed) = withContext(Dispatchers.IO) {
-            buildContent(repository.records.value.associateBy { it.id }) to
-                storage.totalBytesUsed(serverId, accountId, profileId)
-        }
-        _uiState.update {
-            if (generation != sectionsGeneration) it.copy(error = firstError ?: it.error)
-            else it.with(content, bytesUsed).copy(error = firstError)
-        }
-    }
-
-    private suspend fun refreshSubscriptionsInternal() {
-        val (serverId, accountId, profileId) = activeDownloadScope()
-        val subscriptions = subscriptionRepository.all(serverId, accountId, profileId).map { it.toUiItem() }
-        _uiState.update { it.copy(subscriptions = subscriptions) }
+        // A kept download has a newer row than the one the page last read.
+        publishSections(forceReload = keptFinished)
+        _uiState.update { it.copy(error = firstError ?: it.error) }
     }
 
     private suspend fun buildReclaimWatchedPlan(): DownloadReclaimPlan {
@@ -905,8 +942,11 @@ class DownloadsViewModel(
      */
     private var removingRecordIds: Set<String> = emptySet()
 
-    private suspend fun reloadSidecarMetadata() {
-        val active = activeDownloadScope()
+    /** Reads [owner]'s rows and monitored series. Keeps what is there when someone else has become active by then. */
+    private suspend fun reloadSidecarMetadata(owner: ActiveOwner? = null) {
+        val reading = owner ?: activeOwner()
+        val active = reading.scope
+        val subscriptions = subscriptionRepository.all(active.serverId, active.accountId, active.profileId).map { it.toUiItem() }
         // Only the active account's downloads: another account on this server
         // can have the same profile id (`default`).
         val scoped = run {
@@ -920,11 +960,12 @@ class DownloadsViewModel(
         val pendingDeletes = runCatching {
             repository.pendingDeletionsForScope(active.serverId, active.accountId, active.profileId)
         }.getOrElse { emptyList() }.mapTo(mutableSetOf()) { it.recordId }
-        metadataByRecordId = scoped
-            .associate { it.sidecar.record.id to it.sidecar }
-            .filterKeys { it !in removingRecordIds && it !in pendingDeletes }
-        scopeByFileId = scoped.associate {
-            it.sidecar.record.mediaFileId to DownloadScope(it.serverId, it.accountId, it.profileId)
+        repository.whileOwner(reading.generation) {
+            // Filtered as it is stored, so a delete that starts while this waits cannot be undone.
+            val byRecordId = scoped
+                .associate { it.sidecar.record.id to it.sidecar }
+                .filterKeys { it !in removingRecordIds && it !in pendingDeletes }
+            saved = SavedDownloads(active, byRecordId, subscriptions)
         }
     }
 
@@ -972,7 +1013,7 @@ class DownloadsViewModel(
     private fun DownloadSidecar.toDownloadItem(live: DownloadRecord?): DownloadItem {
         val rec = live ?: record
         val mediaType = resolveSidecarMediaType()
-        val located = scopeByFileId[record.mediaFileId]?.let { (serverId, accountId, profileId) ->
+        val located = saved.owner?.let { (serverId, accountId, profileId) ->
             storage.locateLocalMedia(serverId, accountId, profileId, record.mediaFileId)
         }
         val knownSize = if (rec.fileSize > 0) rec.fileSize else record.fileSize

@@ -114,6 +114,17 @@ class DownloadsRepository(
         }
     }
 
+    /** Goes up when the active server, account or profile starts to change, before the new one is in place. */
+    val ownerGeneration: StateFlow<Long> = identityTransitions?.generation ?: MutableStateFlow(0L)
+
+    /**
+     * Runs [block] while no owner change can happen, after waiting for one in
+     * progress. Null, without running it, when the owner has changed since
+     * [generation]. Keep [block] short: a profile switch waits for it.
+     */
+    suspend fun <T : Any> whileOwner(generation: Long, block: suspend () -> T): T? =
+        if (identityTransitions == null) block() else identityTransitions.withCurrentGeneration(generation, block)
+
     private fun changed() = ApiResult.Error(0, "identity_changed", "The download account or profile changed.")
     private suspend fun current(authority: org.siloserver.silo.network.DurableLoginAuthority?): Boolean =
         authorities == null || (authority != null && authority == authorities.snapshotDurableLoginAuthority())
@@ -142,6 +153,41 @@ class DownloadsRepository(
     }
 
     /**
+     * Seed the cache with what [load] reads for one owner. Nothing is seeded when
+     * that owner is not the current one, or stops being it while [load] runs, so a
+     * profile switch never carries one profile's downloads into the next one's
+     * list. A download with a queued delete stays out even while its file remains.
+     * Returns the ids to pass to [refresh] as `keepIdsAbsentFromServer`.
+     */
+    suspend fun seedSaved(
+        serverId: String,
+        accountId: String,
+        profileId: String,
+        load: suspend () -> List<DownloadRecord>,
+    ): Set<String> {
+        val authority = authorities?.snapshotDurableLoginAuthority()
+        if (!current(authority) || !mayBelongTo(authority, serverId, accountId, profileId)) return emptySet()
+        val saved = load()
+        val deleting = deletions.allPendingRecordIds()
+        val shown = saved.filterNot { it.id in deleting }
+        if (!localWrite(authority) { seedFromSidecars(shown) }) return emptySet()
+        return shown.mapTo(mutableSetOf()) { it.id }
+    }
+
+    /** False when a named server, account or profile is not [authority]'s. */
+    private fun mayBelongTo(
+        authority: org.siloserver.silo.network.DurableLoginAuthority?,
+        serverId: String?,
+        accountId: String?,
+        profileId: String?,
+    ): Boolean {
+        val owner = authority?.scope ?: return true
+        return (serverId == null || serverId == owner.serverId) &&
+            (profileId == null || profileId == owner.profileId) &&
+            (accountId == null || owner.accountId == null || accountId == owner.accountId)
+    }
+
+    /**
      * Merge the server's view into the cache. Server-side records win on
      * conflict (their status is fresher). Records absent from the server
      * response are kept *only* if there's still bytes on disk for them
@@ -165,9 +211,7 @@ class DownloadsRepository(
         accountId: String? = null,
     ): ApiResult<Unit> {
         val authority = authorities?.snapshotDurableLoginAuthority()
-        if (!current(authority) || (authority != null &&
-            ((serverId != null && serverId != authority.scope.serverId) || (profileId != null && profileId != authority.scope.profileId) ||
-                (accountId != null && authority.scope.accountId != null && accountId != authority.scope.accountId)))) return changed()
+        if (!current(authority) || !mayBelongTo(authority, serverId, accountId, profileId)) return changed()
         return when (val result = api.list(authority?.scope)) {
             is ApiResult.Success -> {
                 if (!current(authority)) return changed()
