@@ -43,6 +43,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -77,9 +78,13 @@ import org.siloserver.silo.model.ebook.chooseEbookVersion
 import org.siloserver.silo.model.ebook.isInAppReadableEbookVersion
 import org.siloserver.silo.model.ebook.isSupportedEbookVersion
 import org.siloserver.silo.model.download.DownloadQuality
+import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.labelFor
+import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.network.ServerRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
 import org.siloserver.silo.common.player.networkPreferredQualityFlow
@@ -760,6 +765,18 @@ fun ItemDetailScreen(
                             }
                         }
 
+                        // Looks up a file per episode, so it runs off the main thread
+                        // and only when a download finishes, not on every progress step.
+                        val completedFileIds = remember(episodeDownloadRecords) {
+                            episodeDownloadRecords.filter { it.statusEnum() == DownloadStatus.Completed }
+                                .mapTo(mutableSetOf()) { it.mediaFileId }
+                        }
+                        val seasonDownloaded by produceState(false, state.episodes, completedFileIds) {
+                            value = withContext(Dispatchers.IO) {
+                                isSeasonDownloaded(state.episodes, completedFileIds) { localDownloadFor(it) != null }
+                            }
+                        }
+
                         // Key the dialog off the SAME source the Resume action uses
                         // below: whenever nextEpisode exists, Resume launches it with
                         // its own progress. Don't fall back to series-level progress
@@ -970,6 +987,14 @@ fun ItemDetailScreen(
                                 }
                             },
                             seriesDownloadState = seriesDownloadState,
+                            onSeasonDownloadClick = if (downloadCapability?.seasonDownload == true) {
+                                { season ->
+                                    runDownloadAction { viewModel.onSeasonDownloadTapped(season.seasonNumber) }
+                                }
+                            } else {
+                                null
+                            },
+                            isSeasonDownloaded = seasonDownloaded,
                             episodeDownloadState = episodeDownloadState,
                             onEpisodeDownloadClick = selectedEpisodeVersion?.let { version ->
                                 selectedEpisodeDetail?.let { episode ->
