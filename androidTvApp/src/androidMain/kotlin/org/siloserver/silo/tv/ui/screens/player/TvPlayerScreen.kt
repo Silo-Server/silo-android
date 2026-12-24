@@ -1596,9 +1596,11 @@ fun TvPlayerScreen(
                 }
                 // Left to the Media3 session, these keys would pause or resume
                 // without the ViewModel knowing, and a reload from the menu,
-                // such as an HDR switch, would then restore the wrong one. In a
-                // Watch Party the room hears about it through the session.
-                if (playerState.hudOpen && watchParty == null && event.keyCode in TvMediaPlayPauseKeys) {
+                // such as an HDR switch, would then restore the wrong one. A
+                // Watch Party or a Remote group hears about it through the session.
+                if (playerState.hudOpen && watchParty == null && event.keyCode in TvMediaPlayPauseKeys &&
+                    !devices.state.value.isGrouped(playerState.sessionId)
+                ) {
                     if (action == TvPlayerRemoteKeyAction.PlayPause) {
                         when (event.keyCode) {
                             KeyEvent.KEYCODE_MEDIA_PLAY -> viewModel.setPausedByViewer(false)
