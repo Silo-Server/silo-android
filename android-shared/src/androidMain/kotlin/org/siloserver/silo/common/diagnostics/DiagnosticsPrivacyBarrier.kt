@@ -31,9 +31,16 @@ class DiagnosticsPrivacyBarrier {
         request.invokeOnCompletion { requests -= request }
     }
 
-    suspend fun <T> withRevocation(block: suspend () -> T): T = mutex.withLock {
-        // Not toList(), which can fail when a request ends while it is copied.
-        for (request in requests) request.cancelAndJoin()
+    /**
+     * Pass [stopsRequests] false for a change that leaves the current identity
+     * alone, such as removing another server: every request belongs to the
+     * current one, and a self-hosted upload stopped midway is never sent again.
+     */
+    suspend fun <T> withRevocation(stopsRequests: Boolean = true, block: suspend () -> T): T = mutex.withLock {
+        if (stopsRequests) {
+            // Not toList(), which can fail when a request ends while it is copied.
+            for (request in requests) request.cancelAndJoin()
+        }
         block()
     }
 }
