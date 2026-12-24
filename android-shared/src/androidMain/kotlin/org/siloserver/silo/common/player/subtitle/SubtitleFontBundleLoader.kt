@@ -63,11 +63,9 @@ internal class SubtitleFontBundleLoader(
         private val fonts: FontLoad,
     ) : DataSource {
         private var waiting = false
-        private var deadline = 0L
         private var remaining = C.LENGTH_UNSET.toLong()
 
         override fun open(dataSpec: DataSpec): Long {
-            deadline = SystemClock.elapsedRealtime() + timeoutMs
             setWaiting(fonts.start())
             remaining = script.open(dataSpec)
             return remaining
@@ -78,7 +76,7 @@ internal class SubtitleFontBundleLoader(
             if (count > 0 && remaining != C.LENGTH_UNSET.toLong()) remaining -= count
             // The parser starts at the last byte when it knows the length.
             if (waiting && (count == C.RESULT_END_OF_INPUT || remaining == 0L)) {
-                fonts.await(deadline)
+                fonts.await()
                 setWaiting(false)
             }
             return count
@@ -104,6 +102,9 @@ internal class SubtitleFontBundleLoader(
     private inner class FontLoad(private val bundle: Uri) {
         private var task: FutureTask<Int>? = null
 
+        /** One limit for the load, so a seek or a second read doesn't start the wait over. */
+        private var deadline = 0L
+
         /** The fonts are in, or were given up on. */
         @Volatile
         private var settled = false
@@ -112,14 +113,15 @@ internal class SubtitleFontBundleLoader(
         @Synchronized
         fun start(): Boolean {
             if (task == null) {
+                deadline = SystemClock.elapsedRealtime() + timeoutMs
                 val addFont = fontReceiver()
                 task = FutureTask { fetch(addFont) }.also { Thread(it, "SubtitleFonts").start() }
             }
             return !settled
         }
 
-        fun await(deadline: Long) {
-            val task = synchronized(this) { task } ?: return
+        fun await() {
+            val (task, deadline) = synchronized(this) { (task ?: return) to deadline }
             try {
                 val count = task.get((deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
                 Log.i(TAG, "attached subtitle fonts loaded count=$count")
