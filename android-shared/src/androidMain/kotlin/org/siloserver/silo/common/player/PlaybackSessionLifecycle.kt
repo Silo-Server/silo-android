@@ -832,6 +832,8 @@ class PlaybackSessionLifecycle(
             while (isActive) {
                 delay(PROGRESS_REPORT_INTERVAL_MS)
                 val sess = (_state.value as? SessionState.Active)?.session ?: continue
+                // The server lost it, and its replacement is on the way.
+                if (recoveringFromMissingSession == sess.sessionId) continue
                 if (lastStartParams?.preparingParty == true) continue
                 val sample = progress.get().takeIf { it.session?.sessionId == sess.sessionId } ?: continue
                 val pos = sample.position ?: continue
@@ -930,11 +932,13 @@ class PlaybackSessionLifecycle(
      * The session vanished server-side (404). Renewal is the owner's job: only
      * the ViewModel that planned this session can replan it through
      * [PlaybackSessionManager.startVideoSessionV3] and re-adopt the result, so
-     * the lifecycle persists the resume position and hands it over.
+     * the lifecycle hands it over, and the old session is never stopped: see
+     * [PlaybackSessionManager.dropLostSession].
      *
-     * The snapshot is written before the event because the owner's replan can
-     * fail — and if it does, this write is all that stands between the user and
-     * losing their place.
+     * A sequenced session needs no write of its own here. The server saved the
+     * place with every report it accepted. Any other one gets its snapshot
+     * before the event, because the owner's replan can fail — and if it does,
+     * that write is all that stands between the user and losing their place.
      */
     private fun handleSessionMissing(staleSessionId: String) {
         // Debounce: a flurry of 404s should only trigger one renewal.
@@ -950,7 +954,10 @@ class PlaybackSessionLifecycle(
             recoveryJob?.cancel()
             scope.launch(start = CoroutineStart.LAZY) {
                 if (!ownsProgressReply(staleSessionId)) return@launch
-                if (!sessionManager.isSequenced(staleSessionId)) {
+                if (sessionManager.isSequenced(staleSessionId)) {
+                    val dropped = sessionManager.dropLostSession(staleSessionId)
+                    if (dropped !is ApiResult.Success) Log.w(TAG, "the lost session stays in the journal: $dropped")
+                } else {
                     syncProgressSnapshot(
                         contentId = params.contentId,
                         position = persistencePosition,
@@ -975,6 +982,24 @@ class PlaybackSessionLifecycle(
         }
         job.start()
     }
+
+    /**
+     * Whether [result] failed because the server no longer has [sessionId],
+     * the session this lifecycle owns. Once that is known, every request for
+     * it fails for this reason, whatever its own answer says.
+     */
+    fun isSessionMissing(sessionId: String, result: ApiResult<*>): Boolean =
+        ownsSession(sessionId) && (
+            recoveringFromMissingSession == sessionId ||
+                isPlaybackSessionMissing(result, sequenced = sessionManager.isSequenced(sessionId))
+            )
+
+    /**
+     * Renews [sessionId], which a recovery request found missing before the
+     * progress report did ([isSessionMissing]), through the same
+     * [missingSessionEvents].
+     */
+    fun renewMissingSession(sessionId: String) = handleSessionMissing(sessionId)
 
     // ---- Internal: server-outage recovery -----------------------------------
 

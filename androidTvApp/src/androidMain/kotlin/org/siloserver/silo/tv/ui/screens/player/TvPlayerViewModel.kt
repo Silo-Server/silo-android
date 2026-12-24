@@ -41,6 +41,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.tv.data.preferences.PlaybackQuality
+import org.siloserver.silo.common.player.MissingSessionRenewal
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
@@ -1810,6 +1811,9 @@ class TvPlayerViewModel(
     /** `replacement_required` starts a new attempt once per failure. */
     private val replacementRestarts = org.siloserver.silo.common.player.ReplacementRestartGate()
 
+    /** The same rule for a session the server no longer has; see [replaceMissingSession]. */
+    private val missingSessionRenewals = org.siloserver.silo.common.player.ReplacementRestartGate()
+
     /** A Silo Direct `replan` action waiting for this screen's recovery may get it now that its work ended. */
     private fun Job.endsDirectRecoveryWait(): Job = apply {
         invokeOnCompletion { playbackSessionManager.directRecoveryMayStart() }
@@ -2619,22 +2623,7 @@ class TvPlayerViewModel(
             }
         }
         viewModelScope.launch {
-            sessionLifecycle.missingSessionEvents.collect { renewal ->
-                val state = _uiState.value
-                if (
-                    state.error != TvPlayerErrors.DAMAGED_VIDEO &&
-                    state.sessionId == renewal.staleSessionId &&
-                    renewal.startParams.contentId == contentId
-                ) {
-                    loadContent(
-                        startPositionOverride = renewal.positionSeconds,
-                        preferredFileIdOverride = renewal.startParams.fileId,
-                        recoveryStartParams = renewal.startParams,
-                        suppressResumeRewind = true,
-                        preservePaused = state.isPaused,
-                    )
-                }
-            }
+            sessionLifecycle.missingSessionEvents.collect(::replaceMissingSession)
         }
         viewModelScope.launch {
             capabilityDetector.outputRouteGeneration.drop(1).collect {
@@ -4379,7 +4368,7 @@ class TvPlayerViewModel(
                         state.sessionId?.let(::stopDirectUnavailable)
                     } else if (serverEnd != null) {
                         leaveServerEndedSession(serverEnd)
-                    } else {
+                    } else if (keepsPlayingAfterFailedReplan(classification) || !renewIfSessionMissing(result)) {
                         onReplanRequestFailed(classification, notice, result.message)
                     }
                 }
@@ -4412,6 +4401,74 @@ class TvPlayerViewModel(
     }
 
     /**
+     * Recovery found the server no longer has this session, after a restart or
+     * a long pause: it is replaced as when the progress report finds that
+     * first ([replaceMissingSession]).
+     */
+    private fun renewIfSessionMissing(result: ApiResult.Error): Boolean {
+        val sessionId = _uiState.value.sessionId ?: return false
+        if (!sessionLifecycle.isSessionMissing(sessionId, result)) return false
+        Log.i(TAG, "recovery found the session missing; renewing it")
+        sessionLifecycle.renewMissingSession(sessionId)
+        return true
+    }
+
+    /**
+     * Starts a new session for the one on screen, which the server no longer
+     * has, at the viewer's latest seek or where playback is, with the audio
+     * they confirmed. Once until something plays, so a title whose sessions
+     * keep vanishing ends in the error. Nothing stops the old one
+     * ([PlaybackSessionManager.dropLostSession]).
+     */
+    private fun replaceMissingSession(renewal: MissingSessionRenewal) {
+        val state = _uiState.value
+        val params = renewal.startParams
+        if (state.error == TvPlayerErrors.DAMAGED_VIDEO || state.sessionId != renewal.staleSessionId ||
+            params.contentId != contentId
+        ) {
+            return
+        }
+        if (!missingSessionRenewals.take(params.contentId)) {
+            Log.w(TAG, "the new session is missing too, before it played")
+            lastAdoptedSessionId = null
+            _uiState.update {
+                it.copy(
+                    error = PLAYBACK_FAILED_MESSAGE,
+                    isLoading = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    isPaused = true,
+                    sessionId = null,
+                    playMethod = null,
+                    playbackPlan = null,
+                    delivery = null,
+                    streamUrl = null,
+                )
+            }
+            // Only this app's own state is left to clear.
+            sessionLifecycle.stopAsync(expectedSessionId = renewal.staleSessionId)
+            return
+        }
+        // Audio switched on the player itself never reached the session's own parameters.
+        val confirmedAudio = state.desiredAudioOrdinal
+            ?.takeIf { state.desiredAudioConfirmed && (state.selectedFileId ?: state.mediaFileId) == params.fileId }
+        loadContent(
+            startPositionOverride = activeSeekTargetSec ?: state.position,
+            preferredFileIdOverride = params.fileId,
+            recoveryStartParams = params.copy(audioTrackIndex = confirmedAudio ?: params.audioTrackIndex),
+            suppressResumeRewind = true,
+            // The server has just answered; the reachability check may still call it away after an outage.
+            force = true,
+            preservePaused = state.isPaused,
+        )
+    }
+
+    /** The stream on screen still plays after a replan of this kind fails. */
+    private fun keepsPlayingAfterFailedReplan(classification: String): Boolean =
+        classification in PlaybackSessionManager.USER_INVALIDATION_CLASSIFICATIONS ||
+            classification in SUBTITLE_SELECTION_FAILURE_CLASSIFICATIONS
+
+    /**
      * A replan HTTP failure is only fatal when the replan was recovering a
      * broken route. For a user track/quality/route change the old route is
      * still mounted and healthy, so a benign 409 or a network blip must not
@@ -4424,9 +4481,7 @@ class TvPlayerViewModel(
         /** The request got no response. */
         unreachable: Boolean = false,
     ) {
-        if (classification in PlaybackSessionManager.USER_INVALIDATION_CLASSIFICATIONS ||
-            classification in SUBTITLE_SELECTION_FAILURE_CLASSIFICATIONS
-        ) {
+        if (keepsPlayingAfterFailedReplan(classification)) {
             Log.w(TAG, "Invalidation replan failed ($classification): $detail")
             _uiState.update { it.copy(isLoading = false, isBuffering = false) }
         } else {
@@ -4606,7 +4661,11 @@ class TvPlayerViewModel(
     }
 
     fun onPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying) reopenedAfterOutage = false
+        if (isPlaying) {
+            reopenedAfterOutage = false
+            // Audio alone, or behind a locked screen, plays without drawing a frame.
+            missingSessionRenewals.played()
+        }
         _uiState.update { it.copy(isPlaying = isPlaying) }
     }
 
@@ -4629,6 +4688,7 @@ class TvPlayerViewModel(
         damageRecovery.onFrame(_uiState.value.transportMountNonce, renderedFrames)
         hasRenderedFirstFrame = true
         replacementRestarts.played()
+        missingSessionRenewals.played()
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
         if (nextUpTransitionGate.completeOnFirstFrame(transportMountNonce)) {
@@ -5392,6 +5452,8 @@ class TvPlayerViewModel(
                         } else if (result.isDirectUnavailable()) {
                             // A Direct-only device: no recovery over the regular path.
                             before.sessionId?.let(::stopDirectUnavailable)
+                        } else if (renewIfSessionMissing(result)) {
+                            return
                         } else if (result.error == "seek_reanchor_not_supported") {
                             handleSeekRecoveryFailure(
                                 request,
@@ -5505,6 +5567,7 @@ class TvPlayerViewModel(
                     before.sessionId?.let(::stopDirectUnavailable)
                     return
                 }
+                if (renewIfSessionMissing(result)) return
                 val message = if (result.error == "seek_reanchor_not_supported") {
                     TvPlayerErrors.SEEK_UNSUPPORTED
                 } else {

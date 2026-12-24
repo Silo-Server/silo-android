@@ -224,9 +224,7 @@ internal class MobileVideoPlaybackStarter(
                 }
                 val capsDeferred = async {
                     val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
-                    val caps = request.recoveryStartParams?.capabilities
-                        ?: capabilityDetector.detect(dolbyVision = dv)
-                    dv to caps
+                    dv to capabilityDetector.detect(dolbyVision = dv)
                 }
                 val (dv, caps) = capsDeferred.await()
                 Quad(watchDeferred.await(), profileDeferred.await(), dv, caps)
@@ -388,13 +386,12 @@ internal class MobileVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED,
                 )
             val capabilities = precomputedCapabilities
-            val playbackContext = request.recoveryStartParams?.clientPlaybackContext
-                ?: capabilityDetector.detectPlaybackContext(
-                    formFactor = "mobile",
-                    appVersion = BuildConfig.VERSION_NAME,
-                    dolbyVision = dolbyVision,
-                    capabilities = capabilities,
-                )
+            val playbackContext = capabilityDetector.detectPlaybackContext(
+                formFactor = "mobile",
+                appVersion = BuildConfig.VERSION_NAME,
+                dolbyVision = dolbyVision,
+                capabilities = capabilities,
+            )
             val initialTracks = resolveMobileInitialTrackSelection(
                 explicitAudioTrackIndex = request.audioTrackIndex,
                 explicitSubtitleTrackIndex = request.subtitleTrackIndex ?: restoredSeriesSubtitleIndex,

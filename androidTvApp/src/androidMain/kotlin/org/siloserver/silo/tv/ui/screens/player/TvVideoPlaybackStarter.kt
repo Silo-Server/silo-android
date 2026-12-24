@@ -138,9 +138,7 @@ class TvVideoPlaybackStarter(
                 val capsDeferred = async {
                     val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
                     val forceHdr = playerSettingsStore.forceHdrPassthroughFlow.first()
-                    val caps = request.recoveryStartParams?.capabilities
-                        ?: capabilityDetector.detect(dolbyVision = dv, forceHdrPassthrough = forceHdr)
-                    dv to caps
+                    dv to capabilityDetector.detect(dolbyVision = dv, forceHdrPassthrough = forceHdr)
                 }
                 val (dv, caps) = capsDeferred.await()
                 ownership.await() to TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
@@ -259,13 +257,12 @@ class TvVideoPlaybackStarter(
                 )
 
             val capabilities = precomputedCapabilities
-            val playbackContext = request.recoveryStartParams?.clientPlaybackContext
-                ?: capabilityDetector.detectPlaybackContext(
-                    formFactor = "tv",
-                    appVersion = BuildConfig.VERSION_NAME,
-                    dolbyVision = dolbyVision,
-                    capabilities = capabilities,
-                )
+            val playbackContext = capabilityDetector.detectPlaybackContext(
+                formFactor = "tv",
+                appVersion = BuildConfig.VERSION_NAME,
+                dolbyVision = dolbyVision,
+                capabilities = capabilities,
+            )
             // With no language set, or Original language, look for the item's
             // original language (a series' for an episode) before the default
             // track. Read from the detail cache only; unknown leaves the

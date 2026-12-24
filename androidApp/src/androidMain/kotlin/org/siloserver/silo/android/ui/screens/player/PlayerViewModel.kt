@@ -38,6 +38,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.OfflineMediaResolver
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
+import org.siloserver.silo.common.player.MissingSessionRenewal
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.FinalPlaybackPosition
@@ -1249,6 +1250,9 @@ class PlayerViewModel(
     /** `replacement_required` starts a new attempt once per failure. */
     private val replacementRestarts = org.siloserver.silo.common.player.ReplacementRestartGate()
 
+    /** The same rule for a session the server no longer has; see [replaceMissingSession]. */
+    private val missingSessionRenewals = org.siloserver.silo.common.player.ReplacementRestartGate()
+
     /** A Silo Direct `replan` action waiting for this screen's recovery may get it now that its work ended. */
     private fun Job.endsDirectRecoveryWait(): Job = apply {
         invokeOnCompletion { playbackSessionManager.directRecoveryMayStart() }
@@ -1982,30 +1986,7 @@ class PlayerViewModel(
             }
         }
         viewModelScope.launch {
-            sessionLifecycle.missingSessionEvents.collect { renewal ->
-                val state = _uiState.value
-                val params = renewal.startParams
-                if (
-                    !nextUpTransitionGate.isActive &&
-                    state.error != DAMAGED_VIDEO &&
-                    state.sessionId == renewal.staleSessionId &&
-                    state.contentId == params.contentId
-                ) {
-                    loadContent(
-                        contentId = params.contentId,
-                        preferredFileId = params.fileId,
-                        preferredQuality = params.qualityPreference,
-                        initialAudioTrackIndex = params.audioTrackIndex,
-                        initialSubtitleTrackIndex = params.subtitleTrackIndex,
-                        resumePositionOverride = renewal.positionSeconds,
-                        suppressResumeRewind = true,
-                        preserveRouteIntent = true,
-                        recoveryStartParams = params,
-                        room = roomRestartContext(renewal.positionSeconds),
-                        preservePaused = state.isPaused,
-                    )
-                }
-            }
+            sessionLifecycle.missingSessionEvents.collect(::replaceMissingSession)
         }
         viewModelScope.launch {
             capabilityDetector.outputRouteGeneration.drop(1).collect {
@@ -2116,7 +2097,7 @@ class PlayerViewModel(
         // route-level auto/explicit choices used for deep-link idempotence.
         preserveRouteIntent: Boolean = false,
         libraryId: Int? = browseLibraryId,
-        // Exact capability/context snapshot used only for a 404 renewal.
+        // What the missing session was started with, used only for a 404 renewal.
         recoveryStartParams: StartParams? = null,
         // Watch Party: the room's exact file and position. Defaults to the
         // current room context so every in-place restart keeps the room's
@@ -3702,24 +3683,7 @@ class PlayerViewModel(
                         if (!terminalStillCurrent) {
                             return@launch
                         }
-                        retainedOwnedSessionId = null
-                        nextUpTransitionGate.cancel()
-                        _uiState.update {
-                            it.copy(
-                                error = terminalMessage,
-                                showUpNext = false,
-                                isNextUpTransitioning = false,
-                                isLoading = false,
-                                isBuffering = false,
-                                isPlaying = false,
-                                isPaused = true,
-                                sessionId = null,
-                                playMethod = null,
-                                playbackPlan = null,
-                                delivery = null,
-                                streamUrl = null,
-                            )
-                        }
+                        endPlaybackWithError(terminalMessage)
                         currentRoomContext?.let { room -> publishRoomRefusal(room, fileId, decision.reason) }
                     }
                     VideoSessionStartV3.ServerUpgradeRequired -> {
@@ -3741,7 +3705,10 @@ class PlayerViewModel(
                         state.sessionId?.let(::stopDirectUnavailable)
                     } else if (serverEnd != null) {
                         leaveServerEndedSession(serverEnd)
-                    } else {
+                    } else if (
+                        classification in PlaybackSessionManager.USER_INVALIDATION_CLASSIFICATIONS ||
+                        !renewIfSessionMissing(result)
+                    ) {
                         onReplanRequestFailed(
                             classification,
                             notice,
@@ -3833,6 +3800,84 @@ class PlayerViewModel(
         picksDuringNetworkMove.holdUntilDone(move)
         move.join()
         if (playbackSessionManager.activeVideoQualityPair() != pair) bufferingPicks.refused(pick)
+    }
+
+    /**
+     * Recovery found the server no longer has this session, after a restart or
+     * a long pause: it is replaced as when the progress report finds that
+     * first ([replaceMissingSession]).
+     */
+    private fun renewIfSessionMissing(result: ApiResult.Error): Boolean {
+        val sessionId = _uiState.value.sessionId ?: return false
+        if (nextUpTransitionGate.isActive || !sessionLifecycle.isSessionMissing(sessionId, result)) return false
+        Log.i(TAG, "recovery found the session missing; renewing it")
+        sessionLifecycle.renewMissingSession(sessionId)
+        return true
+    }
+
+    /**
+     * Starts a new session for the one on screen, which the server no longer
+     * has, at the viewer's latest seek or where playback is, with the audio
+     * they confirmed. Once until something plays, so a title whose sessions
+     * keep vanishing ends in the error. Nothing stops the old one
+     * ([PlaybackSessionManager.dropLostSession]).
+     */
+    private fun replaceMissingSession(renewal: MissingSessionRenewal) {
+        val state = _uiState.value
+        val params = renewal.startParams
+        if (nextUpTransitionGate.isActive || state.error == DAMAGED_VIDEO ||
+            state.sessionId != renewal.staleSessionId || state.contentId != params.contentId
+        ) {
+            return
+        }
+        if (!missingSessionRenewals.take(params.contentId)) {
+            Log.w(TAG, "the new session is missing too, before it played")
+            endPlaybackWithError(PLAYBACK_FAILED_MESSAGE)
+            // Only this app's own state is left to clear.
+            sessionLifecycle.stopAsync(expectedSessionId = renewal.staleSessionId)
+            return
+        }
+        val position = activeSeekTargetSec ?: state.position
+        // Audio switched on the player itself never reached the session's own parameters.
+        val confirmedAudio = selectedServerAudioTrackIndex(state.selectedAudioIndex, state.audioTracks)
+            ?.takeIf { state.mediaFileId == params.fileId }
+        loadContent(
+            contentId = params.contentId,
+            preferredFileId = params.fileId,
+            preferredQuality = params.qualityPreference,
+            initialAudioTrackIndex = confirmedAudio ?: params.audioTrackIndex,
+            initialSubtitleTrackIndex = params.subtitleTrackIndex,
+            resumePositionOverride = position,
+            suppressResumeRewind = true,
+            // The server has just answered; the reachability check may still call it away after an outage.
+            force = true,
+            preserveRouteIntent = true,
+            recoveryStartParams = params,
+            room = roomRestartContext(position),
+            preservePaused = state.isPaused,
+        )
+    }
+
+    /** Shows [message] in place of the playback on screen, whose session is already over. */
+    private fun endPlaybackWithError(message: PlayerMessage) {
+        retainedOwnedSessionId = null
+        nextUpTransitionGate.cancel()
+        _uiState.update {
+            it.copy(
+                error = message,
+                showUpNext = false,
+                isNextUpTransitioning = false,
+                isLoading = false,
+                isBuffering = false,
+                isPlaying = false,
+                isPaused = true,
+                sessionId = null,
+                playMethod = null,
+                playbackPlan = null,
+                delivery = null,
+                streamUrl = null,
+            )
+        }
     }
 
     /**
@@ -4176,7 +4221,11 @@ class PlayerViewModel(
      * otherwise a buffering glitch flips the pause icon and defeats scheduleControlsHide.
      */
     fun onPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying) reopenedAfterOutage = false
+        if (isPlaying) {
+            reopenedAfterOutage = false
+            // Audio alone, or behind a locked screen, plays without drawing a frame.
+            missingSessionRenewals.played()
+        }
         if (inRoom) roomEngineIsPlaying = isPlaying
         _uiState.update { it.copy(isPlaying = isPlaying) }
         if (isPlaying && !_uiState.value.isPaused && _uiState.value.showControls) {
@@ -4206,6 +4255,7 @@ class PlayerViewModel(
         damageRecovery.onFrame(_uiState.value.mediaMountGeneration, renderedFrames)
         hasRenderedFirstFrame = true
         replacementRestarts.played()
+        missingSessionRenewals.played()
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
         if (nextUpTransitionGate.completeOnFirstFrame(mediaMountGeneration)) {
@@ -4642,6 +4692,8 @@ class PlayerViewModel(
                             // A Direct-only device: no fallback over the regular path.
                             _uiState.value.sessionId?.let(::stopDirectUnavailable)
                             return
+                        } else if (renewIfSessionMissing(result)) {
+                            return
                         } else if (result.error == "seek_reanchor_not_supported") {
                             failureMessage = SEEK_UNSUPPORTED_MESSAGE
                         } else {
@@ -4739,6 +4791,7 @@ class PlayerViewModel(
                             _uiState.value.sessionId?.let(::stopDirectUnavailable)
                             return
                         }
+                        if (renewIfSessionMissing(fallbackResult)) return
                         publishSeekFailure(
                             request,
                             recoveryGeneration,

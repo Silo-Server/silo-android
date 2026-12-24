@@ -99,4 +99,8 @@ class PlaybackRepository(private val sequenced: SequencedPlayback) {
         finalIsPaused: Boolean? = null,
     ): ApiResult<Unit> =
         guarded { sequenced.stop(sessionId, finalPosition, finalIsPaused) ?: unknownSession() }
+
+    /** Forgets a session the server no longer has, without a stop. See [SequencedPlayback.dropLost]. */
+    suspend fun dropLostPlayback(sessionId: String): ApiResult<Unit> =
+        guarded { sequenced.dropLost(sessionId) ?: unknownSession() }
 }
