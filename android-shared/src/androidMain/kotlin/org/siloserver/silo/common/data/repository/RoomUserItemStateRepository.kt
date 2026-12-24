@@ -637,6 +637,7 @@ class RoomUserItemStateRepository(
                 watched = it.watched,
                 favorite = null,
                 watchedPending = it.contentId in pending,
+                watchedAtMs = it.watchedUpdatedAtMs,
             )
         }
     }

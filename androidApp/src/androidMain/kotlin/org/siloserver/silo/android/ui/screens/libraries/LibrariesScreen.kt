@@ -391,7 +391,7 @@ class LibrariesViewModel(
     private val letterJumpController = CatalogLetterJump(
         scope = viewModelScope,
         repository = catalogRepository,
-        overlay = { overlayLocalState(it) },
+        overlay = ::overlayLocalState,
     )
     val letterJump: StateFlow<CatalogLetterJumpState?> = letterJumpController.state
 
@@ -1121,12 +1121,14 @@ class LibrariesViewModel(
             }
 
             var offline = false
+            val readAtMs = System.currentTimeMillis()
             when (
                 val result = browsePage(requestState, libraryId, if (reset) null else catalogContinuation, limit) { offline = true }
             ) {
                 is ApiResult.Success -> {
                     // Overlay local optimistic watched/favorite (mirrors Home/Browse).
-                    val overlaid = overlayLocalState(result.data.items)
+                    // The saved page can predate any change made here.
+                    val overlaid = overlayLocalState(result.data.items, if (offline) 0L else readAtMs)
                     if (!isCatalogRequestCurrent(requestGeneration, requestIdentity)) return@launch
                     // Loading stays up meanwhile, so the wrong message never flashes.
                     val libraryHasItems = if (reset) libraryHasItems(requestState, libraryId, overlaid) else null
@@ -1216,6 +1218,7 @@ class LibrariesViewModel(
         // Past the first page, the largest pages take the fewest reads.
         val limit = if (titlesWanted() > pageSize) CatalogPositionPager.PAGE_SIZE else request.firstPageLimit
         val pages = mutableListOf<CatalogResponse>()
+        val readAtMs = System.currentTimeMillis()
         do {
             var offline = false
             val page = browsePage(request, libraryId, pages.lastOrNull()?.continuation, limit) { offline = true }
@@ -1224,7 +1227,7 @@ class LibrariesViewModel(
         } while (page.data.continuation != null && pages.sumOf { it.items.size } < titlesWanted())
         val first = pages.first()
         val last = pages.last()
-        val fresh = overlayLocalState(pages.flatMap { it.items })
+        val fresh = overlayLocalState(pages.flatMap { it.items }, readAtMs)
         val libraryHasItems = libraryHasItems(request, libraryId, fresh)
         if (!isCatalogRequestCurrent(generation, identity)) return
         if (request.isTitleOrdered && !letterJumpController.refresh(request.letterQuery(libraryId), fresh.withSavedWatched(savedWatched.drop(savedBefore)), first.windowCursor)) {
@@ -1301,17 +1304,17 @@ class LibrariesViewModel(
         if (isAudiobookItemType(first.type)) BrowseFacetMediaType.Audiobook else BrowseFacetMediaType.Video
     }
 
-    /** Overlay local optimistic watched/favorite onto the library grid (local
-     *  non-null wins), so an offline mutation shows immediately. Mirrors Home/
-     *  Browse. No-op on the default port. */
-    private suspend fun overlayLocalState(items: List<BrowseItem>): List<BrowseItem> {
+    /** Overlay local optimistic watched/favorite onto the library grid, so an
+     *  offline mutation, or one made after the read that started at [readAtMs],
+     *  shows immediately. Mirrors Home/Browse. No-op on the default port. */
+    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> {
         val ids = items.map { it.contentId }.distinct()
         if (ids.isEmpty()) return items
         val local = userItemState.localContentStates(ids)
         if (local.isEmpty()) return items
         return items.map { item ->
             val ls = local[item.contentId] ?: return@map item
-            item.copy(userState = item.userState.withLocalContentState(ls))
+            item.copy(userState = item.userState.withLocalContentState(ls, readAtMs))
         }
     }
 
