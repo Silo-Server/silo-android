@@ -2,6 +2,8 @@ package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.download.DownloadAccess
+import org.siloserver.silo.model.download.DownloadCapability
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.statusEnum
@@ -10,7 +12,42 @@ data class DetailDownloadState(
     val isDownloaded: Boolean = false,
     val progress: Float? = null,
     val needsLocalRecovery: Boolean = false,
-)
+) {
+    /** Saved on this device, or on its way. */
+    val hasDownload: Boolean get() = isDownloaded || progress != null
+}
+
+/** What the page's Download control does for this viewer. */
+enum class DetailDownloadOffer {
+    /** The server hasn't said yet: the control holds its place, dimmed. */
+    Loading,
+    Available,
+
+    /** This account may not download: the control is dimmed, and a tap says why. */
+    Restricted,
+    Hidden,
+}
+
+/**
+ * A title already on this device, or on its way there, keeps its working
+ * control ([hasDownload]) whatever the server now allows.
+ */
+internal fun detailDownloadOffer(capability: DownloadCapability?, hasDownload: Boolean): DetailDownloadOffer = when {
+    hasDownload -> DetailDownloadOffer.Available
+    capability == null -> DetailDownloadOffer.Loading
+    else -> when (capability.access) {
+        DownloadAccess.Usable -> DetailDownloadOffer.Available
+        DownloadAccess.Restricted -> DetailDownloadOffer.Restricted
+        DownloadAccess.Hidden -> DetailDownloadOffer.Hidden
+    }
+}
+
+/**
+ * Whether the page may start a new download: only once the server has said
+ * yes. A title that already has one keeps its control ([detailDownloadOffer]),
+ * which is not a reason to start others.
+ */
+internal fun mayStartDownloads(capability: DownloadCapability?): Boolean = capability?.isUsable == true
 
 internal enum class DetailDownloadTapAction {
     Start,

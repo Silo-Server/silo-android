@@ -124,6 +124,7 @@ fun MovieDetailContent(
     isDownloaded: Boolean = false,
     downloadProgress: Float? = null,
     onDownloadTapped: (() -> Unit)? = null,
+    downloadOffer: DetailDownloadOffer = DetailDownloadOffer.Available,
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
     trailerFetch: TrailerFetchState = TrailerFetchState.Hidden,
@@ -286,11 +287,14 @@ fun MovieDetailContent(
                     } else {
                         null
                     },
-                    downloadSlot = if (onDownloadTapped != null) {
+                    downloadSlot = if (downloadOffer == DetailDownloadOffer.Restricted) {
+                        { DownloadUnavailableButton() }
+                    } else if (onDownloadTapped != null) {
                         {
                             DownloadCircleButton(
                                 isDownloaded = isDownloaded,
                                 progress = downloadProgress,
+                                enabled = downloadOffer != DetailDownloadOffer.Loading,
                                 onClick = onDownloadTapped,
                             )
                         }
