@@ -37,6 +37,10 @@ enum class SharedString(val key: String) {
     // Profile forms and the household PIN.
     ProfileChooseLibrary("profiles.access.error.chooseLibrary"),
     ProfileAnyRating("profiles.access.anyRating"),
+    ProfileRatingG("newProfile.rating.g"),
+    ProfileRatingPg("newProfile.rating.pg"),
+    ProfileRatingPg13("newProfile.rating.pg13"),
+    ProfileRatingR("newProfile.rating.r"),
     ProfileCeilingAny("profiles.access.ceilingAny"),
     ProfileCeiling("profiles.access.ceiling"),
     ProfileLibrariesFailed("newProfile.librariesFailed"),

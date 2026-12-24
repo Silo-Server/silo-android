@@ -46,9 +46,6 @@ data class CreateProfileUiState(
     val createSuccess: Boolean = false,
 )
 
-/** Available content ratings, ordered from least to most restrictive. */
-val CONTENT_RATINGS = listOf("G", "PG", "PG-13", "R", "NC-17")
-
 /** Available quality preferences, shown through [qualityOptionLabel]. */
 val QUALITY_OPTIONS = listOf("Auto", "4K", "1080p", "720p", "480p")
 

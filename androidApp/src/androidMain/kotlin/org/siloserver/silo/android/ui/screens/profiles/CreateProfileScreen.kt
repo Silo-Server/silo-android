@@ -283,12 +283,12 @@ internal fun SwitchRow(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun DropdownField(
+internal fun <T> DropdownField(
     label: String,
     selected: String,
-    options: List<String>,
-    onSelected: (String) -> Unit,
-    optionLabel: @Composable (String) -> String = { it },
+    options: List<T>,
+    onSelected: (T) -> Unit,
+    optionLabel: @Composable (T) -> String,
 ) {
     var expanded by remember { mutableStateOf(false) }
 
