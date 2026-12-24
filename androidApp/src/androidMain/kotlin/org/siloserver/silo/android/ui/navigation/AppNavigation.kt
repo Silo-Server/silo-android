@@ -626,7 +626,10 @@ fun AppNavigation(
         }
     }
 
+    val remoteDevices: RemoteDevices = koinInject()
     fun navigateExternalRoute(route: String) {
+        // The rooms picker lies above every screen and would hide the results.
+        if (route.startsWith("search")) remoteDevices.closePicker()
         // An external link to a TAB (silo://downloads) must switch tabs,
         // not push a second copy of that tab. A duplicate tab entry also
         // makes the tab anchor ambiguous: popUpTo(route) resolves to the
@@ -848,7 +851,6 @@ fun AppNavigation(
         value = tokenManager.getProfileId()
     }
 
-    val remoteDevices: RemoteDevices = koinInject()
     val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(remoteDevices, remoteLifecycle) {
         remoteLifecycle.whileRemoteAppVisible(remoteDevices.unfinished) { canReceive ->

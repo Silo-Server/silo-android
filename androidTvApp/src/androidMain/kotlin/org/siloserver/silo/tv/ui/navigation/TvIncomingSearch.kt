@@ -22,6 +22,7 @@ import org.koin.compose.koinInject
 import org.koin.core.qualifier.named
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.search.SearchLink
 import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.IdentityTransitionBarrier
@@ -121,6 +122,7 @@ internal class TvIncomingSearch(
     private val identityTransitions: IdentityTransitionBarrier,
     private val watchParty: WatchTogetherRepository,
     private val roomSession: RoomSession,
+    private val remoteDevices: RemoteDevices,
     arrival: MutableState<TvSearchArrival?>,
 ) {
     private var arrival by arrival
@@ -202,6 +204,8 @@ internal class TvIncomingSearch(
         when (next) {
             TvSearchStep.Drop -> finish()
             TvSearchStep.ShowShell -> navController.popBackStack(TvRoute.Main.route, inclusive = false)
+            // The rooms picker lies above every screen and would hide the results.
+            TvSearchStep.Open -> remoteDevices.closePicker()
             else -> Unit
         }
     }
@@ -224,6 +228,7 @@ internal fun rememberTvIncomingSearch(navController: NavHostController): TvIncom
     val identityTransitions: IdentityTransitionBarrier = koinInject()
     val watchParty: WatchTogetherRepository = koinInject()
     val roomSession: RoomSession = koinInject()
+    val remoteDevices: RemoteDevices = koinInject()
     val arrival = rememberSaveable { mutableStateOf<TvSearchArrival?>(null) }
     val search = remember(navController) {
         TvIncomingSearch(
@@ -236,6 +241,7 @@ internal fun rememberTvIncomingSearch(navController: NavHostController): TvIncom
             identityTransitions = identityTransitions,
             watchParty = watchParty,
             roomSession = roomSession,
+            remoteDevices = remoteDevices,
             arrival = arrival,
         )
     }
