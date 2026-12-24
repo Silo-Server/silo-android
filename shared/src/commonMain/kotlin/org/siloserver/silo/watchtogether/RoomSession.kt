@@ -78,16 +78,18 @@ class RoomSession(
      */
     fun depart(closeRoom: Boolean = false): Job =
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            mutex.withLock {
-                if (closeRoom && connectedGeneration != null) {
-                    try {
-                        repository.closeRoom()
-                    } finally {
-                        leaveLocked()
-                    }
-                } else {
-                    leaveLocked()
-                }
+            val closing = if (closeRoom) mutex.withLock { connectedGeneration } else null
+            if (closing == null) {
+                leave()
+                return@launch
+            }
+            try {
+                // Outside [mutex]: the request needs the identity lock, which an
+                // identity change holds while its [leave] waits for [mutex].
+                repository.closeRoom()
+            } finally {
+                // A membership that replaced this one meanwhile stays.
+                mutex.withLock { if (connectedGeneration == closing) leaveLocked() }
             }
         }
 
