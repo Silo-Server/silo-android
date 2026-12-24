@@ -29,6 +29,9 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
     suspend fun readSidecar(serverId: String, accountId: String, profileId: String, fileId: Int): DownloadSidecar? =
         downloadDao.get(serverId, accountId, profileId, fileId)?.toSidecar()
 
+    /** Whether any owner has a row for this server entry. */
+    suspend fun hasRecord(recordId: String): Boolean = downloadDao.getByRecordId(recordId) != null
+
     suspend fun deleteSidecar(serverId: String, accountId: String, profileId: String, fileId: Int) {
         downloadDao.delete(serverId, accountId, profileId, fileId)
     }

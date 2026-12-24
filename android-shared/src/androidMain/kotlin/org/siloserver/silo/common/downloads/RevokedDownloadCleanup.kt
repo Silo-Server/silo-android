@@ -18,6 +18,8 @@ class RevokedDownloadCleanup(
     private val metadataStore: DownloadMetadataStore,
 ) : RevokedDownloadCleanupPort {
 
+    override suspend fun hasLocalEntry(recordId: String): Boolean = metadataStore.hasRecord(recordId)
+
     override suspend fun removeLocalCopy(serverId: String, accountId: String, profileId: String, recordId: String, mediaFileId: Int): Boolean {
         DownloadWorker.cancelTransferAndAwait(context, recordId)
         return DownloadSlotLocks.of(serverId, accountId, profileId, mediaFileId).withLock {

@@ -14,6 +14,9 @@ package org.siloserver.silo.repository.port
 interface RevokedDownloadCleanupPort {
     /** True once nothing of [recordId]'s local copy remains on this device. */
     suspend fun removeLocalCopy(serverId: String, accountId: String, profileId: String, recordId: String, mediaFileId: Int): Boolean
+
+    /** Whether this device has saved anything about [recordId], for any owner. */
+    suspend fun hasLocalEntry(recordId: String): Boolean = true
 }
 
 /** No local download copies on this platform, so there is nothing to remove. */
