@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -487,13 +488,15 @@ private fun SingleRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else Row(verticalAlignment = Alignment.CenterVertically) {
+            } else FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = formatBytes(item.fileSizeBytes, currentFormatLocale()),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 val isProblemStatus = wait == DownloadWaitReason.StorageLimit || item.status.isProblemStatus(item.isMissingLocal)
                 Text(
                     text = wait?.let { downloadWaitLabel(stringResource(it.message), item.progress) } ?: downloadStatusLabel(
@@ -617,20 +620,22 @@ private fun ExpandableAggregateRow(
 @Composable
 private fun WatchedMark(mediaType: DownloadMediaType) {
     val isBook = mediaType == DownloadMediaType.Audiobook || mediaType == DownloadMediaType.Ebook
-    Spacer(modifier = Modifier.width(8.dp))
-    Icon(
-        imageVector = Icons.Default.Check,
-        contentDescription = null,
-        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = Modifier.size(14.dp),
-    )
-    Spacer(modifier = Modifier.width(2.dp))
-    Text(
-        text = stringResource(if (isBook) CommonR.string.detail_audiobook_finished else CommonR.string.downloads_row_watched),
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        maxLines = 1,
-    )
+    // One piece, so a narrow row or large text moves the tick to the next line with its word.
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+        Text(
+            text = stringResource(if (isBook) CommonR.string.detail_audiobook_finished else CommonR.string.downloads_row_watched),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
 }
 
 /** An aggregate row's title: "Specials" or "Season N", the series, else the entry's own. */
@@ -700,7 +705,7 @@ private fun downloadEntrySize(entry: DownloadEntry): String {
             CommonR.plurals.downloads_seriesRow_watchedCount, watchedCount, watchedCount, LocaleFormat.integer(watchedCount),
         )
     }
-    return listOfNotNull(formatBytes(entry.totalBytesUsed, currentFormatLocale()), watched).joinToString(" · ")
+    return listOfNotNull(isolated(formatBytes(entry.totalBytesUsed, currentFormatLocale())), watched).joinToString(" · ")
 }
 
 /**
