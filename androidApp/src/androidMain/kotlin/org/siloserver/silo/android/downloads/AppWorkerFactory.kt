@@ -68,6 +68,7 @@ class AppWorkerFactory : WorkerFactory() {
                     activeAccount = { koin.get<org.siloserver.silo.network.ServerRegistry>().activeAccountId.value },
                     settings = koin.get(),
                     mayName = koin.get<org.siloserver.silo.network.ServerRegistry>()::mayNameDownloads,
+                    onEnded = koin.get<DownloadNotifier>()::ended,
                 )
             }
             DownloadStatusWorker::class.java.name -> {

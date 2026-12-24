@@ -63,6 +63,8 @@ class SeriesMonitors(
     private val transitions: IdentityTransitionBarrier,
     private val isMetered: () -> Boolean,
     private val onEpisodesQueued: (count: Int, seriesTitles: Set<String>) -> Unit,
+    /** Tells its owner that an episode can't be downloaded: its job would, but it never gets one. */
+    private val onFailed: (CancelScope, DownloadSidecar, DownloadFailure) -> Unit = { _, _, _ -> },
     /** Starts a background [sync] soon, or once there is Wi-Fi ([DownloadSubscriptionWorker.syncSoon]). */
     private val requestSync: (onWifi: Boolean) -> Unit,
 ) {
@@ -343,7 +345,11 @@ class SeriesMonitors(
                         write(run) { isNew = metadata.addSidecar(run.owner.serverId, run.owner.accountId, run.owner.profileId, row) }
                     }
                 } ?: break
-                if (isNew) added += row
+                if (!isNew) continue
+                added += row
+                if (row.record.statusEnum() == DownloadStatus.Failed) {
+                    write(run) { onFailed(run.owner, row, DownloadFailure.fromCode(row.failureCode)) }
+                }
             }
         }
         return true
@@ -570,10 +576,11 @@ fun ServerEntry?.downloadOwner(): CancelScope? =
 
 /**
  * Whether a notification may name what this profile downloads. Anyone holding the
- * phone can read it, so not for a profile with a PIN or one this device doesn't know.
+ * phone can read it, so not for a profile with a PIN or one this device doesn't know,
+ * nor once the server ended the session.
  */
 fun ServerRegistry.mayNameDownloads(owner: CancelScope): Boolean =
-    accounts.value.firstOrNull { it.localAccountId == owner.accountId }
+    accounts.value.firstOrNull { it.localAccountId == owner.accountId && !it.needsSignIn }
         ?.cachedProfiles?.firstOrNull { it.id == owner.profileId }?.hasPin == false
 
 /** An answer a later attempt can change; anything else is the server's decision. */
