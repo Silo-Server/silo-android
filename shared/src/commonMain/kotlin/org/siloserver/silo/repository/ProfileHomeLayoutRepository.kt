@@ -112,6 +112,9 @@ class ProfileHomeLayoutRepository(
 
     internal fun nextUpChanged() = changes.changed()
 
+    /** Home shows rows the saved layout no longer has that way. */
+    internal fun homeOutdated() = changes.changed()
+
     suspend fun hasHiddenRows(owner: AuthScopeSnapshot): Boolean =
         api.settings(owner).getOrNull()?.any { it.hidden } == true
 

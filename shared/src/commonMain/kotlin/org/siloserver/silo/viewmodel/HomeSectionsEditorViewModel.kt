@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
@@ -66,6 +67,36 @@ class HomeSectionsEditorViewModel(
     fun pages(profileId: String?, generation: Long) = SectionEditorPages { libraryId ->
         SectionPageEditor(viewModelScope, repository, settings, homeCache, rowFilter, libraryId = libraryId,
             profileId = profileId, generation = generation)
+    }
+
+    private val quickEdits = Mutex()
+
+    /**
+     * Makes one [change] to Home's rows from outside the editor and reports what went wrong, if anything.
+     * Each change reads the layout after the one before it is saved, so two quick ones both land. It
+     * outlives the screen that asked, so leaving Home before the read returns can't drop the change.
+     */
+    fun quickEdit(
+        profileId: String?,
+        generation: Long,
+        onError: (UiText) -> Unit,
+        change: (SectionPageEditor) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val error = quickEdits.withLock {
+                val editor = SectionPageEditor(viewModelScope, repository, settings = null, homeCache = null,
+                    profileId = profileId, generation = generation)
+                editor.load()
+                editor.state.first { !it.isLoading }.loadError ?: run {
+                    val rows = editor.state.value.rows
+                    change(editor)
+                    // Another device already made this change, so Home is showing an older layout.
+                    if (editor.state.value.rows == rows) repository.homeOutdated()
+                    editor.state.first { it.pendingSaves == 0 }.saveError
+                }
+            }
+            error?.let(onError)
+        }
     }
 }
 

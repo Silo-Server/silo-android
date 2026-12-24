@@ -11,6 +11,7 @@ import androidx.compose.material.icons.outlined.Layers
 import org.siloserver.silo.android.ui.metadata.LocalLibrary
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.CollectionPosterCard
+import org.siloserver.silo.android.ui.components.CustomizeRowsButton
 import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.currentFormatLocale
@@ -146,6 +147,7 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsListSurface
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.android.ui.screens.home.HomeSectionRow
+import org.siloserver.silo.android.ui.screens.home.HomeSectionsEditor
 import org.siloserver.silo.android.ui.util.formatCardDate
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.viewmodel.RecommendationMembershipRead
@@ -1161,6 +1163,16 @@ fun LibrariesScreen(
     val letterJump by viewModel.letterJump.collectAsState()
     val shownRatingSources = org.siloserver.silo.android.ui.components.rememberShownRatingSources()
     val selectedLibrary = state.libraries.firstOrNull { it.id == state.selectedLibraryId }
+    var editingRows by rememberSaveable { mutableStateOf(false) }
+    // Without a library the editor would open on Home.
+    val customizedLibraryId = state.selectedLibraryId.takeIf { editingRows }
+    if (customizedLibraryId != null) {
+        HomeSectionsEditor(
+            onDismiss = { editingRows = false },
+            activeProfile = activeProfile,
+            libraryId = customizedLibraryId,
+        )
+    }
     // Movie, TV, and mixed libraries shuffle from the Browse tab when the
     // server offers it.
     // A Movies- or Series-scoped mixed library offers no shuffle: a shuffle
@@ -1332,6 +1344,7 @@ fun LibrariesScreen(
                                     }
                                 },
                                 activeProfileId = activeProfile?.id,
+                                onCustomize = { editingRows = true },
                             )
                         }
                         state.selectedTab == LibrariesSubtab.Browse -> {
@@ -1421,7 +1434,9 @@ private fun RecommendedTabContent(
     onExploreSection: ((ResolvedSection) -> Unit)? = null,
     onCollectionClick: ((SectionCollectionCard) -> Unit)? = null,
     activeProfileId: String? = null,
+    onCustomize: () -> Unit,
 ) {
+    val customizeRows = stringResource(CommonR.string.home_customize_rowsButton)
     val diagnosticsListSnapshot = remember(state.sections) {
         DiagnosticsListSnapshot.fromKeys(
             keys = state.sections.map { it.id },
@@ -1456,6 +1471,7 @@ private fun RecommendedTabContent(
                 subtitle = stringResource(CommonR.string.library_noRecommendationsBody),
                 icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
                 modifier = Modifier.fillMaxSize().padding(top = topInset),
+                action = { CustomizeRowsButton(customizeRows, onClick = onCustomize) },
             )
         }
         else -> {
@@ -1492,6 +1508,12 @@ private fun RecommendedTabContent(
                         activeProfileId = activeProfileId,
                         showCollectionCounts = state.mediaScope == null,
                     )
+                }
+
+                item(key = "customize") {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        CustomizeRowsButton(customizeRows, onClick = onCustomize)
+                    }
                 }
 
                 item {

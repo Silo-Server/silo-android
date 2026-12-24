@@ -14,7 +14,12 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.port.canServeCache
 
-data class SectionLibraries(val items: List<UserLibrary> = emptyList(), val failed: Boolean = false)
+data class SectionLibraries(
+    val items: List<UserLibrary> = emptyList(),
+    val failed: Boolean = false,
+    /** Whether the server has listed the libraries yet. Until then an empty list says nothing about them. */
+    val loaded: Boolean = false,
+)
 
 /** Call inside the viewer's composition so a profile change also drops the fallback list. */
 @Composable
@@ -29,7 +34,11 @@ fun rememberSectionLibraries(showAudiobooks: Boolean, refresh: Int, personalData
             result.canServeCache() -> personalData.withoutHidden(libraries.items)
             else -> emptyList()
         }.filterNot { !showAudiobooks && isAudiobookLikeLibraryType(it.type) }.sortedBy { it.sortOrder }
-        libraries = SectionLibraries(items, result !is ApiResult.Success)
+        libraries = SectionLibraries(
+            items,
+            failed = result !is ApiResult.Success,
+            loaded = libraries.loaded || result is ApiResult.Success,
+        )
     }
     return libraries
 }
