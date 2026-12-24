@@ -1,5 +1,9 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.companion.companionPlayback
+import org.siloserver.silo.common.companion.playerCompanion
+import org.siloserver.silo.companion.CompanionPlayback
+import org.siloserver.silo.companion.PlayerCompanionController
 import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.player.DirectGatewayRoutes
@@ -528,6 +532,8 @@ class PlayerViewModel(
     private val remoteDevices: RemoteDevices? = null,
     /** Reads the second subtitle track. Optional for the same reason as the others. */
     secondarySubtitleLoader: SecondarySubtitleLoader? = null,
+    /** Recaps and the last lines said. Optional for the same reason as the others. */
+    companionRepository: org.siloserver.silo.companion.WatchCompanionRepository? = null,
 ) : ViewModel() {
 
     // Last load request, replayed by the "Can't reach server" Retry / Try Anyway.
@@ -1356,6 +1362,21 @@ class PlayerViewModel(
         invokeOnCompletion { playbackSessionManager.directRecoveryMayStart() }
     }
 
+    /**
+     * The Watch Companion of this player; null where the app has none, as in tests.
+     * Declared ahead of the init blocks, which start it.
+     */
+    val companion: PlayerCompanionController? = companionRepository?.let { repository ->
+        playerCompanion(
+            repository = repository,
+            lifecycle = sessionLifecycle,
+            scope = viewModelScope,
+            position = { _uiState.value.position },
+            paused = { _uiState.value.isPaused },
+            subtitleLanguage = { _uiState.value.let { it.subtitleTracks.getOrNull(it.selectedSubtitleIndex)?.language } },
+        )
+    }
+
     init {
         playbackSessionManager.attachDirectRecoveryTarget(directRecovery)
         // The stop's text follows Silo Direct while it shows: a device-limit refusal changes it.
@@ -2171,6 +2192,14 @@ class PlayerViewModel(
                     org.siloserver.silo.common.player.debug.PlaybackDebugState.screenPositionSec = position
                     org.siloserver.silo.common.player.debug.PlaybackDebugState.screenDurationSec = duration
                 }
+        }
+        companion?.let { companion ->
+            viewModelScope.launch {
+                _uiState.map(::companionPlaybackOf).distinctUntilChanged().collect(companion::onPlayback)
+            }
+            viewModelScope.launch {
+                _uiState.map { it.position }.distinctUntilChanged().collect(companion::onPosition)
+            }
         }
         // Mirror lifecycle Failed state into the UI error field so the user sees a
         // notice when outage recovery times out or the session fails to start. The
@@ -4705,6 +4734,21 @@ class PlayerViewModel(
     fun onSeekToChapter(chapterIndex: Int): Double? =
         _uiState.value.chapters.getOrNull(chapterIndex)?.startSeconds
 
+    /** The session a Watch Party's change of title ends. It stays in the state until the next one is ready. */
+    private var companionLeftSessionId: String? = null
+
+    /** What the companion is about: nothing until this item plays, so no other title's text can stay. */
+    private fun companionPlaybackOf(state: PlayerUiState): CompanionPlayback? = companionPlayback(
+        contentId = state.contentId,
+        contentType = state.contentType,
+        sessionId = state.sessionId.takeIf {
+            state.error == null && !state.awaitingFirstFrame && it != companionLeftSessionId
+        },
+        fileId = state.mediaFileId,
+        versions = state.versions,
+        subtitles = state.subtitleTracks,
+    )
+
     fun onSeek(position: Double) {
         autoPlayGuard.recordUserAction() // deliberate interaction resets the pass-out streak
         pendingApproachingEndVideoEnded = null
@@ -5561,6 +5605,8 @@ class PlayerViewModel(
         outgoingLoad?.cancel()
         resetPlaybackRecoveryState()
         mobileSubtitleTransactions.invalidate()
+        companionLeftSessionId = _uiState.value.sessionId
+        companion?.onPlayback(null)
         beginRoomLoad(context)
         _uiState.update { it.copy(isLoading = true, error = null, serverUnreachable = false) }
         val change = viewModelScope.launch {

@@ -202,6 +202,8 @@ internal fun TvDetailEpisodeRail(
     onSeasonGapFocused: () -> Unit = {},
     /** Select on a skipped-seasons marker: what its season picker entry does. */
     onSeasonGapSelected: (EpisodeRailEntry.SeasonGap) -> Unit = {},
+    /** Catch Me Up for an episode's menu, or null when it has none. */
+    catchMeUp: (EpisodeListItem) -> (() -> Unit)? = { null },
 ) {
     if (episodes.isEmpty() && gapRail?.entries.isNullOrEmpty()) return
     val entries = gapRail?.entries ?: remember(episodes) { episodes.map { EpisodeRailEntry.Episode(it) } }
@@ -477,6 +479,7 @@ internal fun TvDetailEpisodeRail(
                 onClick = { onEpisodeSelected(episode) },
                 onSetWatched = onSetWatched?.let { set -> { watched -> set(episode.contentId, watched) } },
                 onSetFavorite = onSetFavorite?.let { set -> { favorite -> set(episode.contentId, favorite) } },
+                onCatchMeUp = catchMeUp(episode),
                 usesSeriesGeometry = usesSeriesGeometry,
                 episodeLabels = episodeLabels,
                 modifier = Modifier
@@ -555,6 +558,7 @@ private fun TvDetailEpisodeCard(
     onClick: () -> Unit,
     onSetWatched: ((Boolean) -> Unit)?,
     onSetFavorite: ((Boolean) -> Unit)?,
+    onCatchMeUp: (() -> Unit)?,
     usesSeriesGeometry: Boolean,
     episodeLabels: String?,
     modifier: Modifier = Modifier,
@@ -574,9 +578,10 @@ private fun TvDetailEpisodeCard(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     var menuExpanded by remember(episode.contentId) { mutableStateOf(false) }
-    val actions = remember(episode.contentId, onSetWatched, onSetFavorite) {
+    val actions = remember(episode.contentId, onSetWatched, onSetFavorite, onCatchMeUp) {
         TvMediaCardActions(
             onSetWatched = onSetWatched,
+            onCatchMeUp = onCatchMeUp,
             onToggleFavorite = onSetFavorite,
         )
     }

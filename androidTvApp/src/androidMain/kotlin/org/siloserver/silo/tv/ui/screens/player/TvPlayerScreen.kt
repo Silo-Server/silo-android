@@ -2,6 +2,8 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.companion.CompanionOffer
+import org.siloserver.silo.companion.PlayerCompanionState
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.RemotePlayer
 import org.siloserver.silo.common.remote.Bind
@@ -115,6 +117,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.C
@@ -137,6 +140,7 @@ import com.google.common.util.concurrent.MoreExecutors
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
@@ -308,6 +312,9 @@ internal fun advanceCleanPlaybackSeekPreview(
         next
     }
 }
+
+/** Stands in for the companion where the player has none. */
+private val NoCompanion = MutableStateFlow(PlayerCompanionState())
 
 /** The remote key, HUD and Cast must all toggle the same playback intent. */
 private fun TvPlayerViewModel.togglePlayback(devices: RemoteDevices, watchParty: TvWatchPartyScreenController?): Boolean {
@@ -929,6 +936,7 @@ fun TvPlayerScreen(
     val audioDelayAvailable = audioOutputPath.allowsAudioDelay(
         planClaimsPassthrough = state.playbackPlan?.claims?.audio?.passthrough,
     )
+    val companionState by (viewModel.companion?.state ?: NoCompanion).collectAsState()
     val playerMenus = tvPlayerMenuControls(
         audioTrackCount = (
             state.fileVersions.firstOrNull { it.fileId == (state.selectedFileId ?: state.mediaFileId) }
@@ -937,10 +945,19 @@ fun TvPlayerScreen(
         audioDelayAvailable = audioDelayAvailable,
         hasSubtitleTracks = subtitlePresentation.rows.any { row -> row.identity != SubtitleIdentity.Off },
         canFindSubtitles = canSearchSubtitles || canMakeSubtitles,
+        offersCatchUp = companionState.offer != CompanionOffer.None,
     )
     val latestPlayerMenus by rememberUpdatedState(playerMenus)
 
+    // Out of sight, or in a picture-in-picture window with no panel, nothing is asked for.
+    LifecycleStartEffect(viewModel, isInPictureInPictureMode) {
+        viewModel.companion?.setBackground(isInPictureInPictureMode)
+        onStopOrDispose { viewModel.companion?.setBackground(true) }
+    }
+
     fun openPlayerMenu(menu: TvPlayerMenu) {
+        // Reads how the film stood before the panel pauses it. A room's and a group's film is not ours to pause.
+        if (menu == TvPlayerMenu.CatchUp) viewModel.openCompanion(mayPause = watchParty == null && !inGroup)
         hudMenu = menu
         playbackDetail = null
         viewModel.openHUD()
@@ -963,6 +980,8 @@ fun TvPlayerScreen(
         if (!hudWasOpen) return@LaunchedEffect
         hudWasOpen = false
         playbackDetail = null
+        // However the panel closed: Back, Next Up, a lost button.
+        viewModel.closeCompanion()
         val current = viewModel.uiState.value
         if (!current.showControls || current.showNextUp) return@LaunchedEffect
         val target = tvTransportTargetAfterMenu(menu = hudMenu, menus = latestPlayerMenus)
@@ -2921,6 +2940,7 @@ fun TvPlayerScreen(
                         eyebrow = tvPlayerEyebrow(state),
                         menus = playerMenus,
                         openMenu = hudMenu.takeIf { state.hudOpen },
+                        catchUp = companionState.offer,
                         playbackDetail = playbackDetail,
                         onOpenMenu = { menu -> openPlayerMenu(menu) },
                         onTransportFocusChanged = { focused -> transportRowHasFocus = focused },
@@ -3018,6 +3038,25 @@ fun TvPlayerScreen(
                             onSelectFileVersion = viewModel::onSelectFileVersion,
                             // A Watch Party plays one exact file at 1x.
                             versionAndSpeedControlsVisible = watchParty == null,
+                            companionReader = { back ->
+                                viewModel.companion?.let { companion ->
+                                    TvCompanionReader(
+                                        state = companionState,
+                                        companion = companion,
+                                        canSeek = canSeekInRoom,
+                                        back = back,
+                                        onPlayFrom = { seconds ->
+                                            // In a room or a group the seek is everyone's, and so is their play state.
+                                            viewModel.leaveCompanionToPlay(mayPlay = watchParty == null && !inGroup)
+                                            if (watchParty != null) {
+                                                watchParty.seek(seconds)
+                                            } else if (!devices.transport(viewModel.uiState.value.sessionId, "seek", seconds)) {
+                                                viewModel.seekImmediate(seconds)
+                                            }
+                                        },
+                                    )
+                                }
+                            },
                             speedControlsVisible = watchParty == null && !inGroup,
                             subtitlePresentation = subtitlePresentation,
                             secondarySubtitles = buildTvSecondarySubtitleOptions(
@@ -3724,6 +3763,7 @@ private fun TvPlayerIdleOverlay(
     openMenu: TvPlayerMenu?,
     playbackDetail: TvPlaybackDetail?,
     onOpenMenu: (TvPlayerMenu) -> Unit,
+    catchUp: CompanionOffer,
     onTransportFocusChanged: (Boolean) -> Unit,
     positionSec: Double,
     durationSec: Double,
@@ -3986,6 +4026,7 @@ private fun TvPlayerIdleOverlay(
                     menus = menus,
                     openMenu = openMenu,
                     onOpenMenu = onOpenMenu,
+                    catchUp = catchUp,
                     onUpNext = onUpNext,
                     onClose = onClose,
                     focus = transportFocus,

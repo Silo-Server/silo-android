@@ -10,6 +10,8 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 
 class PlaybackRepository(private val sequenced: SequencedPlayback) {
     suspend fun controlOwner(sessionId: String): Pair<AuthScopeSnapshot, String?>? = sequenced.controlOwner(sessionId)
+    /** See [SequencedPlayback.attemptId]. */
+    suspend fun attemptId(sessionId: String): String? = sequenced.attemptId(sessionId)
     fun isSequenced(sessionId: String): Boolean = sequenced.owns(sessionId)
     fun hasPendingReplan(sessionId: String): Boolean = sequenced.hasPendingReplan(sessionId)
     fun latestAcknowledgedReplan(sessionId: String): AcknowledgedReplanV3? = sequenced.latestAcknowledgedReplan(sessionId)

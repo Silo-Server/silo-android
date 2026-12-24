@@ -4903,6 +4903,9 @@ open class PlaybackSessionManager(
 
     open fun isSequenced(sessionId: String): Boolean = playbackRepository.isSequenced(sessionId)
 
+    /** The playback attempt behind a live [sessionId], which a Watch Companion request names. */
+    suspend fun attemptId(sessionId: String): String? = playbackRepository.attemptId(sessionId)
+
     /**
      * Reports the current playback position to the server.
      * Called periodically (every ~10 seconds) during active playback.

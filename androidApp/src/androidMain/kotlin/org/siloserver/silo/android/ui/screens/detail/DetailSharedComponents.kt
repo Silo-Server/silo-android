@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import androidx.compose.material.icons.rounded.AutoAwesome
+import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.android.ui.metadata.*
 import org.siloserver.silo.common.episodegaps.SeasonPickerModel
 import org.siloserver.silo.common.episodegaps.iconTint
@@ -1496,6 +1498,22 @@ internal fun TitleMenuActions(
     }
     NotInterestedActionRow(detail.contentId, detail.type, detail.userState?.notInterested, dismiss)
 }
+
+/** Opens Catch Me Up, a recap of the story up to where the viewer stopped. */
+@Composable
+internal fun CatchMeUpRow(onClick: () -> Unit, dismiss: () -> Unit) {
+    MediaActionRow(
+        text = stringResource(CommonR.string.watchCompanion_catchMeUp_action),
+        icon = Icons.Rounded.AutoAwesome,
+        onClick = {
+            dismiss()
+            onClick()
+        },
+    )
+}
+
+/** Catch Me Up for an episode card's menu, or null when that episode has none. */
+internal val LocalEpisodeCatchMeUp = compositionLocalOf<(EpisodeListItem) -> (() -> Unit)?> { { null } }
 
 @Composable
 internal fun DetailPartyActionRow(action: DetailPartyAction, dismiss: () -> Unit) {
