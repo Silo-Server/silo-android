@@ -107,6 +107,10 @@ internal fun NavHostController.tabOfPage(entry: NavBackStackEntry): Tab? {
     return if (index < 0) null else tabOfPage(pages.take(index + 1).map { it.destination.route })
 }
 
+/** Whether the page [above] opened from [below] and both show the same tab bar. [above] may have closed already. */
+internal fun NavHostController.sharesTabBar(below: NavBackStackEntry, above: NavBackStackEntry): Boolean =
+    above.destination.route in PagesInsideTabs && tabOfPage(below) != null
+
 /** A destination that opens inside a tab: it keeps the tab bar unless something below it already covers the tabs. */
 internal fun NavGraphBuilder.tabPage(
     navController: NavHostController,

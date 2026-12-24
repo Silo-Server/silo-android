@@ -272,10 +272,6 @@ private val AudiobookSessionEndingRoutes: Set<String> = setOf(
 /** Page-to-page cross-fade duration (ms). Snappier than Compose Nav's 700ms default. */
 private const val PageFadeDurationMs = 200
 
-/** Both ends of this navigation are pages of the tab bar. */
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.switchesTabs(): Boolean =
-    listOf(initialState, targetState).all { entry -> entry.destination.route?.let(::tabForRoute) != null }
-
 /** Longest the Profile Selection cover stays up while Who's Watching replaces the previous profile's screens. */
 private const val PROFILE_COVER_MAX_MS = 2_000L
 
@@ -426,7 +422,13 @@ fun AppNavigation(
             signOutViewModel.onPagesClosed()
         }
     }
-    val switchTab = rememberTabSwitch(navController) {
+    // The pages last swapped by a tab switch. A tab can come back with pages
+    // open in it, so their routes alone do not tell a switch from a push.
+    var lastTabSwitch by remember { mutableStateOf<Pair<String?, String?>?>(null) }
+    fun AnimatedContentTransitionScope<NavBackStackEntry>.switchesTabs(): Boolean =
+        lastTabSwitch == Pair(initialState.id, targetState.id) ||
+            listOf(initialState, targetState).all { entry -> entry.destination.route?.let(::tabForRoute) != null }
+    val switchTab = rememberTabSwitch(navController, onSwitched = { from, to -> lastTabSwitch = Pair(from, to) }) {
         serverRegistry.activeEntry.value?.let { Triple(it.id, it.accountId, it.profileId) }
     }
     val diagnosticsViewModel = koinViewModel<DiagnosticsViewModel>()
@@ -1136,10 +1138,21 @@ fun AppNavigation(
             if (switchesTabs()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
         },
         exitTransition = {
-            if (switchesTabs()) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+            when {
+                switchesTabs() -> ExitTransition.None
+                // Stays whole under the page fading in, and so does the bar they share.
+                navController.sharesTabBar(below = initialState, above = targetState) -> ExitTransition.KeepUntilTransitionsFinished
+                else -> fadeOut(tween(PageFadeDurationMs))
+            }
         },
         popEnterTransition = {
-            if (switchesTabs() || detailPull?.owns(initialState) == true) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+            if (switchesTabs() || detailPull?.owns(initialState) == true ||
+                navController.sharesTabBar(below = targetState, above = initialState)
+            ) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(PageFadeDurationMs))
+            }
         },
         popExitTransition = {
             if (switchesTabs() || detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
@@ -1148,7 +1161,13 @@ fun AppNavigation(
         // rectangle. A detail page slides off the page below it instead, and
         // other pages keep the usual fades.
         predictivePopEnterTransition = {
-            if (switchesTabs() || leavesDetailPage()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+            if (switchesTabs() || leavesDetailPage() ||
+                navController.sharesTabBar(below = targetState, above = initialState)
+            ) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(PageFadeDurationMs))
+            }
         },
         predictivePopExitTransition = { swipeEdge ->
             when {

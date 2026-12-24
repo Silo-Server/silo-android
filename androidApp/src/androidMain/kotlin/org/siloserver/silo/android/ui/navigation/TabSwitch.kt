@@ -33,13 +33,19 @@ internal val LocalAccountIsChanging = staticCompositionLocalOf<() -> Boolean> { 
  * bring back the search, filters and titles of whoever used Silo before.
  */
 @Composable
-internal fun rememberTabSwitch(navController: NavHostController, person: () -> Serializable?): (String) -> Unit {
+internal fun rememberTabSwitch(
+    navController: NavHostController,
+    /** Told the ids of the page that was open and the one that opened. */
+    onSwitched: (from: String?, to: String?) -> Unit = { _, _ -> },
+    person: () -> Serializable?,
+): (String) -> Unit {
     val currentPerson by rememberUpdatedState(person)
     var keptFor by rememberSaveable { mutableStateOf<Serializable?>(null) }
     // The bottom tab, usually Home, from when it is left until a tap opens it again.
     var bottomTabLeft by rememberSaveable { mutableStateOf<String?>(null) }
     return remember(navController) {
         { route ->
+            val from = navController.currentBackStackEntry?.id
             val now = currentPerson()
             if (now != keptFor) {
                 navController.forgetKept(Tab.entries.map { it.route })
@@ -62,6 +68,7 @@ internal fun rememberTabSwitch(navController: NavHostController, person: () -> S
                 launchSingleTop = true
                 restoreState = true
             }
+            onSwitched(from, navController.currentBackStackEntry?.id)
         }
     }
 }
