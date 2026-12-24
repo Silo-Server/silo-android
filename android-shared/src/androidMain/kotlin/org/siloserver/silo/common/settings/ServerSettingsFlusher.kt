@@ -220,6 +220,11 @@ private sealed class PendingOp {
         val profileGated: Boolean = false,
         val replacedSet: Set? = null,
         override val held: Boolean = false,
+        /**
+         * The whole-profile value already saved, which this device's row hides
+         * until this clear lands. For showing only: it is never sent again.
+         */
+        val savedValue: String? = null,
     ) : PendingOp()
 
     /** Whether sending this op deletes the device row for its key. */
@@ -578,7 +583,13 @@ class DefaultServerSettingsFlusher(
         restoreLocked(owner)
         (inFlight + pending).entries
             .filter { (slot, _) -> slot.owner == owner.ownerKey && slot.profileLevel && slot.key in keys }
-            .mapNotNull { (slot, op) -> (op as? PendingOp.Set)?.let { slot.key to it.value } }
+            .mapNotNull { (slot, op) ->
+                val value = when (op) {
+                    is PendingOp.Set -> op.value
+                    is PendingOp.Delete -> op.savedValue
+                }
+                value?.let { slot.key to it }
+            }
             .toMap()
     }
 
@@ -843,7 +854,7 @@ class DefaultServerSettingsFlusher(
             // the app closes during the clear or what follows a save throws, so
             // the save leaves the queue first.
             is ApiResult.Success -> {
-                val clear = if (target.clearDevice) PendingOp.Delete(op.serverUrl, op.authority) else null
+                val clear = if (target.clearDevice) PendingOp.Delete(op.serverUrl, op.authority, savedValue = op.value) else null
                 synchronized(lock) {
                     if (clear != null) inFlight[slot] = clear else inFlight.remove(slot)
                     changedLocked(slot.owner)
