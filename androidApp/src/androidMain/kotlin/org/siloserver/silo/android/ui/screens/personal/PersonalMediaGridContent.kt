@@ -404,6 +404,16 @@ fun MediaGridItem(
                 watchStatus = CardWatchStatus.of(userState),
             )
             DownloadedMark(item.contentId)
+
+            // In the artwork box: an open menu adds an empty child, which the spaced Column would add a gap for.
+            MediaCardContextMenu(
+                menu = menu,
+                actions = actions,
+                isPlayed = userState.played,
+                isFavorite = userState.isFavorite,
+                isNotInterested = userState.notInterested,
+                isInWatchlist = userState.inWatchlist,
+            )
         }
 
         androidx.compose.material3.Text(
@@ -427,14 +437,5 @@ fun MediaGridItem(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-
-        MediaCardContextMenu(
-            menu = menu,
-            actions = actions,
-            isPlayed = userState.played,
-            isFavorite = userState.isFavorite,
-            isNotInterested = userState.notInterested,
-            isInWatchlist = userState.inWatchlist,
-        )
     }
 }
