@@ -139,7 +139,8 @@ class DefaultDiagnosticsCoordinator(
         identityTransitions.installGate { transition ->
             // IdentityTransitionBarrier owns the outer lock. Keeping privacy
             // revocation inside it establishes one global order: identity, then
-            // diagnostics transport. Uploaders use the same order.
+            // diagnostics transport. Uploaders use the same order, and the
+            // revocation stops a running upload rather than waiting for it.
             privacyBarrier.withRevocation {
                 val mirroredScope = currentPurgeScope.get()
                 val purgeScope = mirroredScope ?: settings.cachedContext()?.toPurgeScope()

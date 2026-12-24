@@ -1,28 +1,39 @@
 package org.siloserver.silo.common.diagnostics
 
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Orders diagnostics transport against user-visible privacy revocations.
  *
- * A transport that wins this lease may finish before Turn Off, Delete, or a
- * destination/identity change returns. A revocation that wins first commits
- * its policy and erasure work before a later transport can revalidate, so no
- * new request can begin after the revocation has completed.
+ * A request is [admit]ted inside [withTransport], after the checks that allow
+ * it, and then runs outside it. A revocation (Turn Off, Delete, or a
+ * destination or identity change) stops every admitted request and waits until
+ * it has ended before it commits its policy and erasure work. A later request
+ * has to pass the new policy, so nothing is sent once the revocation returns.
  */
 class DiagnosticsPrivacyBarrier {
     private val mutex = Mutex()
+    private val requests: MutableSet<Job> = ConcurrentHashMap.newKeySet()
 
-    suspend fun <T> withTransport(block: suspend () -> T): T = withLease(block)
+    /**
+     * Runs local checks or commits. A revocation waits for [block], and an
+     * identity change waits for the revocation, so never make a request in it.
+     */
+    suspend fun <T> withTransport(block: suspend () -> T): T = mutex.withLock { block() }
 
-    suspend fun <T> withRevocation(block: suspend () -> T): T = withLease(block)
+    /** Registers [request] for a revocation to stop. Call it inside [withTransport]. */
+    fun admit(request: Job) {
+        requests += request
+        request.invokeOnCompletion { requests -= request }
+    }
 
-    private suspend fun <T> withLease(block: suspend () -> T): T {
-        mutex.lock()
-        return try {
-            block()
-        } finally {
-            mutex.unlock()
-        }
+    suspend fun <T> withRevocation(block: suspend () -> T): T = mutex.withLock {
+        // Not toList(), which can fail when a request ends while it is copied.
+        for (request in requests) request.cancelAndJoin()
+        block()
     }
 }

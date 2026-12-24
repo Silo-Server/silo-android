@@ -3,8 +3,10 @@ package org.siloserver.silo.common.diagnostics
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Rule
@@ -364,42 +366,43 @@ class DiagnosticsUploaderTest {
     }
 
     @Test
-    fun hostedCreateRequestSerializesAgainstIdentityMutation() = runTest {
-        val fixture = hostedFixture()
+    fun identityChangeStopsTheHostedCreateRequestInsteadOfWaitingForIt() = runTest {
+        val privacy = DiagnosticsPrivacyBarrier()
+        val fixture = hostedFixture(privacyBarrier = privacy)
+        fixture.identityTransitions.installGate { privacy.withRevocation {} }
         val createStarted = CompletableDeferred<Unit>()
-        val releaseCreate = CompletableDeferred<Unit>()
-        val mutationRequested = CompletableDeferred<Unit>()
-        val mutationStarted = CompletableDeferred<Unit>()
-        var createReturned = false
         fixture.api.beforeCreateReport = {
             createStarted.complete(Unit)
-            releaseCreate.await()
-            createReturned = true
+            awaitCancellation()
         }
 
         val uploading = async { fixture.uploader.upload(fixture.report.id) }
         createStarted.await()
-        val transition = async {
-            mutationRequested.complete(Unit)
-            fixture.identityTransitions.changing(IdentityTransitionKind.SERVER_SWITCH) {
-                assertTrue(createReturned, "identity mutation must wait for the guarded create request")
-                mutationStarted.complete(Unit)
-                fixture.identity.current = fixture.identity.current?.copy(
-                    binding = DiagnosticsBinding(HOSTED_DIAGNOSTICS_COLLECTOR_ID, "different-server-account"),
-                    ownershipGeneration = fixture.identityTransitions.generation.value,
-                )
-            }
-        }
-        mutationRequested.await()
-        runCurrent()
-        assertFalse(mutationStarted.isCompleted)
+        withTimeout(1_000) { fixture.identityTransitions.changing(IdentityTransitionKind.SERVER_SWITCH) {} }
 
-        releaseCreate.complete(Unit)
         assertEquals(DiagnosticsUploadDecision.KeptIdentityChanged, uploading.await())
-        transition.await()
-        assertEquals(1, fixture.api.createReportIds.size)
-        assertTrue(fixture.api.uploadReportIds.isEmpty(), "PUT must not start after identity mutation wins")
-        assertTrue(mutationStarted.isCompleted)
+        assertTrue(fixture.api.uploadReportIds.isEmpty(), "PUT must not start after the identity changed")
+        assertNotNull(fixture.store.load(fixture.report.id))
+    }
+
+    @Test
+    fun turningDiagnosticsOffStopsASelfHostedUploadAndNeverRepeatsIt() = runTest {
+        val privacy = DiagnosticsPrivacyBarrier()
+        val fixture = fixture(privacyBarrier = privacy)
+        val uploadStarted = CompletableDeferred<Unit>()
+        fixture.api.onUploadSuspending = {
+            uploadStarted.complete(Unit)
+            awaitCancellation()
+        }
+
+        val uploading = async { fixture.uploader.upload(fixture.report.id) }
+        uploadStarted.await()
+        withTimeout(1_000) { privacy.withRevocation {} }
+
+        assertEquals(DiagnosticsUploadDecision.KeptUncertain, uploading.await())
+        fixture.api.onUploadSuspending = {}
+        assertEquals(DiagnosticsUploadDecision.KeptUncertain, fixture.uploader.upload(fixture.report.id))
+        assertEquals(0, fixture.api.uploadCalls)
     }
 
     @Test
@@ -586,6 +589,7 @@ class DiagnosticsUploaderTest {
             "installation-1",
             "installation-token",
         ),
+        privacyBarrier: DiagnosticsPrivacyBarrier = DiagnosticsPrivacyBarrier(),
     ): HostedFixture {
         val store = FilePendingReportStore(
             temporaryFolder.newFolder(),
@@ -649,6 +653,7 @@ class DiagnosticsUploaderTest {
             reports = store,
             identity = identity,
             identityTransitions = identityTransitions,
+            privacyBarrier = privacyBarrier,
             bundleBuilder = FileDiagnosticsBundleBuilder(),
             api = FakeDiagnosticsApi(),
             hostedApi = hostedApi,
@@ -676,6 +681,7 @@ class DiagnosticsUploaderTest {
 
     private fun fixture(
         tokens: DiagnosticsRedactionTokenProvider = DiagnosticsRedactionTokenProvider { listOf("secret-token") },
+        privacyBarrier: DiagnosticsPrivacyBarrier = DiagnosticsPrivacyBarrier(),
     ): Fixture {
         val store = FilePendingReportStore(
             noBackupFilesDir = temporaryFolder.newFolder(),
@@ -702,6 +708,7 @@ class DiagnosticsUploaderTest {
             reports = store,
             identity = identity,
             identityTransitions = identityTransitions,
+            privacyBarrier = privacyBarrier,
             bundleBuilder = builder,
             api = api,
             redactionTokens = tokens,
