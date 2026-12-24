@@ -22,6 +22,7 @@ import org.siloserver.silo.android.ui.components.SiloDialog
 import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.collections.mayHaveApplied
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.uiText

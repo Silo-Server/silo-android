@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.collections
 
+import org.siloserver.silo.common.collections.mayHaveApplied
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.detailedErrorText

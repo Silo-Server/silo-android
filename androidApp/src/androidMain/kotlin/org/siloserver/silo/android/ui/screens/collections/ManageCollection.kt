@@ -113,7 +113,8 @@ internal fun ManageCollectionDialog(state: CollectionDetailUiState, viewModel: C
             // The named "Delete X?" strings say "profile" in some languages.
             title = stringResource(CommonR.string.profiles_delete_action),
             message = listOfNotNull(
-                state.title,
+                // Read with the version Delete sends; a page refresh can still change the page's title.
+                state.draftName,
                 stringResource(CommonR.string.profiles_delete_cannotUndo),
                 state.dialogError?.text(),
             ).joinToString("\n\n"),

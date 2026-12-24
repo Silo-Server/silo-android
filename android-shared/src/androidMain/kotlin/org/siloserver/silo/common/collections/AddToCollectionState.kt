@@ -154,7 +154,7 @@ class AddToCollectionState(
 }
 
 /** The server may have applied a write whose answer was lost. Check before sending it again. */
-internal fun ApiResult<*>.mayHaveApplied() = this is ApiResult.NetworkError ||
+fun ApiResult<*>.mayHaveApplied() = this is ApiResult.NetworkError ||
     (this is ApiResult.Error && (code >= 500 || code == 408 || error == "invalid_response"))
 
 private fun ApiResult<*>.invalidatesPicker() = this is ApiResult.Error &&
