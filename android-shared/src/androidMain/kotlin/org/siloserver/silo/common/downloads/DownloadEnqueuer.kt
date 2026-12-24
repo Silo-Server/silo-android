@@ -2,8 +2,12 @@ package org.siloserver.silo.common.downloads
 
 import android.content.Context
 import android.util.Log
+import java.util.UUID
 import org.siloserver.silo.common.R
+import androidx.work.Operation
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import androidx.work.WorkQuery
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.settings.PlayerSettingsStore
@@ -25,7 +29,10 @@ import org.siloserver.silo.repository.DownloadsRepository
 import org.siloserver.silo.repository.ProfileRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
@@ -402,6 +409,68 @@ class DownloadEnqueuer(
         )
     }
 
+    private val networkRule = Mutex()
+
+    /**
+     * Gives the unfinished downloads of one profile the network rule its "Wi-Fi
+     * only" setting asks for now. A job can't be read back from WorkManager, so
+     * each one is rebuilt from its saved row. One without a row, or queued by
+     * another sign-in, is left as it is: it must not continue as this one.
+     * One call at a time, so the last one to finish read the latest setting.
+     */
+    suspend fun applyNetworkRule(scope: CancelScope) = networkRule.withLock {
+        val authority = authorities?.snapshotDurableLoginAuthority() ?: return@withLock
+        val owner = authority.scope
+        if (owner.serverId != scope.serverId || owner.accountId.orEmpty() != scope.accountId || owner.profileId != scope.profileId) return@withLock
+        val deviceId = devices?.current()?.id ?: return@withLock
+        val wifiOnly = playerSettingsStore.downloadsWifiOnlyFlow.first()
+        val ownerTag = DownloadWorker.ownerTag(authority.loginId, owner.serverUrl, deviceId)
+        val outdated = withContext(Dispatchers.IO) {
+            WorkManager.getInstance(context)
+                .getWorkInfos(WorkQuery.fromStates(WorkInfo.State.ENQUEUED, WorkInfo.State.RUNNING, WorkInfo.State.BLOCKED))
+                .get()
+        }.filter { ownerTag in it.tags && it.constraints.requiredNetworkType != DownloadWorker.networkRule(wifiOnly) }
+        if (outdated.isEmpty()) return@withLock
+        for (saved in metadataStore.listSidecars(scope.serverId, scope.accountId, scope.profileId)) {
+            val job = outdated.firstOrNull { DownloadWorker.tagFor(saved.record.id) in it.tags } ?: continue
+            val request = transferRequest(
+                saved, saved.notificationTitle(), scope.serverId, scope.accountId, scope.profileId,
+                wifiOnly, deviceId, authority, workId = job.id,
+            )
+            transitions?.withCurrentGeneration(owner.identityGeneration) {
+                DownloadWorker.updateNetworkRule(context, saved.record.id, request)
+            } ?: return@withLock
+        }
+    }
+
+    private fun transferRequest(
+        sidecar: DownloadSidecar,
+        displayTitle: String,
+        serverId: String,
+        accountId: String,
+        profileId: String,
+        wifiOnly: Boolean,
+        deviceId: String?,
+        authority: org.siloserver.silo.network.DurableLoginAuthority?,
+        workId: UUID? = null,
+    ) = DownloadWorker.request(
+        downloadId = sidecar.record.id,
+        fileId = sidecar.record.mediaFileId,
+        serverId = serverId,
+        accountId = accountId,
+        profileId = profileId,
+        fileName = sidecar.fileName,
+        container = sidecar.container,
+        mediaType = sidecar.mediaType,
+        displayTitle = displayTitle,
+        wifiOnly = wifiOnly,
+        deviceId = deviceId,
+        loginId = authority?.loginId,
+        origin = authority?.scope?.serverUrl,
+        revision = sidecar.record.revision,
+        workId = workId,
+    )
+
     /**
      * Common tail: persists the sidecar and kicks off the
      * [DownloadWorker]. Pulls (serverId, accountId, profileId, wifiOnly) here once so
@@ -425,33 +494,20 @@ class DownloadEnqueuer(
         val deviceId = devices?.current()?.id
         check(authority == null || !deviceId.isNullOrBlank()) { "The download device is unavailable" }
         fun enqueue() = DownloadWorker.enqueue(
-            context = context,
-            downloadId = record.id,
-            fileId = record.mediaFileId,
-            serverId = serverId,
-            accountId = accountId,
-            profileId = profileId,
-            fileName = sidecar.fileName,
-            container = sidecar.container,
-            mediaType = sidecar.mediaType,
-            displayTitle = displayTitle,
-            wifiOnly = wifiOnly,
-            deviceId = deviceId,
-            loginId = authority?.loginId,
-            origin = authority?.scope?.serverUrl,
-            revision = record.revision,
+            context,
+            record.id,
+            transferRequest(sidecar, displayTitle, serverId, accountId, profileId, wifiOnly, deviceId, authority),
         )
         // The Room metadata row is what makes the download visible in the
         // Downloads tab (it's the source of truth there). A write failure would
         // create an invisible download — log loudly. (Recovery: the worker
         // re-asserts the row on status transitions; full create-if-missing is a
         // tracked follow-up.)
-        suspend fun persistAndEnqueue() {
+        suspend fun persistAndEnqueue(): Operation {
             if (restartOf == null) {
                 repository.upsertLocal(record)
                 metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
-                enqueue()
-                return
+                return enqueue()
             }
             check(metadataStore.readSidecar(serverId, accountId, profileId, record.mediaFileId)?.record?.id == restartOf.record.id) {
                 "The saved download changed"
@@ -461,12 +517,25 @@ class DownloadEnqueuer(
             val notQueued = record.withWorkerStatus(restartOf.record.status)
             metadataStore.writeSidecar(serverId, accountId, profileId, sidecar.copy(record = notQueued, failureCode = restartOf.failureCode))
             repository.upsertLocal(notQueued, replacing = restartOf.record.id)
-            enqueue().awaitCommit()
+            val queued = enqueue()
+            queued.awaitCommit()
             // The job writes the row under this same lock, so only after this.
             metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
             repository.upsertLocal(record)
+            return queued
         }
-        checkNotNull(whileOwner(authority) { persistAndEnqueue() }) { "The download owner changed" }
+        // The row, the job and its network rule belong together: a caller that
+        // leaves doesn't stop this halfway.
+        withContext(NonCancellable) {
+            val queued = checkNotNull(whileOwner(authority) { persistAndEnqueue() }) { "The download owner changed" }
+            // A setting changed since it was read above may have missed this job.
+            try {
+                queued.awaitCommit()
+                if (playerSettingsStore.downloadsWifiOnlyFlow.first() != wifiOnly) applyNetworkRule(CancelScope(serverId, profileId, accountId))
+            } catch (e: Exception) {
+                Log.w(TAG, "could not check the network rule id=${record.id}", e)
+            }
+        }
     }
 
     /** The title a download's notification shows, from what was saved with it. */

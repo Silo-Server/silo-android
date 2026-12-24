@@ -436,6 +436,7 @@ val androidModule = module {
             devices = get(),
             transitions = get(),
             gate = get(),
+            settings = get(),
         )
     }
     worker {

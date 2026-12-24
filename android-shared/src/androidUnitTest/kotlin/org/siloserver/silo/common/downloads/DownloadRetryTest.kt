@@ -84,6 +84,9 @@ class DownloadRetryTest {
     private val login = FakeLogin()
     private val transitions = DefaultIdentityTransitionBarrier()
     private val repository = DownloadsRepository(server, authorities = login, devices = login, identityTransitions = transitions)
+    private val settings = object : PlayerSettingsStore by notFaked<PlayerSettingsStore>() {
+        override val downloadsWifiOnlyFlow = flowOf(true)
+    }
     private val config = Configuration.Builder().build()
     private val tasks = WorkManagerTaskExecutor(Runnable::run)
 
@@ -99,9 +102,7 @@ class DownloadRetryTest {
             profileRepository = object : ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), TokenManagerImpl()) {
                 override suspend fun getActiveProfileId() = login.profile
             },
-            playerSettingsStore = object : PlayerSettingsStore by notFaked<PlayerSettingsStore>() {
-                override val downloadsWifiOnlyFlow = flowOf(true)
-            },
+            playerSettingsStore = settings,
             catalogRepository = CatalogRepository(CatalogApi(http)),
             storage = files,
             metadataStore = rows,
@@ -192,6 +193,24 @@ class DownloadRetryTest {
     }
 
     @Test
+    fun `a partial with no bytes left to fetch is published only at the size the server names`() = runBlocking {
+        for ((serverSize, complete) in listOf(100 to true, 90 to false)) {
+            val partial = partial(100)
+            save(record("old", "failed"), localUri = partial)
+            server.created = record("old", "ready")
+            assertIs<ApiResult.Success<Unit>>(enqueuer.retry("old", FILE, SCOPE))
+
+            val result = runJob("old") {
+                respond(ByteArray(0), HttpStatusCode.RequestedRangeNotSatisfiable, headersOf(HttpHeaders.ContentRange, "bytes */$serverSize"))
+            }
+
+            assertEquals(complete, result is ListenableWorker.Result.Success)
+            assertEquals(complete, saved().record.status == "completed")
+            assertEquals(if (complete) 100L else 0L, files.totalBytesUsed())
+        }
+    }
+
+    @Test
     fun `saved bytes are kept for the same entry and deleted for another`() = runBlocking {
         for ((created, kept) in listOf(record("old", "ready") to 100L, record("old", "ready", revision = 2) to 0L, record("new", "ready") to 0L)) {
             val partial = partial(100)
@@ -251,6 +270,7 @@ class DownloadRetryTest {
             transitions = transitions,
             devices = login,
             gate = ApiV2Gate.Unrestricted,
+            settings = settings,
         ).doWork()
     }
 

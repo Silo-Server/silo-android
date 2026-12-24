@@ -11,6 +11,7 @@ import android.os.Build
 import android.util.Log
 import org.siloserver.silo.common.diagnostics.DiagnosticsDownloadLogger
 import org.siloserver.silo.common.i18n.AppLocales
+import org.siloserver.silo.common.settings.PlayerSettingsStore
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
@@ -19,6 +20,7 @@ import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.Operation
 import androidx.work.OutOfQuotaPolicy
@@ -48,11 +50,17 @@ import io.ktor.utils.io.jvm.javaio.toInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.URLDecoder
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import org.siloserver.silo.common.i18n.LocaleFormat
 
@@ -98,6 +106,7 @@ class DownloadWorker(
     private val transitions: IdentityTransitionBarrier? = null,
     private val devices: DeviceMetadataProvider? = null,
     private val gate: org.siloserver.silo.network.apiv2.ApiV2Gate,
+    private val settings: PlayerSettingsStore,
 ) : CoroutineWorker(appContext, params) {
 
     /**
@@ -124,6 +133,27 @@ class DownloadWorker(
         requireOwner()
         val authority = transferAuthority ?: return block()
         return transitions?.withCurrentGeneration(authority.scope.identityGeneration) { block() } ?: throw DownloadOwnerChanged()
+    }
+
+    /**
+     * Runs [transfer], and ends it like a lost connection once the owner allows
+     * Wi-Fi only. WorkManager holds a run to the rule it started with, so only
+     * one that started on any network has to watch the setting. The next run
+     * waits for Wi-Fi: [updateNetworkRule] gives the job its new rule.
+     */
+    private suspend fun untilWifiOnly(transfer: suspend () -> Result): Result {
+        // A job queued by an older version doesn't say, and keeps its rule.
+        if (inputData.getBoolean(KEY_WIFI_ONLY, true)) return transfer()
+        val wifiOnly = settings.downloadsWifiOnlyFlow
+        fun stop(): Nothing = throw IOException("waiting for Wi-Fi")
+        if (wifiOnly.first()) stop()
+        return coroutineScope {
+            val watch = launch {
+                wifiOnly.first { it }
+                stop()
+            }
+            transfer().also { watch.cancel() }
+        }
     }
 
     private suspend fun uiPushAllowed(serverId: String, profileId: String): Boolean {
@@ -215,7 +245,7 @@ class DownloadWorker(
         // completed file and its queued completion report.
         var mediaPublished = false
 
-        try {
+        try { untilWifiOnly {
             var existing = runCatching { metadataStore.readSidecar(serverId, accountId, profileId, fileId) }.getOrNull()
             // A stopped capture resumes from the completed local file, including
             // legacy rows whose original transfer revision is unknown.
@@ -235,7 +265,7 @@ class DownloadWorker(
                 if (existing.offlineTracks == null) {
                     captureOfflineTracks(downloadId, serverId, profileId, fileId, mediaType)
                 }
-                return@withContext Result.success()
+                return@untilWifiOnly Result.success()
             }
             // Old WorkManager jobs have no revision input. Resolve it as their owner
             // and save it in Room so another attempt does not depend on a UI cache.
@@ -245,7 +275,7 @@ class DownloadWorker(
                     is ApiResult.Success -> {
                         val row = result.data
                         val sidecar = existing?.takeIf { it.record.id == downloadId }
-                            ?: return@withContext Result.failure()
+                            ?: return@untilWifiOnly Result.failure()
                         // Unversioned partial bytes cannot prove which registry target
                         // they came from. Start fresh before adopting this revision.
                         val restarted = sidecar.copy(
@@ -264,8 +294,8 @@ class DownloadWorker(
                         existing = restarted
                         checkNotNull(row.revision)
                     }
-                    is ApiResult.NetworkError -> return@withContext Result.retry()
-                    is ApiResult.Error -> return@withContext endOrRetry(
+                    is ApiResult.NetworkError -> return@untilWifiOnly Result.retry()
+                    is ApiResult.Error -> return@untilWifiOnly endOrRetry(
                         downloadEntryState(result), downloadId, serverId, profileId, fileId, activeUri,
                     )
                 }
@@ -306,9 +336,15 @@ class DownloadWorker(
                 }
             }.execute { response ->
                 requireOwner()
-                // 416 = our partial is invalid against the current server file
-                // (shrank/changed). Drop it and retry fresh (no Range next time).
+                // 416 = the server's file has nothing after our last byte.
                 if (canResume && response.status == HttpStatusCode.RequestedRangeNotSatisfiable) {
+                    // If it has the size of ours, ours is complete and only has to be
+                    // published: for a changed file, If-Range gets a 200 instead.
+                    if (unsatisfiedRangeTotal(response.headers[HttpHeaders.ContentRange]) == resumeFrom) {
+                        activeUri = resumeUri
+                        DownloadStorageLimit.markWaiting(downloadId, false)
+                        return@execute
+                    }
                     // Drop the partial; partialSize→0 makes the retry a fresh GET.
                     ownedWrite { storage.delete(serverId, accountId, profileId, fileId); true }
                     throw IOException("range not satisfiable — restarting fresh")
@@ -429,7 +465,8 @@ class DownloadWorker(
             // longer exists, and WorkManager would not retry a terminal result.
             // The enqueuer wrote title + poster; only status, size, final URI
             // and the (now moot) resume validator change here.
-            ownedWrite {
+            // A stop waits for both, or the row would keep the staged URI too.
+            withContext(NonCancellable) { ownedWrite {
                 val finalUri = savingFile { storage.completeWrite(pendingUri) }
                 writeSidecarStatus(
                     serverId, profileId, fileId,
@@ -441,7 +478,7 @@ class DownloadWorker(
                     revision = revision,
                 )
                 true
-            }
+            } }
             mediaPublished = true
             Log.i(TAG, "doWork success id=$downloadId bytes=$finalBytes")
             DiagnosticsDownloadLogger.event("download completed")
@@ -465,7 +502,7 @@ class DownloadWorker(
             reportStatus(downloadId, DownloadStatus.Completed, completedAtMs, revision, serverId, profileId)
             captureOfflineTracks(downloadId, serverId, profileId, fileId, mediaType)
             Result.success(workDataOf(KEY_BYTES_WRITTEN to finalBytes, KEY_TOTAL_BYTES to finalBytes))
-        } catch (_: StorageLimitReached) {
+        } } catch (_: StorageLimitReached) {
             // Keep the validator and the partial, just like a recoverable connection loss.
             DownloadStorageLimit.markWaiting(downloadId, true)
             Result.retry()
@@ -588,6 +625,8 @@ class DownloadWorker(
                 } ?: return
                 val tracks = assets.tracks
                 val artwork = assets.artwork
+                // A stopped capture is incomplete: leave the row for the next run.
+                currentCoroutineContext().ensureActive()
                 ownedWrite {
                     val existing = metadataStore.readSidecar(serverId, accountId, profileId, fileId)
                         ?.takeIf { it.record.id == downloadId }
@@ -872,6 +911,7 @@ class DownloadWorker(
         const val KEY_MEDIA_TYPE = "media_type"
         const val KEY_DISPLAY_TITLE = "display_title"
         const val KEY_REVISION = "revision"
+        const val KEY_WIFI_ONLY = "wifi_only"
         const val KEY_BYTES_WRITTEN = "bytes"
         const val KEY_TOTAL_BYTES = "total"
 
@@ -899,19 +939,25 @@ class DownloadWorker(
         internal fun downloadIdFromTag(tag: String): String? =
             tag.takeIf { it.startsWith(TAG_PREFIX) }?.removePrefix(TAG_PREFIX)
 
+        /**
+         * Says who a job was queued as. Its input can't be read back, so this is how
+         * [updateNetworkRule] knows that rebuilding it keeps the owner [doWork] checks.
+         * Hashed, because WorkManager writes tags to the log.
+         */
+        fun ownerTag(loginId: String?, origin: String?, deviceId: String?): String =
+            "owner_" + UUID.nameUUIDFromBytes("$loginId|$origin|$deviceId".toByteArray())
+
         private fun notificationIdFor(downloadId: String): Int =
             // Stable per download, avoids collisions across concurrent workers.
             ("dl_$downloadId").hashCode() and 0x7FFFFFFF
 
         /**
-         * Enqueue a unique one-time download for [downloadId]. Caller supplies
-         * the `(serverId, accountId, profileId, fileId)` slot + a display title for
+         * The job for [downloadId]. Caller supplies the
+         * `(serverId, accountId, profileId, fileId)` slot + a display title for
          * the notification. The [wifiOnly] flag drives the work constraint.
-         *
-         * Cancel via `WorkManager.cancelAllWorkByTag(tagFor(downloadId))`.
+         * [workId] names an existing job for [updateNetworkRule].
          */
-        fun enqueue(
-            context: Context,
+        fun request(
             downloadId: String,
             fileId: Int,
             serverId: String,
@@ -926,9 +972,11 @@ class DownloadWorker(
             loginId: String? = null,
             origin: String? = null,
             revision: Int? = null,
-        ): Operation {
+            workId: UUID? = null,
+        ): OneTimeWorkRequest {
             val data = workDataOf(
                 KEY_REVISION to (revision ?: 0),
+                KEY_WIFI_ONLY to wifiOnly,
                 KEY_DEVICE_ID to deviceId,
                 KEY_LOGIN_ID to loginId,
                 KEY_ORIGIN to origin,
@@ -943,9 +991,10 @@ class DownloadWorker(
                 KEY_DISPLAY_TITLE to displayTitle,
             )
             val constraints = Constraints.Builder()
-                .setRequiredNetworkType(if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+                .setRequiredNetworkType(networkRule(wifiOnly))
                 .build()
-            val request = OneTimeWorkRequestBuilder<DownloadWorker>()
+            return OneTimeWorkRequestBuilder<DownloadWorker>()
+                .apply { workId?.let(::setId) }
                 .setInputData(data)
                 .setConstraints(constraints)
                 .apply {
@@ -961,10 +1010,30 @@ class DownloadWorker(
                 // exponentially-widening default that would over-wait a ready row.
                 .setBackoffCriteria(BackoffPolicy.LINEAR, PREPARE_BACKOFF_SECONDS, TimeUnit.SECONDS)
                 .addTag(tagFor(downloadId))
+                .addTag(ownerTag(loginId, origin, deviceId))
                 .build()
-            Log.i(TAG, "enqueue id=$downloadId fileId=$fileId wifiOnly=$wifiOnly")
+        }
+
+        fun networkRule(wifiOnly: Boolean): NetworkType = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+
+        /**
+         * Enqueues [request] as the one job for [downloadId].
+         * Cancel via `WorkManager.cancelAllWorkByTag(tagFor(downloadId))`.
+         */
+        fun enqueue(context: Context, downloadId: String, request: OneTimeWorkRequest): Operation {
+            Log.i(TAG, "enqueue id=$downloadId")
             return WorkManager.getInstance(context)
                 .enqueueUniqueWork(tagFor(downloadId), ExistingWorkPolicy.KEEP, request)
+        }
+
+        /**
+         * Replaces an unfinished job with [request], which carries its id and the
+         * new rule. It keeps its place, its attempts and its partial. A job that is
+         * running gets the rule from its next run on.
+         */
+        suspend fun updateNetworkRule(context: Context, downloadId: String, request: OneTimeWorkRequest) = withContext(Dispatchers.IO) {
+            val result = WorkManager.getInstance(context).updateWork(request).get(CANCEL_ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            Log.i(TAG, "network rule id=$downloadId result=$result")
         }
 
         fun cancel(context: Context, downloadId: String) {
@@ -1114,6 +1183,12 @@ internal fun parseContentRange(header: String?): ContentRangeInfo? {
 }
 
 private val contentRangeRegex = Regex("""(?i)^bytes\s+(\d+)-(\d+)/(\d+|\*)$""")
+
+// The file's size in a 416 answer: `Content-Range: bytes */total`.
+private fun unsatisfiedRangeTotal(header: String?): Long? =
+    unsatisfiedRangeRegex.find(header?.trim().orEmpty())?.groupValues?.get(1)?.toLongOrNull()
+
+private val unsatisfiedRangeRegex = Regex("""(?i)^bytes\s+\*/(\d+)$""")
 
 /** Strong HTTP validator for `If-Range`: a strong ETag, else `Last-Modified`.
  *  Weak ETags (`W/"…"`) are skipped — they're invalid for byte-range If-Range. */
