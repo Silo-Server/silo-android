@@ -2,6 +2,7 @@ package org.siloserver.silo.android.ui.screens.profiles
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,6 +72,8 @@ class ProfileSwitcherViewModel(
         viewModelScope.launch {
             listScope = profileRepository.captureIdentityScope()
             _uiState.update { it.copy(openProfileId = profileRepository.getActiveProfileId()) }
+            // The saved list is on screen already, and redrawing it while the sheet moves drops frames.
+            if (_uiState.value.profiles.isNotEmpty()) delay(ENTER_MS)
             loadProfiles()
         }
     }
@@ -172,6 +175,9 @@ class ProfileSwitcherViewModel(
     }
 
     private companion object {
+        /** Longer than the sheet takes to open. */
+        const val ENTER_MS = 600L
+
         /** The sheet can't be left while a choice is checked, so a silent server mustn't hold it. */
         const val RECHECK_LIMIT_MS = 4_000L
     }

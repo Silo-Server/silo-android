@@ -137,7 +137,6 @@ fun ProfileSwitcherSheet(
         title = stringResource(CommonR.string.profiles_headline),
         onDismiss = onDismiss,
         canDismiss = !busy,
-        showsHandle = true,
         leave = {
             MarqueeIconButton(
                 icon = Icons.Filled.Close,
@@ -157,6 +156,23 @@ fun ProfileSwitcherSheet(
                     onDismiss = { if (!state.isBusy) viewModel.closePin() },
                 )
             }
+        },
+        more = {
+            Accounts(
+                groups = accounts.groups,
+                openingAccountId = openingAccountId.takeIf { accounts.isWorking },
+                enabled = !busy,
+                onAccount = { card ->
+                    if (card.isCurrent && !card.account.needsSignIn) {
+                        onDismiss()
+                    } else {
+                        openingAccountId = card.account.localAccountId
+                        accountsViewModel.onAccount(card)
+                    }
+                },
+                onAddAccount = accountsViewModel::onAddAccount,
+                onAddServer = onAddServer,
+            )
         },
     ) {
         Card {
@@ -188,38 +204,40 @@ fun ProfileSwitcherSheet(
                 }
             }
         }
+    }
+}
 
-        Text(
-            stringResource(CommonR.string.accounts_title),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MarqueeColors.InkSecondary,
-            modifier = Modifier.padding(start = RowPadding, end = RowPadding, top = 24.dp, bottom = 10.dp).semantics { heading() },
-        )
-        Card {
-            // The open account first; the rest keep Change Account's order.
-            accounts.groups.flatMap { group -> group.accounts.map { group to it } }
-                .sortedByDescending { (_, card) -> card.isCurrent }
-                .forEach { (group, card) ->
-                    val id = card.account.localAccountId
-                    AccountRow(
-                        card = card,
-                        serverName = group.server.displayName,
-                        isOpening = accounts.isWorking && openingAccountId == id,
-                        enabled = !busy,
-                        onClick = {
-                            if (card.isCurrent && !card.account.needsSignIn) {
-                                onDismiss()
-                            } else {
-                                openingAccountId = id
-                                accountsViewModel.onAccount(card)
-                            }
-                        },
-                    )
-                    RowDivider()
-                }
-            AddAccountRow(accounts.groups, enabled = !busy, onAddAccount = accountsViewModel::onAddAccount, onAddServer = onAddServer)
-        }
+/** Every saved account, the open one first; the rest keep Change Account's order. */
+@Composable
+private fun Accounts(
+    groups: List<AccountServerGroup>,
+    openingAccountId: String?,
+    enabled: Boolean,
+    onAccount: (AccountCard) -> Unit,
+    onAddAccount: (serverId: String) -> Unit,
+    onAddServer: () -> Unit,
+) {
+    Text(
+        stringResource(CommonR.string.accounts_title),
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.SemiBold,
+        color = MarqueeColors.InkSecondary,
+        modifier = Modifier.padding(start = RowPadding, end = RowPadding, top = 24.dp, bottom = 10.dp).semantics { heading() },
+    )
+    Card {
+        groups.flatMap { group -> group.accounts.map { group to it } }
+            .sortedByDescending { (_, card) -> card.isCurrent }
+            .forEach { (group, card) ->
+                AccountRow(
+                    card = card,
+                    serverName = group.server.displayName,
+                    isOpening = openingAccountId == card.account.localAccountId,
+                    enabled = enabled,
+                    onClick = { onAccount(card) },
+                )
+                RowDivider()
+            }
+        AddAccountRow(groups, enabled = enabled, onAddAccount = onAddAccount, onAddServer = onAddServer)
     }
 }
 

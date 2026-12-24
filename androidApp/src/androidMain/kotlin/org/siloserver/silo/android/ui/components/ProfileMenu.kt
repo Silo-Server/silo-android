@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.material.icons.Icons
@@ -47,6 +48,12 @@ fun ProfileMenu(
     val activeAccount by serverRegistry.activeAccount.collectAsState()
     val accounts by serverRegistry.accounts.collectAsState()
     val openSwitcher = LocalProfileSwitcher.current
+    // The switcher opens once the menu has gone.
+    var opensSwitcher by remember { mutableStateOf(false) }
+    val switchProfileOrAccount = {
+        opensSwitcher = true
+        onDismissRequest()
+    }
     // The username only tells accounts apart when the server has more than one (spec §4.3).
     val username = activeAccount?.username?.takeIf { name ->
         name.isNotBlank() && accounts.count { it.serverId == activeServer?.id } > 1
@@ -59,15 +66,16 @@ fun ProfileMenu(
         expanded = expanded,
         onDismissRequest = onDismissRequest,
         modifier = Modifier.widthIn(min = 300.dp),
+        onClosed = {
+            if (opensSwitcher) openSwitcher()
+            opensSwitcher = false
+        },
     ) {
         if (activeProfile != null) {
             SiloMenuHeader(
                 title = activeProfile.name,
                 detail = activeServer?.let { server -> listOfNotNull(server.displayName, username).joinToString(" · ") },
-                onClick = {
-                    onDismissRequest()
-                    openSwitcher()
-                },
+                onClick = switchProfileOrAccount,
                 onClickLabel = switchLabel,
                 leading = {
                     ProfileAvatar(avatar = activeProfile.avatarRef(), name = activeProfile.name, size = ProfileMenuAvatarSize)
@@ -78,10 +86,7 @@ fun ProfileMenu(
                 label = switchLabel,
                 icon = Icons.Outlined.People,
                 iconWidth = ProfileMenuAvatarSize,
-                onClick = {
-                    onDismissRequest()
-                    openSwitcher()
-                },
+                onClick = switchProfileOrAccount,
             )
         }
         SiloMenuDivider()
