@@ -871,6 +871,7 @@ class DownloadWorker(
         const val KEY_BYTES_WRITTEN = "bytes"
         const val KEY_TOTAL_BYTES = "total"
 
+        private const val TAG_PREFIX = "download_"
         private const val BUFFER_BYTES = 64 * 1024
 
         /** Idle (socket) timeout for the streaming download. The total-request
@@ -888,7 +889,12 @@ class DownloadWorker(
 
         private val deviceBudget = DownloadBudget()
 
-        fun tagFor(downloadId: String): String = "download_$downloadId"
+        fun tagFor(downloadId: String): String = "$TAG_PREFIX$downloadId"
+
+        /** The download a transfer job's [tag] names, or null for any other tag. */
+        internal fun downloadIdFromTag(tag: String): String? =
+            tag.takeIf { it.startsWith(TAG_PREFIX) }?.removePrefix(TAG_PREFIX)
+
         private fun notificationIdFor(downloadId: String): Int =
             // Stable per download, avoids collisions across concurrent workers.
             ("dl_$downloadId").hashCode() and 0x7FFFFFFF
