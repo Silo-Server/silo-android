@@ -957,6 +957,16 @@ fun PlayerScreen(
         }
     }
 
+    // The finished item behind a failed Up Next stops here too while the phone is locked.
+    LaunchedEffect(mediaController, playWhenReadyReconciliationGate) {
+        val controller = mediaController ?: return@LaunchedEffect
+        viewModel.uiState.map { it.finishedBehindUpNext }.distinctUntilChanged().collect { finished ->
+            if (finished && controller.playWhenReady && playWhenReadyReconciliationGate.requestProgrammaticChange(false)) {
+                controller.playWhenReady = false
+            }
+        }
+    }
+
     // While a cast session is live, opening ANY item routes it to the receiver:
     // once the local player knows its file id, stage a cast session for it
     // (idempotent — castState.fileId flips to the staged file, ending the loop).
@@ -995,7 +1005,8 @@ fun PlayerScreen(
             val resumeAt = castManager.getLastPosition()
             if (resumeAt > 0.0) viewModel.remoteSeek(resumeAt)
             viewModel.remoteUnpause()
-            mediaController?.let { controller ->
+            // Still paused: Up Next stands over a finished item.
+            mediaController?.takeUnless { viewModel.uiState.value.isPaused }?.let { controller ->
                 if (!controller.playWhenReady) {
                     if (playWhenReadyReconciliationGate.requestProgrammaticChange(true)) {
                         controller.play()
@@ -1490,6 +1501,13 @@ fun PlayerScreen(
                     }
                 }
 
+                fun restoreCommittedPlayState() {
+                    val committed = remoteEngine.plays()
+                    if (controller.playWhenReady != committed &&
+                        playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
+                    ) controller.playWhenReady = committed
+                }
+
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                     if (!playWhenReady) {
                         currentMountKey()?.let(postResumeStallDetector::onPauseOrSuppression)
@@ -1503,10 +1521,7 @@ fun PlayerScreen(
                     ) {
                         // A headset or lock-screen button asks the group. Keep the committed
                         // state until its scheduled play or pause arrives.
-                        val committed = remoteEngine.plays()
-                        if (controller.playWhenReady != committed &&
-                            playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
-                        ) controller.playWhenReady = committed
+                        restoreCommittedPlayState()
                         return
                     }
                     val party = watchParty
@@ -1521,7 +1536,9 @@ fun PlayerScreen(
                         if (provenance.isOutside && !lostSoundInGroup && !exitRequested && reportsOwnPlayWhenReady(
                                 player = activePlayerHolder.player.value,
                                 playWhenReady = playWhenReady,
-                                hasMounted = viewModel.mountedSubtitleMount.value != null,
+                                // The finished item behind Up Next is still this screen's own.
+                                hasMounted = viewModel.mountedSubtitleMount.value != null ||
+                                    viewModel.uiState.value.finishedBehindUpNext,
                                 activeMountInstanceId = latestVideoBackend?.activeMountInstanceId,
                             )
                         ) {
@@ -1529,6 +1546,8 @@ fun PlayerScreen(
                                 paused = !playWhenReady,
                                 byViewer = provenance.shouldReconcile,
                             )
+                            // Play over a finished item moves on instead.
+                            if (playWhenReady && viewModel.uiState.value.isPaused) restoreCommittedPlayState()
                         }
                         return
                     }

@@ -77,6 +77,6 @@ internal fun TvRemoteActionOffers(
             segment.secondsRemainingOrNull, skipSegment)
         actions.update(SiloCastContextAction.PlayNext, showNext && state.nextEpisode != null && state.shuffle == null,
             state.nextUpCountdownSeconds, playNext)
-        actions.update(SiloCastContextAction.KeepWatching, showNext && !state.nextUpVideoEnded, null, keepWatching)
+        actions.update(SiloCastContextAction.KeepWatching, showNext && !state.nextUpVideoEnded && state.nextUpStartFailure == null, null, keepWatching)
     }
 }

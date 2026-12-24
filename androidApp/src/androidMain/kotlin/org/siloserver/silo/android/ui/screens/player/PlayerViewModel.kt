@@ -579,6 +579,7 @@ class PlayerViewModel(
 
         /** Credits that end this close to the end of the file run to its end. */
         private const val CREDITS_TO_END_TOLERANCE_SECONDS = 0.5
+        private const val UP_NEXT_START_TIMEOUT_MS = 15_000L
         val SHUFFLE_CONTINUE_FAILED = CommonR.string.upNext_shuffleContinueFailed
         val SHUFFLE_PICK_FAILED = CommonR.string.upNext_pickAnotherFailed
         /** iOS resolveOnDeckItems: section pools feeding the On Deck carousel. */
@@ -797,6 +798,8 @@ class PlayerViewModel(
         val upNextOverCredits: Boolean = false,
         /** Remaining auto-play countdown seconds; null = no countdown (gated / auto-play off). */
         val upNextCountdownSeconds: Int? = null,
+        /** Why [nextEpisode] did not start. Up Next came back to let the viewer choose. */
+        val upNextStartFailure: PlayerMessage? = null,
         val shuffle: ShuffleUiState? = null,
         val preferredAudioLanguage: String? = null,
         val preferredTextLanguage: String? = null,
@@ -874,6 +877,14 @@ class PlayerViewModel(
          */
         val mediaFileId: Int?
             get() = versions.getOrNull(selectedVersionIndex)?.fileId
+
+        /**
+         * Up Next stands over an item that is over for good: the next one did
+         * not start, or is being tried again. Its stream can still be mounted,
+         * on a session the server has closed, and must not play.
+         */
+        val finishedBehindUpNext: Boolean
+            get() = showUpNext && streamUrl == null
 
         /** The active version's subtitles in the title page's order, which a start's subtitle pick is a position in. */
         val catalogSubtitleTracks: List<SubtitleTrack>
@@ -1504,6 +1515,11 @@ class PlayerViewModel(
     private var pendingApproachingEndVideoEnded: Boolean? = null
     private var upNextCountdownJob: Job? = null
     private val nextUpTransitionGate = NextUpTransitionGate()
+
+    /** What playback moved on from, and whether that counts as finished; see [returnToUpNext]. */
+    private class UpNextReturn(val finished: PlayerUiState, val reachedCreditsOrEnd: Boolean)
+    private var upNextReturn: UpNextReturn? = null
+    private var upNextDeadlineJob: Job? = null
     // The running shuffle this player plays picks from; null outside a shuffle.
     private var shufflePlayback: org.siloserver.silo.playback.ShufflePlayback? = null
     // The later part of a multi-part pick that plays before the shuffle moves on.
@@ -2072,11 +2088,12 @@ class PlayerViewModel(
         lifecycleObserverJob = viewModelScope.launch {
             sessionLifecycle.state.collect { state ->
                 if (state is SessionState.Failed) {
-                    nextUpTransitionGate.cancel()
+                    val message = state.messageRes?.let { PlayerMessage.Res(it) } ?: PlayerMessage.Raw(state.message)
+                    if (returnToUpNext(message)) return@collect
                     _uiState.update { current ->
                         if (current.error == null) {
                             current.copy(
-                                error = state.messageRes?.let { PlayerMessage.Res(it) } ?: PlayerMessage.Raw(state.message),
+                                error = message,
                                 showUpNext = false,
                                 isNextUpTransitioning = false,
                             )
@@ -2169,6 +2186,7 @@ class PlayerViewModel(
                 upNextVideoEnded = it.upNextVideoEnded && preservesNextUp,
                 upNextOverCredits = false,
                 upNextCountdownSeconds = null,
+                upNextStartFailure = null,
                 stats = PlayerStatsSnapshot(),
                 offlineAudioByPosition = false,
             )
@@ -2502,7 +2520,6 @@ class PlayerViewModel(
                     }
                     is VideoPlayerUiState.Error -> {
                         loadOwners.runIfOwned(loadOwner) {
-                            nextUpTransitionGate.cancel()
                             val message = if (playbackState.directUnavailable) {
                                 directUnavailableMessage()
                             } else {
@@ -2512,6 +2529,7 @@ class PlayerViewModel(
                             if (onStartRefused != null && !playbackState.directUnavailable &&
                                 !MobilePlayerStartErrors.concernsViewer(playbackState.message)
                             ) {
+                                nextUpTransitionGate.cancel()
                                 onStartRefused(message)
                                 return@runIfOwned
                             }
@@ -2519,6 +2537,7 @@ class PlayerViewModel(
                             if (playbackState.directUnavailable) {
                                 directStopRestartAt = directStopRestartPosition(stoppedAt = null, requested = resumePositionOverride)
                             }
+                            if (returnToUpNext(message)) return@runIfOwned
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,
@@ -2537,7 +2556,7 @@ class PlayerViewModel(
                     }
                     is VideoPlayerUiState.ServerUnreachable -> {
                         loadOwners.runIfOwned(loadOwner) {
-                            nextUpTransitionGate.cancel()
+                            if (returnToUpNext(SERVER_UNREACHABLE_MESSAGE)) return@runIfOwned
                             _uiState.update {
                                 it.copy(
                                     isLoading = false,
@@ -2559,11 +2578,12 @@ class PlayerViewModel(
                 if (!ownsLoad(loadOwner)) return@launch
                 Log.e(TAG, "Error loading content", e)
                 loadOwners.runIfOwned(loadOwner) {
-                    nextUpTransitionGate.cancel()
                     if (onStartRefused != null) {
+                        nextUpTransitionGate.cancel()
                         onStartRefused(PLAYBACK_FAILED_MESSAGE)
                         return@runIfOwned
                     }
+                    if (returnToUpNext(PLAYBACK_FAILED_MESSAGE)) return@runIfOwned
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -3265,6 +3285,8 @@ class PlayerViewModel(
         // The room moved on and this session has been stopped: the error is
         // the outgoing media's, and recovering it would load over the room's.
         if (currentRoomContext != null && state.isLoading && loadJob?.isActive == true) return
+        // Up Next is back and its stream was stopped: what is still mounted has nothing to report.
+        if (state.upNextStartFailure != null) return
         // The player is still reading a Silo Direct route that a newer open of
         // its session replaced (a local 404); the plan that replaced it is on its
         // way to the player, so this is no playback failure.
@@ -3415,6 +3437,7 @@ class PlayerViewModel(
             }
             return
         }
+        if (returnToUpNext(PLAYBACK_FAILED_MESSAGE)) return
         _uiState.update {
             it.copy(
                 isLoading = false,
@@ -3916,12 +3939,14 @@ class PlayerViewModel(
                         if (!terminalStillCurrent) {
                             return@launch
                         }
+                        retainedOwnedSessionId = null
+                        if (returnToUpNext(terminalMessage)) return@launch
                         endPlaybackWithError(terminalMessage, retryable = decision.retryable)
                         currentRoomContext?.let { room -> publishRoomRefusal(room, fileId, decision.reason) }
                     }
                     VideoSessionStartV3.ServerUpgradeRequired -> {
-                        nextUpTransitionGate.cancel()
                         val message = PlayerMessage.Res(CommonR.string.player_error_recoveryUnsupported)
+                        if (returnToUpNext(message)) return@launch
                         _uiState.update {
                             it.copy(
                                 error = message,
@@ -4141,10 +4166,11 @@ class PlayerViewModel(
             _uiState.update { it.copy(isLoading = false, isBuffering = false) }
         } else {
             Log.w(TAG, "Recovery replan failed ($classification): $notice ($detail)")
-            nextUpTransitionGate.cancel()
+            val message = if (unreachable) SERVER_UNREACHABLE_MESSAGE else PLAYBACK_FAILED_MESSAGE
+            if (returnToUpNext(message)) return
             _uiState.update {
                 it.copy(
-                    error = if (unreachable) SERVER_UNREACHABLE_MESSAGE else PLAYBACK_FAILED_MESSAGE,
+                    error = message,
                     isLoading = false,
                     isBuffering = false,
                     showUpNext = false,
@@ -4536,6 +4562,7 @@ class PlayerViewModel(
 
     /** Toggle play/pause — tracks user intent; PlayerScreen mirrors this to playWhenReady. */
     fun onPlayPause() {
+        if (_uiState.value.finishedBehindUpNext) return playUpNextNow()
         autoPlayGuard.recordUserAction() // deliberate interaction resets the pass-out streak
         // A deliberate pause while the Up Next countdown is running opts out of
         // auto-advance: stop the countdown but keep the card so Play Now /
@@ -4553,9 +4580,14 @@ class PlayerViewModel(
     /**
      * Playback was paused or resumed outside this screen: the notification, a
      * headset, picture-in-picture, lost audio focus, unplugged headphones.
-     * [byViewer] is a deliberate press, which counts as one here too.
+     * [byViewer] is a deliberate press, which counts as one here too. Over an
+     * item that is over for good, Play is Up Next's own button.
      */
     fun onOutsidePlayPause(paused: Boolean, byViewer: Boolean) {
+        if (_uiState.value.finishedBehindUpNext) {
+            if (!paused && byViewer) playUpNextNow()
+            return
+        }
         if (_uiState.value.isPaused == paused) return
         if (byViewer) {
             autoPlayGuard.recordUserAction()
@@ -5952,6 +5984,7 @@ class PlayerViewModel(
         _uiState.update { it.copy(isPaused = true) }
     }
     fun remoteUnpause() {
+        if (_uiState.value.finishedBehindUpNext) return
         playIntentRevision++
         _uiState.update { it.copy(isPaused = false) }
     }
@@ -7435,14 +7468,16 @@ class PlayerViewModel(
         // shuffle stays on the server for another device to continue. An
         // advance, part change, or Pick Another still running must not move
         // the shuffle or load over the On Deck item.
-        if (shuffleAdvanceJob?.isActive == true) {
-            shuffleAdvanceJob?.cancel()
-            // An advance may already hold the transition for its pick.
-            nextUpTransitionGate.cancel()
-        }
+        shuffleAdvanceJob?.cancel()
         shufflePickJob?.cancel()
         shufflePlayback = null
-        _uiState.update { it.copy(showUpNext = false, upNextCountdownSeconds = null, shuffle = null) }
+        // Nor may a next item that is still starting, or its time limit.
+        nextUpTransitionGate.cancel()
+        upNextReturn = null
+        upNextDeadlineJob?.cancel()
+        _uiState.update {
+            it.copy(showUpNext = false, isNextUpTransitioning = false, upNextCountdownSeconds = null, shuffle = null)
+        }
         viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
             if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) return@launch
@@ -7687,6 +7722,7 @@ class PlayerViewModel(
     private fun startUpNextCountdownOnCard() {
         val state = _uiState.value
         if (!state.showUpNext || state.nextEpisode == null || upNextCountdownJob?.isActive == true) return
+        if (state.upNextStartFailure != null) return
         if (remoteTransportSuppressed || nextUpTransitionGate.isActive || shuffleAdvanceJob?.isActive == true) return
         if (autoPlayGuard.shouldGate()) return
         _uiState.update { it.withUpNextCountdown(running = true) }
@@ -7770,7 +7806,8 @@ class PlayerViewModel(
      * Suppress further before-end prompts; playback end still reopens the card.
      */
     fun dismissUpNext() {
-        if (nextUpTransitionGate.isActive) return
+        // After a failed start nothing plays behind the card.
+        if (nextUpTransitionGate.isActive || _uiState.value.upNextStartFailure != null) return
         autoAdvanceHandled = true
         segmentSkipController.keepCurrentRange()
         upNextCountdownJob?.cancel()
@@ -7791,16 +7828,58 @@ class PlayerViewModel(
     }
 
     /**
-     * Loads the resolved next episode in place, starting from the beginning.
-     *
-     * The finished episode's session/player are torn down FIRST: this player
-     * reloads in place (the same ViewModel persists), so without an explicit
-     * stop the old server session is orphaned and a late STATE_ENDED from the
-     * old media could fire [onApproachingEnd] again on the next episode (which
-     * has already re-armed [autoAdvanceHandled]) and double-count the streak.
-     * Starting at 0.0 with rewind suppressed gives a true fresh start rather
-     * than inheriting the next episode's saved resume position.
+     * The item Up Next moved on to did not start. Up Next comes back over the
+     * item that finished, with [reason], and nothing starts by itself: the
+     * viewer tries again, picks something from On Deck or leaves. False when
+     * no such start is under way, or when only the error screen can help: it
+     * holds the switch to Automatic for a device set to Direct only.
      */
+    private fun returnToUpNext(reason: PlayerMessage): Boolean {
+        val moving = nextUpTransitionGate.isActive
+        nextUpTransitionGate.cancel()
+        val left = upNextReturn.also { upNextReturn = null }
+        if (!moving || left == null || left.finished.nextEpisode == null || reason is PlayerMessage.DirectUnavailable) return false
+        val finished = left.finished
+        Log.w(TAG, "next item did not start: ${reason.debugText}")
+        resetPlaybackRecoveryState()
+        resetBufferingQuality()
+        // The one that failed may still hold a stream on the server.
+        retainedOwnedSessionId?.takeIf(sessionLifecycle::ownsSession)?.let { failed ->
+            viewModelScope.launch { withContext(NonCancellable) { sessionLifecycle.stop(expectedSessionId = failed) } }
+        }
+        retainedOwnedSessionId = null
+        // A download that failed must not write its run as the finished item's.
+        localPlaybackRunStartedAtMs = null
+        localEndCreditsStartSeconds = null
+        autoAdvanceHandled = true
+        reachedCreditsOrEnd = left.reachedCreditsOrEnd
+        finishTrackedContentId = finished.contentId
+        _uiState.update { current ->
+            finished.copy(
+                isLoading = false,
+                isBuffering = false,
+                isPlaying = false,
+                // The finished item's stream may still be mounted.
+                isPaused = true,
+                error = null,
+                showUpNext = true,
+                isNextUpTransitioning = false,
+                upNextCountdownSeconds = null,
+                upNextStartFailure = reason,
+                shuffle = current.shuffle,
+                onDeckItems = current.onDeckItems,
+                sessionId = null,
+                playMethod = null,
+                playbackPlan = null,
+                delivery = null,
+                streamUrl = null,
+                mediaMountGeneration = current.mediaMountGeneration,
+            )
+        }
+        return true
+    }
+
+    /** Plays the resolved next episode, or a running shuffle's next pick. */
     private fun advanceToNextEpisode() {
         upNextCountdownJob?.cancel()
         upNextCountdownJob = null
@@ -7812,18 +7891,52 @@ class PlayerViewModel(
             advanceShuffle()
             return
         }
-        val nextContentId = _uiState.value.nextEpisode?.contentId ?: return
+        playInPlace(_uiState.value.nextEpisode?.contentId ?: return)
+    }
+
+    /**
+     * Loads [nextContentId] in place, starting from the beginning.
+     *
+     * The finished episode's session/player are torn down FIRST: this player
+     * reloads in place (the same ViewModel persists), so without an explicit
+     * stop the old server session is orphaned and a late STATE_ENDED from the
+     * old media could fire [onApproachingEnd] again on the next episode (which
+     * has already re-armed [autoAdvanceHandled]) and double-count the streak.
+     * Starting at 0.0 with rewind suppressed gives a true fresh start rather
+     * than inheriting the next episode's saved resume position.
+     *
+     * From here on the next item has [UP_NEXT_START_TIMEOUT_MS] to get
+     * something to play, as on Apple, so a silent server ends in a choice
+     * wherever it stops answering.
+     */
+    private fun playInPlace(nextContentId: String) {
         if (!nextUpTransitionGate.begin(nextContentId)) return
+        val left = UpNextReturn(_uiState.value, reachedCreditsOrEnd)
+        upNextReturn = left
         _uiState.update {
             it.copy(
                 showUpNext = true,
                 isNextUpTransitioning = true,
                 upNextCountdownSeconds = null,
+                upNextStartFailure = null,
             )
+        }
+        upNextDeadlineJob?.cancel()
+        upNextDeadlineJob = viewModelScope.launch {
+            // Real time, like the load it limits: tests run the main dispatcher ahead of the clock.
+            withContext(Dispatchers.Default) { delay(UP_NEXT_START_TIMEOUT_MS) }
+            if (!nextUpTransitionGate.awaitsMount) return@launch
+            // The load stops a session that arrives from now on.
+            loadJob?.cancel()
+            loadOwners.invalidate()
+            returnToUpNext(PlayerMessage.Res(CommonR.string.player_error_serverNoResponse))
         }
         viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
-            if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) {
+            val stopped = sessionLifecycle.stop(expectedSessionId = outgoingSession)
+            // The time ran out meanwhile, and the viewer may be trying again.
+            if (upNextReturn !== left) return@launch
+            if (!stopped) {
                 nextUpTransitionGate.cancel()
                 _uiState.update { it.copy(showUpNext = false, isNextUpTransitioning = false) }
                 return@launch
@@ -7890,6 +8003,8 @@ class PlayerViewModel(
     private fun publishShuffleNext(forContentId: String) {
         val shuffle = shufflePlayback ?: return
         if (_uiState.value.contentId != forContentId || nextUpTransitionGate.isActive) return
+        // Play tries the pick that failed again, so it stays the offer.
+        if (_uiState.value.upNextStartFailure != null && !shuffle.exhausted) return
         val info = shuffle.nextPickAfter(forContentId)?.let { pick ->
             NextEpisodeInfo(
                 contentId = pick.contentId,
@@ -7982,24 +8097,7 @@ class PlayerViewModel(
                 if (shuffle.exhausted) publishShuffleNext(fromContentId) else showShuffleMessage(SHUFFLE_CONTINUE_FAILED)
                 return@launch
             }
-            if (!nextUpTransitionGate.begin(target)) return@launch
-            _uiState.update {
-                it.copy(showUpNext = true, isNextUpTransitioning = true, upNextCountdownSeconds = null)
-            }
-            val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
-            if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) {
-                nextUpTransitionGate.cancel()
-                _uiState.update { it.copy(showUpNext = false, isNextUpTransitioning = false) }
-                return@launch
-            }
-            if (!nextUpTransitionGate.isActive) return@launch
-            loadContent(
-                contentId = target,
-                // Like the first pick, every shuffled item plays from the start.
-                resumePositionOverride = 0.0,
-                suppressResumeRewind = true,
-                playIntent = true,
-            )
+            playInPlace(target)
         }
     }
 
