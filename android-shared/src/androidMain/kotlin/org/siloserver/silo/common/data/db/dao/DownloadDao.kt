@@ -10,6 +10,9 @@ import org.siloserver.silo.common.data.db.entity.DownloadEntity
 /** Count and size of one account's downloads, for [DownloadDao.summaryForAccount]. */
 data class DownloadSummaryRow(val count: Int, val totalBytes: Long)
 
+/** The item and file of one finished download, for [DownloadDao.observeCompletedFiles]. */
+data class CompletedDownloadRow(val contentId: String, val mediaFileId: Int)
+
 /** The artwork columns of one downloads row, for [DownloadDao.observeSavedArtwork]. */
 data class DownloadArtworkRow(
     val recordId: String,
@@ -98,12 +101,13 @@ interface DownloadDao {
     @Query("SELECT recordId FROM downloads WHERE status = 'failed' ORDER BY recordId")
     fun observeFailedRecordIds(): Flow<List<String>>
 
-    /** What one profile has finished downloading, by the item it plays; re-queried on every downloads write. */
+    /** What one profile has finished downloading, with the item each file plays; re-queried on every downloads write. */
     @Query(
-        "SELECT DISTINCT contentId FROM downloads " +
-            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND status = 'completed'",
+        "SELECT contentId, mediaFileId FROM downloads " +
+            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND status = 'completed' " +
+            "ORDER BY mediaFileId",
     )
-    fun observeCompletedContentIds(serverId: String, accountId: String, profileId: String): Flow<List<String>>
+    fun observeCompletedFiles(serverId: String, accountId: String, profileId: String): Flow<List<CompletedDownloadRow>>
 
     /** First download (any scope) for a content id — offline player contentId→file lookup. */
     @Query("SELECT * FROM downloads WHERE contentId = :contentId LIMIT 1")
