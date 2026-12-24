@@ -638,7 +638,7 @@ fun PlayerOverlay(
                 onOpenSettings = { settingsSheetVisible = true },
                 onSetPlaybackSpeed = viewModel::onSetPlaybackSpeed,
                 onPlayNextEpisode = viewModel::playUpNextNow,
-                onSetBrightness = onSetBrightness,
+                onSetBrightness = { onSetBrightness(it.coerceIn(MIN_PLAYER_BRIGHTNESS, 1f)) },
                 onScrubbingChange = viewModel::onScrubbingChanged,
                 scrubThumbnail = trickplayThumbnail,
                 onScrubTarget = viewModel::showTrickplay,

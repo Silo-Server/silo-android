@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
@@ -68,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -103,6 +106,7 @@ import kotlin.math.roundToInt
  * matches Silo Apple and avoids an invisible full-screen gesture committing a
  * surprising seek while the user intended to dismiss or adjust an edge.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlayerGestureHandler(
     onToggleControls: () -> Unit,
@@ -153,6 +157,8 @@ fun PlayerGestureHandler(
 
     var suppressTapAfterFastForwardHold by remember { mutableStateOf(false) }
     val ownership = remember { PlayerGestureOwnership() }
+    val density = LocalDensity.current
+    val systemBars by rememberUpdatedState(WindowInsets.systemBarsIgnoringVisibility)
 
     // Double-tap skip feedback (iOS MobilePlayerGestureLayer skipFlash parity):
     // the badge appears instantly, holds 700ms, then fades out. The nonce makes
@@ -335,6 +341,13 @@ fun PlayerGestureHandler(
                         if (mode == VerticalDragMode.Volume) {
                             volumeStartIndex = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                             volumeIndex = volumeStartIndex
+                        }
+                        // A swipe that pulls in the hidden system bars reaches the
+                        // player too, and must not change brightness on its way.
+                        if (mode == VerticalDragMode.Brightness &&
+                            (start.y < systemBars.getTop(density) || start.y > size.height - systemBars.getBottom(density))
+                        ) {
+                            mode = VerticalDragMode.None
                         }
                         if (mode == VerticalDragMode.Brightness) {
                             brightnessStart = latestBrightness()
@@ -598,7 +611,7 @@ private suspend fun PointerInputScope.detectOwnedVerticalDrag(
             overSlop = over
         }
     } ?: return@awaitEachGesture
-    onDragStart(drag.position)
+    onDragStart(down.position)
     onVerticalDrag(drag, overSlop)
     if (verticalDrag(drag.id) { onVerticalDrag(it, it.positionChange().y) }) onDragEnd() else onDragCancel()
 }
@@ -654,7 +667,7 @@ private const val LevelFullRangeMaxDp = 280
 /** How long the level HUD stays up after the finger lifts. */
 private const val LevelHudLingerMs = 700L
 
-/** The player never dims itself to black. */
+/** The player never dims itself to black. A phone already set lower keeps its level. */
 internal const val MIN_PLAYER_BRIGHTNESS = 0.02f
 
 /** Haptic ticks across the brightness range, as on iOS. */
@@ -664,7 +677,7 @@ private fun brightnessHapticStep(level: Float): Int = (level * BrightnessHapticS
 
 /** The brightness a drag of [dragUpPx] (positive = up) reaches from [start], where [fullRangePx] spans the whole range. */
 internal fun brightnessForDrag(start: Float, dragUpPx: Float, fullRangePx: Float): Float =
-    if (fullRangePx <= 0f) start else (start + dragUpPx / fullRangePx).coerceIn(MIN_PLAYER_BRIGHTNESS, 1f)
+    if (fullRangePx <= 0f) start else (start + dragUpPx / fullRangePx).coerceIn(minOf(start, MIN_PLAYER_BRIGHTNESS), 1f)
 
 /**
  * The volume index a drag of [dragUpPx] (positive = up) reaches from
