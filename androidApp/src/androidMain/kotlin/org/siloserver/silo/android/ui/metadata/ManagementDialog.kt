@@ -78,12 +78,14 @@ private fun ManagementDialog(panel: Panel) {
         compact = menu,
         press = if (menu) key(panel.action) { rememberMenuPress() } else null,
     ) {
-        val frame = if (menu) Modifier else Modifier.fillMaxSize().safeDrawingPadding().imePadding()
-        BoxWithConstraints(frame, contentAlignment = Alignment.Center) {
+        BoxWithConstraints(if (menu) Modifier else Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             val compact = maxWidth < 600.dp
+            val clearOfBars = if (menu) Modifier else Modifier.safeDrawingPadding().imePadding()
+            // On a phone the page covers the strips behind the system bars too, so nothing below shows there.
+            val fillsWindow = compact && !menu
             val colors = MaterialTheme.colorScheme
             Surface(
-                modifier = Modifier.widthIn(max = if (menu) 396.dp else 760.dp)
+                modifier = (if (fillsWindow) Modifier else clearOfBars).widthIn(max = if (menu) 396.dp else 760.dp)
                     .padding(if (menu || compact) 0.dp else 22.dp)
                     .fillMaxWidth().then(if (menu) Modifier else Modifier.fillMaxHeight(if (compact) 1f else .93f)),
                 shape = RoundedCornerShape(if (compact && !menu) 0.dp else 28.dp),
@@ -94,7 +96,7 @@ private fun ManagementDialog(panel: Panel) {
                 // Let the menu header scroll with the rows when large type fills a short window.
                 val scroll = if (menu) key(panel.action) { Modifier.verticalScroll(rememberScrollState()) } else Modifier
                 Column(
-                    scroll.padding(horizontal = 18.dp, vertical = if (menu) 18.dp else 12.dp),
+                    (if (fillsWindow) clearOfBars else scroll).padding(horizontal = 18.dp, vertical = if (menu) 18.dp else 12.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Row(
