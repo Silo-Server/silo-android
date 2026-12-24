@@ -931,7 +931,8 @@ private fun TvDetailContent(
             runtimeMinutes = activeSeriesPlaybackDetail?.let { playbackDetail ->
                 selectedMediaRuntimeMinutes(playbackDetail, activeSeriesSelectedVersion)
             } ?: episode.runtime,
-            ratings = detail.titleRatings(),
+            // The episode's own scores, and none until its detail loads (tvOS heroRatings).
+            ratings = activeSeriesPlaybackDetail?.titleRatings().orEmpty(),
         )
     } ?: TvDetailMetadata.factsLine(
         resources = resources,
