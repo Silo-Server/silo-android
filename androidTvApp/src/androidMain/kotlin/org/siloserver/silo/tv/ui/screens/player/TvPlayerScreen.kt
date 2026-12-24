@@ -1372,6 +1372,7 @@ fun TvPlayerScreen(
                 bufferingPillVisible = bufferingPill.isVisible,
                 qualityOffered = lowerQuality != null,
                 showNextUp = state.showNextUp,
+                nextUpKeepsWatching = !state.nextUpVideoEnded && !state.isNextUpTransitioning,
                 hudOpen = state.hudOpen,
                 partyPanelOpen = showPartyPanel,
                 showControls = state.showControls,
@@ -1392,6 +1393,7 @@ fun TvPlayerScreen(
             TvPlayerBackStep.DismissIntroPrompt -> viewModel.onDismissIntroPrompt()
             TvPlayerBackStep.DismissSegmentPrompt -> viewModel.onDismissSegmentPrompt()
             TvPlayerBackStep.DismissQualityOffer -> qualityOffer.dismissed = true
+            TvPlayerBackStep.KeepWatching -> viewModel.dismissNextUp()
             TvPlayerBackStep.CloseHud -> viewModel.closeHUD()
             TvPlayerBackStep.ClosePartyPanel -> showPartyPanel = false
             TvPlayerBackStep.HideControls -> viewModel.setControlsVisible(false)
