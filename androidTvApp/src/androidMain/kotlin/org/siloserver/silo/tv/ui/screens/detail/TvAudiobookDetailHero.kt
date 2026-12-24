@@ -71,6 +71,10 @@ import org.siloserver.silo.tv.ui.navigation.explicitTvSubtitleLaunchSelection
 import org.siloserver.silo.tv.ui.navigation.TvSubtitleLaunchSelection
 import org.siloserver.silo.tv.ui.theme.Spacing
 
+/** The last seconds of a book count as finished, even before the server says so. */
+internal fun isAtAudiobookEnd(position: Double?, totalSeconds: Double): Boolean =
+    position != null && totalSeconds > 0 && position > 0 && position >= totalSeconds - 5
+
 /**
  * The tvOS "Lounge" audiobook hero (`TVAudiobookDetailView`): one first
  * screen holding the cover beside the book's identity (eyebrow, title, gold
@@ -88,6 +92,8 @@ internal fun TvAudiobookDetailHero(
     onPlay: (contentId: String, fileId: Int?, versionChosen: Boolean, audioTrackIndex: Int?, audioPickedThisSession: Boolean, subtitleSelection: TvSubtitleLaunchSelection?, itemType: String?, resumePositionSeconds: Double?) -> Unit,
     /** Whole-book chapter starts with their display titles, in order. */
     chapters: List<Pair<String, Double>>,
+    /** Whether [onOpenChapters] has chapters, or parts, to list. */
+    showsChapters: Boolean,
     totalSeconds: Double,
     pageSurface: Color,
     onOpenChapters: () -> Unit,
@@ -100,14 +106,11 @@ internal fun TvAudiobookDetailHero(
     // whole-book timeline and resolves which part contains the position. Mirrors
     // Apple `TVAudiobookViewModel.performPrimary`.
     val position = (detail.userData?.positionSeconds ?: 0.0).coerceAtLeast(0.0)
-    val isFinished = state.isWatched ||
-        (totalSeconds > 0 && position > 0 && position >= totalSeconds - 5)
+    val isFinished = state.isWatched || isAtAudiobookEnd(position, totalSeconds)
     // Apple's PlaybackResumePoint: past a 30s grace and short of the end; an
     // unknown length still resumes. A second listen of a finished book has a
     // saved place too, so the played flag doesn't rule Resume out.
     val resumePosition = eligibleResumePosition(position, totalSeconds)
-    // The chapter dialog lists chapters only; parts have their own section below.
-    val showsChapters = chapters.isNotEmpty()
 
     fun play(startPosition: Double?) {
         if (state.isProvisional) return

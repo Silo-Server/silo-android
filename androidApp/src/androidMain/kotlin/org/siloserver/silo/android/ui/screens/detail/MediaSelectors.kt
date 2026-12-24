@@ -9,7 +9,7 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
-import org.siloserver.silo.model.playback.matchesSignature
+import org.siloserver.silo.model.playback.matching
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,14 +59,20 @@ import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.SubtitleTrack
+import org.siloserver.silo.model.playback.isHearingImpaired
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
-import org.siloserver.silo.player.DolbyVisionDetection
+import org.siloserver.silo.player.isDolbyVision
+import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
+import org.siloserver.silo.player.orderTraits
+import org.siloserver.silo.player.subtitleDisplayOrder
+import org.siloserver.silo.player.titleWithoutSdhWords
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.trackLanguageEnglishName
 import org.siloserver.silo.playback.autoVersion
 import org.siloserver.silo.playback.hasResumePoint
 import org.siloserver.silo.playback.selectDetailPlaybackVersion
+import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 
 /**
  * One iOS-style row inside [PlaybackSelectorCard]. Icon + group label lead,
@@ -321,9 +327,16 @@ fun SubtitleSelectorRow(
     value: String,
     tracks: List<SubtitleTrack>,
     selectedIndex: Int?,
+    /** The profile's subtitle language, whose tracks lead the list; null when it has none. */
+    preferredLanguage: String?,
     onSelect: (Int?) -> Unit,
 ) {
     val resources = localizedResources()
+    val languageLocale = LocaleFormat.interfaceLocale()
+    // Rows move, but each keeps its place in [tracks]: that is what is selected.
+    val order = remember(tracks, preferredLanguage, languageLocale) {
+        subtitleDisplayOrder(tracks.map(SubtitleTrack::orderTraits), preferredLanguage, languageLocale)
+    }
     val menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
         SiloMenuItem(
             label = stringResource(CommonR.string.detail_auto),
@@ -343,7 +356,8 @@ fun SubtitleSelectorRow(
                 onSelect(-1)
             },
         )
-        tracks.forEachIndexed { index, track ->
+        order.forEach { index ->
+            val track = tracks[index]
             // A track the server has no way to show stays listed, disabled.
             val unplayable = track.isUnplayableSubtitle()
             SiloMenuItem(
@@ -480,8 +494,8 @@ fun formatSubtitleValueLabel(
         }
         seriesSignature?.let { signature ->
             val candidates = org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates(tracks)
-            candidates.indexOfFirst { it.matchesSignature(signature) }
-                .takeIf { it >= 0 }
+            candidates.matching(signature)
+                ?.let(candidates::indexOf)
                 ?.let {
                     return resources.getString(
                         CommonR.string.detail_autoWithValue,
@@ -521,8 +535,9 @@ fun formatAudioLabel(resources: Resources, track: AudioTrack?): String {
 fun formatSubtitleLabel(resources: Resources, track: SubtitleTrack?): String {
     if (track == null) return resources.getString(CommonR.string.detail_off)
     val parts = mutableListOf<String>()
-    trackHeadline(track.language, track.title)?.let { parts.add(it) }
+    subtitleHeadline(track)?.let { parts.add(it) }
     if (track.forced) parts.add(resources.getString(CommonR.string.detail_trackForced))
+    if (track.showsSdhMark()) parts.add(resources.getString(CommonR.string.detail_trackSdh))
     return parts.joinToString(" \u00B7 ").ifBlank { resources.getString(CommonR.string.detail_trackFallback) }
 }
 
@@ -584,16 +599,18 @@ private fun formatVersionSubtitle(resources: Resources, version: FileVersion): S
     val parts = mutableListOf<String>()
     version.codecVideo?.let { parts.add(resources.getString(CommonR.string.detail_versionVideoCodec, it.uppercase())) }
     version.codecAudio?.let { parts.add(resources.getString(CommonR.string.detail_versionAudioCodec, it.uppercase())) }
-    if (version.fileSize > 0) {
-        val sizeMB = version.fileSize / (1024.0 * 1024.0)
-        val sizeStr = if (sizeMB >= 1024) {
-            resources.getString(CommonR.string.detail_sizeGb, String.format(LocaleFormat.locale(), "%.1f", sizeMB / 1024.0))
-        } else {
-            resources.getString(CommonR.string.detail_sizeMb, String.format(LocaleFormat.locale(), "%.0f", sizeMB))
-        }
-        parts.add(sizeStr)
-    }
+    formatFileSize(resources, version.fileSize)?.let(parts::add)
     return parts.joinToString(" \u00B7 ")
+}
+
+internal fun formatFileSize(resources: Resources, bytes: Long): String? {
+    if (bytes <= 0) return null
+    val sizeMB = bytes / (1024.0 * 1024.0)
+    return if (sizeMB >= 1024) {
+        resources.getString(CommonR.string.detail_sizeGb, String.format(LocaleFormat.locale(), "%.1f", sizeMB / 1024.0))
+    } else {
+        resources.getString(CommonR.string.detail_sizeMb, String.format(LocaleFormat.locale(), "%.0f", sizeMB))
+    }
 }
 
 private fun formatResolutionLabel(raw: String?): String? {
@@ -608,7 +625,7 @@ private fun formatResolutionLabel(raw: String?): String? {
     }
 }
 
-private fun formatVideoCodecLabel(raw: String?): String? {
+internal fun formatVideoCodecLabel(raw: String?): String? {
     val value = raw?.trim()?.lowercase() ?: return null
     return when {
         value.contains("hevc") || value.contains("h265") -> "HEVC"
@@ -618,7 +635,7 @@ private fun formatVideoCodecLabel(raw: String?): String? {
     }
 }
 
-private fun formatAudioCodecLabel(raw: String?): String? {
+internal fun formatAudioCodecLabel(raw: String?): String? {
     val value = raw?.trim()?.lowercase() ?: return null
     return when {
         value.contains("truehd") -> "TrueHD"
@@ -637,23 +654,11 @@ private fun formatAudioCodecLabel(raw: String?): String? {
     }
 }
 
-private fun formatHdrLabel(version: FileVersion): String? {
-    if (!version.hdr) return null
-
-    val hdrFormat = version.videoTracks
-        ?.asSequence()
-        ?.mapNotNull { it.hdrFormat?.trim() }
-        ?.firstOrNull { it.isNotEmpty() }
-        ?.lowercase()
-
-    return when {
-        hdrFormat == null -> "HDR"
-        DolbyVisionDetection.hdrFormatIndicatesDolbyVision(hdrFormat) -> "HDR"
-        "hdr10+" in hdrFormat || "hdr10plus" in hdrFormat -> "HDR10+"
-        "hdr10" in hdrFormat || "pq" in hdrFormat -> "HDR10"
-        "hlg" in hdrFormat -> "HLG"
-        else -> "HDR"
-    }
+/** "DV" or "HDR", as on TV and Apple. */
+private fun formatHdrLabel(version: FileVersion): String? = when {
+    version.isDolbyVision() -> "DV"
+    version.isHdr() -> "HDR"
+    else -> null
 }
 
 private fun formatPrimaryAudioSummary(resources: Resources, version: FileVersion): String? {
@@ -677,7 +682,7 @@ private fun formatPrimaryAudioSummary(resources: Resources, version: FileVersion
     }
 }
 
-private fun formatCompactAudioLayout(resources: Resources, track: AudioTrack): String? {
+internal fun formatCompactAudioLayout(resources: Resources, track: AudioTrack): String? {
     val layout = track.channelLayout?.trim()
     val lowered = layout?.lowercase()
     return when {
@@ -719,8 +724,16 @@ private fun buildAudioBadges(resources: Resources, track: AudioTrack): List<Stri
     return badges
 }
 
+/** [trackHeadline] without the SDH words, which the row's own mark shows. */
+private fun subtitleHeadline(track: SubtitleTrack): String? =
+    trackHeadline(track.language, titleWithoutSdhWords(track.title))
+
+/** SDH by the server's flag or the title, unless the title still says it another way ("CC"). */
+private fun SubtitleTrack.showsSdhMark(): Boolean =
+    isHearingImpaired() && !subtitleLabelIndicatesHearingImpaired(titleWithoutSdhWords(title))
+
 private fun formatSubtitleTitle(resources: Resources, track: SubtitleTrack, index: Int): String {
-    return trackHeadline(track.language, track.title) ?: track.title
+    return subtitleHeadline(track) ?: titleWithoutSdhWords(track.title)
         ?: resources.getString(CommonR.string.detail_track, LocaleFormat.integer(index + 1))
 }
 
@@ -734,6 +747,7 @@ private fun formatSubtitleSubtitle(resources: Resources, track: SubtitleTrack): 
 private fun buildSubtitleBadges(resources: Resources, track: SubtitleTrack): List<String> {
     val badges = mutableListOf<String>()
     if (track.forced) badges.add(resources.getString(CommonR.string.detail_trackForced))
+    if (track.showsSdhMark()) badges.add(resources.getString(CommonR.string.detail_trackSdh))
     if (track.isDefault) badges.add(resources.getString(CommonR.string.detail_trackDefault))
     return badges
 }

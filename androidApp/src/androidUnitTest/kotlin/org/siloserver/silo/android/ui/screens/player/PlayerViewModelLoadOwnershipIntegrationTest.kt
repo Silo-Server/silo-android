@@ -56,6 +56,18 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.siloserver.silo.common.data.db.SiloDatabase
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.RemoteState
+import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
+import org.siloserver.silo.network.DeviceMetadataProvider
+import org.siloserver.silo.network.SiloDeviceMetadata
+import org.siloserver.silo.network.apiv2.PlaybackV2Api
+import org.siloserver.silo.network.apiv2.RemoteDevice
+import org.siloserver.silo.network.apiv2.RemoteSnapshot
+import org.siloserver.silo.model.download.DownloadRecord
+import org.siloserver.silo.model.download.DownloadSidecar
+import org.siloserver.silo.model.playback.PlayerSubtitleInfo
+import kotlin.test.assertNotNull
 import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.downloads.LegacyDownloadImporter
@@ -138,6 +150,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     // that `runTest` drains while the test body is suspended.
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: SiloDatabase
+    private val downloads by lazy { DownloadStorage(tmp.newFolder()) }
 
     @BeforeTest
     fun setUp() {
@@ -256,6 +269,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             viewModel.awaitState { it.sessionId == "session-2" && !it.isLoading }
             assertTrue(viewModel.uiState.value.isPaused, "paused renewal must stay paused")
             assertFalse(viewModel.uiState.value.isPlaying, "paused renewal must not report isPlaying")
+            viewModel.onFirstVideoFrameRendered(viewModel.uiState.value.mediaMountGeneration)
 
             // Trigger another renewal while paused, and have the viewer press Play mid-load:
             // explicit viewer intent during load must win over the initial paused state.
@@ -379,6 +393,32 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             viewModel.loadContent(contentId = "other", preferredFileId = 2)
             starter.awaitRequestCount(3)
             assertNull(starter.request(2).preferredQualityOverride)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun playDownloadedNeitherStreamsNorPlaysAnotherFileWhenTheCopyIsGone() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope, serverReachable = true)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            // File 1 was removed after the viewer was asked; another version is still saved.
+            saveDownload("movie", fileId = 2)
+            val viewModel = fixture.viewModel
+            viewModel.choosePlaySource(PlaySource.Download, "movie", 1)
+            viewModel.loadContent("movie", preferredFileId = 1, playIntent = true)
+
+            viewModel.awaitState { !it.isLoading }
+            assertEquals(PlayerViewModel.DOWNLOAD_REMOVED_MESSAGE, viewModel.uiState.value.error)
+            assertNull(viewModel.uiState.value.streamUrl)
+            assertEquals(0, starter.startedRequestCount)
+
+            viewModel.streamRemovedDownload()
+            starter.awaitRequestCount(1)
+            assertEquals(1, starter.request(0).preferredFileId)
+            assertTrue(starter.request(0).sendsPlayIntent())
         } finally {
             store.clear()
         }
@@ -557,6 +597,83 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             viewModel.awaitState { it.error != null }
             assertFalse(viewModel.uiState.value.isNextUpTransitioning)
             assertFalse(viewModel.uiState.value.showUpNext)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun retryGoesOnFromTheTitlePositionItFailedAt() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        fixture.manager.sequenced = true
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                PlaybackSessionResponse(
+                    sessionId = "session-1",
+                    userId = 1,
+                    profileId = PROFILE_ID,
+                    mediaFileId = 1,
+                    playMethod = PlayMethod.DIRECT,
+                    streamUrl = "https://example.invalid/stream/session-1",
+                ),
+            )
+            // The stream begins 40 minutes into the title and fails two minutes later.
+            val plan = executionPlan().copy(
+                timeline = org.siloserver.silo.model.playback.PlaybackTimeline(timelineOffsetSeconds = 2_400.0),
+            )
+            starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = plan))
+            viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            val mount = viewModel.uiState.value.mediaMountGeneration
+            viewModel.onMediaMountApplied(mount)
+            viewModel.onFirstVideoFrameRendered(mount)
+            viewModel.onPositionChanged(120_000L, 4_800_000L)
+            viewModel.mutableUiState().update { it.copy(error = PlayerMessage.Raw("stopped"), playbackPlan = null) }
+            // The failed stream's own clock is no title position.
+            viewModel.onPositionChanged(121_000L, 4_800_000L)
+
+            viewModel.retry()
+            starter.awaitRequestCount(2)
+
+            assertEquals(2_520.0, fixture.manager.finalPositions["session-1"], "the stop saves the place")
+            assertEquals(2_520.0, starter.request(1).resumePositionOverride)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun retryWhileChromecastPlaysLeavesThePhonePaused() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            // The screen opens with Chromecast already connected.
+            viewModel.castOwnsPlayback = true
+            viewModel.remotePause()
+            starter.complete(0, VideoPlaybackStartResult.Error(contentId = "movie", message = "failed"))
+            viewModel.awaitState { it.error != null }
+
+            viewModel.retry()
+            starter.awaitRequestCount(2)
+            starter.complete(1, ready(starter.request(1), "session-2"))
+            viewModel.awaitState { it.sessionId == "session-2" && !it.isLoading }
+            assertTrue(viewModel.uiState.value.isPaused, "the receiver plays, not the phone")
         } finally {
             store.clear()
         }
@@ -848,6 +965,114 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         )) }
     }
 
+    @Test
+    fun aGroupedPhoneStreamsTheNextEpisodeAlthoughItHasADownloadOfIt() = runTest(dispatcher) {
+        for (grouped in listOf(false, true)) {
+            val starter = DeferredNonCooperativeStarter()
+            val fixture = playerViewModel(starter, backgroundScope, remoteDevices = remoteDevices("episode-a", grouped), downloaded = "episode-b")
+            val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+            try {
+                val viewModel = fixture.viewModel
+                viewModel.loadContent("episode-a", preferredFileId = 1)
+                starter.awaitRequestCount(1)
+                starter.complete(0, ready(starter.request(0), "session-a"))
+                viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+                viewModel.offerNextEpisode()
+                viewModel.playUpNextNow()
+                if (!grouped) {
+                    viewModel.awaitState { it.contentId == "episode-b" && it.streamUrl?.startsWith("file:") == true }
+                    assertEquals(1, starter.startedRequestCount, "alone it plays the download")
+                    continue
+                }
+                starter.awaitRequestCount(2)
+                assertEquals("episode-b", starter.request(1).contentId)
+                starter.complete(1, VideoPlaybackStartResult.Error("episode-b", "No"))
+                viewModel.awaitState { it.error != null }
+                // Its group follows the session, so a second try needs one too.
+                viewModel.playIgnoringServerReachability()
+                starter.awaitRequestCount(3)
+            } finally {
+                store.clear()
+            }
+        }
+    }
+
+    @Test
+    fun aSharedPauseOrSeekTakesBackTheNextEpisodeLikeOnePressedHere() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent("episode-a", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            starter.complete(0, ready(starter.request(0), "session-a"))
+            viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+            viewModel.offerNextEpisode()
+            viewModel.onApproachingEnd(videoEnded = true)
+            assertNotNull(viewModel.uiState.value.upNextCountdownSeconds)
+
+            // It only catches up with its leader. Nobody pressed anything.
+            viewModel.applyGroupSeek(100.0, byViewer = false)
+            viewModel.applyGroupPlaying(false, byViewer = false)
+            assertNotNull(viewModel.uiState.value.upNextCountdownSeconds)
+
+            viewModel.applyGroupPlaying(false, byViewer = true)
+            assertNull(viewModel.uiState.value.upNextCountdownSeconds)
+            assertTrue(viewModel.uiState.value.showUpNext, "Play Now stays")
+            viewModel.applyGroupSeek(60.0, byViewer = true)
+            assertFalse(viewModel.uiState.value.showUpNext)
+            testScheduler.advanceTimeBy(60_000)
+            runCurrent()
+            assertEquals(1, starter.startedRequestCount)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun aRemoteStartPlaysTheSubtitleItsSourcePlays() = runTest(dispatcher) {
+        fun track(index: Int, title: String, language: String) = SubtitleTrack(index = index, title = title, language = language, codec = "srt")
+        fun mounted(index: Int, label: String, language: String) =
+            PlayerSubtitleInfo(index = index, label = label, language = language, codec = "srt", url = "https://silo.test/$index.vtt")
+        // The server's index 2 is German. The catalog's third row is French.
+        val version = FileVersion(fileId = 1, subtitleTracks = listOf(track(0, "English", "en"), track(2, "German", "de"), track(7, "French", "fr")))
+        val rows = listOf(mounted(0, "English", "en"), mounted(2, "German", "de"), mounted(7, "French", "fr"))
+        for ((attempt, picked) in listOf("attempt" to "German", null to "French")) {
+            val starter = DeferredNonCooperativeStarter()
+            val fixture = playerViewModel(starter, backgroundScope)
+            val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+            try {
+                val viewModel = fixture.viewModel
+                viewModel.loadContent("episode-a", preferredFileId = 1, initialSubtitleTrackIndex = 2, remoteAttempt = attempt)
+                starter.awaitRequestCount(1)
+                starter.complete(0, ready(starter.request(0), "session-a").copy(versions = listOf(version), subtitleUrls = rows))
+                viewModel.awaitState { it.sessionId == "session-a" && !it.isLoading }
+                val state = viewModel.uiState.value
+                assertEquals(picked, state.subtitleTracks.getOrNull(state.selectedSubtitleIndex)?.label, "from ${attempt ?: "the detail page"}")
+            } finally {
+                store.clear()
+            }
+        }
+    }
+
+    /** A finished download of [contentId], as the player finds it on this device. */
+    private suspend fun saveDownload(contentId: String, fileId: Int) {
+        val target = downloads.prepareWrite(SERVER_ID, "", PROFILE_ID, fileId, fileName = "$fileId.mkv")
+        target.openOutputStream().use { it.write(ByteArray(10)) }
+        downloads.completeWrite(target.uriString)
+        DownloadMetadataStore(db).writeSidecar(
+            SERVER_ID, "", PROFILE_ID,
+            DownloadSidecar(
+                record = DownloadRecord(
+                    id = "download-$fileId", contentId = contentId, mediaFileId = fileId, fileSize = 10, bytesSent = 10,
+                    kind = "queued", status = "completed", createdAt = "2026-06-09T00:00:00Z",
+                ),
+                title = contentId, fileName = "$fileId.mkv", container = "mkv", updatedAtMs = 1L,
+            ),
+        )
+    }
+
     private fun playerViewModel(
         starter: DeferredNonCooperativeStarter,
         scope: CoroutineScope,
@@ -855,6 +1080,9 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         network: PlaybackNetworkEvidenceProvider = PlaybackNetworkEvidenceProvider.None,
         /** The reachability probe answers; otherwise it has no server to probe. */
         serverReachable: Boolean = false,
+        remoteDevices: RemoteDevices? = null,
+        /** Content that is on this device in full. */
+        downloaded: String? = null,
     ): PlayerFixture {
         val client = noOpClient()
         val tokenManager = FakeTokenManager()
@@ -881,7 +1109,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 capabilityDetector = capabilityDetector,
                 offlineMediaResolver = OfflineMediaResolver(
                     DownloadMetadataStore(db),
-                    DownloadStorage(tmp.newFolder()),
+                    downloads.also { if (downloaded != null) it.keep(downloaded) },
                     LegacyDownloadImporter(tmp.newFolder(), db),
                 ),
                 serverRegistry = FakeServerRegistry(),
@@ -911,10 +1139,44 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 ),
                 shuffleFeatureStore = shufflesApi?.let { org.siloserver.silo.model.feature.ShuffleFeatureStore(it) },
                 networkEvidenceProvider = network,
+                remoteDevices = remoteDevices,
             ),
             manager = manager,
             lifecycle = lifecycle,
         )
+    }
+
+    private fun DownloadStorage.keep(contentId: String) {
+        val target = prepareWrite(SERVER_ID, "", PROFILE_ID, 2, fileName = "$contentId.mkv")
+        target.openOutputStream().use { it.write(ByteArray(10)) }
+        completeWrite(target.uriString)
+        kotlinx.coroutines.runBlocking {
+            DownloadMetadataStore(db).writeSidecar(SERVER_ID, "", PROFILE_ID, DownloadSidecar(
+                record = DownloadRecord(
+                    id = "download", contentId = contentId, mediaFileId = 2, fileSize = 10, bytesSent = 10,
+                    kind = "queued", status = "completed", createdAt = "2026-06-09T00:00:00Z",
+                ),
+                title = contentId, fileName = "$contentId.mkv", container = "mkv", updatedAtMs = 1L,
+            ))
+        }
+    }
+
+    /** What this phone knows about its group while it plays [contentId]. */
+    private fun remoteDevices(contentId: String, grouped: Boolean): RemoteDevices {
+        val client = noOpClient()
+        val tokens = FakeTokenManager()
+        val devices = RemoteDevices(
+            PlaybackV2Api(client, ApiV2Gate.Unrestricted), tokens, DefaultIdentityTransitionBarrier(),
+            object : DeviceMetadataProvider { override suspend fun current(): SiloDeviceMetadata? = null },
+            PlaybackSessionLifecycle(
+                RecordingPlaybackSessionManager(client, tokens), HealthApi(client), PersonalDataRepository(PersonalDataApi(client)), CoroutineScope(dispatcher),
+            ),
+        )
+        val self = RemoteDevice("me", "Phone", "android", "session-a", contentId, "1", groupId = "g".takeIf { grouped })
+        @Suppress("UNCHECKED_CAST")
+        val state = RemoteDevices::class.java.getDeclaredField("mutable").apply { isAccessible = true }.get(devices) as MutableStateFlow<RemoteState>
+        state.value = RemoteState(roster = RemoteSnapshot("me", 1, 1, listOf(self)), group = true)
+        return devices
     }
 
     /** A shuffle server whose answers each test scripts; it records every request. */
@@ -1588,6 +1850,8 @@ private class RecordingPlaybackSessionManager(
     var sequenced = false
     var progressResult: ApiResult<Unit> = ApiResult.Success(Unit)
     var stopResult: ApiResult<Unit> = ApiResult.Success(Unit)
+    /** The position each stop carried, by session. */
+    val finalPositions = mutableMapOf<String, Double?>()
     /** Holds every stop until completed, to model a slow stop request. */
     var stopGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     override fun isSequenced(sessionId: String): Boolean = sequenced
@@ -1617,6 +1881,7 @@ private class RecordingPlaybackSessionManager(
         synchronized(stopped) {
             stopped += sessionId
             stopActiveContexts += contextActive
+            finalPositions[sessionId] = finalPosition
         }
         stoppedSignal.update { it + sessionId }
         stopGate?.await()

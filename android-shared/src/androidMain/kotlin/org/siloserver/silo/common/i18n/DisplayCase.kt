@@ -10,9 +10,3 @@ package org.siloserver.silo.common.i18n
 
 /** [this] in capitals for display: "DİZİ" in a Turkish interface. */
 fun String.displayUppercase(): String = uppercase(LocaleFormat.interfaceLocale())
-
-/** [this] with its first letter lowercased for display, for text joined mid-sentence. */
-fun String.displayLowercaseFirst(): String {
-    val locale = LocaleFormat.interfaceLocale()
-    return replaceFirstChar { it.toString().lowercase(locale) }
-}

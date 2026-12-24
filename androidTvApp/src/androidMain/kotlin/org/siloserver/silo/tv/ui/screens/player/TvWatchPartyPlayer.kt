@@ -36,6 +36,7 @@ import org.siloserver.silo.common.player.watchparty.watchPartyNoticeText
 import org.siloserver.silo.repository.WatchTogetherRepository
 import org.siloserver.silo.model.watchtogether.RoomPhase
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.playback.PlaybackAction
 import org.siloserver.silo.watchtogether.RoomPlayerObservation
 import org.siloserver.silo.watchtogether.RoomPlayerPort
@@ -64,6 +65,8 @@ data class TvRoomRefusal(
     val message: String,
     /** When set, the error screen shows this catalog string for [message]. */
     @androidx.annotation.StringRes val messageRes: Int? = null,
+    /** False when the server said that trying again cannot help. */
+    val retryable: Boolean = true,
 )
 
 /** The room playback-control port, mapped onto the TV player's ViewModel. */
@@ -164,7 +167,7 @@ internal class TvWatchPartyScreenController(
      * the room's permission decision; Stop and terminate end only this
      * device's engagement. Returns whether the command was accepted.
      */
-    fun onRemoteTransport(action: PlaybackAction, exit: (notice: String?) -> Unit): Boolean = when (action) {
+    fun onRemoteTransport(action: PlaybackAction, exit: (notice: UiText?) -> Unit): Boolean = when (action) {
         PlaybackAction.Pause -> setPlaying(play = false)
         PlaybackAction.Unpause -> setPlaying(play = true)
         PlaybackAction.TogglePlayPause -> togglePlayPause()

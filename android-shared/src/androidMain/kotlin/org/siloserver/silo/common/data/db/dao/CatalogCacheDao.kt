@@ -15,11 +15,12 @@ interface CatalogCacheDao {
     """)
     suspend fun deleteDetailMetadata(serverId: String, accountId: String, profileId: String)
 
+    /** Home or one library's page, at every artwork width ([sized]) and as cached before widths ([legacy]). */
     @Query("""
         DELETE FROM catalog_cache WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId
         AND (cacheKey = :legacy OR cacheKey LIKE :sized)
     """)
-    suspend fun deleteLibrarySections(serverId: String, accountId: String, profileId: String, legacy: String, sized: String)
+    suspend fun deleteSections(serverId: String, accountId: String, profileId: String, legacy: String, sized: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(row: CatalogCacheEntity)

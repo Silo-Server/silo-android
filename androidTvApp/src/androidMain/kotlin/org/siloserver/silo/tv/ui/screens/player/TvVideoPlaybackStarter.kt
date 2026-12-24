@@ -138,9 +138,7 @@ class TvVideoPlaybackStarter(
                 val capsDeferred = async {
                     val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
                     val forceHdr = playerSettingsStore.forceHdrPassthroughFlow.first()
-                    val caps = request.recoveryStartParams?.capabilities
-                        ?: capabilityDetector.detect(dolbyVision = dv, forceHdrPassthrough = forceHdr)
-                    dv to caps
+                    dv to capabilityDetector.detect(dolbyVision = dv, forceHdrPassthrough = forceHdr)
                 }
                 val (dv, caps) = capsDeferred.await()
                 ownership.await() to TvStartQuad(watchDeferred.await(), profileDeferred.await(), dv, caps)
@@ -259,13 +257,12 @@ class TvVideoPlaybackStarter(
                 )
 
             val capabilities = precomputedCapabilities
-            val playbackContext = request.recoveryStartParams?.clientPlaybackContext
-                ?: capabilityDetector.detectPlaybackContext(
-                    formFactor = "tv",
-                    appVersion = BuildConfig.VERSION_NAME,
-                    dolbyVision = dolbyVision,
-                    capabilities = capabilities,
-                )
+            val playbackContext = capabilityDetector.detectPlaybackContext(
+                formFactor = "tv",
+                appVersion = BuildConfig.VERSION_NAME,
+                dolbyVision = dolbyVision,
+                capabilities = capabilities,
+            )
             // With no language set, or Original language, look for the item's
             // original language (a series' for an episode) before the default
             // track. Read from the detail cache only; unknown leaves the
@@ -307,7 +304,9 @@ class TvVideoPlaybackStarter(
             }
             // A room starts at the room position, including an explicit zero;
             // personal resume never applies.
-            val startRequestPosition = room?.positionSeconds ?: rewound(
+            val startRequestPosition = room?.positionSeconds
+                ?: request.resumePositionOverride?.takeIf { request.remoteAttempt != null }
+                ?: rewound(
                 resolvePlaybackStartRequestPosition(
                     overridePosition = request.resumePositionOverride,
                     detailPosition = watchDetail.userData?.positionSeconds,
@@ -353,6 +352,7 @@ class TvVideoPlaybackStarter(
                     pausedTimeout = true,
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
+                    remoteAttempt = request.remoteAttempt,
                     // A room member's start has no preparation without an up-next
                     // transition; it is a Watch Party start all the same.
                     watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
@@ -388,11 +388,13 @@ class TvVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.serverTerminal(v3Start.reason),
                     terminalReason = v3Start.reason,
                     messageRes = terminalUserMessageRes(v3Start),
+                    retryable = v3Start.retryable,
                 )
                 VideoSessionStartV3.ServerUpgradeRequired -> return failure(
                     request.contentId,
                     TvPlayerErrors.SERVER_UPGRADE_MEDIA3,
                     diagnosticsCode = PlaybackDiagnosticsCode.SERVER_UPGRADE_REQUIRED,
+                    retryable = false,
                 )
             }
             val resolved = readyV3.session
@@ -405,12 +407,14 @@ class TvVideoPlaybackStarter(
             val effectiveFileId = resolved.mediaFileId.takeIf { it > 0 }
                 ?: readyV3.plan.effectiveMediaFileId
                 ?: version.fileId
-            if (room != null && effectiveFileId != room.fileId) {
+            if ((room != null && effectiveFileId != room.fileId) ||
+                (request.remoteAttempt != null && effectiveFileId != request.preferredFileId)
+            ) {
                 discardUnpublishedSession(unpublishedSessionId, lifecycleAdopted)
                 unpublishedSessionId = null
                 return failure(
                     request.contentId,
-                    TvPlayerErrors.WATCH_PARTY_VERSION_MISMATCH,
+                    if (room != null) TvPlayerErrors.WATCH_PARTY_VERSION_MISMATCH else TvPlayerErrors.REMOTE_VERSION_MISMATCH,
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
                 )
             }
@@ -553,6 +557,7 @@ class TvVideoPlaybackStarter(
                 episodeNumber = watchDetail.episodeNumber,
                 episodeLabels = watchDetail.episodeLabels,
                 airDate = watchDetail.airDate,
+                watchDetail = watchDetail,
                 resolvedEpisodeSelection = resolvedEpisodeSelection,
             )
             unpublishedSessionId = null
@@ -594,6 +599,7 @@ class TvVideoPlaybackStarter(
         terminalReason: String? = null,
         @StringRes messageRes: Int? = null,
         directUnavailable: Boolean = false,
+        retryable: Boolean = true,
     ): VideoPlaybackStartResult.Error {
         // Log the throwable here instead of stashing it on the (unread) result —
         // the message already carries the human-facing detail.
@@ -605,6 +611,7 @@ class TvVideoPlaybackStarter(
             terminalReason = terminalReason,
             messageRes = messageRes,
             directUnavailable = directUnavailable,
+            retryable = retryable,
         )
     }
 

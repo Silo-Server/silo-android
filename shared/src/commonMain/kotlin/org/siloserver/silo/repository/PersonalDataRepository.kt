@@ -1,11 +1,18 @@
 package org.siloserver.silo.repository
 
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.siloserver.silo.audiobook.newestAgainst
+import org.siloserver.silo.audiobook.newestAgainstStored
+import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.personal.SyncProgressItem
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.network.apiv2.HistoryContinuationV2
@@ -21,6 +28,9 @@ import org.siloserver.silo.repository.port.NoOpCatalogCachePort
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.repository.port.canServeCache
+
+/** A Mark as Watched ([watched]) or Mark as Unwatched that the server didn't take. */
+data class WatchedChangeFailure(val watched: Boolean, val result: ApiResult<Unit>)
 
 open class PersonalDataRepository(
     private val personalDataApi: PersonalDataApi,
@@ -178,6 +188,30 @@ open class PersonalDataRepository(
 
     // -- Progress --
 
+    /**
+     * The user data of the audiobook [contentId] with its newest place: this
+     * device's last one, or the server's. [detail] is what its live detail just
+     * gave. The player and the detail pages both ask here, so Resume and where
+     * it starts agree.
+     *
+     * [live] false: [detail] is a stored answer, so ask nothing more.
+     */
+    suspend fun audiobookUserData(
+        contentId: String,
+        detail: LeafItemUserData?,
+        live: Boolean = true,
+    ): LeafItemUserData? {
+        val local = userItemStatePort.localPositionForContent(contentId) ?: return detail
+        if (!live) return local.newestAgainstStored(detail)
+        val newest = local.newestAgainst(detail) {
+            (personalDataApi.progressSince(contentId, local.sampledAtMs) as? ApiResult.Success)?.data
+        }
+        if (newest.detailHasIt && local.acknowledged && !local.seenOnServer) {
+            userItemStatePort.markSeenOnServer(contentId, local)
+        }
+        return newest.userData
+    }
+
     /** Legacy sessionless convenience path: admitted playback uses sequenced v2 progress. */
     open suspend fun syncProgress(items: List<SyncProgressItem>): ApiResult<Unit> =
         ApiResult.Error(0, "playback_unavailable", "Progress needs an admitted v2 playback session. Start playback again.")
@@ -193,6 +227,15 @@ open class PersonalDataRepository(
 
     open suspend fun setWatched(itemId: String, watched: Boolean): ApiResult<Unit> =
         writePersonal(org.siloserver.silo.repository.port.PersonalWrite.Watched(itemId, watched))
+
+    private val _watchedFailures = MutableSharedFlow<WatchedChangeFailure>(extraBufferCapacity = 4, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /**
+     * The viewer's own watched changes that failed, from any screen; the app
+     * says so once. The screen that made the change puts its state back. A
+     * change a newer one replaced isn't reported, as that one now decides.
+     */
+    val watchedFailures: SharedFlow<WatchedChangeFailure> = _watchedFailures.asSharedFlow()
 
     private val personalDispatchMutex = Mutex()
     private val consumedPersonalIntents = mutableSetOf<Long>()
@@ -221,7 +264,12 @@ open class PersonalDataRepository(
             return identityChanged()
         val admitted = personalDispatchMutex.withLock { consumedPersonalIntents.add(intent.sequence) }
         if (!admitted) return ApiResult.Error(0, "personal_write_consumed", "This action was already submitted. Its outcome will not be replayed.")
-        return dispatchPersonalWrite(intent)
+        val result = dispatchPersonalWrite(intent)
+        val command = intent.command
+        if (result !is ApiResult.Success && command is org.siloserver.silo.repository.port.PersonalWrite.Watched && isCurrent(intent)) {
+            _watchedFailures.tryEmit(WatchedChangeFailure(command.watched, result))
+        }
+        return result
     }
 
     private suspend fun dispatchPersonalWrite(intent: org.siloserver.silo.repository.port.PersonalWriteIntent): ApiResult<Unit> {

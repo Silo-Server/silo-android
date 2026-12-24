@@ -1179,6 +1179,18 @@ class SequencedPlayback(
         stopEntry(entry, finalPosition = finalPosition, finalIsPaused = finalIsPaused)
     }
 
+    /**
+     * Settles [sessionId] without a stop, once the server has answered that it
+     * no longer has it. Its attempt can outlive the session, and the server
+     * expires that without touching a newer saved position. A stop, now or
+     * before a later start, would put this session's old position over it.
+     */
+    suspend fun dropLost(sessionId: String): ApiResult<Unit>? = mutex.withLock {
+        val entry = load().find { it.sessionId == sessionId } ?: return@withLock null
+        if (!entry.terminal) save(entry.copy(terminal = true, progress = null))
+        ApiResult.Success(Unit)
+    }
+
     private suspend fun ensureStopJournaledLocked(
         original: PlaybackJournalEntry,
         finalPosition: Double? = null,

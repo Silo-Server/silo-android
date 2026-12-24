@@ -91,6 +91,13 @@ sealed class SiloCastMessage {
     ) : SiloCastMessage()
 
     @Serializable
+    @SerialName("command_receipt")
+    data class CommandReceipt(
+        val commandReceipt: SiloCastCommandReceipt,
+        @EncodeDefault(EncodeDefault.Mode.ALWAYS) override val v: Int = SiloCastProtocol.version,
+    ) : SiloCastMessage()
+
+    @Serializable
     @SerialName("state")
     data class State(
         val state: SiloCastPlaybackState,
@@ -331,6 +338,21 @@ data class SiloCastQualityOption(
 )
 
 @Serializable
+data class SiloCastCommandReceipt(val commandId: String, val accepted: Boolean, val code: String? = null)
+
+@Serializable
+data class SiloCastContextAction(val id: String, val name: String, val remainingSeconds: Int? = null) {
+    companion object {
+        const val SkipIntro = "skip_intro"
+        const val SkipRecap = "skip_recap"
+        const val SkipCredits = "skip_credits"
+        const val PlayNext = "play_next"
+        const val KeepWatching = "keep_watching"
+        val knownNames = setOf(SkipIntro, SkipRecap, SkipCredits, PlayNext, KeepWatching)
+    }
+}
+
+@Serializable
 data class SiloCastPlaybackState(
     val contentId: String? = null,
     val sessionId: String? = null,
@@ -371,6 +393,8 @@ data class SiloCastPlaybackState(
     val posterUrl: String? = null,
     /** Synopsis of the playing title. Omitted when unknown. */
     val overview: String? = null,
+    val contextActions: List<SiloCastContextAction>? = null,
+    val revision: Long? = null,
 )
 
 /**
@@ -388,8 +412,11 @@ data class SiloCastControlCommand(
     val value: String? = null,
     val enabled: Boolean? = null,
     val milliseconds: Int? = null,
+    val commandId: String? = null,
+    val sessionId: String? = null,
 ) {
     companion object {
+        const val ContextAction = "context_action"
         const val Play = "play"
         const val Pause = "pause"
         const val PlayPause = "play_pause"
@@ -409,7 +436,7 @@ data class SiloCastControlCommand(
         /** Every command name this build implements. */
         val knownNames: Set<String> = setOf(
             Play, Pause, PlayPause, Seek, Stop, SelectAudioTrack, SelectSubtitleTrack, SetPlaybackSpeed,
-            SetQuality, SetVideoGravity, SetSubtitleSyncMs, SetSubtitlePosition, SetVolume, SetMuted, PlayNext,
+            SetQuality, SetVideoGravity, SetSubtitleSyncMs, SetSubtitlePosition, SetVolume, SetMuted, PlayNext, ContextAction,
         )
 
         fun play(): SiloCastControlCommand = SiloCastControlCommand(name = Play)

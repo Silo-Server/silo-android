@@ -291,6 +291,7 @@ class PlaybackSessionManagerDirectRouteTest {
         suspend fun start(
             deferPublication: Boolean = false,
             watchParty: Boolean = false,
+            remoteAttempt: String? = null,
         ): ApiResult<VideoSessionStartV3> = manager.startVideoSessionV3(
             fileId = 42,
             profileId = "profile-1",
@@ -304,6 +305,7 @@ class PlaybackSessionManagerDirectRouteTest {
             deferPublication = deferPublication,
             headerAuthenticatedMedia = true,
             watchParty = watchParty,
+            remoteAttempt = remoteAttempt,
         )
 
         suspend fun ready(deferPublication: Boolean = false) =
@@ -520,6 +522,51 @@ class PlaybackSessionManagerDirectRouteTest {
         assertTrue(first["playback_attempt_id"] != retry["playback_attempt_id"])
         harness.manager.stopSession("s2")
         assertEquals(listOf("plan-s2"), harness.opener.closed)
+    }
+
+    @Test
+    fun `a Remote start plays Direct, and never leaves the attempt its command assigned`() = runTest {
+        val attempt = "9ccb15e1-9437-4a7e-b070-9c8cc3e5042b"
+        fun JsonObject.text(name: String) = this[name]?.jsonPrimitive?.content
+        fun ApiResult<VideoSessionStartV3>.ready() =
+            assertIs<VideoSessionStartV3.Ready>(assertIs<ApiResult.Success<VideoSessionStartV3>>(this).data)
+
+        val direct = Harness(decisions(plan("s1")))
+        assertEquals("plan-s1", direct.start(deferPublication = true, remoteAttempt = attempt).ready().plan.planId)
+        assertEquals("direct", direct.startBodies.single().text("media_transport"))
+        assertEquals(attempt, direct.startBodies.single().text("playback_attempt_id"))
+
+        // The Direct plan cannot open: the same session and attempt go on over regular.
+        for (deferred in listOf(true, false)) {
+            val harness = Harness(
+                decisions(plan("s1")),
+                replans = decisions(plan("s1", planId = "plan-r1", transport = MEDIA_TRANSPORT_REGULAR)),
+            )
+            harness.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+            val ready = harness.start(deferPublication = deferred, remoteAttempt = attempt).ready()
+            assertEquals("plan-r1", ready.plan.planId)
+            assertEquals(attempt, ready.playbackAttemptId)
+            assertEquals(1, harness.startBodies.size)
+            assertEquals(attempt, harness.replanBodies.single().text("playback_attempt_id"))
+            assertEquals("regular", harness.replanBodies.single().text("media_transport"))
+            assertEquals(listOf("plan-s1"), harness.opener.dismissed)
+            assertEquals(emptyList(), harness.stopped)
+        }
+
+        // A device that may play only Direct stops, and a start that needs a new attempt fails.
+        val directOnly = Harness(decisions(plan("s1")))
+        directOnly.opener.directOnly = true
+        directOnly.opener.answers += { RouteOpening.Failed(notRunnable = true, reason = "plan_not_runnable") }
+        assertEquals(
+            org.siloserver.silo.repository.DIRECT_UNAVAILABLE_ERROR,
+            assertIs<ApiResult.Error>(directOnly.start(remoteAttempt = attempt)).error,
+        )
+        assertEquals(listOf("s1"), directOnly.stopped)
+        assertEquals(emptyList(), directOnly.replanBodies)
+        val replaced = Harness(ArrayDeque(listOf(terminal("replacement_required", retryable = true), decision(plan("s2")))))
+        val refused = assertIs<ApiResult.Success<VideoSessionStartV3>>(replaced.start(remoteAttempt = attempt)).data
+        assertEquals("replacement_required", assertIs<VideoSessionStartV3.Terminal>(refused).reason)
+        assertEquals(1, replaced.startBodies.size)
     }
 
     @Test

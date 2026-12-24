@@ -178,12 +178,13 @@ class IntroAutoSkipController(
         onSeek: suspend (toSeconds: Double) -> Unit,
         playbackActive: Flow<Boolean> = flowOf(true),
         controlsVisible: Flow<Boolean> = flowOf(false),
+        allowAutoSkip: () -> Boolean = { true },
     ): Job {
         val inputs = combine(position, introRange, mode, introKey, playbackActive) {
                 pos, range, activeMode, key, playing ->
             Inputs(pos, range, activeMode, key, playing, controlsVisible = false)
         }
-        return launchHandling(inputs, controlsVisible, onSeek)
+        return launchHandling(inputs, controlsVisible, allowAutoSkip, onSeek)
     }
 
     /**
@@ -207,6 +208,7 @@ class IntroAutoSkipController(
         playbackActive: Flow<Boolean> = flowOf(true),
         controlsVisible: Flow<Boolean> = flowOf(false),
         autoSkipRecap: Flow<Boolean> = flowOf(false),
+        allowAutoSkip: () -> Boolean = { true },
         onSeek: suspend (toSeconds: Double) -> Unit = {},
     ): Job {
         val inputs = combine(position, markers, playbackKey, playbackActive, autoSkipRecap) {
@@ -227,17 +229,18 @@ class IntroAutoSkipController(
                 autoSkipSilent = autoSkipSilent,
             )
         }
-        return launchHandling(inputs, controlsVisible, onSeek)
+        return launchHandling(inputs, controlsVisible, allowAutoSkip, onSeek)
     }
 
     private fun launchHandling(
         inputs: Flow<Inputs>,
         controlsVisible: Flow<Boolean>,
+        allowAutoSkip: () -> Boolean,
         onSeek: suspend (toSeconds: Double) -> Unit,
     ): Job = scope.launch {
         combine(inputs, controlsVisible) { base, controls -> base.copy(controlsVisible = controls) }
             .distinctUntilChanged()
-            .collect { handle(it, onSeek) }
+            .collect { handle(it, allowAutoSkip(), onSeek) }
     }
 
     /**
@@ -296,9 +299,12 @@ class IntroAutoSkipController(
 
     private suspend fun handle(
         inputs: Inputs,
+        allowAutoSkip: Boolean,
         onSeek: suspend (toSeconds: Double) -> Unit,
     ) {
-        val (pos, range, mode, playbackKey, playbackActive, controls, autoSkipSilent) = inputs
+        val (pos, range, preference, playbackKey, playbackActive, controls, autoSkipSilent) = inputs
+        // Check at the decision point so joining a group cannot race an automatic seek.
+        val mode = if (!allowAutoSkip && preference == IntroSkipMode.ALWAYS) IntroSkipMode.ASK else preference
         controlsVisible = controls
         // An episode may have several intros. Keying each by its range here,
         // rather than trusting a caller key derived from the same position,
@@ -350,7 +356,7 @@ class IntroAutoSkipController(
             return
         }
 
-        if (autoSkipSilent) {
+        if (autoSkipSilent && allowAutoSkip) {
             if (!playbackActive) return
             resolved.add(safeKey)
             clearExpired()

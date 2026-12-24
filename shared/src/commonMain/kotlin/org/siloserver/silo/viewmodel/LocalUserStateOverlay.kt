@@ -88,7 +88,7 @@ fun MediaItemUserState?.withLocalContentState(state: LocalContentState): MediaIt
     return watched.copy(isFavorite = state.favorite ?: base.isFavorite)
 }
 
-private fun LeafItemUserData.withLocalProgress(progress: LocalPlaybackProgress): LeafItemUserData =
+internal fun LeafItemUserData.withLocalProgress(progress: LocalPlaybackProgress): LeafItemUserData =
     withLastPlayedFile(progress.fileId).copy(
         isInProgress = true,
         positionSeconds = progress.positionSeconds,

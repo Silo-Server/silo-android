@@ -52,6 +52,7 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.network.clientVersionLabel
 import org.siloserver.silo.common.profiles.ProfileLaunchBehavior
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.settings.UseProfileSettingsCopy
 import org.siloserver.silo.model.settings.PlaybackSettingsKeys
@@ -190,7 +191,15 @@ private fun SettingsGeneralHost(
         // Startup
         item(key = "startup") {
             val behaviors = ProfileLaunchBehavior.entries
-            SettingsSection(title = stringResource(CommonR.string.settings_section_startup)) {
+            SettingsSection(
+                title = stringResource(CommonR.string.settings_section_startup),
+                footer = stringResource(
+                    profileLaunchDescription(
+                        launchState.behavior,
+                        CommonR.string.settings_profileLaunch_automatic_detailPhone,
+                    ),
+                ),
+            ) {
                 SettingsIndexedDropdownRow(
                     label = stringResource(CommonR.string.settings_control_profileSelection),
                     value = stringResource(profileLaunchTitle(launchState.behavior)),
@@ -458,6 +467,8 @@ private fun SettingsPlaybackHost(
     val seekIntervals by viewModel.seekIntervals.state.collectAsState()
     val connectionSpeed = viewModel.connectionSpeed?.state?.collectAsState()?.value
     val directDeviceLimitReached by viewModel.directDeviceLimitReached.collectAsState()
+    val remoteDevices: RemoteDevices = koinInject()
+    val remotePermissions by remoteDevices.permissions.collectAsState()
     val context = LocalContext.current
 
     LaunchedEffect(viewModel) { viewModel.connectionSpeed?.follow() }
@@ -487,6 +498,7 @@ private fun SettingsPlaybackHost(
                 onBufferingQualityModeChanged = viewModel::setBufferingQualityMode,
                 onResetLearnedLimit = viewModel::resetLearnedLimit,
                 onTestSpeed = { viewModel.connectionSpeed?.testSpeed() },
+                onUseProfileSetting = viewModel::useProfileSetting,
             )
         }
 
@@ -503,6 +515,7 @@ private fun SettingsPlaybackHost(
                 pictureInPictureEnabled = state.pictureInPictureEnabled,
                 deviceOverrides = state.deviceOverrides,
                 onAudioLanguageChanged = viewModel::setAudioLanguage,
+                onUseProfileSetting = viewModel::useProfileSetting,
                 onNextEpisodeModeChanged = viewModel::setNextEpisodeMode,
                 onIntroSkipModeChanged = viewModel::setIntroSkipMode,
                 onAutoSkipRecapChanged = viewModel::setAutoSkipRecap,
@@ -533,6 +546,10 @@ private fun SettingsPlaybackHost(
                     onRetry = viewModel.seekIntervals::refresh,
                 )
             }
+        }
+
+        if (remotePermissions.isNotEmpty()) {
+            item(key = "remote-permissions") { RemotePermissionsSection(remotePermissions, remoteDevices::askAgain) }
         }
 
         item(key = "advanced-link") {

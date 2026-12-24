@@ -6,6 +6,7 @@ import org.siloserver.silo.model.playback.AutoSubtitleCandidate
 import org.siloserver.silo.model.playback.AutoSubtitleContext
 import org.siloserver.silo.model.playback.AutoSubtitleResolution
 import org.siloserver.silo.model.playback.SubtitleTrackSignature
+import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.model.playback.resolveAutoSubtitle
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
@@ -141,15 +142,24 @@ internal fun resolveMobileAutoSubtitleSelection(
 }
 
 /**
- * Maps the detail screen's pre-playback subtitle pick — an ordinal into the
- * catalog `FileVersion.subtitleTracks` list — onto the mounted subtitle list
- * the player actually selects from (TV `resolveInitialSubtitleTrackIndex`
- * parity). The two lists use different index spaces and orderings, so the
- * raw ordinal previously either fell out of range (subtitles silently stayed
- * off) or hit the wrong track. Matches by label first, then by
- * language + forced flag + codec; unmatched picks fall back to the raw
- * ordinal when mountable (pre-fix behavior), else null so persisted/auto
- * selection decides.
+ * The server's number for the subtitle at [position] in a version's list. The
+ * list holds embedded tracks first, while the server counts external ones
+ * first. Off (-1) and rows past the list keep their number.
+ */
+internal fun List<SubtitleTrack>.serverSubtitleIndex(position: Int): Int =
+    combinedSubtitleSelectionIndexes(this).getOrNull(position) ?: position
+
+/** The reverse of [serverSubtitleIndex]. */
+internal fun List<SubtitleTrack>.catalogSubtitlePosition(serverIndex: Int): Int =
+    combinedSubtitleSelectionIndexes(this).indexOf(serverIndex).takeIf { it >= 0 } ?: serverIndex
+
+/**
+ * Finds the subtitle picked on the title page, a position in the catalog
+ * `FileVersion.subtitleTracks` list, among the [mountedSubtitles] the player
+ * selects from. The server's number names it. A title alone doesn't: the
+ * server titles every untitled SRT track "SUBRIP". Where the row with that
+ * number is plainly another track, the pick is matched by its language, flags
+ * and title instead. Null leaves the choice to persisted or auto selection.
  */
 internal fun resolveInitialMobileSubtitleOrdinal(
     requestedOrdinal: Int,
@@ -157,40 +167,38 @@ internal fun resolveInitialMobileSubtitleOrdinal(
     mountedSubtitles: List<PlayerSubtitleInfo>,
 ): Int? {
     if (requestedOrdinal == -1) return -1
-    // V3 uses the server's combined subtitle ordinal as PlayerSubtitleInfo.index.
-    // Embedded bitmap rows can intentionally omit label/language because the
-    // primary media carries those properties; resolve their stable identity
-    // before attempting descriptive metadata matching.
-    mountedSubtitles.indexOfFirst {
-        it.source == "embedded" &&
-            it.index == requestedOrdinal &&
-            it.label.isNullOrBlank() &&
-            it.language.isNullOrBlank()
-    }
-        .takeIf { it >= 0 }
-        ?.let { return it }
-    val requested = catalogTracks.getOrNull(requestedOrdinal)
-        ?: return requestedOrdinal.takeIf { it in mountedSubtitles.indices }
-    mountedSubtitles.indexOfFirst { it.matchesCatalogSubtitle(requested) }
-        .takeIf { it >= 0 }
-        ?.let { return it }
-    return requestedOrdinal.takeIf { it in mountedSubtitles.indices }
+    val serverIndex = catalogTracks.serverSubtitleIndex(requestedOrdinal)
+    val numbered = mountedSubtitles.indexOfFirst { it.index == serverIndex }.takeIf { it >= 0 }
+    val requested = catalogTracks.getOrNull(requestedOrdinal) ?: return numbered
+    if (numbered != null && !mountedSubtitles[numbered].contradicts(requested)) return numbered
+
+    val sameKind = mountedSubtitles.indices.filter { mountedSubtitles[it].hasLanguageAndFlagsOf(requested) }
+    return sameKind.firstOrNull { mountedSubtitles[it].hasTitleOf(requested) }
+        ?: sameKind.firstOrNull { mountedSubtitles[it].hasLanguageAndCodecOf(requested) }
 }
 
-private fun PlayerSubtitleInfo.matchesCatalogSubtitle(track: SubtitleTrack): Boolean {
-    val targetLabel = track.title?.trim()?.takeIf { it.isNotBlank() }
-    val mountedLabel = label?.trim()?.takeIf { it.isNotBlank() }
-    if (targetLabel != null && mountedLabel != null &&
-        mountedLabel.equals(targetLabel, ignoreCase = true)
-    ) {
-        // Duplicate titles ("English" full + "English" forced/SDH) are only
-        // told apart by the forced flag — a bare label match must not cross
-        // that boundary when the mounted order differs from the catalog's.
-        return (forced == true) == track.forced
-    }
-    val targetLanguage = canonicalSubtitleLanguage(track.language) ?: return false
-    if (canonicalSubtitleLanguage(language) != targetLanguage) return false
-    if ((forced == true) != track.forced) return false
+/** What a row leaves out, as embedded bitmap rows do, contradicts nothing. */
+private fun PlayerSubtitleInfo.contradicts(track: SubtitleTrack): Boolean {
+    val mountedLanguage = canonicalSubtitleLanguage(language)
+    val trackLanguage = canonicalSubtitleLanguage(track.language)
+    val otherLanguage = mountedLanguage != null && trackLanguage != null && mountedLanguage != trackLanguage
+    val otherForcedFlag = forced != null && forced != track.forced
+    return otherLanguage || otherForcedFlag
+}
+
+private fun PlayerSubtitleInfo.hasLanguageAndFlagsOf(track: SubtitleTrack): Boolean =
+    canonicalSubtitleLanguage(language) == canonicalSubtitleLanguage(track.language) &&
+        (forced == true) == track.forced &&
+        isEffectivelyHearingImpaired() ==
+        (track.hearingImpaired || subtitleLabelIndicatesHearingImpaired(track.title))
+
+private fun PlayerSubtitleInfo.hasTitleOf(track: SubtitleTrack): Boolean {
+    val title = track.title?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return label?.trim().equals(title, ignoreCase = true)
+}
+
+private fun PlayerSubtitleInfo.hasLanguageAndCodecOf(track: SubtitleTrack): Boolean {
+    if (canonicalSubtitleLanguage(track.language) == null) return false
     val targetCodec = normalizedSubtitleCodec(track.codec)
     val mountedCodec = normalizedSubtitleCodec(codec ?: subtitleCodecFromUrl(url))
     return targetCodec == null || mountedCodec == null || targetCodec == mountedCodec

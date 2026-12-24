@@ -167,6 +167,15 @@ class SiloCastMessageTest {
     }
 
     @Test
+    fun acceptsContextActionAndReceiptFromOtherPeers() {
+        val action = SiloCastMessage.decodeOrNull(json,
+            """{"type":"control","v":2,"control":{"name":"context_action","value":"intro-1","commandId":"a","sessionId":"s"}}""")
+        val receipt = SiloCastMessage.decodeOrNull(json,
+            """{"type":"command_receipt","v":2,"commandReceipt":{"commandId":"a","accepted":false,"code":"command_failed"}}""")
+        assertTrue(action != null && receipt != null)
+    }
+
+    @Test
     fun unknownMessageTypeIsDroppedNotFatal() {
         assertNull(SiloCastMessage.decodeOrNull(json, """{"type":"queue_update","v":3,"queueUpdate":{"items":[]}}"""))
         assertIs<SiloCastMessage.Ping>(SiloCastMessage.decodeOrNull(json, """{"type":"ping","v":2}"""))
@@ -177,7 +186,7 @@ class SiloCastMessageTest {
         assertEquals(
             setOf(
                 "hello", "handoff_offer", "handoff_challenge", "handoff_approved", "handoff_ready", "handoff_cancel",
-                "launch", "control", "state", "error", "presence", "ping", "pong", "close",
+                "launch", "control", "command_receipt", "state", "error", "presence", "ping", "pong", "close",
             ),
             SiloCastMessage.knownTypes,
         )
@@ -191,7 +200,7 @@ class SiloCastMessageTest {
                 "role":"phone","deviceName":"Pixel 9","deviceId":"android-abc",
                 "serverId":"srv-1","serverName":"Home","supportedVersions":[2],
                 "serverIdentity":"deploy-1",
-                "features":["close_reason","resume_token","replace_confirmation","handoff_approved"],
+                "features":["close_reason","resume_token","replace_confirmation","handoff_approved","context_actions_v1","command_receipt_v1"],
                 "passive":true
             }}
             """,

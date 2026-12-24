@@ -268,7 +268,7 @@ private fun PlayerDockedPanel(
                     .then(if (compact) Modifier.heightIn(max = maxHeight - 20.dp) else Modifier.fillMaxHeight())
                     .onGloballyPositioned { reportDockEdge(it.boundsInRoot().left) }
                     .clip(shape)
-                    .background(PlayerChrome.Smoke)
+                    .background(PlayerChrome.PanelGlass)
                     .border(PlayerPanelBorder, shape)
                     // Taps on the panel's own empty space must not fall through
                     // to the dismiss scrim underneath.

@@ -199,6 +199,7 @@ fun CreateProfileScreen(
                     onValueChange = viewModel::onPinChanged,
                     label = stringResource(CommonR.string.profiles_form_pin),
                     keyboardType = KeyboardType.NumberPassword,
+                    isSecure = true,
                 )
             }
 
@@ -207,11 +208,7 @@ fun CreateProfileScreen(
             // -- Subtitle mode --
             DropdownField(
                 label = stringResource(CommonR.string.profiles_form_subtitles),
-                selected = subtitleModeLabel(
-                    state.subtitleMode?.replace("_", " ")
-                        ?.replaceFirstChar { it.uppercaseChar() }
-                        ?: "Off",
-                ),
+                selected = subtitleModeLabel(subtitleModeOption(state.subtitleMode)),
                 options = SUBTITLE_MODES,
                 optionLabel = { subtitleModeLabel(it) },
                 onSelected = viewModel::onSubtitleModeSelected,
@@ -340,12 +337,21 @@ internal fun DropdownField(
 }
 
 /**
- * A [SUBTITLE_MODES] entry as the form shows it, or the selected value derived
- * from the stored mode. That derivation turns `forced_only` into "Forced only",
- * which the menu spells "Forced Only", so it has its own string.
+ * The form's value for a stored mode. One that isn't set shows as Auto, the
+ * server's standard default. An administrator can set another default for new
+ * profiles, which the form can't read.
+ */
+internal fun subtitleModeOption(stored: String?): String =
+    if (stored.isNullOrBlank()) "Auto" else stored.replace("_", " ").replaceFirstChar { it.uppercaseChar() }
+
+/**
+ * A [SUBTITLE_MODES] entry as the form shows it, or a [subtitleModeOption]. That
+ * turns `forced_only` into "Forced only", which the menu spells "Forced Only",
+ * so it has its own string.
  */
 @Composable
 internal fun subtitleModeLabel(mode: String): String = when (mode) {
+    "Auto" -> stringResource(CommonR.string.settingsManifest_playback_subtitle_mode_option_auto)
     "Off" -> stringResource(CommonR.string.profiles_subtitleMode_off)
     "Default" -> stringResource(CommonR.string.profiles_subtitleMode_default)
     "Always" -> stringResource(CommonR.string.profiles_subtitleMode_always)

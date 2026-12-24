@@ -61,7 +61,6 @@ import org.siloserver.silo.android.push.PushMessageHandler
 import org.siloserver.silo.android.push.PushNotificationPresenter
 import org.siloserver.silo.android.ui.screens.browse.BrowseViewModel
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailViewModel
-import org.siloserver.silo.android.ui.screens.collections.LibraryCollectionsViewModel
 import org.siloserver.silo.viewmodel.CalendarViewModel
 import org.siloserver.silo.viewmodel.CollectionsViewModel
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailViewModel
@@ -421,6 +420,7 @@ val androidModule = module {
     single { OfflineMediaResolver(get(), get(), get()) }
     single { DownloadEnqueuer(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { DownloadSubscriptionEvaluatorFactory(get(), get(), get()) }
+    single { org.siloserver.silo.common.downloads.DownloadWaitReasons.create(androidContext()) }
     // CoroutineWorker constructed by Koin's WorkerFactory — see
     // SiloApplication.onCreate `workManagerFactory()` call.
     worker {
@@ -498,6 +498,7 @@ val androidModule = module {
             segmentSkipController = get(),
             sessionLifecycle = get(),
             sleepTimer = get(),
+            remoteDevices = get(),
             subtitlesRepository = get(),
             userItemStatePort = get(),
             finalPlaybackPositionWriter = get(),
@@ -526,12 +527,7 @@ val androidModule = module {
             catalogLanguage = get(),
         )
     }
-    viewModel {
-        RecommendationsViewModel(
-            get(), catalogLanguage = get(),
-            memberships = get<org.siloserver.silo.repository.PersonalDataRepository>().memberships,
-        )
-    }
+    viewModel { RecommendationsViewModel(get(), catalogLanguage = get(), mediaActions = get()) }
     viewModel { SearchViewModel(get()) }
     single {
         org.siloserver.silo.common.settings.BrowsePrefsStore(
@@ -556,13 +552,14 @@ val androidModule = module {
             get(), get(), get(), get(), get(), get(), get(), params.get(),
             getOrNull<org.siloserver.silo.repository.port.UserItemStatePort>() ?: org.siloserver.silo.repository.port.NoOpUserItemStatePort,
             seriesTrackChoiceWriter = get(),
+            profileSettings = get(),
             seriesPlaybackReturns = get(),
+            awaitPlayerExit = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()::awaitPlayerExit,
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
     // Box set id, then its library id.
     viewModel { params -> org.siloserver.silo.viewmodel.BoxSetViewModel(get(), params[0], params[1]) }
-    viewModel { params -> LibraryCollectionsViewModel(get(), params.get()) }
     viewModel { FavoritesViewModel(get(), get()) }
     viewModel { WatchlistViewModel(get(), get()) }
     // Sort/filter for one saved list; callers scope it to the Activity keyed
@@ -588,7 +585,7 @@ val androidModule = module {
             repository = get(),
             timezoneId = java.util.TimeZone.getDefault().id,
             todayProvider = { java.time.LocalDate.now().toString() },
-            filterStore = org.siloserver.silo.android.ui.screens.calendar.CalendarPrefsStore(androidContext()),
+            filterStore = org.siloserver.silo.common.calendar.CalendarPrefsStore(androidContext()),
         )
     }
     viewModel { params ->
@@ -675,6 +672,9 @@ val androidModule = module {
             tokenManager = get(),
             profilesRefresher = get(),
         )
+    }
+    viewModel {
+        org.siloserver.silo.android.ui.screens.profiles.ProfileSwitcherViewModel(get(), registry = get(), profilesRefresher = get())
     }
     viewModel {
         val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()
@@ -766,6 +766,7 @@ val androidModule = module {
             capabilityDetector = get(),
             bookmarksStore = get(),
             userItemStatePort = get(),
+            personalDataRepository = get(),
             outboxSyncScheduler = get(),
             finalPlaybackPositionWriter = get(),
             serverRegistry = get(),

@@ -12,6 +12,7 @@ import org.siloserver.silo.audiobook.AudioPlaybackTrack
 import org.siloserver.silo.audiobook.AudiobookChapter
 import org.siloserver.silo.audiobook.AudiobookChapters
 import org.siloserver.silo.audiobook.AudiobookTimeline
+import org.siloserver.silo.audiobook.SAME_BOOK_PLACE_SECONDS
 import org.siloserver.silo.audiobook.buildAudiobookTimeline
 import org.siloserver.silo.audiobook.isWholeBookFile
 import org.siloserver.silo.common.R
@@ -29,12 +30,14 @@ import org.siloserver.silo.model.settings.SeekIntervals
 import org.siloserver.silo.model.settings.SeekMedia
 import org.siloserver.silo.model.audiobook.AudiobookBookmark
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.playback.QUALITY_ORIGINAL_V3
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.ProgressPersistenceV3
+import org.siloserver.silo.model.playback.audiobookResumePosition
 import org.siloserver.silo.model.playback.resolvePlaybackStartPosition
 import org.siloserver.silo.model.playback.resolvePlaybackStartRequestPosition
 import org.siloserver.silo.common.player.seek.PlaybackSeekDecision
@@ -43,6 +46,7 @@ import org.siloserver.silo.common.player.seek.sourcePositionForPlayer
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.PersonalDataRepository
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.PlaybackWriteScope
 import kotlinx.coroutines.Dispatchers
@@ -110,6 +114,11 @@ data class AudiobookPlayerUiState(
      *  player must not start a fresh one on its own. */
     val sessionEndedByServer: Boolean = false,
 ) {
+    /** Listening time left in the current chapter at this speed, or null without chapters. */
+    val chapterTimeLeftSeconds: Double?
+        get() = AudiobookChapters.chapterRemaining(chapters.toAudiobookChapters(), positionSeconds, durationSeconds)
+            ?.let { AudiobookChapters.listeningTime(it, playbackSpeed) }
+
     // While crossing parts the old URL can outlive its session. Only an
     // online book has a stitched timeline. A download has neither.
     internal fun needsStreamStop(access: Access, hasOnlineTimeline: Boolean): Boolean =
@@ -125,6 +134,11 @@ data class AudiobookPlayerUiState(
             stoppedForDirectOnly = stoppedForDirectOnly,
             sessionEndedByServer = sessionEndedByServer,
         )
+
+    /** The book or its stream is still starting: there is nothing to control
+     *  yet. A stopped book has no stream either, but it is paused. */
+    val isStarting: Boolean
+        get() = streamUrl == null && error == null && !isPaused
 
     val offerSwitchToAutomatic: Boolean
         get() = stoppedForDirectOnly && error != null
@@ -174,7 +188,7 @@ internal object AudiobookPlayerErrors {
     @StringRes
     fun res(english: String): Int? = when (english) {
         PLAYBACK_FAILED -> R.string.audiobook_error_playbackFailed
-        NETWORK -> R.string.audiobook_error_network
+        NETWORK -> R.string.catalog_error_network
         FILE_UNAVAILABLE -> R.string.audiobook_error_fileUnavailable
         NO_PLAYABLE_FILE -> R.string.audiobook_error_noPlayableFile
         NO_ACTIVE_PROFILE -> R.string.audiobook_error_noActiveProfile
@@ -220,8 +234,9 @@ class AudiobookPlayerViewModel(
     private val capabilityDetector: PlaybackCapabilityDetector,
     private val bookmarksStore: AudiobookBookmarksStore,
     // Track B: durable position via the unified outbox (replaces AudiobookPositionStore
-    // + AudiobookProgressSyncer — same furthest-wins syncProgress semantics).
+    // + AudiobookProgressSyncer). The newest listening wins, here and on the server.
     private val userItemStatePort: org.siloserver.silo.repository.port.UserItemStatePort,
+    private val personalDataRepository: PersonalDataRepository,
     private val outboxSyncScheduler: org.siloserver.silo.common.data.sync.OutboxSyncScheduler,
     private val finalPlaybackPositionWriter: FinalPlaybackPositionWriter,
     private val serverRegistry: ServerRegistry,
@@ -357,11 +372,13 @@ class AudiobookPlayerViewModel(
     }
 
     /** The part-local start position the engine is being pointed at during a
-     *  cross-part load. While non-null the engine's reported time still belongs
-     *  to the outgoing part for a frame or two (the 4Hz poller is decoupled from
-     *  the stream swap), so position mapping and end-of-part detection are
-     *  suppressed until the newly-loaded stream settles near this value. */
-    private var pendingTrackLoadLocalStart: Double? = null
+     *  cross-part load, and whether that part's stream is [published] yet: until
+     *  then ui-state still names the outgoing one. While non-null the engine's
+     *  reported time still belongs to the outgoing part (the 4Hz poller is
+     *  decoupled from the stream swap), so position mapping and end-of-part
+     *  detection are suppressed until the newly-loaded stream settles. */
+    private data class PendingTrackLoad(val localStart: Double, val published: Boolean)
+    private var pendingTrackLoad: PendingTrackLoad? = null
 
     /** Set when the loaded stream is ONE PART of a multi-part book played
      *  offline: playback then runs entirely in PART-LOCAL space (no engine to
@@ -370,13 +387,30 @@ class AudiobookPlayerViewModel(
      *  Continue Listening everywhere. */
     private var suppressWholeBookPersistence = false
 
-    /** The download playback run of a book whose downloaded file is the whole
-     *  book. Its positions are queued for the server with the time each was
-     *  sampled, since local-file playback has no session to report them. */
-    private data class DownloadRun(val scope: PlaybackWriteScope, val fileId: Int, val startedAtMs: Long)
-    private var downloadRun: DownloadRun? = null
-    /** The last position queued from the periodic save, for its throttle. */
+    /**
+     * This listen, once the player's clock is known to run on the whole book: a
+     * stream, or a download whose file is the whole book. Its positions are
+     * queued for the server with the time each was sampled, because no playback
+     * session reports a book's place (streams start with
+     * [ProgressPersistenceV3.CLIENT]). [fileId] is the downloaded file; a
+     * stream's changes as it crosses parts.
+     */
+    private data class PositionRun(val scope: PlaybackWriteScope, val fileId: Int?, val startedAtMs: Long)
+    private var positionRun: PositionRun? = null
+    /** The last position queued, to throttle the periodic save and to skip a
+     *  save that would only re-date the same place. */
     private var lastQueuedPositionSeconds: Double? = null
+    /** False until this player has made sound: opening a book is no evidence of listening. */
+    private var hasPlayed = false
+
+    /**
+     * The last place the engine had loaded and reported, and when it got there:
+     * the only one [savePosition] saves. The position on screen moves to a
+     * chapter as soon as it is asked for, so a jump that fails, or that is
+     * closed while it loads, would leave a place nobody heard.
+     */
+    private data class HeardPlace(val positionSeconds: Double, val fileId: Int, val atMs: Long)
+    private var heardPlace: HeardPlace? = null
 
     init {
         audiobookSeekRouter.register(sessionSeekHandler)
@@ -415,7 +449,7 @@ class AudiobookPlayerViewModel(
         startGeneration++
         _pendingSeek.value = null
         _resumePosition.value = null
-        if (_uiState.value.sessionId != null) savePosition()
+        savePosition()
         applyFailedSessionStart(message, stoppedForDirectOnly = access == Access.DIRECT_ONLY)
         activePlayer.clearAudiobook(mediaId)
     }
@@ -525,7 +559,7 @@ class AudiobookPlayerViewModel(
             }
             is ApiResult.NetworkError -> if (isCurrent()) {
                 applyFailedSessionStart(
-                    playback.exception.message ?: AudiobookPlayerErrors.NETWORK,
+                    AudiobookPlayerErrors.NETWORK,
                     expectedSessionId = staleSessionId,
                 )
             }
@@ -579,14 +613,19 @@ class AudiobookPlayerViewModel(
         }
     }
 
+    /** Shows what the caller already knows about the book until its details load. */
+    fun showPreview(title: String, author: String?, coverUrl: String?, coverThumbhash: String?) {
+        _uiState.update {
+            if (!it.isLoading || it.title.isNotEmpty()) return@update it
+            it.copy(title = title, author = author, coverUrl = coverUrl, coverThumbhash = coverThumbhash)
+        }
+    }
+
     private fun loadDetail() {
         // Bump the start generation before the item-detail load so a slower,
         // older load can't overwrite the context of a newer one (Apple parity).
         val generation = ++startGeneration
         viewModelScope.launch {
-            // Read before the detail: if the server takes it meanwhile, the detail
-            // can predate it.
-            val unsentBefore = userItemStatePort.localPlaybackProgress(contentId)?.positionSeconds
             // Live only: a cached detail isn't a server answer, so offline takes
             // the offline path, which resumes from this device's positions.
             when (val r = catalogRepository.getItemDetail(contentId, libraryId, fresh = true)) {
@@ -629,22 +668,16 @@ class AudiobookPlayerViewModel(
                         startFromBeginning -> 0.0
                         else -> null
                     }
-                    val resumePosition = if (explicitStartOverride != null) {
+                    val savedPosition = if (explicitStartOverride != null) {
                         _resumePosition.value = explicitStartOverride.takeIf { it > 0.0 }
                         null
                     } else {
-                        loadResumePositionSnapshot(
-                            d.userData?.positionSeconds,
-                            offline = false,
-                            unsentBefore = unsentBefore,
-                            // A re-read of the detail can outlast a newer load.
-                            isCurrent = { generation == startGeneration },
-                        ).also { if (generation != startGeneration) return@launch }
+                        loadResumePosition(d.userData).also {
+                            // Reading the server's progress can outlast a newer load.
+                            if (generation != startGeneration) return@launch
+                            _resumePosition.value = it
+                        }
                     }
-                    val requestStartPosition = resolvePlaybackStartRequestPosition(
-                        overridePosition = explicitStartOverride,
-                        detailPosition = resumePosition,
-                    )
                     // Captured before the download lookup suspends, so a profile
                     // switch meanwhile can't move this book's progress to it.
                     val writeScope = finalPlaybackPositionWriter.captureScope()
@@ -671,6 +704,11 @@ class AudiobookPlayerViewModel(
                     val wholeBookDuration = builtTimeline?.totalSeconds
                         ?: d.audiobook?.totalDurationSeconds?.toDouble()
                         ?: selectedVersion.duration
+                    val resumePosition = audiobookResumePosition(savedPosition, wholeBookDuration)
+                    val requestStartPosition = resolvePlaybackStartRequestPosition(
+                        overridePosition = explicitStartOverride,
+                        detailPosition = resumePosition,
+                    )
                     // OFFLINE multi-part gating: offline playback streams exactly
                     // ONE downloaded part file with no cross-part engine, so the
                     // player must run entirely in PART-LOCAL space — whole-book
@@ -694,7 +732,11 @@ class AudiobookPlayerViewModel(
                             builtTimeline.toWholeBookChapters()
                         else -> selectedVersion.chapters.orEmpty()
                     }
-                    downloadRun = offlineMedia?.let { downloadRunFor(writeScope, it, d) }
+                    positionRun = if (offlineMedia != null) {
+                        downloadRunFor(writeScope, offlineMedia, d)
+                    } else {
+                        writeScope?.let { PositionRun(it, fileId = null, System.currentTimeMillis()) }
+                    }
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -776,7 +818,7 @@ class AudiobookPlayerViewModel(
                     loadTrack(atGlobalTime = startGlobal, autoplay = true)
                 }
                 is ApiResult.Error -> loadOfflineOnly(error = r.message)
-                is ApiResult.NetworkError -> loadOfflineOnly(error = r.exception.message)
+                is ApiResult.NetworkError -> loadOfflineOnly(error = AudiobookPlayerErrors.NETWORK)
             }
         }
     }
@@ -827,7 +869,7 @@ class AudiobookPlayerViewModel(
         // mapped back into it.
         val outgoingState = _uiState.value
         val outgoingLocal = sessionLocalPosition(outgoingState)
-        pendingTrackLoadLocalStart = localTime
+        pendingTrackLoad = PendingTrackLoad(localTime, published = false)
         _uiState.update { it.copy(positionSeconds = clamped) }
         if (autoplay) _uiState.update { it.copy(isPaused = false) }
 
@@ -877,7 +919,7 @@ class AudiobookPlayerViewModel(
                 }
                 is ApiResult.NetworkError -> {
                     if (generation != loadGeneration) return@launch
-                    applyFailedSessionStart(playback.exception.message ?: AudiobookPlayerErrors.NETWORK)
+                    applyFailedSessionStart(AudiobookPlayerErrors.NETWORK)
                 }
             }
         }
@@ -925,7 +967,7 @@ class AudiobookPlayerViewModel(
                 applyFailedSessionStart(playback.message.ifBlank { AudiobookPlayerErrors.PLAYBACK_FAILED })
             }
             is ApiResult.NetworkError -> if (generation == startGeneration && !isClosing) {
-                applyFailedSessionStart(playback.exception.message ?: AudiobookPlayerErrors.NETWORK)
+                applyFailedSessionStart(AudiobookPlayerErrors.NETWORK)
             }
         }
     }
@@ -1080,7 +1122,7 @@ class AudiobookPlayerViewModel(
             // The Compose layer applies resumePositionSeconds as the *stream* start
             // position, so it is file-local. For a multi-part load, hold engine-time
             // mapping suppressed until the stream settles near this value.
-            pendingTrackLoadLocalStart = if (trackIndex != null) resolvedLocalSeek else null
+            pendingTrackLoad = if (trackIndex != null) PendingTrackLoad(resolvedLocalSeek, published = true) else null
             _resumePosition.value = resolvedLocalSeek.takeIf { it > 0.0 }
             _uiState.update {
                 it.copy(
@@ -1144,7 +1186,7 @@ class AudiobookPlayerViewModel(
             )
             playbackSessionLifecycle.stopAsync(expectedSessionId = expectedSessionId)
         }
-        pendingTrackLoadLocalStart = null
+        pendingTrackLoad = null
         activePlaybackTimeline = null
         activePlaybackSourceDurationSeconds = null
         _uiState.update { it.stopped(failureMessage, sessionEndedByServer, stoppedForDirectOnly) }
@@ -1174,6 +1216,7 @@ class AudiobookPlayerViewModel(
             _uiState.update {
                 it.copy(positionSeconds = total, isPaused = true, isPlaying = false)
             }
+            heardPlace = heardPlace?.copy(positionSeconds = total, atMs = System.currentTimeMillis())
             savePosition()
         }
     }
@@ -1212,10 +1255,32 @@ class AudiobookPlayerViewModel(
         // a bookmark, or the beginning), else resume from the local snapshot or
         // the server's position this device last saw.
         val explicitStart = requestedStartPosition ?: if (startFromBeginning) 0.0 else null
-        val resume = if (explicitStart != null) {
+        val start = if (explicitStart != null) {
             explicitStart.takeIf { it > 0.0 }.also { _resumePosition.value = it }
         } else {
-            loadResumePositionSnapshot(cachedDetail?.userData?.positionSeconds, offline = true)
+            // The place the book's page shows. Without a stored detail there is
+            // only this device's own.
+            val place = if (cachedDetail != null) {
+                personalDataRepository.audiobookUserData(contentId, cachedDetail.userData, live = false)?.positionSeconds
+            } else {
+                userItemStatePort.localPositionForContent(contentId)?.positionSeconds
+            }
+            place?.takeIf { it > 0 }.also { _resumePosition.value = it }
+        }
+        // Only the whole book's end means finished. When the cached detail doesn't
+        // show this file is the whole book, a place past the file's end has to
+        // reach the check below unchanged.
+        val bookTotal = cachedDetail?.audiobook?.totalDurationSeconds?.toDouble()
+        val isWholeBook = cachedDetail != null && isWholeBookFile(cachedDetail.versions, media.fileId, bookTotal)
+        val bookSeconds = when {
+            cachedTimeline != null && offlinePart != null -> cachedTimeline.totalSeconds
+            isWholeBook -> bookTotal ?: media.sidecar.durationSeconds
+            else -> null
+        }
+        val resume = if (explicitStart != null) {
+            start
+        } else {
+            audiobookResumePosition(start, bookSeconds).also { _resumePosition.value = it }
         }
         if (cachedTimeline != null && offlinePart != null) {
             suppressWholeBookPersistence = true
@@ -1239,7 +1304,7 @@ class AudiobookPlayerViewModel(
         }
         // Without a cached detail nothing shows this file is the whole book,
         // so its time stays on this device.
-        downloadRun = cachedDetail
+        positionRun = cachedDetail
             ?.takeIf { !suppressWholeBookPersistence }
             ?.let { downloadRunFor(writeScope, media, it) }
         _uiState.update {
@@ -1273,12 +1338,15 @@ class AudiobookPlayerViewModel(
      * time via the active track's offset and drives end-of-part advance; on the
      * single-file fallback ([timeline]/[activeTrackIndex] absent) part-local ==
      * whole-book and this is the pre-timeline behaviour.
+     *
+     * [isLoaded] is false while the engine is still loading the audio at
+     * [seconds]: right after a seek it reports the target, not a place it reached.
      */
-    fun onPositionChanged(seconds: Double, streamUri: String?) {
+    fun onPositionChanged(seconds: Double, streamUri: String?, isLoaded: Boolean) {
         // No stream published (before the first start, or after a failure
         // cleared it): the engine is empty or still holds the outgoing item, so
         // its time would overwrite the position Retry resumes from.
-        if (_uiState.value.streamUrl == null) return
+        val streamUrl = _uiState.value.streamUrl ?: return
         val tl = timeline
         val active = activeTrackIndex?.let { idx -> tl?.tracks?.firstOrNull { it.index == idx } }
 
@@ -1288,16 +1356,15 @@ class AudiobookPlayerViewModel(
         // is tied to STREAM IDENTITY first: until the engine reports the newly
         // loaded part's URL its time still belongs to the outgoing stream, and
         // a time-only tolerance false-clears when the outgoing part happens to
-        // be near the new file-local start. The time tolerance stays as a
-        // secondary condition once the identity matches (absorbs the fresh
-        // prepare's initial seek).
-        val awaiting = pendingTrackLoadLocalStart
+        // be near the new file-local start. Once the identity matches, either
+        // the stream is loaded, wherever a skip made meanwhile has taken it, or
+        // its time is near the start (absorbs the fresh prepare's initial seek).
+        val awaiting = pendingTrackLoad
         if (awaiting != null) {
-            val settled = streamUri != null &&
-                streamUri == _uiState.value.streamUrl &&
-                abs(seconds - awaiting) <= TRACK_LOAD_SETTLE_TOLERANCE
+            val settled = awaiting.published && streamUri == streamUrl &&
+                (isLoaded || abs(seconds - awaiting.localStart) <= TRACK_LOAD_SETTLE_TOLERANCE)
             if (settled) {
-                pendingTrackLoadLocalStart = null
+                pendingTrackLoad = null
             } else {
                 return
             }
@@ -1312,6 +1379,11 @@ class AudiobookPlayerViewModel(
         }
         val updated = _uiState.value.copy(positionSeconds = global)
         _uiState.value = updated
+        val isReached = isLoaded && streamUri == streamUrl
+        // Paused, the engine keeps reporting the same place: that is not listening again.
+        if (hasPlayed && isReached && heardPlace?.positionSeconds != global) {
+            updated.selectedFileId?.let { heardPlace = HeardPlace(global, it, System.currentTimeMillis()) }
+        }
         updated.sessionId?.let { sessionId ->
             playbackSessionLifecycle.reportPosition(
                 positionSec = sourceLocal,
@@ -1328,8 +1400,10 @@ class AudiobookPlayerViewModel(
         // parked at the boundary doesn't auto-advance. Floor-guarded to parts
         // with real length: this check is poll-based (Android mechanics — Apple
         // advances on a discrete end EVENT instead), so a zero/near-zero
-        // duration would trip the advance on every tick.
-        if (tl != null && active != null && !tl.isSingle && !_uiState.value.isPaused) {
+        // duration would trip the advance on every tick. And only once that
+        // audio is loaded: a jump to the end of a part, or of the book, reports
+        // it before there is anything to hear there.
+        if (isReached && tl != null && active != null && !tl.isSingle && !_uiState.value.isPaused) {
             if (active.durationSeconds > TRACK_END_EPSILON &&
                 sourceLocal >= active.durationSeconds - TRACK_END_EPSILON
             ) {
@@ -1344,6 +1418,7 @@ class AudiobookPlayerViewModel(
      *  intent latched the player paused after every skip. Pause intent comes
      *  from [onPauseStateChanged] (playWhenReady) instead. */
     fun onPlayingChanged(playing: Boolean) {
+        if (playing) hasPlayed = true
         _uiState.update { if (it.stoppedForDirectOnly) it else it.copy(isPlaying = playing) }
     }
 
@@ -1431,7 +1506,7 @@ class AudiobookPlayerViewModel(
                     _uiState.value.sessionId == sessionId
                 ) {
                     applyFailedSessionStart(
-                        result.exception.message ?: AudiobookPlayerErrors.NETWORK,
+                        AudiobookPlayerErrors.NETWORK,
                         expectedSessionId = sessionId,
                     )
                 }
@@ -1459,6 +1534,15 @@ class AudiobookPlayerViewModel(
             return
         }
         _uiState.update { it.copy(isPaused = !it.isPaused) }
+    }
+
+    /** Carry on from where the book stopped: paused, or cut off by an error. */
+    fun play() {
+        val state = _uiState.value
+        when {
+            state.canRetryPlayback -> retryPlayback()
+            state.streamUrl != null -> _uiState.update { it.copy(isPaused = false) }
+        }
     }
 
     /**
@@ -1629,7 +1713,7 @@ class AudiobookPlayerViewModel(
                             !isClosing &&
                             _uiState.value.sessionId == sessionId
                         ) {
-                            _uiState.update { it.copy(error = result.exception.message ?: AudiobookPlayerErrors.SEEK_FAILED) }
+                            _uiState.update { it.copy(error = AudiobookPlayerErrors.NETWORK) }
                         }
                     }
                 }
@@ -1887,21 +1971,22 @@ class AudiobookPlayerViewModel(
         return finalPlaybackPositionWriter.captureScope() == started
     }
 
-    /** Snapshot the current position (and any future server progress
-     *  report). Called from periodic timer + pause + seek + close. */
+    /** Save the last heard place here and queue it for the server. Called from
+     *  the periodic timer, pause and close. */
     private fun savePosition(periodic: Boolean = false) {
-        val state = _uiState.value
-        // The stop saved a playing session. A refused start holds the requested
-        // seek for Retry, not evidence of listening at that position.
-        if (state.durationSeconds <= 0 || state.stoppedForDirectOnly) return
-        val run = downloadRun
+        // Heard, so 0 is a return to the start, not a player that hasn't loaded.
+        val heard = heardPlace?.let { it.copy(positionSeconds = it.positionSeconds.coerceAtLeast(BOOK_START_SECONDS)) }
+            ?: return
+        val durationSeconds = _uiState.value.durationSeconds
+        if (durationSeconds <= 0) return
+        val run = positionRun
         if (run != null) {
-            val position = state.positionSeconds
+            // While playing, queue about every 10 s of listening, as video does.
+            // Pause and close queue the spot itself, unless it is already saved.
             val last = lastQueuedPositionSeconds
-            // While playing, queue about every 10 s of listening, as video does;
-            // pause, seek and close always queue the exact spot.
-            if (position <= 0 || periodic && last != null && abs(position - last) < QUEUED_POSITION_INTERVAL_SECONDS) return
-            lastQueuedPositionSeconds = position
+            val step = if (periodic) QUEUED_POSITION_INTERVAL_SECONDS else SAME_BOOK_PLACE_SECONDS
+            if (last != null && abs(heard.positionSeconds - last) < step) return
+            lastQueuedPositionSeconds = heard.positionSeconds
             // Submitted here, not in a coroutine, so the write a closing player
             // asks for can't be cancelled with the screen. The app-owned writer
             // queues it for the server with this sample time.
@@ -1909,94 +1994,46 @@ class AudiobookPlayerViewModel(
                 FinalPlaybackPosition(
                     scope = run.scope,
                     contentId = contentId,
-                    fileId = run.fileId,
-                    positionSeconds = position,
-                    durationSeconds = state.durationSeconds,
+                    fileId = run.fileId ?: heard.fileId,
+                    positionSeconds = heard.positionSeconds,
+                    durationSeconds = durationSeconds,
                     runStartedAtMs = run.startedAtMs,
+                    eventTimeMs = heard.atMs,
                 ),
             )
             return
         }
         viewModelScope.launch {
-            if (state.positionSeconds > 0 && !suppressWholeBookPersistence && isSessionIdentityActive()) {
-                // SINK 2 — whole-book durable resume. Records the WHOLE-BOOK
-                // (global) position against the WHOLE-BOOK total as a local
-                // snapshot only; a stream's session reports progress to the
-                // server. This is what powers on-device resume, and is what the
-                // multi-part fix protects: positionSeconds is now global, so a part-local
-                // position is never persisted here as the book's position
-                // (offline single-part playback runs part-local and skips this
-                // sink entirely via suppressWholeBookPersistence).
-                // fileId is the currently-playing part.
+            if (!suppressWholeBookPersistence && isSessionIdentityActive()) {
+                // A download opened offline with nothing to show its file is the
+                // whole book: its place stays on this device. One known part of a
+                // longer book runs on the part's clock, so it saves nothing
+                // (suppressWholeBookPersistence).
                 userItemStatePort.recordPosition(
                     contentId = contentId,
-                    fileId = state.selectedFileId ?: requestedFileId ?: 0,
-                    positionSeconds = state.positionSeconds,
-                    durationSeconds = state.durationSeconds,
+                    fileId = heard.fileId,
+                    positionSeconds = heard.positionSeconds,
+                    durationSeconds = durationSeconds,
                 )
             }
         }
     }
 
-    /** Resume-on-open. Listening from a download that hasn't reached the
-     *  server yet is newer than the server's position, so it wins. Otherwise
-     *  returns the furthest of the on-device local snapshot and the server's
-     *  recorded position ([serverPositionSeconds], from the item's `user_data`)
-     *  so we never resume behind progress made on another device — and so a
-     *  device that has never played this book locally still resumes from the
-     *  server's Continue-Listening position instead of 0:00.
-     *  Online, positions the server already has (or may have) don't count:
-     *  its answer stands. [offline] (no live answer, [serverPositionSeconds]
-     *  is the cached one) counts every on-device position.
-     *  Exposed via [resumePositionSeconds] for the Compose host to seek to once
-     *  the controller + metadata are ready. */
-    private suspend fun loadResumePositionSnapshot(
-        serverPositionSeconds: Double?,
-        offline: Boolean,
-        unsentBefore: Double? = null,
-        isCurrent: () -> Boolean = { true },
-    ): Double? {
-        // Content-level local read: the playing fileId isn't known yet at resume,
-        // and audiobook resume is per-book — take the newest on-device position
-        // across the item's files, maxed with the server's recorded position so we
-        // never resume behind progress made on another device.
-        suspend fun unsent() = userItemStatePort.localPlaybackProgress(contentId, includeSent = offline)
-            ?.positionSeconds?.takeIf { it > 0 }
-        suspend fun local() = userItemStatePort.localPositionForContent(contentId, includeSent = offline)?.takeIf { it > 0 }
-        var unsent = unsent()
-        var local = local()
-        var server = serverPositionSeconds?.takeIf { it > 0 }
-        if (!offline && unsent == null && unsentBefore != null) {
-            // The server took this device's queued listening ([unsentBefore])
-            // while the detail was loading, so that answer can predate it: read
-            // it again (Apple `onlineContext`). Without an answer, the listening
-            // it took stands.
-            server = when (val again = catalogRepository.getItemDetail(contentId, libraryId, fresh = true)) {
-                is ApiResult.Success -> again.data.userData?.positionSeconds?.takeIf { it > 0 }
-                else -> unsentBefore
-            }
-            // A position queued while that read ran is newer than its answer.
-            unsent = unsent()
-            local = local()
-        }
-        // Offline, this device's own newest position is newer than the cached
-        // server answer, a rewind included.
-        val position = unsent ?: if (offline) local ?: server else listOfNotNull(local, server).maxOrNull()
-        if (isCurrent()) _resumePosition.value = position
-        return position
-    }
+    /** Resume-on-open: the newest of this device's last place and the server's ([detail] was just read). */
+    private suspend fun loadResumePosition(detail: LeafItemUserData?): Double? =
+        personalDataRepository.audiobookUserData(contentId, detail)?.positionSeconds?.takeIf { it > 0 }
 
     fun consumeResumePosition() { _resumePosition.value = null }
 
     /** A download run for [media], or null unless [detail] shows the file is
      *  the whole book and [scope] (captured before the download lookup) is the
      *  identity the download belongs to. */
-    private fun downloadRunFor(scope: PlaybackWriteScope?, media: OfflineMedia, detail: ItemDetail): DownloadRun? {
+    private fun downloadRunFor(scope: PlaybackWriteScope?, media: OfflineMedia, detail: ItemDetail): PositionRun? {
         val total = detail.audiobook?.totalDurationSeconds?.toDouble()
         if (!isWholeBookFile(detail.versions, media.fileId, total)) return null
         return scope
             ?.takeIf { it.serverId == media.serverId && it.profileId == media.profileId }
-            ?.let { DownloadRun(it, media.fileId, System.currentTimeMillis()) }
+            ?.let { PositionRun(it, media.fileId, System.currentTimeMillis()) }
     }
 
     /** Persist position every 5s while playing so a crash loses at
@@ -2016,12 +2053,14 @@ class AudiobookPlayerViewModel(
      *  pause, seek, or destroy. */
     fun flushPosition() = savePosition()
 
-    fun stopPlaybackSession() {
+    /** Ends the server session with the final position. The job, if any, finishes once the server has been told. */
+    fun stopPlaybackSession(): Job? {
         // Invalidate any in-flight cross-part load so it can't resurrect a
         // session after we clear state here (Apple close() bumps loadGeneration).
         loadGeneration++
         startGeneration++
-        pendingTrackLoadLocalStart = null
+        pendingTrackLoad = null
+        savePosition()
         val state = _uiState.value
         val sessionId = state.sessionId
         val sessionLocal = sessionLocalPosition(state)
@@ -2045,24 +2084,12 @@ class AudiobookPlayerViewModel(
         }
         activePlaybackTimeline = null
         activePlaybackSourceDurationSeconds = null
-        if (sessionId == null) return
-        if (stoppingSessionId == sessionId) return
+        if (sessionId == null) return null
+        if (stoppingSessionId == sessionId) return null
         stoppingSessionId = sessionId
-        viewModelScope.launch {
+        return viewModelScope.launch {
             try {
                 withContext(NonCancellable + Dispatchers.IO) {
-                    if (state.positionSeconds > 0 && !suppressWholeBookPersistence && isSessionIdentityActive()) {
-                        // SINK 2: whole-book global position + whole-book total.
-                        // Skipped on offline part-local playback, where
-                        // positionSeconds is a PART position that must never be
-                        // written against the book.
-                        userItemStatePort.recordPosition(
-                            contentId = contentId,
-                            fileId = state.selectedFileId ?: requestedFileId ?: 0,
-                            positionSeconds = state.positionSeconds,
-                            durationSeconds = state.durationSeconds,
-                        )
-                    }
                     playbackSessionLifecycle.stop(expectedSessionId = sessionId)
                     // Inside NonCancellable so a teardown-cancelled viewModelScope
                     // can't skip the prompt drain (covers downloaded/offline-while-
@@ -2104,7 +2131,7 @@ class AudiobookPlayerViewModel(
         isClosing = true
         loadGeneration++
         startGeneration++
-        pendingTrackLoadLocalStart = null
+        pendingTrackLoad = null
         sleepTimerJob?.cancel()
         positionSaveJob?.cancel()
         val state = _uiState.value
@@ -2137,8 +2164,12 @@ class AudiobookPlayerViewModel(
         private const val TRACK_LOAD_SETTLE_TOLERANCE = 3.0
 
         /** Listening (seconds) between positions the periodic save queues for
-         *  the server during download playback. */
+         *  the server. */
         private const val QUEUED_POSITION_INTERVAL_SECONDS = 10.0
+
+        /** The start of a book as a saved place. Everything that reads one
+         *  takes 0 for none, and would bring back the place before it. */
+        private const val BOOK_START_SECONDS = 0.001
     }
 }
 

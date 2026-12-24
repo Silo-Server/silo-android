@@ -335,6 +335,18 @@ internal val SharedString.resId: Int
         SharedString.OverlayCancelled -> R.string.overlays_cancelled
         SharedString.OverlayUpcoming -> R.string.overlays_upcoming
         SharedString.OverlayCertifiedFresh -> R.string.overlays_certifiedFresh
+
+        SharedString.PlayerAdminPausedTitle -> R.string.player_notice_adminPausedTitle
+        SharedString.PlayerAdminPaused -> R.string.player_notice_adminPaused
+        SharedString.PlayerAdminResumedTitle -> R.string.player_notice_adminResumedTitle
+        SharedString.PlayerAdminResumed -> R.string.player_notice_adminResumed
+        SharedString.PlayerAdminSeekedTitle -> R.string.player_notice_adminSeekedTitle
+        SharedString.PlayerAdminSeeked -> R.string.player_notice_adminSeeked
+        SharedString.PlayerAdminMessageTitle -> R.string.player_notice_adminMessageTitle
+        SharedString.PlayerAdminStopped -> R.string.player_notice_adminStopped
+        SharedString.PlayerAdminEnded -> R.string.player_notice_adminEnded
+        SharedString.PlayerServerMessageTitle -> R.string.player_notice_serverMessageTitle
+        SharedString.PlayerServerMessage -> R.string.player_notice_serverMessage
     }
 
 /** The generated plurals resource for this key. */

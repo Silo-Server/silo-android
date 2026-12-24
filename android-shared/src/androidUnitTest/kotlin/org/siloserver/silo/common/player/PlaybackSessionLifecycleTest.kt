@@ -54,6 +54,25 @@ import kotlin.test.fail
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlaybackSessionLifecycleTest {
+    @Test fun `remote yield requires its own server stop receipt and exact final sample`() = runTest {
+        val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = true }
+        val lifecycle = newLifecycle(manager)
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("part"))
+        lifecycle.reportPosition(30.0, 400.0, true, "part")
+        assertFalse(lifecycle.stopForRemote("previous"))
+        assertEquals(0, manager.stopCallCount)
+        manager.stopResult = ApiResult.Error(0, "stop_pending", "pending")
+        assertFalse(lifecycle.stopForRemote("part"))
+        assertEquals(30.0, manager.lastStopFinalPosition)
+        assertEquals(true, manager.lastStopFinalIsPaused)
+        assertFalse(lifecycle.stopForRemote("part"))
+        assertEquals(1, manager.stopCallCount)
+        manager.stopResult = ApiResult.Success(Unit)
+        lifecycle.adoptActiveSession(defaultStartParams(), makeSession("next"))
+        assertTrue(lifecycle.stopForRemote("next"))
+        assertEquals(2, manager.stopCallCount)
+    }
+
     @Test fun `sequenced final flush stays part-local and a failed stop still ends the session`() = runTest {
         val manager = object : FakeSessionManager() { override fun isSequenced(sessionId: String) = true }
         manager.stopResult = ApiResult.Error(0, "stop_pending", "pending")

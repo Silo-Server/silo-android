@@ -87,6 +87,8 @@ fun PlayerSettingsSheet(
     onOpenSubtitleStyle: () -> Unit = {},
     onOpenSleepTimer: () -> Unit = {},
     stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),
+    /** How the title reaches this device: "Direct play". */
+    playMethod: String? = null,
     onOpenPlaybackStats: () -> Unit = {},
     audioDelayMs: Int = 0,
     audioDelayEnabled: Boolean = true,
@@ -101,7 +103,9 @@ fun PlayerSettingsSheet(
 
     val controller = rememberPlayerMenuController(onDismiss)
     var routeOrdinal by rememberSaveable { mutableIntStateOf(SettingsRoute.Root.ordinal) }
-    val route = SettingsRoute.entries[routeOrdinal]
+    // The active player may join a group while the speed menu is open.
+    val route = SettingsRoute.entries[routeOrdinal].takeUnless { it == SettingsRoute.Speed && !showPlaybackSpeed }
+        ?: SettingsRoute.Root
     val toRoot = { routeOrdinal = SettingsRoute.Root.ordinal }
     val handOff = { next: () -> Unit -> controller.dismiss(then = next) }
 
@@ -225,7 +229,7 @@ fun PlayerSettingsSheet(
                         )
                         PlayerValueRow(
                             label = stringResource(CommonR.string.player_stats_title),
-                            value = stats.summaryLabel(),
+                            value = stats.summaryLabel(playMethod),
                             onClick = { handOff(onOpenPlaybackStats) },
                             separator = true,
                         )
@@ -379,18 +383,16 @@ private fun formatSleepTimerSubtitle(state: SleepTimerState): String = when (sta
 }
 
 @Composable
-private fun PlayerStatsSnapshot.summaryLabel(): String {
-    val route = backendRoute ?: backendDisplayName
+private fun PlayerStatsSnapshot.summaryLabel(playMethod: String?): String {
     val waiting = stringResource(CommonR.string.player_stats_waiting)
-    return listOfNotNull(resolution, route, bitrateBps?.let(::formatStatsBitrate))
-        .take(2)
+    return listOfNotNull(playMethod, resolution)
         .joinToString(" · ")
         .ifBlank { waiting }
 }
 
 private fun isSameSpeed(a: Double, b: Double): Boolean = kotlin.math.abs(a - b) < 0.001
 
-private fun formatDelayMs(ms: Int): String = when {
+internal fun formatDelayMs(ms: Int): String = when {
     ms == 0 -> "0 ms"
     ms > 0 -> "+$ms ms"
     else -> "−${-ms} ms"

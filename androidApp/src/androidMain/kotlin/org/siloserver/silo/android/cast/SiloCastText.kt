@@ -52,7 +52,7 @@ fun SiloCastText.resolve(): String {
  */
 @Composable
 fun SiloCastControllerState.engagedStatus(): String? {
-    val target = connectedTarget ?: return null
+    val target = destination ?: return null
     return if (isReconnecting) {
         stringResource(CommonR.string.cast_reconnecting)
     } else {

@@ -241,7 +241,11 @@ fun LoginScreen(
     ) {
         MarqueeHeadline(
             title = stringResource(CommonR.string.signIn_title),
-            lead = server.branding?.loginSubtitle ?: stringResourceWithNames(CommonR.string.signIn_lead, server.name),
+            lead = if (state.sessionExpired) {
+                stringResourceWithNames(CommonR.string.tvSignIn_sessionExpired, server.name)
+            } else {
+                server.branding?.loginSubtitle ?: stringResourceWithNames(CommonR.string.signIn_lead, server.name)
+            },
         )
 
         Column(Modifier.fillMaxWidth().padding(top = 24.dp).animateContentSize()) {

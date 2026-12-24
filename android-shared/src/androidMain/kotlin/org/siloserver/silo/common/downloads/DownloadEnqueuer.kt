@@ -14,6 +14,7 @@ import org.siloserver.silo.model.download.DownloadMediaType
 import org.siloserver.silo.model.download.DownloadRequest
 import org.siloserver.silo.model.download.DownloadSidecar
 import org.siloserver.silo.model.download.DownloadStatus
+import org.siloserver.silo.model.download.SkippedDownload
 import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.ServerRegistry
@@ -22,6 +23,7 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.DownloadsRepository
 import org.siloserver.silo.repository.ProfileRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -164,9 +166,16 @@ class DownloadEnqueuer(
         return ApiResult.Success(Unit)
     }
 
+    /** Whole-series download; see [startBatch]. */
+    suspend fun startSeries(seriesContentId: String): ApiResult<Unit> = startBatch(seriesContentId, seasonNumber = null)
+
+    /** Downloads every episode of one season; [seasonNumber] 0 is Specials. See [startBatch]. */
+    suspend fun startSeason(seriesContentId: String, seasonNumber: Int): ApiResult<Unit> =
+        startBatch(seriesContentId, seasonNumber)
+
     /**
-     * Whole-series download. One POST with `series=true` returns N records
-     * sharing a `batch_id`. We then look up the series detail + every
+     * Series or season download. One request with `series=true` returns N
+     * records sharing a `batch_id`. We then look up the series detail + every
      * episode's metadata to enrich each record's sidecar (so the Downloads
      * tab can show "Severance · S01E03 · Defiant Jazz" rather than just a
      * file id), and enqueue one worker per record.
@@ -175,42 +184,44 @@ class DownloadEnqueuer(
      * remaining sidecars get bare-bones titles instead of failing the
      * whole batch.
      */
-    suspend fun startSeries(
-        seriesContentId: String,
-        downloadQualityOverride: DownloadQuality? = null,
-    ): ApiResult<Unit> {
+    private suspend fun startBatch(seriesContentId: String, seasonNumber: Int?): ApiResult<Unit> {
         val authority = authorities?.snapshotDurableLoginAuthority()
         if (authorities != null && authority == null) return clientError(0, "identity_changed", R.string.downloads_error_needsLogin, "Downloads need a saved login.")
-        Log.i(TAG, "startSeries: contentId=$seriesContentId")
+        Log.i(TAG, "startBatch: contentId=$seriesContentId season=${seasonNumber ?: "all"}")
         val created = when (val r = repository.createBatch(
             downloadRequest(
                 contentId = seriesContentId,
                 series = true,
-                // Batch (series/season) downloads are original-only: the server
-                // returns 501 bulk_quality_unavailable for any other quality
-                // (docs §5 + error table). Force Original regardless of the
-                // override the caller passed (issue #20 GAP 3).
+                seasonNumber = seasonNumber,
+                // Always Original, whatever the default quality is: a server
+                // without `bulk_quality` refuses any other quality for a batch.
                 downloadQualityOverride = DownloadQuality.Original,
             ),
             expectedAuthority = authority,
         )) {
             is ApiResult.Success -> r.data
-            is ApiResult.Error -> { Log.w(TAG, "startSeries: server error ${r.code} ${r.message}"); return r }
-            is ApiResult.NetworkError -> { Log.w(TAG, "startSeries: network error", r.exception); return ApiResult.NetworkError(r.exception) }
+            is ApiResult.Error -> { Log.w(TAG, "startBatch: server error ${r.code} ${r.message}"); return r }
+            is ApiResult.NetworkError -> { Log.w(TAG, "startBatch: network error", r.exception); return ApiResult.NetworkError(r.exception) }
         }
         val records = created.downloads
         if (records.isEmpty()) return batchOutcome(created.skipped)
 
         val seriesDetail = (catalogRepository.getItemDetail(seriesContentId) as? ApiResult.Success)?.data
-        val episodeByFileId = buildEpisodeIndexByFileId(seriesContentId)
+        val episodeByFileId = buildEpisodeIndexByFileId(seriesContentId, seasonNumber)
         val seriesTitle = seriesDetail?.title ?: UNKNOWN_SERIES_TITLE
         val posterUrl = seriesDetail?.posterUrl
 
-        for (record in records) {
+        val skipped = created.skipped.toMutableList()
+        for (registered in records) {
             // Same duplicate guard as start/startEpisode: a second worker for
             // an already-active fileId would wipe the first one's partial.
-            if (activeDownloadExists(record.mediaFileId) || completedLocalExists(record, authority)) {
-                Log.i(TAG, "startSeries: fileId=${record.mediaFileId} already queued/downloading — skipping duplicate")
+            if (activeDownloadExists(registered.mediaFileId) || completedLocalExists(registered, authority)) {
+                Log.i(TAG, "startBatch: fileId=${registered.mediaFileId} already queued/downloading — skipping duplicate")
+                continue
+            }
+            val record = restartedIfAbandoned(registered, seriesContentId, authority)
+            if (record == null) {
+                skipped += SkippedDownload(registered.episodeId.orEmpty(), registered.status)
                 continue
             }
             val ep = episodeByFileId[record.mediaFileId]
@@ -239,72 +250,35 @@ class DownloadEnqueuer(
             val displayTitle = "$seriesTitle ${ep?.let { episodeTag(it.seasonNumber, it.episodeNumber, seriesDetail?.episodeLabels, it.airDate) } ?: ""}".trim()
             finalizeAndEnqueue(record, sidecar, displayTitle, authority)
         }
-        return batchOutcome(created.skipped)
+        return batchOutcome(skipped)
     }
 
     /**
-     * Whole-season download. Server doesn't currently expose a season-batch
-     * endpoint, so we loop: one POST per episode (chosen file = best
-     * available). Sequential rather than parallel to avoid hammering the
-     * server with N concurrent record creations, and so a partial failure
-     * (mid-season network blip) leaves an obvious "downloaded N of K"
-     * state rather than scattered ghost records.
-     *
-     * Returns success if at least one episode was queued; on total failure
-     * returns the first error encountered.
+     * A batch hands back an episode's existing entry as it is, and the server
+     * refuses the file of one it gave up on. Asking for that episode alone
+     * replaces the entry. Null when that is refused too.
      */
-    suspend fun startSeason(
+    private suspend fun restartedIfAbandoned(
+        record: org.siloserver.silo.model.download.DownloadRecord,
         seriesContentId: String,
-        seasonNumber: Int,
-        downloadQualityOverride: DownloadQuality? = null,
-    ): ApiResult<Unit> {
-        val authority = authorities?.snapshotDurableLoginAuthority()
-        if (authorities != null && authority == null) return clientError(0, "identity_changed", R.string.downloads_error_needsLogin, "Downloads need a saved login.")
-        Log.i(TAG, "startSeason: series=$seriesContentId season=$seasonNumber")
-        val episodes = when (val r = catalogRepository.getEpisodes(seriesContentId, seasonNumber)) {
-            is ApiResult.Success -> r.data.episodes
-            is ApiResult.Error -> return r
-            is ApiResult.NetworkError -> return ApiResult.NetworkError(r.exception)
-        }
-        if (episodes.isEmpty()) return ApiResult.Success(Unit)
-
-        val seriesDetail = (catalogRepository.getItemDetail(seriesContentId) as? ApiResult.Success)?.data
-        val seriesTitle = seriesDetail?.title ?: UNKNOWN_SERIES_TITLE
-        val posterUrl = seriesDetail?.posterUrl
-
-        var firstError: ApiResult<Unit>? = null
-        var queued = 0
-        for (ep in episodes) {
-            if (authorities != null && authority != authorities.snapshotDurableLoginAuthority()) return clientError(0, "identity_changed", R.string.downloads_error_ownerChanged, "The download owner changed.")
-            // Pick the highest-resolution file (last entry after best-pick
-            // would be ideal, but the server already sorts; use first).
-            val fileId = ep.files.firstOrNull()?.fileId ?: continue
-            val result = startEpisode(
-                seriesContentId = seriesContentId,
-                episodeContentId = ep.contentId,
-                fileId = fileId,
-                seriesTitle = seriesTitle,
-                seasonNumber = ep.seasonNumber,
-                episodeNumber = ep.episodeNumber,
-                episodeTitle = ep.title,
-                posterUrl = posterUrl,
-                posterIsEpisodeStill = false,
-                // Season batch is original-only (server rejects a non-original
-                // batch with 501 bulk_quality_unavailable). Force Original even
-                // though startEpisode itself honors quality for single episodes.
+        authority: org.siloserver.silo.network.DurableLoginAuthority?,
+    ): org.siloserver.silo.model.download.DownloadRecord? {
+        val status = record.statusEnum()
+        if (status != DownloadStatus.Failed && status != DownloadStatus.Cancelled) return record
+        val restarted = repository.create(
+            downloadRequest(
+                contentId = seriesContentId,
+                episodeId = record.episodeId,
+                fileId = record.mediaFileId,
                 downloadQualityOverride = DownloadQuality.Original,
-            )
-            // An episode that is already in flight counts as queued: the season
-            // is in the state the user asked for, so a re-tap must not report
-            // the whole season as failed.
-            if (result is ApiResult.Success || result.isAlreadyActive()) queued++
-            else if (firstError == null) firstError = result
-        }
-        Log.i(TAG, "startSeason: queued $queued of ${episodes.size}")
-        return if (queued > 0) ApiResult.Success(Unit) else (firstError ?: ApiResult.Success(Unit))
+            ),
+            expectedAuthority = authority,
+        )
+        Log.i(TAG, "startBatch: fileId=${record.mediaFileId} was ${record.status}, restarted=${restarted is ApiResult.Success}")
+        return (restarted as? ApiResult.Success)?.data
     }
 
-    private fun batchOutcome(skipped: List<org.siloserver.silo.model.download.SkippedDownload>): ApiResult<Unit> =
+    private fun batchOutcome(skipped: List<SkippedDownload>): ApiResult<Unit> =
         if (skipped.isEmpty()) ApiResult.Success(Unit) else ApiResult.Error(0, "downloads_partially_skipped",
             context.resources.getQuantityString(R.plurals.downloads_error_partiallySkipped, skipped.size, skipped.size, LocaleFormat.integer(skipped.size)),
             "${skipped.size} episodes could not be downloaded. Available episodes were queued.")
@@ -322,18 +296,20 @@ class DownloadEnqueuer(
             storage.exists(owner.scope.serverId, account, profile, record.mediaFileId)
     }
 
-    /** Builds a fileId → EpisodeListItem map across every season of [seriesContentId].
-     *  Used by [startSeries] to enrich each batched sidecar with episode metadata. */
+    /** Builds a fileId → EpisodeListItem map across [seasonNumber], or every season of
+     *  [seriesContentId] when null. Used by [startBatch] to enrich each batched sidecar
+     *  with episode metadata. */
     private suspend fun buildEpisodeIndexByFileId(
         seriesContentId: String,
+        seasonNumber: Int?,
     ): Map<Int, org.siloserver.silo.model.catalog.EpisodeListItem> {
-        val seasons = when (val r = catalogRepository.getSeasons(seriesContentId)) {
-            is ApiResult.Success -> r.data.seasons
+        val seasonNumbers = seasonNumber?.let(::listOf) ?: when (val r = catalogRepository.getSeasons(seriesContentId)) {
+            is ApiResult.Success -> r.data.seasons.map { it.seasonNumber }
             else -> return emptyMap()
         }
         val map = HashMap<Int, org.siloserver.silo.model.catalog.EpisodeListItem>()
-        for (season in seasons) {
-            val eps = when (val r = catalogRepository.getEpisodes(seriesContentId, season.seasonNumber)) {
+        for (number in seasonNumbers) {
+            val eps = when (val r = catalogRepository.getEpisodes(seriesContentId, number)) {
                 is ApiResult.Success -> r.data.episodes
                 else -> continue
             }
@@ -399,6 +375,7 @@ class DownloadEnqueuer(
         fileId: Int? = null,
         episodeId: String? = null,
         series: Boolean = false,
+        seasonNumber: Int? = null,
         downloadQualityOverride: DownloadQuality? = null,
     ): DownloadRequest {
         val quality = downloadQualityOverride
@@ -410,6 +387,7 @@ class DownloadEnqueuer(
             episodeId = episodeId,
             fileId = fileId,
             series = series,
+            seasonNumber = seasonNumber,
             quality = quality.wire,
             targetBitrateKbps = quality.targetBitrateKbps,
             // A failed probe must not block the download; the server then
@@ -427,13 +405,15 @@ class DownloadEnqueuer(
     /**
      * Common tail: persists the sidecar and kicks off the
      * [DownloadWorker]. Pulls (serverId, accountId, profileId, wifiOnly) here once so
-     * each entry point doesn't repeat the lookup.
+     * each entry point doesn't repeat the lookup. [restartOf] is the saved
+     * download that this one starts again.
      */
     private suspend fun finalizeAndEnqueue(
         record: org.siloserver.silo.model.download.DownloadRecord,
         sidecar: DownloadSidecar,
         displayTitle: String,
         authority: org.siloserver.silo.network.DurableLoginAuthority?,
+        restartOf: DownloadSidecar? = null,
     ) {
         check(authorities == null || authority == authorities.snapshotDurableLoginAuthority()) { "The download owner changed" }
         val serverId = serverRegistry.activeServerId.value ?: DEFAULT_SERVER_ID
@@ -444,14 +424,7 @@ class DownloadEnqueuer(
         val wifiOnly = playerSettingsStore.downloadsWifiOnlyFlow.first()
         val deviceId = devices?.current()?.id
         check(authority == null || !deviceId.isNullOrBlank()) { "The download device is unavailable" }
-        // The Room metadata row is what makes the download visible in the
-        // Downloads tab (it's the source of truth there). A write failure would
-        // create an invisible download — log loudly. (Recovery: the worker
-        // re-asserts the row on status transitions; full create-if-missing is a
-        // tracked follow-up.)
-        suspend fun persistAndEnqueue() {
-        metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
-        DownloadWorker.enqueue(
+        fun enqueue() = DownloadWorker.enqueue(
             context = context,
             downloadId = record.id,
             fileId = record.mediaFileId,
@@ -468,12 +441,37 @@ class DownloadEnqueuer(
             origin = authority?.scope?.serverUrl,
             revision = record.revision,
         )
+        // The Room metadata row is what makes the download visible in the
+        // Downloads tab (it's the source of truth there). A write failure would
+        // create an invisible download — log loudly. (Recovery: the worker
+        // re-asserts the row on status transitions; full create-if-missing is a
+        // tracked follow-up.)
+        suspend fun persistAndEnqueue() {
+            if (restartOf == null) {
+                repository.upsertLocal(record)
+                metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
+                enqueue()
+                return
+            }
+            check(metadataStore.readSidecar(serverId, accountId, profileId, record.mediaFileId)?.record?.id == restartOf.record.id) {
+                "The saved download changed"
+            }
+            // Bytes the new entry can't continue would still count against the storage limit.
+            if (sidecar.localUri == null) withContext(Dispatchers.IO) { storage.delete(serverId, accountId, profileId, record.mediaFileId) }
+            val notQueued = record.withWorkerStatus(restartOf.record.status)
+            metadataStore.writeSidecar(serverId, accountId, profileId, sidecar.copy(record = notQueued, failureCode = restartOf.failureCode))
+            repository.upsertLocal(notQueued, replacing = restartOf.record.id)
+            enqueue().awaitCommit()
+            // The job writes the row under this same lock, so only after this.
+            metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
+            repository.upsertLocal(record)
         }
-        if (authority == null) persistAndEnqueue()
-        else check(transitions?.withCurrentGeneration(authority.scope.identityGeneration) {
-            persistAndEnqueue(); true
-        } == true) { "The download owner changed" }
+        checkNotNull(whileOwner(authority) { persistAndEnqueue() }) { "The download owner changed" }
     }
+
+    /** The title a download's notification shows, from what was saved with it. */
+    private fun DownloadSidecar.notificationTitle(): String =
+        if (mediaType == DownloadMediaType.TvShow.wire) listOfNotNull(title, subtitle).joinToString(" ") else title
 
     private suspend fun buildInitialSidecar(
         record: org.siloserver.silo.model.download.DownloadRecord,
@@ -532,6 +530,102 @@ class DownloadEnqueuer(
 
     private fun ItemDetail.versionFor(fileId: Int): FileVersion? =
         versions.firstOrNull { it.fileId == fileId }
+
+    /**
+     * Starts the saved download of [fileId] again: the same title, file and
+     * quality. The server is asked first, because it may have given up on the
+     * entry: `create` hands back one that is still good and replaces a failed
+     * one. The partial is continued when the entry still names the same bytes,
+     * and deleted otherwise. Until the new job is saved, the row says why it
+     * failed, so a process that ends in between leaves Retry in place.
+     */
+    suspend fun retry(recordId: String, fileId: Int, scope: CancelScope): ApiResult<Unit> {
+        val authority = authorities?.snapshotDurableLoginAuthority()
+        if (authorities != null && authority == null) return clientError(0, "identity_changed", R.string.downloads_error_needsLogin, "Downloads need a saved login.")
+        // The profile can change between the tap and this request. The new one must
+        // not start, or take over, a download saved for the one that tapped.
+        if (authority != null && !downloadBelongsToScope(scope.serverId, scope.accountId, scope.profileId, authority)) {
+            return clientError(0, "identity_changed", R.string.downloads_error_ownerChanged, "The download owner changed.")
+        }
+        val slot = metadataStore.readSidecar(scope.serverId, scope.accountId, scope.profileId, fileId)
+            ?.takeIf { it.record.id == recordId }
+            ?: return ApiResult.Success(Unit)
+        val saved = if (slot.record.statusEnum().hasEnded()) slot else {
+            // Only the server has reported this failure, and it forgets it below.
+            val failed = slot.copy(
+                record = slot.record.withWorkerStatus(DownloadStatus.Failed.wire),
+                failureCode = DownloadFailure.ServerFailed.code,
+            )
+            val stored = whileOwner(authority) {
+                metadataStore.updateSidecarIf(
+                    scope.serverId, scope.accountId, scope.profileId, fileId,
+                    matches = { it == slot }, update = { failed },
+                )
+            }
+            if (stored != true) return retryNotStarted()
+            failed
+        }
+        if (saved.record.statusEnum() == DownloadStatus.Completed) {
+            // It can be readable again since the row was drawn: the storage came
+            // back, or this Android version was just given access to it.
+            val readable = withContext(Dispatchers.IO) { storage.exists(scope.serverId, scope.accountId, scope.profileId, fileId) }
+            if (readable) return ApiResult.Success(Unit)
+            // The file is gone from this device. The server's copy of a prepared
+            // file may be gone too, so take a new entry, as the title page does.
+            val removed = repository.delete(recordId, expectedAuthority = authority)
+            if (removed !is ApiResult.Success) return removed
+        }
+        val seriesId = saved.seriesContentId?.takeIf { saved.mediaType == DownloadMediaType.TvShow.wire }
+        val record = when (val r = repository.create(
+            downloadRequest(
+                contentId = seriesId ?: saved.record.contentId,
+                episodeId = saved.record.contentId.takeIf { seriesId != null },
+                fileId = fileId,
+                downloadQualityOverride = DownloadQuality.fromWire(saved.record.quality),
+            ),
+            expectedAuthority = authority,
+        )) {
+            is ApiResult.Success -> r.data
+            is ApiResult.Error -> { Log.w(TAG, "retry: server error ${r.code} ${r.message}"); return r }
+            is ApiResult.NetworkError -> { Log.w(TAG, "retry: network error", r.exception); return r }
+        }
+        val continues = record.id == saved.record.id && record.revision == saved.record.revision
+        // The server may still say `downloading` from the attempt that failed.
+        val restarted = if (record.statusEnum() == DownloadStatus.Preparing) record
+            else record.withWorkerStatus(DownloadStatus.Ready.wire, bytesSent = if (continues) saved.record.bytesSent else 0)
+        return try {
+            // The old job can still be waiting to ask again about an entry the server
+            // gave up on, and the new one would be dropped behind it.
+            if (hasLiveWork(recordId)) DownloadWorker.stopForRestart(context, recordId)
+            finalizeAndEnqueue(
+                restarted,
+                saved.copy(
+                    record = restarted,
+                    localUri = saved.localUri.takeIf { continues },
+                    resumeValidator = saved.resumeValidator.takeIf { continues },
+                    failureCode = null,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+                saved.notificationTitle(),
+                authority,
+                restartOf = saved,
+            )
+            ApiResult.Success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The old job didn't stop in time, or the profile changed while it did.
+            Log.w(TAG, "retry: not started", e)
+            retryNotStarted()
+        }
+    }
+
+    private fun retryNotStarted(): ApiResult<Unit> =
+        clientError(0, "retry_not_started", R.string.detail_error_downloadStart, "The download could not be started again.")
+
+    /** Runs [block] unless someone other than [authority] is using the app by now; null then. */
+    private suspend fun <T : Any> whileOwner(authority: org.siloserver.silo.network.DurableLoginAuthority?, block: suspend () -> T): T? =
+        if (authority == null) block() else transitions?.withCurrentGeneration(authority.scope.identityGeneration) { block() }
 
     /** Cancel a queued / in-flight download by record id (worker-tag).
      *  Callers that own the local metadata (Downloads tab) clean the sidecar up
@@ -598,9 +692,6 @@ class DownloadEnqueuer(
      */
     private fun clientError(code: Int, error: String, @androidx.annotation.StringRes message: Int, english: String) =
         ApiResult.Error(code, error, context.getString(message), detail = english)
-
-    private fun ApiResult<Unit>.isAlreadyActive(): Boolean =
-        this is ApiResult.Error && error == ALREADY_ACTIVE_ERROR
 
     companion object {
         private const val TAG = "DownloadEnqueuer"

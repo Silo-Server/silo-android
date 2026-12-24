@@ -308,7 +308,7 @@ class MainActivity : ComponentActivity() {
         monitor.startForeground()
         lifecycleScope.launch(Dispatchers.IO) { refresher.refreshIfStale() }
         // A return to Silo: the open account's profiles and profile limit
-        // may have changed elsewhere, and the profile menu's row reads both.
+        // may have changed elsewhere, and the profile switcher reads both.
         // The launch refreshes every account (launchAccountBackfill).
         if (hasStartedAccountBackfill) refreshOpenAccountProfiles()
         // A language chosen in system settings while Silo was away.
@@ -802,7 +802,7 @@ class MainActivity : ComponentActivity() {
     /**
      * Background, once per process: fill in migrated accounts' identities
      * (§5) and refresh every account's cached profiles and profile limits,
-     * for the picker and the profile menu's row. An account whose only
+     * for the picker and the profile switcher. An account whose only
      * profile opens without the picker never loads them there.
      */
     private fun launchAccountBackfill() {

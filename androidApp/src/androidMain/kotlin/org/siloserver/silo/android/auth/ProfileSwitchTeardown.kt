@@ -3,6 +3,7 @@ package org.siloserver.silo.android.auth
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.common.settings.AdvisoryAgeStore
 import org.siloserver.silo.common.settings.CardPresentationStore
@@ -14,7 +15,7 @@ import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.model.profile.ActiveProfileStore
 
 /**
- * The phone's "Switch Profile", shared by the profile menu and Settings.
+ * The phone's profile switch, shared by the profile switcher, the picker and Settings.
  *
  * Settings writes wait in the flusher's debounce for a moment, and the flusher
  * drops a write once its profile is no longer active. So the pending writes are
@@ -58,17 +59,43 @@ class ProfileSwitchTeardown(
             // Navigate before clearing: clearing while the shell is still composed
             // repaints it with default cards behind the picker.
             leaveShell()
-            overlayPrefsStore.clear()
-            activeProfileStore.reset()
-            cardPresentationStore.clear()
-            seekIntervalStore.clear()
-            titleArtStore.clear()
-            episodeSpoilerStore.clear()
-            advisoryAgeStore?.clear()
+            clearProfileCaches()
         } finally {
             _switching.value = false
         }
         return true
+    }
+
+    /**
+     * Changes straight to a profile already chosen, without the picker: ends
+     * playback and pushes pending settings as the profile that closes, drops
+     * its per-profile state, then runs [open]. The caller covers the shell
+     * first, because dropping that state repaints its cards.
+     *
+     * Returns what [open] did, or false when a switch was already running.
+     */
+    suspend fun openProfile(endPlayback: suspend () -> Unit, open: suspend () -> Boolean): Boolean {
+        if (!_switching.compareAndSet(expect = false, update = true)) return false
+        try {
+            withTimeoutOrNull(flushTimeoutMs) {
+                launch { endPlayback() }
+                playerSettingsStore.flushPendingDeviceSettings()
+            }
+            clearProfileCaches()
+            return open()
+        } finally {
+            _switching.value = false
+        }
+    }
+
+    private fun clearProfileCaches() {
+        overlayPrefsStore.clear()
+        activeProfileStore.reset()
+        cardPresentationStore.clear()
+        seekIntervalStore.clear()
+        titleArtStore.clear()
+        episodeSpoilerStore.clear()
+        advisoryAgeStore?.clear()
     }
 
     private companion object {

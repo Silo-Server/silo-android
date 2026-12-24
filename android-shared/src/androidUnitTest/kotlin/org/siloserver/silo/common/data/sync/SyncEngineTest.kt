@@ -14,6 +14,7 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
@@ -59,6 +60,8 @@ class SyncEngineTest {
     private val progressBodies = mutableListOf<String>()
     private val progressApi = PersonalDataApi(
         HttpClient(MockEngine { request ->
+            // Its clock isn't known here, so a sample goes out with its own time.
+            if (request.method == HttpMethod.Get) return@MockEngine respond("", HttpStatusCode.ServiceUnavailable)
             progressBodies += String(request.body.toByteArray())
             progressFailure?.let { throw it }
             respond("{\"items\":[$progressResult]}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))

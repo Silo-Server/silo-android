@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.siloserver.silo.common.data.db.SiloDatabase
+import org.siloserver.silo.common.data.db.dao.CompletedDownloadRow
 import org.siloserver.silo.common.data.db.dao.DownloadArtworkRow
 import org.siloserver.silo.common.data.db.entity.DownloadEntity
 import org.siloserver.silo.model.download.DownloadSidecar
@@ -117,6 +118,14 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
      */
     fun savedArtworkChanges(): Flow<List<DownloadArtworkRow>> =
         downloadDao.observeSavedArtwork().distinctUntilChanged()
+
+    /**
+     * The movies, episodes and books one profile has finished downloading,
+     * emitting only when they change, not on a transfer's progress. A row
+     * outlives a file deleted outside the app; [DownloadStorage] knows that.
+     */
+    fun completedFiles(serverId: String, accountId: String, profileId: String): Flow<List<CompletedDownloadRow>> =
+        downloadDao.observeCompletedFiles(serverId, accountId, profileId).distinctUntilChanged()
 
     /**
      * Ids of downloads whose worker failed for good, emitting only when the set

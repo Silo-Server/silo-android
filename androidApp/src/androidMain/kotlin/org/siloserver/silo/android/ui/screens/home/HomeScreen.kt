@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.home
 
+import android.widget.Toast
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import org.siloserver.silo.domain.settings.CatalogLanguageRevision
 import androidx.compose.foundation.background
@@ -20,6 +21,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerticalAlignTop
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -51,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil3.imageLoader
 import coil3.request.ImageRequest
+import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.TabContentTop
 import org.siloserver.silo.android.ui.components.TopBarRemoteControl
@@ -63,11 +68,13 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
+import org.siloserver.silo.android.ui.components.CustomizeRowsButton
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.MediaRowsSkeleton
 import org.siloserver.silo.android.ui.components.ProfileMenu
 import org.siloserver.silo.android.ui.components.MainAppTopBar
+import org.siloserver.silo.android.ui.components.RowTitleAction
 import org.siloserver.silo.android.ui.components.rememberTabHeaderScrim
 import org.siloserver.silo.android.ui.screens.profiles.ProfileAvatar
 import org.siloserver.silo.common.R as CommonR
@@ -81,22 +88,29 @@ import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrol
 import org.siloserver.silo.common.ui.components.avatarRef
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.viewmodel.HomeViewModel
+import org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel
+import org.siloserver.silo.viewmodel.SectionPageEditor
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.navigation.LocalHeroSourceHandoff
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.repository.CatalogRepository
 import org.koin.compose.koinInject
+import org.siloserver.silo.android.ui.screens.profiles.LocalProfileOpeningCover
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.i18n.text
 
-private data class SeriesWarmTarget(
+internal data class SeriesWarmTarget(
     val seriesId: String,
     val seasonNumber: Int?,
     val episodeContentId: String,
 )
+
+private const val NEXT_UP_ROW_ID = "system-next-up"
 
 private data class WarmedSeriesArtwork(
     val url: String?,
@@ -129,12 +143,12 @@ fun HomeScreen(
     onRequestsClick: (() -> Unit)?,
     onWatchPartyClick: (() -> Unit)?,
     onSettingsClick: () -> Unit,
-    onSwitchProfileClick: () -> Unit,
-    onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.uiState.collectAsState()
+    val profileCover = LocalProfileOpeningCover.current
+    LaunchedEffect(state.initialLoadFinished) { if (state.initialLoadFinished) profileCover?.onHomeLoaded() }
     androidx.lifecycle.compose.LifecycleResumeEffect(viewModel) {
         viewModel.onShown(refreshOnResume = true)
         onPauseOrDispose { viewModel.onHidden() }
@@ -264,6 +278,7 @@ fun HomeScreen(
 
     val listState = rememberLazyListState()
     ReportBottomNavPageTop(listState)
+    OnTabReselected { listState.animateScrollToItem(0) }
     val currentDiagnosticsSections by rememberUpdatedState(regularSections)
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress }
@@ -286,6 +301,13 @@ fun HomeScreen(
                     rawSectionType = visibleRowOrdinal?.let { currentSections[it].sectionType },
                 )
             }
+    }
+    var editingRows by rememberSaveable { mutableStateOf(false) }
+    val openEditor = { editingRows = true }
+    val customizeHome = stringResource(CommonR.string.home_customize_titleHome)
+    val rowActions = rememberHomeRowActions(profileScopeId)
+    if (editingRows) {
+        HomeSectionsEditor(onDismiss = { editingRows = false }, activeProfile = activeProfile)
     }
     // Home can show the same item in several rows at once. Each poster placement
     // now carries a unique hero key (see MediaCard) so duplicates never collide
@@ -316,10 +338,12 @@ fun HomeScreen(
                 regularSections.isEmpty() && state.hasHiddenRows -> EmptyStateView(
                     title = stringResource(CommonR.string.home_hiddenSections),
                     subtitle = stringResource(CommonR.string.home_hiddenSectionsBody),
+                    action = { CustomizeRowsButton(customizeHome, onClick = openEditor) },
                 )
                 regularSections.isEmpty() -> EmptyStateView(
                     title = stringResource(CommonR.string.home_empty),
                     subtitle = stringResource(CommonR.string.home_emptyBody),
+                    action = { CustomizeRowsButton(customizeHome, onClick = openEditor) },
                 )
                 else -> PullToRefreshBox(
                     isRefreshing = state.isRefreshing,
@@ -431,8 +455,15 @@ fun HomeScreen(
                                     onExploreAllClick = onExploreSection?.let { open -> { open(section) } },
                                     onCollectionClick = onCollectionClick,
                                     activeProfileId = profileScopeId,
+                                    titleActions = rowActions(section, openEditor),
                                     modifier = Modifier.padding(bottom = 24.dp),
                                 )
+                            }
+
+                            item(key = "customize") {
+                                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                    CustomizeRowsButton(customizeHome, onClick = openEditor)
+                                }
                             }
 
                             // iOS bottom padding = SiloTheme.largePadding (24), plus the
@@ -457,11 +488,44 @@ fun HomeScreen(
             onRequestsClick = onRequestsClick,
             onWatchPartyClick = onWatchPartyClick,
             onSettingsClick = onSettingsClick,
-            onSwitchProfileClick = onSwitchProfileClick,
-            onChangeAccountClick = onChangeAccountClick,
             onSignOutClick = onSignOutClick,
         )
 
+    }
+}
+
+/** The menu of a Home row's title. Its quick changes save straight away and say so when they fail. */
+@Composable
+private fun rememberHomeRowActions(profileId: String?): (ResolvedSection, () -> Unit) -> List<RowTitleAction> {
+    val editor: HomeSectionsEditorViewModel = koinViewModel()
+    val identities: IdentityTransitionBarrier = koinInject()
+    val context = LocalContext.current
+    val moveToTop = stringResource(CommonR.string.home_customize_moveToTop)
+    val hideRow = stringResource(CommonR.string.home_customize_hideRow)
+    val customize = stringResource(CommonR.string.home_customize_contextMenuAction)
+    fun change(edit: (SectionPageEditor) -> Unit) {
+        editor.quickEdit(
+            profileId,
+            identities.generation.value,
+            onError = { Toast.makeText(context, it.text(context), Toast.LENGTH_LONG).show() },
+            change = edit,
+        )
+    }
+    return { section, openEditor ->
+        buildList {
+            // Home adds the separate Next Up row itself. It has no place in the saved layout.
+            if (section.id != NEXT_UP_ROW_ID) {
+                add(RowTitleAction(moveToTop, Icons.Default.VerticalAlignTop) {
+                    change { page ->
+                        val rows = page.state.value.rows
+                        val from = rows.filterNot { it.hidden }.indexOfFirst { it.id == section.id }
+                        page.setOrder(rows.map { it.id }, rows.moveVisibleRow(from, 0).map { it.id })
+                    }
+                })
+                add(RowTitleAction(hideRow, Icons.Default.VisibilityOff) { change { it.setHidden(section.id, true) } })
+            }
+            add(RowTitleAction(customize, Icons.Default.Tune, openEditor))
+        }
     }
 }
 
@@ -469,9 +533,9 @@ fun HomeScreen(
  * Starts [target]'s live reads ahead of navigation, so its series page joins
  * them instead of reading an older cached copy. Each read registers before
  * its first suspension unless another request holds the repository's lock,
- * and the repository keeps it running after Home leaves composition.
+ * and the repository keeps it running after the caller leaves composition.
  */
-private fun CoroutineScope.startSeriesWarmup(catalogRepository: CatalogRepository, target: SeriesWarmTarget) {
+internal fun CoroutineScope.startSeriesWarmup(catalogRepository: CatalogRepository, target: SeriesWarmTarget) {
     launch(start = CoroutineStart.UNDISPATCHED) { catalogRepository.warmItemDetail(target.seriesId) }
     launch(start = CoroutineStart.UNDISPATCHED) { catalogRepository.warmSeasons(target.seriesId) }
     target.seasonNumber?.let { seasonNumber ->

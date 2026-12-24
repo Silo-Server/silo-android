@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Delivery `type` registry. The server contract is explicitly extensible
@@ -17,6 +18,8 @@ import kotlinx.serialization.json.booleanOrNull
 enum class NotificationType {
     EpisodeAvailable,
     RequestFulfilled,
+    RequestApproved,
+    RequestDeclined,
     WatchlistAvailable,
     Unknown,
     ;
@@ -24,11 +27,15 @@ enum class NotificationType {
     companion object {
         const val EpisodeAvailableWire = "episode.available"
         const val RequestFulfilledWire = "request.fulfilled"
+        const val RequestApprovedWire = "request.approved"
+        const val RequestDeclinedWire = "request.declined"
         const val WatchlistAvailableWire = "watchlist.available"
 
         fun fromWire(wire: String): NotificationType = when (wire) {
             EpisodeAvailableWire -> EpisodeAvailable
             RequestFulfilledWire -> RequestFulfilled
+            RequestApprovedWire -> RequestApproved
+            RequestDeclinedWire -> RequestDeclined
             WatchlistAvailableWire -> WatchlistAvailable
             else -> Unknown
         }
@@ -54,6 +61,10 @@ data class NotificationReasonFlags(
     val watchlist: Boolean = false,
     @SerialName("continue_watching") val continueWatching: Boolean = false,
     @SerialName("next_up") val nextUp: Boolean = false,
+    /** The requested title on a request decision, which has no catalog item to name it yet. */
+    val title: String? = null,
+    /** The admin's message on a declined request. */
+    val reason: String? = null,
 ) {
     val any: Boolean get() = favorite || watchlist || continueWatching || nextUp
 
@@ -64,10 +75,15 @@ data class NotificationReasonFlags(
             watchlist = flags.bool("watchlist"),
             continueWatching = flags.bool("continue_watching"),
             nextUp = flags.bool("next_up"),
+            title = flags.text("title"),
+            reason = flags.text("reason"),
         )
 
         private fun JsonObject.bool(key: String): Boolean =
             (this[key] as? JsonPrimitive)?.booleanOrNull ?: false
+
+        private fun JsonObject.text(key: String): String? =
+            (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
     }
 }
 
