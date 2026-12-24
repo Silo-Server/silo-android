@@ -346,7 +346,10 @@ class TvVideoPlaybackStarter(
             val v3Start = when (
                 val r = startWithHdrFallback(
                     capabilities = capabilities,
-                    videoMayBeHdr = playableVersions.any(TvPlaybackFormatting::isHdrOrDolbyVision),
+                    // A title sent here from another screen has one attempt, and the server
+                    // refuses a second request on it: its first answer stands.
+                    videoMayBeHdr = request.remoteAttempt == null &&
+                        playableVersions.any(TvPlaybackFormatting::isHdrOrDolbyVision),
                     hdrCapabilities = { detectCapabilities(dolbyVision, hdrEnabled = true) },
                 ) { reported ->
                     playbackSessionManager.startVideoSessionV3(
