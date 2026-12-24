@@ -2241,8 +2241,9 @@ fun TvPlayerScreen(
                     // A deliberate exit also stops the controller, which can
                     // report STATE_ENDED before navigation completes; ignore
                     // that teardown signal so the Up-Next surface does not
-                    // briefly flash over the leaving player.
-                    if (playbackState == Player.STATE_ENDED && !exitRequested) {
+                    // briefly flash over the leaving player. Play on a player
+                    // with nothing queued also ends at once.
+                    if (playbackState == Player.STATE_ENDED && !exitRequested && controller.mediaItemCount > 0) {
                         viewModel.onApproachingEnd(videoEnded = true, servicePlayer = sessionPlayer)
                     }
                 }
@@ -2753,13 +2754,19 @@ fun TvPlayerScreen(
     ) {
         when {
             state.error != null -> TvPlayerErrorScreen(
+                player = sessionPlayer,
+                ownMountInstanceId = videoBackend?.activeMountInstanceId,
                 message = tvPlayerErrorText(state.error!!, state.errorRes),
                 // Server-unreachable: Retry re-probes then reloads, and Try Anyway
-                // bypasses the gate (issue #33). Other errors keep the plain retry.
-                onRetry = {
-                    if (state.serverUnreachable) viewModel.retryServerReachability()
-                    else viewModel.retry()
+                // bypasses the gate (issue #33). Other errors keep the plain retry,
+                // unless trying again cannot help.
+                onRetry = when {
+                    state.serverUnreachable -> viewModel::retryServerReachability
+                    state.error == state.finalError || state.error == TvPlayerErrors.DAMAGED_VIDEO -> null
+                    else -> viewModel::retry
                 },
+                onGoBack = leavePlayerOnTv,
+                onOpenPartyPanel = if (watchParty != null) ({ showPartyPanel = true }) else null,
                 // Silo rule 5: the Direct-unavailable stop offers the one-tap switch beside Retry.
                 secondaryActionLabel = when {
                     state.serverUnreachable -> stringResource(CommonR.string.player_tryAnyway)
