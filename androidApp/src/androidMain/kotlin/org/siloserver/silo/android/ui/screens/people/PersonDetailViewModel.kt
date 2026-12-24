@@ -7,12 +7,16 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
+import org.siloserver.silo.model.catalog.CatalogResponse
 import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.isReadingMediaType
 import org.siloserver.silo.model.catalog.personWorksFiltersForMobile
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.TokenManager
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
@@ -30,14 +34,16 @@ enum class PersonMediaFilter(
     val key: String,
     @StringRes val title: Int,
     val mediaType: String?,
+    /** The server types that prove the person has something under this filter; empty for one that always shows. */
+    val checkedTypes: List<String> = listOfNotNull(mediaType),
     val clientPredicate: (BrowseItem) -> Boolean = { true },
 ) {
     All("all", CommonR.string.person_filter_all, null),
     Movies("movie", CommonR.string.person_filter_movies, "movie"),
-    Series("series", CommonR.string.person_filter_tv, "series"),
+    Series("series", CommonR.string.person_filter_series, "series"),
     Audiobooks("audiobook", CommonR.string.person_filter_audiobooks, "audiobook"),
     Music("music", CommonR.string.person_filter_music, "music"),
-    Reading("reading", CommonR.string.person_filter_reading, null, { isReadingMediaType(it.type) });
+    Reading("reading", CommonR.string.person_filter_reading, null, listOf("ebook", "manga"), { isReadingMediaType(it.type) });
 
     companion object {
         fun fromKey(key: String): PersonMediaFilter? =
@@ -108,6 +114,7 @@ class PersonDetailViewModel(
         detailJob = viewModelScope.launch {
             val owner = tokenManager?.snapshotCurrentScope()
             if (!current(run, owner)) return@launch
+            launch { checkFilters(run, owner) }
             val result = if (owner != null) catalogRepository.getPerson(personId, owner) else catalogRepository.getPerson(personId)
             if (!current(run, owner)) return@launch
             when (result) {
@@ -176,15 +183,22 @@ class PersonDetailViewModel(
                     hasMore = if (reset) false else it.hasMore,
                 )
             }
-            val result = catalogRepository.getPersonItems(
-                personId = personId,
-                mediaType = filter.mediaType,
-                continuation = continuation,
-                limit = PersonWorksPageSize,
-            )
-            // Drop a stale response from a superseded filter selection so a
-            // slower earlier load can't overwrite the newer one's results.
-            if (gen != itemsGeneration) return@launch
+            var result: ApiResult<CatalogResponse>
+            do {
+                result = catalogRepository.getPersonItems(
+                    personId = personId,
+                    mediaType = filter.mediaType,
+                    continuation = continuation,
+                    limit = PersonWorksPageSize,
+                )
+                // Drop a stale response from a superseded filter selection so a
+                // slower earlier load can't overwrite the newer one's results.
+                if (gen != itemsGeneration) return@launch
+                // Reading is picked out here, so a page can hold none of it:
+                // read on until one does or the list ends.
+                val page = (result as? ApiResult.Success)?.data
+                continuation = page?.continuation ?: continuation
+            } while (page != null && page.hasMore && page.items.none(filter.clientPredicate))
             when (result) {
                 is ApiResult.Success -> {
                     continuation = result.data.continuation
@@ -193,7 +207,8 @@ class PersonDetailViewModel(
                         it.copy(
                             isLoadingItems = false,
                             items = if (reset) visibleItems else it.items + visibleItems,
-                            totalItems = result.data.total,
+                            // The server's total counts every type, not the ones picked out here.
+                            totalItems = if (filter == PersonMediaFilter.Reading) 0 else result.data.total,
                             hasMore = result.data.hasMore,
                             pagingError = null,
                         )
@@ -217,6 +232,31 @@ class PersonDetailViewModel(
                 }
             }
         }
+    }
+
+    /** Drops the chips of types the person has nothing in. A check that fails keeps its chip. */
+    private suspend fun checkFilters(run: Long, owner: AuthScopeSnapshot?) {
+        val checks = coroutineScope {
+            MobilePersonMediaFilters.map { filter -> async { hasTitles(filter) } }.awaitAll()
+        }
+        if (!current(run, owner)) return
+        val shown = MobilePersonMediaFilters.filterIndexed { index, _ -> checks[index] != false }
+        _uiState.update { it.copy(availableFilters = shown) }
+        if (_uiState.value.selectedFilter !in shown) applyFilter(PersonMediaFilter.All)
+    }
+
+    /** Null when the server didn't answer. */
+    private suspend fun hasTitles(filter: PersonMediaFilter): Boolean? {
+        if (filter.checkedTypes.isEmpty()) return true
+        var answered = true
+        for (type in filter.checkedTypes) {
+            when (val result = catalogRepository.getPersonItems(personId = personId, mediaType = type, limit = 1)) {
+                // The server ignores a type it doesn't know (music) and answers with every title.
+                is ApiResult.Success -> if (result.data.items.any { it.type == type }) return true
+                else -> answered = false
+            }
+        }
+        return if (answered) false else null
     }
 
     /** One POST decision per view, followed only by bounded authorized detail reads. */

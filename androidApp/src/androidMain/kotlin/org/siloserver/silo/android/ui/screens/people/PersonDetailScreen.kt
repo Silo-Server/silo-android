@@ -244,7 +244,9 @@ private fun PersonDetailContent(
                 ) {
                     EmptyStateView(
                         title = stringResource(CommonR.string.person_empty),
-                        subtitle = stringResource(CommonR.string.person_emptyWorksBody),
+                        // Under a filter the person can still have other titles.
+                        subtitle = stringResource(CommonR.string.person_emptyWorksBody)
+                            .takeIf { selectedFilter == PersonMediaFilter.All },
                         icon = Icons.Outlined.Movie,
                     )
                 }
