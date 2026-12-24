@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.siloserver.silo.model.section.RecipeDefinition
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.repository.port.NoOpHomeCachePort
@@ -20,13 +21,13 @@ import org.siloserver.silo.util.wallClockMillis
 
 /**
  * A confirmed change also applies to the last good Home while a refresh is unavailable.
+ * The rows in [gone] left the page with it.
  * After a reset ([isReset]) only the server knows the rows, so Home has to be read again.
  */
 internal class ConfirmedHomeLayout(
     val owner: AuthScopeSnapshot,
     rows: List<ProfileSectionSetting>,
-    /** Rows this change deleted. Other rows missing from [rows] are the server's own and stay. */
-    private val deletedIds: Set<String> = emptySet(),
+    private val gone: Set<String> = emptySet(),
     val isReset: Boolean = false,
 ) {
     private val hidden = rows.filter { it.hidden }.mapTo(mutableSetOf()) { it.id }
@@ -34,7 +35,7 @@ internal class ConfirmedHomeLayout(
     val hasHiddenRows get() = hidden.isNotEmpty()
 
     fun arrange(sections: List<ResolvedSection>): List<ResolvedSection> {
-        val visible = sections.filterNot { it.id in hidden || it.id in deletedIds }
+        val visible = sections.filterNot { it.id in hidden || it.id in gone }
         val sorted = visible.filter { it.id in rank }.sortedBy { rank[it.id] }.iterator()
         // Keep server-injected rows that have no corresponding setting in place.
         return visible.map { if (it.id in rank) sorted.next() else it }
@@ -48,20 +49,19 @@ class HomeLayoutChanges(private val cache: HomeCachePort = NoOpHomeCachePort) {
         private set
     internal val cacheLock = Mutex()
 
-    internal suspend fun confirmed(
-        owner: AuthScopeSnapshot,
-        rows: List<ProfileSectionSetting>,
-        deletedIds: Set<String> = emptySet(),
-    ) {
-        val change = ConfirmedHomeLayout(owner, rows, deletedIds)
+    internal suspend fun confirmed(owner: AuthScopeSnapshot, rows: List<ProfileSectionSetting>, gone: Set<String> = emptySet()) {
+        val change = ConfirmedHomeLayout(owner, rows, gone)
         cacheLock.withLock {
             latest = change
             _revision.update { it + 1 }
             // Also update the cache if Settings is the only screen alive.
             val artwork = cache.artworkFingerprint()
-            val cached = cache.getCachedHomeV2(owner) ?: return
+            val cached = cache.getCachedHomeV2(owner)
+            // The copy for another fold or card size would show a deleted row again.
+            if (gone.isNotEmpty()) cache.clearHomeV2(owner)
+            if (cached == null) return
             val arranged = change.arrange(cached.sections)
-            if (arranged != cached.sections && artwork == cache.artworkFingerprint()) {
+            if ((gone.isNotEmpty() || arranged != cached.sections) && artwork == cache.artworkFingerprint()) {
                 cache.cacheHomeV2(arranged, owner, artwork, cached.cachedAtMs)
             }
         }
@@ -108,7 +108,7 @@ data class CollectionPinSave(val shown: Boolean?, val failure: ApiResult<*>? = n
 class ProfileHomeLayoutRepository(
     private val api: ProfileSectionsV2Api,
     private val changes: HomeLayoutChanges,
-    private val newId: () -> String = ::newOverrideId,
+    internal val newId: () -> String = ::newOverrideId,
     private val legacy: LegacyHomeLayoutStore? = null,
     private val sections: SectionRepository? = null,
 ) {
@@ -170,6 +170,9 @@ class ProfileHomeLayoutRepository(
         return read(owner, libraryId)
     }
 
+    internal suspend fun recipes(): ApiResult<List<RecipeDefinition>> =
+        capture()?.let { api.recipes(it) } ?: ApiResult.Error(0, "identity_changed", "")
+
     internal suspend fun libraryPreviews(libraryId: Int, owner: AuthScopeSnapshot) =
         sections?.libraryPreviews(libraryId, owner)
 
@@ -209,10 +212,21 @@ class ProfileHomeLayoutRepository(
         if (importing && (saved.isNotEmpty() || current.any { it.customized || it.isCustom || it.hidden })) {
             return HomeLayoutSave(ApiResult.Error(0, "already_configured", ""), putAttempted = false)
         }
-        val targets = edit.targetIds
         val rows = edit.applyTo(current, layout.rows) ?: return HomeLayoutSave(layoutChanged(), putAttempted = false)
+        val before = layout.rows + edit.removed
+        if (edit.targetsOn(current).isEmpty()) {
+            confirmed(owner, libraryId, rows, before)
+            return HomeLayoutSave(ApiResult.Success(rows), putAttempted = false)
+        }
         if (!agree(current, saved)) return HomeLayoutSave(layoutChanged(), putAttempted = false)
-        val overrides = buildHomeSectionOverrides(rows, saved, targets, edit.order != null, newId, layout.scopedReplace)
+        val byRow = saved.associateBy { it.rowKey() }
+        // The server shows the first hero the profile chose, so a new one also has to unset the others.
+        val previousHeroes = if (edit.hero == null) emptySet()
+            else rows.filter { it.id != edit.hero && byRow[it.rowKey()]?.featured == true }.ids()
+        val targets = edit.targetsOn(current) + previousHeroes
+        val overrides = buildHomeSectionOverrides(
+            rows, saved, targets, edit.order != null, newId, layout.scopedReplace, newHero = edit.hero != null,
+        )
         val listedIds = if (layout.scopedReplace) targets.toList() else null
         val result = api.replace(owner, overrides, listedIds, libraryId).map {
             // The server appends replaced custom rows after untouched ones.
@@ -223,7 +237,7 @@ class ProfileHomeLayoutRepository(
                     (rows.getOrNull(i - 1)?.position == row.position || rows.getOrNull(i + 1)?.position == row.position)
             }
             val savedRows = if (tied) api.settings(owner, libraryId).getOrNull() ?: rows else rows
-            confirmed(owner, libraryId, savedRows)
+            confirmed(owner, libraryId, savedRows, before)
             savedRows
         }
         return HomeLayoutSave(result, putAttempted = true)
@@ -274,7 +288,7 @@ class ProfileHomeLayoutRepository(
         val after = api.settings(owner, libraryId).getOrNull()
         when {
             libraryId != null -> sections?.libraryLayoutChanged(libraryId, owner)
-            after != null -> changes.confirmed(owner, after, deletedIds = rows.map { it.id }.toSet() - after.map { it.id }.toSet())
+            after != null -> changes.confirmed(owner, after, gone = rows.map { it.id }.toSet() - after.map { it.id }.toSet())
             else -> changes.changed()
         }
         val shown = after?.show(collection)
@@ -298,7 +312,7 @@ class ProfileHomeLayoutRepository(
         previous: List<ProfileSectionSetting>,
     ): List<ProfileSectionSetting>? {
         val rows = api.settings(layout.owner, layout.libraryId).getOrNull() ?: return null
-        if (!rows.sameHomeLayout(previous)) confirmed(layout.owner, layout.libraryId, rows)
+        if (!rows.sameHomeLayout(previous)) confirmed(layout.owner, layout.libraryId, rows, previous)
         return rows
     }
 
@@ -319,8 +333,14 @@ class ProfileHomeLayoutRepository(
         return ApiResult.Success(Unit)
     }
 
-    private suspend fun confirmed(owner: AuthScopeSnapshot, libraryId: Int?, rows: List<ProfileSectionSetting>) {
-        if (libraryId == null) changes.confirmed(owner, rows)
+    /** Of the rows [before], those not in [rows] left the page. Rows Home adds by itself, such as Next Up, are in neither. */
+    private suspend fun confirmed(
+        owner: AuthScopeSnapshot,
+        libraryId: Int?,
+        rows: List<ProfileSectionSetting>,
+        before: List<ProfileSectionSetting>,
+    ) {
+        if (libraryId == null) changes.confirmed(owner, rows, gone = before.ids() - rows.ids())
         else sections?.libraryLayoutChanged(libraryId, owner)
     }
 }

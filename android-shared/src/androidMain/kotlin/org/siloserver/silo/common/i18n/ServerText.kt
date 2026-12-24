@@ -122,6 +122,15 @@ fun sectionTitle(setting: ProfileSectionSetting): String {
     }
 }
 
+/** A row recipe's own [text], translated when this build has the message its [key] names. */
+@Composable
+fun serverText(text: String, key: String?): String {
+    LocalConfiguration.current // recompose on a language change
+    val context = LocalContext.current
+    if (key == null || (!key.startsWith("home.recipe.") && !key.startsWith("home.section."))) return text
+    return ServerText.id(context, key)?.let(context.resources::getString) ?: text
+}
+
 /** [ResolvedSection.title] for code outside composition; see [sectionTitle]. */
 fun Context.sectionTitle(
     section: ResolvedSection,
