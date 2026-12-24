@@ -771,9 +771,11 @@ private fun SettingsDownloadsHost(
 
     val body: LazyListScope.() -> Unit = {
         item(key = "downloads") {
+            // A single choice is not a setting.
+            val choosesQuality = state.downloadQualityOptions.size > 1
             SettingsSection(
                 title = stringResource(CommonR.string.settings_downloads_title),
-                footer = stringResource(CommonR.string.settings_downloads_qualityFooter),
+                footer = if (choosesQuality) stringResource(CommonR.string.settings_downloads_qualityFooter) else null,
             ) {
                 SettingsSwitchRow(
                     label = stringResource(CommonR.string.settings_downloads_wifiOnly),
@@ -781,12 +783,14 @@ private fun SettingsDownloadsHost(
                     onCheckedChange = viewModel::setDownloadsWifiOnly,
                     showDivider = false,
                 )
-                SettingsDropdownRow(
-                    label = stringResource(CommonR.string.settings_downloads_quality),
-                    value = state.defaultDownloadQuality,
-                    options = state.downloadQualityOptions,
-                    onOptionSelected = viewModel::setDefaultDownloadQuality,
-                )
+                if (choosesQuality) {
+                    SettingsDropdownRow(
+                        label = stringResource(CommonR.string.settings_downloads_quality),
+                        value = state.defaultDownloadQuality,
+                        options = state.downloadQualityOptions,
+                        onOptionSelected = viewModel::setDefaultDownloadQuality,
+                    )
+                }
                 // Inverted boolean mapping to keepWatchedDownloads (`gpt-6`)
                 SettingsSwitchRow(
                     label = stringResource(CommonR.string.settings_downloads_suggestRemovingWatched),

@@ -92,6 +92,12 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
     suspend fun locateSidecarByFileId(serverId: String, accountId: String, profileId: String, fileId: Int): ScopedDownloadSidecar? =
         downloadDao.get(serverId, accountId, profileId, fileId)?.toScoped()
 
+    /** The file this scope's download [recordId] is saved under, or null when it has no row here. */
+    suspend fun fileIdOf(serverId: String, accountId: String, profileId: String, recordId: String): Int? =
+        downloadDao.getByRecordId(recordId)
+            ?.takeIf { it.serverId == serverId && it.accountId == accountId && it.profileId == profileId }
+            ?.mediaFileId
+
     suspend fun deleteAllForProfile(serverId: String, accountId: String, profileId: String) =
         downloadDao.deleteAll(serverId, accountId, profileId)
 

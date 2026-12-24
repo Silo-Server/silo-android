@@ -85,7 +85,7 @@ import org.siloserver.silo.model.ebook.isInAppReadableEbookVersion
 import org.siloserver.silo.model.ebook.isSupportedEbookVersion
 import org.siloserver.silo.model.download.DownloadQuality
 import org.siloserver.silo.model.download.DownloadStatus
-import org.siloserver.silo.model.download.labelFor
+import org.siloserver.silo.model.download.effectiveDefault
 import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.network.ServerRegistry
@@ -424,58 +424,40 @@ fun ItemDetailScreen(
     val allowedVideoQualities = downloadCapability?.allowedQualities()
         ?: DownloadQuality.entries.toList()
     var pendingCancelDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var pendingDownloadQualityAction by remember { mutableStateOf<((DownloadQuality) -> Unit)?>(null) }
-    // Presets the currently-open picker should show (video → capability-gated;
-    // books → Original only). Set when a quality action is armed.
-    var pendingDownloadAllowedQualities by remember {
-        mutableStateOf<List<DownloadQuality>>(emptyList())
-    }
-    var pendingDownloadEstimate by remember {
-        mutableStateOf<org.siloserver.silo.model.download.DownloadSizeEstimate?>(null)
-    }
-    var showDownloadQualityPicker by remember { mutableStateOf(false) }
+    var pendingLargeDownload by remember { mutableStateOf<LargeDownload?>(null) }
+    val savedDownloadQuality by playerSettingsStore.defaultDownloadQualityFlow
+        .collectAsState(initial = DownloadQuality.Original.wire)
+    val defaultDownloadQuality = downloadCapability.effectiveDefault(DownloadQuality.fromWire(savedDownloadQuality))
+    /** The Download Options sheet on screen, if any. */
+    var downloadOptions by remember(state.detail?.contentId) { mutableStateOf<DownloadOptionsRequest?>(null) }
     val withDownloadPermission = rememberLegacyPublicDownloadPermission()
 
     fun runDownloadAction(requirePermission: Boolean = true, action: () -> Unit) {
         if (requirePermission) withDownloadPermission(action) else action()
     }
 
-    fun runDownloadQualityAction(
-        requirePermission: Boolean = true,
-        estimate: org.siloserver.silo.model.download.DownloadSizeEstimate? = null,
-        allowedQualities: List<DownloadQuality> = allowedVideoQualities,
-        action: (DownloadQuality) -> Unit,
-    ) {
-        runDownloadAction(requirePermission = requirePermission) {
-            val presets = allowedQualities.ifEmpty { listOf(DownloadQuality.Original) }
-            if (presets.size <= 1) {
-                // A single choice (books, or a transcode-disabled account) needs
-                // no picker — download it directly at the only allowed quality.
-                action(presets.first())
-            } else {
-                pendingDownloadQualityAction = action
-                pendingDownloadEstimate = estimate
-                pendingDownloadAllowedQualities = presets
-                showDownloadQualityPicker = true
-            }
-        }
-    }
-
     fun runDownloadTap(
         downloadState: DetailDownloadState,
+        version: FileVersion,
         directAction: () -> Unit,
         qualityAction: (DownloadQuality) -> Unit,
-        estimate: org.siloserver.silo.model.download.DownloadSizeEstimate? = null,
-        allowedQualities: List<DownloadQuality> = allowedVideoQualities,
+        quality: DownloadQuality = defaultDownloadQuality,
+        options: DownloadOptionsRequest? = null,
+        asksFirst: Boolean = false,
     ) {
         when {
-            !downloadState.isDownloaded && downloadState.progress == null -> {
-                runDownloadQualityAction(
-                    requirePermission = true,
-                    estimate = estimate,
-                    allowedQualities = allowedQualities,
-                    action = qualityAction,
-                )
+            !downloadState.isDownloaded && downloadState.progress == null -> runDownloadAction {
+                if (asksFirst && options != null && allowedVideoQualities.size > 1) {
+                    downloadOptions = options
+                    return@runDownloadAction
+                }
+                val large = LargeDownload.of(
+                    version = version,
+                    quality = quality,
+                    availableBytes = downloadStorage.usableSpaceBytes(),
+                    options = options?.takeIf { allowedVideoQualities.size > 1 || it.source.versions.size > 1 },
+                ) { qualityAction(quality) }
+                if (large != null) pendingLargeDownload = large else qualityAction(quality)
             }
             // In flight — the tap cancels, so confirm before discarding
             // the partial download (iOS parity).
@@ -686,6 +668,7 @@ fun ItemDetailScreen(
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
+                                        version = version,
                                         directAction = {
                                             viewModel.onDownloadTapped(
                                                 version,
@@ -699,13 +682,11 @@ fun ItemDetailScreen(
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                                 downloadQuality = quality,
+                                                startOnly = true,
                                             )
                                         },
-                                        estimate = org.siloserver.silo.model.download.DownloadSizeEstimate
-                                            .estimate(versions = listOf(version), fileId = version.fileId),
-                                        // Bitrate presets are video-only; audiobooks
-                                        // download at Original (no picker). GAP 4.
-                                        allowedQualities = listOf(DownloadQuality.Original),
+                                        // Bitrate presets are video-only.
+                                        quality = DownloadQuality.Original,
                                     )
                                 }
                             },
@@ -751,6 +732,7 @@ fun ItemDetailScreen(
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
+                                        version = version,
                                         directAction = {
                                             viewModel.onDownloadTapped(
                                                 version,
@@ -764,13 +746,11 @@ fun ItemDetailScreen(
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                                 downloadQuality = quality,
+                                                startOnly = true,
                                             )
                                         },
-                                        estimate = org.siloserver.silo.model.download.DownloadSizeEstimate
-                                            .estimate(versions = listOf(version), fileId = version.fileId),
-                                        // eBooks have no bitrate variants — download
-                                        // at Original with no picker. GAP 4.
-                                        allowedQualities = listOf(DownloadQuality.Original),
+                                        // Bitrate presets are video-only.
+                                        quality = DownloadQuality.Original,
                                     )
                                 }
                             },
@@ -871,10 +851,15 @@ fun ItemDetailScreen(
                         )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
                             ?.getOrNull(selectedEpisodeVersionIndex)
-                        val episodeDownloadState = detailDownloadStateFor(
-                            version = selectedEpisodeVersion,
+                        val episodeDownloadVersion = downloadButtonVersion(
+                            shown = selectedEpisodeVersion,
+                            versions = selectedEpisodeDetail?.versions.orEmpty(),
                             records = episodeDownloadRecords,
-                            hasLocalMedia = selectedEpisodeVersion?.let { localDownloadFor(it.fileId) != null },
+                        )
+                        val episodeDownloadState = detailDownloadStateFor(
+                            version = episodeDownloadVersion,
+                            records = episodeDownloadRecords,
+                            hasLocalMedia = episodeDownloadVersion?.let { localDownloadFor(it.fileId) != null },
                         )
                         val selectedEpisodeResume = detailResumePosition(
                             selectedEpisode?.userData, selectedEpisodeDisplayed, selectedEpisodeVersions,
@@ -1091,9 +1076,10 @@ fun ItemDetailScreen(
                                     {
                                         runDownloadTap(
                                             downloadState = episodeDownloadState,
+                                            version = version,
                                             directAction = {
                                                 viewModel.onDownloadTapped(
-                                                    version, episode.title,
+                                                    episodeDownloadVersion ?: version, episode.title,
                                                     forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
                                                     episode = episode,
                                                 )
@@ -1103,11 +1089,32 @@ fun ItemDetailScreen(
                                                     version, episode.title,
                                                     forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
                                                     downloadQuality = quality,
+                                                    startOnly = true,
                                                     episode = episode,
                                                 )
                                             },
-                                            estimate = org.siloserver.silo.model.download.DownloadSizeEstimate
-                                                .estimate(versions = listOf(version), fileId = version.fileId),
+                                            options = DownloadOptionsRequest(
+                                                title = episode.title,
+                                                source = DownloadVersions(
+                                                    versions = selectedEpisodeVersions,
+                                                    variants = episode.playbackVariants,
+                                                    userData = selectedEpisode?.userData,
+                                                    preferredQuality = preferredQuality,
+                                                    pickedFileId = version.fileId.takeIf { state.hasExplicitVersionSelection },
+                                                    pickedEditionId = state.selectedEditionId,
+                                                ),
+                                                onDownload = { picked, quality ->
+                                                    viewModel.onDownloadTapped(
+                                                        picked, episode.title,
+                                                        forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
+                                                        downloadQuality = quality,
+                                                        episode = episode,
+                                                        startOnly = true,
+                                                    )
+                                                },
+                                            ),
+                                            // A series page always asks: it has no other way to the options.
+                                            asksFirst = true,
                                         )
                                     }
                                 }
@@ -1175,45 +1182,40 @@ fun ItemDetailScreen(
                             tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = detail.userData?.lastFileId,
                         )
-                        val selectedLocalDownload = selectedVersion?.let { version ->
-                            localDownloadFor(version.fileId)
-                        }
+                        val downloadVersion = downloadButtonVersion(selectedVersion, detail.versions, downloadRecords)
                         val downloadState = detailDownloadStateFor(
-                            version = selectedVersion,
+                            version = downloadVersion,
                             records = downloadRecords,
-                            hasLocalMedia = selectedVersion?.let { selectedLocalDownload != null },
+                            hasLocalMedia = downloadVersion?.let { localDownloadFor(it.fileId) != null },
                         )
 
                         val movieResume = detailResumePosition(detail.userData, selectedVersion, detail.versions)
-                        val canChooseDownload = detail.type == "movie" && downloadCapability?.isUsable == true &&
+                        val canChooseDownload = detail.type in setOf("movie", "episode") && downloadCapability?.isUsable == true &&
                             selectedVersion != null && !downloadState.isDownloaded && downloadState.progress == null
-                        var choosingDownload by remember(detail.contentId, selectedVersion?.fileId) { mutableStateOf(false) }
-                        if (choosingDownload && canChooseDownload && selectedVersion != null) {
-                            DownloadQualityPickerSheet(
-                                title = stringResource(CommonR.string.downloads_options_title),
-                                version = formatVersionMenuLabel(localizedResources(), selectedVersion),
-                                estimate = org.siloserver.silo.model.download.DownloadSizeEstimate
-                                    .estimate(listOf(selectedVersion), selectedVersion.fileId),
-                                availableBytes = remember { downloadStorage.usableSpaceBytes() },
-                                allowedQualities = allowedVideoQualities,
-                                qualityLabel = { downloadCapability.labelFor(it) },
-                                onDismiss = { choosingDownload = false },
-                                onQualitySelected = { quality ->
-                                    choosingDownload = false
-                                    runDownloadAction {
-                                        viewModel.onDownloadTapped(
-                                            selectedVersion, detail.title,
-                                            forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
-                                            downloadQuality = quality,
-                                            startOnly = true,
-                                        )
-                                    }
+                        val movieDownloadOptions = selectedVersion?.let { version ->
+                            DownloadOptionsRequest(
+                                title = detail.title,
+                                source = DownloadVersions(
+                                    versions = detail.versions,
+                                    variants = detail.playbackVariants,
+                                    userData = detail.userData,
+                                    preferredQuality = preferredQuality,
+                                    pickedFileId = version.fileId.takeIf { state.hasExplicitVersionSelection },
+                                    pickedEditionId = state.selectedEditionId,
+                                ),
+                                onDownload = { picked, quality ->
+                                    viewModel.onDownloadTapped(
+                                        picked, detail.title,
+                                        forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
+                                        downloadQuality = quality,
+                                        startOnly = true,
+                                    )
                                 },
                             )
                         }
                         val movieTv = siloCastState.playing(detail.contentId)
                         MovieDetailContent(
-                            onDownloadOptions = if (canChooseDownload) ({ choosingDownload = true }) else null,
+                            onDownloadOptions = if (canChooseDownload) ({ downloadOptions = movieDownloadOptions }) else null,
                             trailerFetch = state.trailerFetch,
                             onFindTrailers = viewModel::findTrailers,
                             onCollectionsChanged = viewModel::refreshCollections,
@@ -1308,9 +1310,10 @@ fun ItemDetailScreen(
                                 {
                                     runDownloadTap(
                                         downloadState = downloadState,
+                                        version = v,
                                         directAction = {
                                             viewModel.onDownloadTapped(
-                                                v,
+                                                downloadVersion ?: v,
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                             )
@@ -1321,10 +1324,10 @@ fun ItemDetailScreen(
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                                 downloadQuality = quality,
+                                                startOnly = true,
                                             )
                                         },
-                                        estimate = org.siloserver.silo.model.download.DownloadSizeEstimate
-                                            .estimate(versions = listOf(v), fileId = v.fileId),
+                                        options = movieDownloadOptions,
                                     )
                                 }
                             },
@@ -1364,28 +1367,19 @@ fun ItemDetailScreen(
             }
         }
 
-        if (showDownloadQualityPicker) {
-            DownloadQualityPickerSheet(
-                onQualitySelected = { quality ->
-                    pendingDownloadQualityAction?.let { action ->
-                        val runSelectedQuality: (DownloadQuality) -> Unit = { quality -> action(quality) }
-                        runSelectedQuality(quality)
-                    }
-                    pendingDownloadQualityAction = null
-                    pendingDownloadEstimate = null
-                    pendingDownloadAllowedQualities = emptyList()
-                    showDownloadQualityPicker = false
-                },
-                onDismiss = {
-                    pendingDownloadQualityAction = null
-                    pendingDownloadEstimate = null
-                    pendingDownloadAllowedQualities = emptyList()
-                    showDownloadQualityPicker = false
-                },
-                estimate = pendingDownloadEstimate,
+        // An open sheet closes when the server withdraws downloads.
+        downloadOptions?.takeIf { downloadCapability?.isUsable != false }?.let { request ->
+            DownloadOptionsSheet(
+                request = request,
+                qualities = allowedVideoQualities,
+                defaultQuality = defaultDownloadQuality,
+                qualityLabel = { quality -> downloadQualityLabel(quality, downloadCapability) },
                 availableBytes = remember { downloadStorage.usableSpaceBytes() },
-                allowedQualities = pendingDownloadAllowedQualities,
-                qualityLabel = { quality -> downloadCapability.labelFor(quality) },
+                onDownload = { version, quality ->
+                    downloadOptions = null
+                    runDownloadAction { request.onDownload(version, quality) }
+                },
+                onDismiss = { downloadOptions = null },
             )
         }
 
@@ -1402,6 +1396,23 @@ fun ItemDetailScreen(
                 onLaunched = onOpenCastRemote,
                 onOpenRemote = onOpenCastRemote,
                 controller = siloCastController,
+            )
+        }
+
+        pendingLargeDownload?.let { large ->
+            LargeDownloadDialog(
+                large = large,
+                onConfirm = {
+                    pendingLargeDownload = null
+                    large.start()
+                },
+                onChooseOptions = large.options?.let { options ->
+                    {
+                        pendingLargeDownload = null
+                        downloadOptions = options
+                    }
+                },
+                onDismiss = { pendingLargeDownload = null },
             )
         }
 
