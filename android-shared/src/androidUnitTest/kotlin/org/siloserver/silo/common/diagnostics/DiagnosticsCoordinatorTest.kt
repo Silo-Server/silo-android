@@ -9,6 +9,7 @@ import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -724,6 +725,62 @@ class DiagnosticsCoordinatorTest {
     }
 
     @Test
+    fun onlyAChangeOfTheCurrentIdentityStopsARunningRequest() = runTest {
+        val transitions = DefaultIdentityTransitionBarrier()
+        val privacy = DiagnosticsPrivacyBarrier()
+        val fixture = fixture(
+            MutableIdentityResolver(ADULT_A),
+            transitions,
+            RecordingCaptureController(),
+            backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+            privacyBarrier = privacy,
+        )
+        fixture.settings.cacheContext(
+            ADULT_A.copy(binding = DiagnosticsBinding("server-2", "user-2"), localServerId = "server-b"),
+        )
+        fixture.coordinator.start()
+        val request = Job()
+        privacy.withTransport { privacy.admit(request) }
+
+        transitions.changing(
+            kind = IdentityTransitionKind.SERVER_REMOVE,
+            target = { IdentityTransitionTarget(serverId = "server-b", affectsCurrentIdentity = false) },
+        ) {}
+        assertTrue(request.isActive, "removing another server must not cut this one's upload")
+
+        transitions.changing(IdentityTransitionKind.SERVER_SWITCH) {}
+        assertTrue(request.isCancelled)
+    }
+
+    @Test
+    fun aHostedReportWhoseStatusCheckWasStoppedStillGetsItsPoll() = runTest {
+        val polls = mutableListOf<String>()
+        val hosted = hostedContext()
+        val fixture = fixture(
+            MutableIdentityResolver(hosted),
+            DefaultIdentityTransitionBarrier(),
+            RecordingCaptureController(),
+            backgroundScope,
+            UnconfinedTestDispatcher(testScheduler),
+            uploaderFactory = { reports ->
+                DiagnosticsUploader { reportId ->
+                    reports.markHostedProcessing(reportId, "ABC123")
+                    DiagnosticsUploadDecision.KeptIdentityChanged
+                }
+            },
+            uploadScheduler = DiagnosticsUploadScheduler { polls += it },
+        )
+        fixture.coordinator.start()
+        fixture.coordinator.refresh()
+        val report = fixture.reports.save(reportCapture(hosted, "stopped-status-check"))
+
+        fixture.coordinator.upload(report.id)
+
+        assertEquals(listOf(report.id), polls)
+    }
+
+    @Test
     fun accountReplacementPurgesPendingProcessingAndReadyAuthorityBeforeMutation() = runTest {
         val hosted = hostedContext().copy(localServerId = "server-a")
         val transitions = DefaultIdentityTransitionBarrier()
@@ -931,6 +988,7 @@ class DiagnosticsCoordinatorTest {
         dataStoreDecorator: (DataStore<Preferences>) -> DataStore<Preferences> = { it },
         runtimePublisher: DiagnosticsRuntimePublisher = DiagnosticsRuntimePublisher.None,
         activeAccount: () -> AccountEntry? = { ACCOUNT_A },
+        privacyBarrier: DiagnosticsPrivacyBarrier = DiagnosticsPrivacyBarrier(),
         incidentCollectorFactory: (PendingReportStore) -> DiagnosticsIncidentCollector = {
             DiagnosticsIncidentCollector { _, _ -> emptyList() }
         },
@@ -965,6 +1023,7 @@ class DiagnosticsCoordinatorTest {
             actorDispatcher = actorDispatcher,
             identity = identity,
             identityTransitions = transitions,
+            privacyBarrier = privacyBarrier,
             settings = settings,
             reports = reports,
             capture = capture,

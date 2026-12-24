@@ -139,8 +139,9 @@ class DefaultDiagnosticsCoordinator(
         identityTransitions.installGate { transition ->
             // IdentityTransitionBarrier owns the outer lock. Keeping privacy
             // revocation inside it establishes one global order: identity, then
-            // diagnostics transport. Uploaders use the same order.
-            privacyBarrier.withRevocation {
+            // diagnostics transport. Uploaders use the same order, and the
+            // revocation stops a running upload rather than waiting for it.
+            privacyBarrier.withRevocation(stopsRequests = transition.affectsCurrentIdentity) {
                 val mirroredScope = currentPurgeScope.get()
                 val purgeScope = mirroredScope ?: settings.cachedContext()?.toPurgeScope()
                 if (transition.affectsCurrentIdentity) {
@@ -788,7 +789,9 @@ class DefaultDiagnosticsCoordinator(
         } else {
             uploader.upload(reportId, expectedNoticeVersion)
         }
-        if (decision is DiagnosticsUploadDecision.HostedProcessing) {
+        // An identity change can stop the status check after the collector has
+        // the report, and nothing else would ask for its result.
+        if (reports.load(reportId)?.state?.status == PendingReportStatus.PROCESSING) {
             uploadScheduler.enqueue(reportId)
         }
         refreshOwnedState()
