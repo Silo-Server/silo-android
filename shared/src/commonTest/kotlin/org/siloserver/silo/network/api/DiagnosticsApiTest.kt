@@ -50,12 +50,12 @@ class DiagnosticsApiTest {
         assertTrue(fixture.request?.body?.contentType?.match(ContentType.MultiPart.FormData) == true)
 
         val body = fixture.requestBody
-        val manifestIndex = body.indexOf("name=manifest")
-        val bundleIndex = body.indexOf("name=bundle")
+        val manifestIndex = body.indexOf("name=\"manifest\"")
+        val bundleIndex = body.indexOf("name=\"bundle\"")
         assertTrue(manifestIndex >= 0, body)
         assertTrue(bundleIndex > manifestIndex, body)
-        assertEquals(1, Regex("Content-Disposition: form-data; name=manifest").findAll(body).count())
-        assertEquals(1, Regex("Content-Disposition: form-data; name=bundle").findAll(body).count())
+        assertEquals(1, Regex("Content-Disposition: form-data; name=\"manifest\"").findAll(body).count())
+        assertEquals(1, Regex("Content-Disposition: form-data; name=\"bundle\"").findAll(body).count())
         assertTrue(body.contains("filename=manifest.json"), body)
         assertTrue(body.contains("Content-Type: application/json"), body)
         assertTrue(body.contains("filename=bundle.tar.gz"), body)

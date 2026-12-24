@@ -66,6 +66,13 @@ class CollectionDetailViewModel(
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
     private val mediaScope = savedStateHandle.get<String>("mediaScope")?.takeIf { it in setOf("movie", "series") }
+
+    /**
+     * The library to limit the titles to. A collection shows all of its titles
+     * wherever it is opened from; only a mixed library's Movies or Series view
+     * stays within that library, as on Android TV and iPhone.
+     */
+    private val itemsLibraryId: Int? = libraryId.takeIf { mediaScope != null }
     private val isLibraryUserCollection: Boolean
         get() = libraryId != null && collectionSource == "user_collection"
 
@@ -172,11 +179,7 @@ class CollectionDetailViewModel(
             }
 
             val itemsResult = if (isLibraryUserCollection && mediaScope == null) {
-                collectionRepository.getItems(
-                    collectionId,
-                    limit = pageSize,
-                    libraryId = libraryId,
-                ).map {
+                collectionRepository.getItems(collectionId, limit = pageSize).map {
                     continuation = it.continuation
                     it.catalog
                 }
@@ -185,7 +188,7 @@ class CollectionDetailViewModel(
                     collectionId,
                     limit = pageSize,
                     mediaType = mediaScope,
-                    libraryId = libraryId,
+                    libraryId = itemsLibraryId,
                     source = if (isLibraryUserCollection) "user_collection" else "library_collection",
                 ).map {
                     libraryContinuation = it.continuation
@@ -238,7 +241,7 @@ class CollectionDetailViewModel(
                     continuation = libraryContinuation,
                     limit = pageSize,
                     mediaType = mediaScope,
-                    libraryId = libraryId,
+                    libraryId = itemsLibraryId,
                     source = if (isLibraryUserCollection) "user_collection" else "library_collection",
                 ).map { libraryContinuation = it.continuation; it }
             } else {
@@ -246,7 +249,6 @@ class CollectionDetailViewModel(
                     collectionId,
                     continuation = continuation,
                     limit = pageSize,
-                    libraryId = libraryId,
                 ).map { continuation = it.continuation; it.catalog }
             }
             when (result) {

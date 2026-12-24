@@ -839,8 +839,8 @@ private fun FacetSearchNote.text(): String = when (this) {
 
 /**
  * Full-screen dimmed scrim hosting a centered panel, presented as a
- * window-level focusable Popup (the [org.siloserver.silo.tv.ui.screens.detail.TvMediaInfoDialog]
- * idiom) so focus is contained and the grid underneath stays inert.
+ * window-level focusable Popup
+ * so focus is contained and the grid underneath stays inert.
  */
 @Composable
 private fun BrowsePanelScrim(

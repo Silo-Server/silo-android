@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.player
 import org.siloserver.silo.network.PlaybackRealtimeClient
 import org.siloserver.silo.network.PlaybackRealtimeEvent
 import org.siloserver.silo.playback.PlaybackAction
+import org.siloserver.silo.playback.adminTransportNotice
 import org.siloserver.silo.playback.decodeMarkersUpdate
 import org.siloserver.silo.playback.decodePlaybackSubtitleReady
 import org.siloserver.silo.playback.decodePlaybackSubtitleSyncUpdated
@@ -88,7 +89,9 @@ class PlaybackRealtimeController(
         // Send the result BEFORE applying: a Stop tears the screen down (which
         // cancels this coroutine), so applying first could drop the result.
         client.sendResult(sessionId, cmd.commandId, status)
-        if (!gated && !roomRouted) applyAction(action)
+        if (gated || roomRouted) return
+        applyAction(action)
+        adminTransportNotice(cmd, action, paused = viewModel.uiState.value.isPaused)?.let(viewModel::showRemoteNotice)
     }
 
     private fun applyAction(action: PlaybackAction) {
@@ -97,7 +100,7 @@ class PlaybackRealtimeController(
             is PlaybackAction.Unpause -> viewModel.remoteUnpause()
             is PlaybackAction.TogglePlayPause -> viewModel.remoteTogglePlayPause()
             is PlaybackAction.SeekTo -> viewModel.remoteSeek(action.positionSeconds)
-            is PlaybackAction.ShowMessage -> viewModel.remoteDisplayMessage(action.message)
+            is PlaybackAction.ShowMessage -> viewModel.showRemoteNotice(action.notice)
             is PlaybackAction.Stop -> viewModel.remoteStop(action.notice)
             is PlaybackAction.SetAudioTrack -> viewModel.remoteSelectAudio(action.index)
             is PlaybackAction.SetSubtitleTrack -> viewModel.remoteSelectSubtitle(action.index)

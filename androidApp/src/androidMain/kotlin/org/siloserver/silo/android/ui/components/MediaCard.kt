@@ -263,6 +263,7 @@ fun MediaCard(
                     belowCornerLabel = cornerLabel != null,
                 )
             }
+            DownloadedMark(menuActions.metadata?.id, clearsProgressBar = hasProgressBar)
         }
 
         val caption = subtitle ?: year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }

@@ -144,6 +144,7 @@ fun TvLibraryCollectionDetailScreen(
             TvErrorScreen(message = state.error!!.text(), onRetry = viewModel::retry)
         } else TvCatalogGrid(
             items = state.items,
+            playLibraryId = libraryId,
             isLoading = state.isLoading || state.isLoadingMore,
             hasMore = state.hasMore,
             onItemClick = onItemClick,

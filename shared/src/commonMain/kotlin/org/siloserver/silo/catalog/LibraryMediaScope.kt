@@ -14,7 +14,12 @@ fun matchesLibraryMediaScope(type: String, scope: String?): Boolean = when (scop
     else -> true
 }
 
-data class ScopedLibrarySection(val section: ResolvedSection, val incomplete: Boolean = false)
+data class ScopedLibrarySection(
+    val section: ResolvedSection,
+    val incomplete: Boolean = false,
+    /** [incomplete] because the server didn't answer, so asking again may fill it. */
+    val refillFailed: Boolean = false,
+)
 
 /**
  * Section sources reject type overlays. Page their original order and filter locally.
@@ -65,7 +70,7 @@ suspend fun scopeLibrarySection(
                     return result(merged, true)
                 continuation = next
             }
-            else -> return result((initial + visible.values).distinctBy { it.contentId }, true)
+            else -> return result((initial + visible.values).distinctBy { it.contentId }, true).copy(refillFailed = true)
         }
     }
     return result((initial + visible.values).distinctBy { it.contentId }, true)

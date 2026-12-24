@@ -445,7 +445,7 @@ private fun TvExpandablePersonBio(
 }
 
 /**
- * Full-bio modal for TV, following the [TvMediaInfoDialog] idiom: a
+ * Full-bio modal for TV: a
  * window-level focusable Popup over a dimmed scrim, D-pad Up/Down scrolls
  * the text, Back or OK dismisses.
  */

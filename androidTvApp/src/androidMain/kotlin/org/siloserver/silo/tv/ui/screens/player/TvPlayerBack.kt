@@ -9,6 +9,7 @@ internal enum class TvPlayerBackStep {
     DismissIntroPrompt,
     DismissSegmentPrompt,
     DismissQualityOffer,
+    KeepWatching,
     CloseHud,
     ClosePartyPanel,
     HideControls,
@@ -25,9 +26,13 @@ internal data class TvPlayerBackState(
     val bufferingPillVisible: Boolean,
     val qualityOffered: Boolean,
     val showNextUp: Boolean,
+    /** Up Next covers an item that can still play on: not after its end, nor once the next one is starting. */
+    val nextUpKeepsWatching: Boolean,
     val hudOpen: Boolean,
     val partyPanelOpen: Boolean,
     val showControls: Boolean,
+    /** The item is on its first load, which draws no controls whatever [showControls] says. */
+    val awaitingFirstFrame: Boolean,
     val paused: Boolean,
     val inWatchParty: Boolean,
     val showingError: Boolean,
@@ -75,8 +80,9 @@ internal fun tvPlayerBackStep(
         state.bufferingPillVisible && !state.hudOpen && !state.showNextUp && bufferingPillTakesBack() ->
             TvPlayerBackStep.Answered
         state.qualityOffered && !state.showControls -> TvPlayerBackStep.DismissQualityOffer
-        // On the Up-Next overlay, Back exits the player (matches tvOS, where
-        // the Up-Next "Back" button dismisses the whole player).
+        // Back on Up Next is Keep Watching, as Menu is on Apple TV. With
+        // nothing left to return to, or an error, it leaves, like Exit Playback.
+        playerShown && state.showNextUp && state.nextUpKeepsWatching -> TvPlayerBackStep.KeepWatching
         state.showNextUp -> TvPlayerBackStep.Leave
         playerShown && state.hudOpen -> TvPlayerBackStep.CloseHud
         state.partyPanelOpen -> TvPlayerBackStep.ClosePartyPanel
@@ -84,7 +90,8 @@ internal fun tvPlayerBackStep(
         // While PAUSED, hiding controls would just strand a frozen frame,
         // so Back falls through to the exit (or room-leave) flow instead —
         // Apple parity (silo-apple f12a928).
-        playerShown && state.showControls && !state.paused -> TvPlayerBackStep.HideControls
+        // A first load has not drawn them yet, so there is nothing to hide.
+        playerShown && state.showControls && !state.awaitingFirstFrame && !state.paused -> TvPlayerBackStep.HideControls
         // In a party: Back opens the party panel over the retained
         // player (Leave, and for the host Stop and End). Never an exit.
         state.inWatchParty -> TvPlayerBackStep.OpenPartyPanel

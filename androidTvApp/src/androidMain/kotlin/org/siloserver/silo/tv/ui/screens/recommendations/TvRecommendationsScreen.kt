@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.first
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
+import org.siloserver.silo.tv.ui.components.TvMediaCardActions
 import org.siloserver.silo.tv.ui.components.TvRowStyle
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
@@ -143,10 +144,15 @@ fun TvRecommendationsScreen(
         }
     }
 
+    // No rows yet, as opposed to a server answer without rows. The view model
+    // drops its rows when the identity changes, as when a phone's cast ends.
+    val awaitingRows = state.sections.isEmpty() && state.error == null &&
+        (state.isLoading || state.isRefreshing || state.rowsOutdated)
+
     // Match tvOS: recommendations remain the landing content when available;
     // an empty successful response defaults to the inline Watchlist fallback.
-    LaunchedEffect(state.isLoading, state.error, visibleSections) {
-        if (!state.isLoading && state.error == null && visibleSections.isEmpty() && savedListSelection == null) {
+    LaunchedEffect(awaitingRows, state.error, visibleSections) {
+        if (!awaitingRows && state.error == null && visibleSections.isEmpty() && savedListSelection == null) {
             savedListSelection = SavedListSelection.Watchlist
             savedListIsFallback = true
         } else if (visibleSections.isNotEmpty()) {
@@ -201,6 +207,13 @@ fun TvRecommendationsScreen(
             viewModel.refresh()
         }
     }
+    // A cast ends its borrowed identity a moment after this tab is back on
+    // screen, too late for the refresh on resume.
+    LaunchedEffect(state.rowsOutdated) {
+        if (!state.rowsOutdated) return@LaunchedEffect
+        lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.RESUMED) }
+        viewModel.refresh()
+    }
 
     val showFallbackCaption = savedListSelection != null && savedListIsFallback
     val savedListTopInset = TvTopMenuLayout.contentTopInset +
@@ -222,7 +235,7 @@ fun TvRecommendationsScreen(
                 firstItemFocusRequester = savedListFocusRequester,
                 modifier = Modifier.padding(top = savedListTopInset),
             )
-            state.isLoading && state.sections.isEmpty() -> TvLoadingScreen(
+            awaitingRows -> TvLoadingScreen(
                 modifier = Modifier.background(MaterialTheme.colorScheme.background),
             )
             state.error != null && state.sections.isEmpty() -> TvErrorScreen(
@@ -282,10 +295,17 @@ fun TvRecommendationsScreen(
                 firstRowContainerRequester = firstRowContainerFocusRequester,
                 onInitialContentFocus = onInitialContentFocus,
                 onContentUpFallbackChanged = onContentUpFallbackChanged,
-                // Discover returns plain section rows: posters throughout, no
-                // progress bars, and the VM exposes no watched/favorite toggles.
+                // Discover returns plain section rows: posters throughout and
+                // no progress bars.
                 styleForSection = { TvRowStyle.Poster },
                 showProgressForSection = { false },
+                cardActions = { _, item ->
+                    TvMediaCardActions(
+                        onSetWatched = { viewModel.setWatched(item.contentId, it) },
+                        onToggleFavorite = { viewModel.toggleFavorite(item.contentId, it) },
+                        onToggleWatchlist = { viewModel.toggleWatchlist(item.contentId, it) },
+                    )
+                },
             )
         }
 

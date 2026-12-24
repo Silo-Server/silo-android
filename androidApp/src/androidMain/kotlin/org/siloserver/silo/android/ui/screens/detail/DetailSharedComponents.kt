@@ -19,8 +19,6 @@ import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -29,7 +27,6 @@ import org.siloserver.silo.android.ui.components.MediaActionMenu
 import org.siloserver.silo.android.ui.components.WatchedActionRow
 import org.siloserver.silo.android.ui.components.MediaActionRow
 import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialog
@@ -1322,7 +1319,8 @@ private fun OverviewBlock(
     text: String,
     reserveCollapsedSpace: Boolean = false,
 ) {
-    var expanded by remember(text) { mutableStateOf(false) }
+    // Not keyed to the text: a translation that lands must not close what someone is reading.
+    var expanded by remember { mutableStateOf(false) }
     val canExpand = text.length > 140
 
     // iOS overviewBlock: 15pt regular (0.78 alpha), lineSpacing 3, top pad 8.
@@ -1369,6 +1367,7 @@ fun PrimaryPillButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    icon: ImageVector = Icons.Filled.PlayArrow,
     /** Fraction of the pill shaded behind the icon and label. */
     progress: Float? = null,
     /**
@@ -1412,7 +1411,7 @@ fun PrimaryPillButton(
             ) {
                 // iOS PhonePrimaryPillButton: icon 17pt bold, label 17pt semibold, spacing 10.
                 Icon(
-                    imageVector = if (remoteStatus == null) Icons.Filled.PlayArrow else Icons.Filled.OndemandVideo,
+                    imageVector = if (remoteStatus == null) icon else Icons.Filled.OndemandVideo,
                     contentDescription = null,
                     modifier = Modifier.size(17.dp),
                 )
@@ -1521,7 +1520,6 @@ internal fun TitleMenuActions(
         MediaActionRow(
             text = stringResource(CommonR.string.detail_more_downloadOptions),
             icon = Icons.Outlined.FileDownload,
-            accent = SiloAccent.Mint,
             onClick = {
                 dismiss()
                 onDownloadOptions()
@@ -1532,7 +1530,6 @@ internal fun TitleMenuActions(
         MediaActionRow(
             text = stringResource(CommonR.string.detail_more_findTrailers),
             icon = Icons.Outlined.Movie,
-            accent = SiloAccent.Blue,
             enabled = !trailerFetch.isFetching,
             onClick = {
                 dismiss()
@@ -1548,7 +1545,6 @@ internal fun DetailPartyActionRow(action: DetailPartyAction, dismiss: () -> Unit
     MediaActionRow(
         text = action.label,
         icon = Icons.Outlined.Groups,
-        accent = SiloAccent.Violet,
         onClick = {
             dismiss()
             action.onClick()
@@ -1691,6 +1687,7 @@ fun HeroActionStack(
     primaryProgress: Float? = null,
     /** See [PrimaryPillButton]'s `playsOnConnectedTv`. */
     playsOnConnectedTv: Boolean = true,
+    primaryIcon: ImageVector = Icons.Filled.PlayArrow,
 ) {
     var showResumeDialog by remember { mutableStateOf(false) }
     Column(
@@ -1704,6 +1701,7 @@ fun HeroActionStack(
                 onClick = { if (onPlayFromBeginning != null) showResumeDialog = true else onPlay() },
                 progress = primaryProgress,
                 playsOnConnectedTv = playsOnConnectedTv,
+                icon = primaryIcon,
             )
         }
         Row(
@@ -1779,30 +1777,48 @@ fun HeroActionStack(
     }
 
     if (showResumeDialog && onPlay != null && onPlayFromBeginning != null) {
-        val stoppedAt = resumeStoppedAtLabel
-        SiloDialog(
-            title = stringResource(CommonR.string.detail_resumeDialog_title),
-            message = stoppedAt?.let { stringResource(CommonR.string.detail_resumeDialog_stoppedAt, it) },
-            onDismissRequest = { showResumeDialog = false },
-            actions = listOf(
-                SiloDialogAction(
-                    label = stringResource(CommonR.string.detail_resumeDialog_resume),
-                    style = SiloDialogActionStyle.Primary,
-                    onClick = {
-                        showResumeDialog = false
-                        onPlay()
-                    },
-                ),
-                SiloDialogAction(
-                    label = stringResource(CommonR.string.detail_resumeDialog_playFromBeginning),
-                    onClick = {
-                        showResumeDialog = false
-                        onPlayFromBeginning()
-                    },
-                ),
-            ),
+        ResumePlaybackDialog(
+            stoppedAtLabel = resumeStoppedAtLabel,
+            onResume = onPlay,
+            onPlayFromBeginning = onPlayFromBeginning,
+            onDismiss = { showResumeDialog = false },
         )
     }
+}
+
+/**
+ * Asks whether to resume a partly watched title or play it from the
+ * beginning. Either choice closes the dialog first.
+ */
+@Composable
+internal fun ResumePlaybackDialog(
+    stoppedAtLabel: String?,
+    onResume: () -> Unit,
+    onPlayFromBeginning: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    SiloDialog(
+        title = stringResource(CommonR.string.detail_resumeDialog_title),
+        message = stoppedAtLabel?.let { stringResource(CommonR.string.detail_resumeDialog_stoppedAt, it) },
+        onDismissRequest = onDismiss,
+        actions = listOf(
+            SiloDialogAction(
+                label = stringResource(CommonR.string.detail_resumeDialog_resume),
+                style = SiloDialogActionStyle.Primary,
+                onClick = {
+                    onDismiss()
+                    onResume()
+                },
+            ),
+            SiloDialogAction(
+                label = stringResource(CommonR.string.detail_resumeDialog_playFromBeginning),
+                onClick = {
+                    onDismiss()
+                    onPlayFromBeginning()
+                },
+            ),
+        ),
+    )
 }
 
 // ── Section header ────────────────────────────────────────────
@@ -2143,7 +2159,12 @@ fun DetailFactsList(
 
     SectionHeader(title = stringResource(CommonR.string.detail_details))
     Spacer(modifier = Modifier.height(14.dp))
+    DetailFactRows(rows, modifier)
+}
 
+/** Label and value rows with a thin divider between them. */
+@Composable
+internal fun DetailFactRows(rows: List<Pair<String, String>>, modifier: Modifier = Modifier) {
     val labels = rows.map { (label, _) -> label.displayUppercase() }
     val labelStyle = LocalTextStyle.current.merge(FactLabelStyle)
     val labelColumnWidth = factLabelColumnWidth(labels, labelStyle)

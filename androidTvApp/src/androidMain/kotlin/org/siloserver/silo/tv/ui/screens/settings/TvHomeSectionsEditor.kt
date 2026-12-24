@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -47,6 +49,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +73,8 @@ import org.siloserver.silo.common.i18n.sectionTitle
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.ui.settings.description
+import org.siloserver.silo.common.ui.settings.label
 import org.siloserver.silo.common.ui.settings.rememberSectionLibraries
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.network.IdentityTransitionBarrier
@@ -80,6 +85,7 @@ import org.siloserver.silo.tv.ui.theme.FocusedContainer
 import org.siloserver.silo.tv.ui.theme.FocusedContent
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel
+import org.siloserver.silo.viewmodel.HomeSwitch
 import org.siloserver.silo.viewmodel.SectionPageEditor
 
 @Composable
@@ -234,6 +240,7 @@ private fun SectionPanel(
         }
     }
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var isEditing by remember { mutableStateOf(false) }
     var focusedMoveControl by remember { mutableStateOf<Pair<String, Int>?>(null) }
     fun move(row: ProfileSectionSetting, offset: Int) {
@@ -241,7 +248,10 @@ private fun SectionPanel(
         val target = index + offset
         if (closing || index < 0 || target !in rows.indices) return
         val lastIndex = rows.lastIndex
+        // Home's other settings sit above the rows in the same list, so ask it where the row is.
+        val listIndex = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == row.id }?.index
         editor.move(row.id, offset)
+        if (listIndex != null) listState.keepMovedRowInView(listIndex + offset)
 
         scope.launch {
             val requesters = rowFocusRequesters[row.id] ?: return@launch
@@ -295,6 +305,7 @@ private fun SectionPanel(
             ))
             else -> {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -322,6 +333,9 @@ private fun SectionPanel(
                                 }
                             }
                         }
+                    }
+                    items(state.switches.entries.toList(), key = { it.key }) { (switch, on) ->
+                        HomeSwitchRow(switch, on, onToggle = { if (!closing) editor.setSwitch(switch, !on) })
                     }
                     items(rows, key = { it.id }) { section ->
                         val visible = !section.hidden
@@ -366,6 +380,21 @@ private fun SectionPanel(
     }
 }
 
+/**
+ * Keeps the row moved to [index] on screen. By default the list follows its
+ * first visible row by key, which can push the moved row out of view, and a
+ * row that isn't composed can't hold focus.
+ */
+private fun LazyListState.keepMovedRowInView(index: Int) {
+    val first = firstVisibleItemIndex
+    val lastWhole = layoutInfo.visibleItemsInfo.lastOrNull { it.offset + it.size <= layoutInfo.viewportEndOffset }?.index
+    when {
+        index <= first -> requestScrollToItem(index)
+        lastWhole != null && index > lastWhole -> requestScrollToItem(first + 1, firstVisibleItemScrollOffset)
+        else -> requestScrollToItem(first, firstVisibleItemScrollOffset)
+    }
+}
+
 private data class HomeSectionRowFocusRequesters(
     val moveUp: FocusRequester,
     val moveDown: FocusRequester,
@@ -381,6 +410,29 @@ private fun HomeSectionsCard(content: @Composable () -> Unit) {
             .border(1.dp, Color.White.copy(alpha = 0.09f), shape),
     ) {
         content()
+    }
+}
+
+@Composable
+private fun HomeSwitchRow(switch: HomeSwitch, on: Boolean, onToggle: () -> Unit) {
+    val label = stringResource(switch.label)
+    val value = stringResource(if (on) CommonR.string.settings_on else CommonR.string.settings_off)
+    HomeSectionsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(label, color = Color.White, style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.sp))
+                Text(
+                    stringResource(switch.description),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            HomeSectionsControlButton(label = value, contentDescription = "$label, $value", onClick = onToggle)
+        }
     }
 }
 
@@ -576,6 +628,7 @@ private fun HomeSectionsControlButton(
                 if (label != null) {
                     Text(
                         text = label,
+                        modifier = Modifier.semantics { contentDescription?.let { this.contentDescription = it } },
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontSize = 14.sp,
                             lineHeight = 17.sp,

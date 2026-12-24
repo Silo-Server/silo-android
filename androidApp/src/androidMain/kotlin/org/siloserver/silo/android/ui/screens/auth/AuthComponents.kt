@@ -36,6 +36,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -131,6 +133,7 @@ fun SiloLogo(modifier: Modifier = Modifier) {
  * @param imeAction IME action button (default Next).
  * @param onImeAction Callback invoked when the IME action fires.
  * @param singleLine Whether the field is single-line (default true).
+ * @param isSecure Shows dots instead of the text. A password [keyboardType] alone does not.
  * @param modifier Modifier applied to the outer Column.
  */
 @Composable
@@ -144,6 +147,7 @@ fun SiloTextField(
     imeAction: ImeAction = ImeAction.Next,
     onImeAction: (() -> Unit)? = null,
     singleLine: Boolean = true,
+    isSecure: Boolean = false,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         OutlinedTextField(
@@ -152,6 +156,7 @@ fun SiloTextField(
             label = { Text(label) },
             isError = error != null,
             singleLine = singleLine,
+            visualTransformation = if (isSecure) PasswordVisualTransformation() else VisualTransformation.None,
             keyboardOptions = KeyboardOptions(
                 keyboardType = keyboardType,
                 imeAction = imeAction,

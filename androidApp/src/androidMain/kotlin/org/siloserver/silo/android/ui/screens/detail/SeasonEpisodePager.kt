@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.detail
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -11,6 +12,7 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
@@ -27,10 +29,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.Season
 import kotlin.math.absoluteValue
@@ -53,6 +61,8 @@ internal fun SeasonEpisodePager(
     onEpisodePlayClick: ((String, Double?) -> Unit)?,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: ((String, Boolean) -> Unit)? = null,
+    /** The Watch Party action for an episode's menu, when one applies. */
+    episodePartyAction: (EpisodeListItem) -> DetailPartyAction? = { null },
     highlightContentId: String? = null,
     showsSeasonSelector: Boolean = true,
     selectsCenteredEpisode: Boolean = false,
@@ -63,19 +73,29 @@ internal fun SeasonEpisodePager(
     episodeLabels: String? = null,
     /** The selected season's upcoming and missing episodes; only a single-season page shows them. */
     gapRail: EpisodeGapRail? = null,
+    /** Why the seasons or episodes are missing or old; shown above them with Retry. */
+    loadError: UiText? = null,
+    onRetry: () -> Unit = {},
 ) = CompositionLocalProvider(LocalEpisodeLabels provides episodeLabels) {
     if (seasons.size <= 1 || !allowsSeasonPaging) {
-        SeasonEpisodePage(
-            gapRail = gapRail,
-            episodes = episodes,
-            isLoading = isLoadingEpisodes,
-            onEpisodePlayClick = onEpisodePlayClick,
-            onEpisodeDetailClick = onEpisodeDetailClick,
-            onEpisodeWatchedChange = onEpisodeWatchedChange,
-            highlightContentId = highlightContentId,
-            selectsCenteredEpisode = selectsCenteredEpisode,
-            tapToFocusEpisode = tapToFocusEpisode,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (loadError != null) EpisodeLoadError(loadError, onRetry)
+            // "No episodes available" is only true once they have been read.
+            if (loadError == null || episodes.isNotEmpty() || gapRail != null) {
+                SeasonEpisodePage(
+                    gapRail = gapRail,
+                    episodes = episodes,
+                    isLoading = isLoadingEpisodes,
+                    onEpisodePlayClick = onEpisodePlayClick,
+                    onEpisodeDetailClick = onEpisodeDetailClick,
+                    onEpisodeWatchedChange = onEpisodeWatchedChange,
+                    episodePartyAction = episodePartyAction,
+                    highlightContentId = highlightContentId,
+                    selectsCenteredEpisode = selectsCenteredEpisode,
+                    tapToFocusEpisode = tapToFocusEpisode,
+                )
+            }
+        }
         return@CompositionLocalProvider
     }
 
@@ -171,6 +191,7 @@ internal fun SeasonEpisodePager(
                     onEpisodePlayClick = onEpisodePlayClick,
                     onEpisodeDetailClick = onEpisodeDetailClick,
                     onEpisodeWatchedChange = onEpisodeWatchedChange,
+                    episodePartyAction = episodePartyAction,
                     highlightContentId = highlightContentId,
                     selectsCenteredEpisode = selectsCenteredEpisode,
                     tapToFocusEpisode = tapToFocusEpisode,
@@ -188,12 +209,31 @@ internal fun SeasonEpisodePager(
 }
 
 @Composable
+private fun EpisodeLoadError(error: UiText, onRetry: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = SafePadding),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = error.text(),
+            style = MaterialTheme.typography.bodyMedium,
+            color = DetailSecondaryText,
+            modifier = Modifier.weight(1f, fill = false).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+        TextButton(onClick = onRetry) {
+            Text(stringResource(CommonR.string.common_retry))
+        }
+    }
+}
+
+@Composable
 private fun SeasonEpisodePage(
     episodes: List<EpisodeListItem>,
     isLoading: Boolean,
     onEpisodePlayClick: ((String, Double?) -> Unit)?,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: ((String, Boolean) -> Unit)?,
+    episodePartyAction: (EpisodeListItem) -> DetailPartyAction?,
     highlightContentId: String?,
     selectsCenteredEpisode: Boolean,
     tapToFocusEpisode: Boolean,
@@ -218,6 +258,7 @@ private fun SeasonEpisodePage(
                 onEpisodePlayClick = onEpisodePlayClick,
                 onEpisodeDetailClick = onEpisodeDetailClick,
                 onEpisodeWatchedChange = onEpisodeWatchedChange,
+                episodePartyAction = episodePartyAction,
                 highlightContentId = highlightContentId,
                 selectsCenteredEpisode = selectsCenteredEpisode,
                 tapToFocusEpisode = tapToFocusEpisode,

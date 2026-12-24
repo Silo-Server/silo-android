@@ -152,7 +152,7 @@ otherwise compatible video/audio.
 
 For remote `original_http` video, Android reads 4 MiB ranges over up to
 four HTTP/1.1 connections to the issued stream URL. It streams the first
-range immediately and starts reading ahead after 64 KiB. Playback starts
+range immediately and starts reading ahead after 512 KiB. Playback starts
 with one second buffered to cover the first handoff. The player reserves
 20 MiB from the playback budget for the current piece and four queued pieces.
 Devices without room for this reserve alongside the minimum player buffer
@@ -166,6 +166,32 @@ A changed file stops the read. Closing the source cancels pending ranges,
 including on a seek. Parallel reads signal playback activity without raising
 the single connection estimate used by Auto. Automatic speed tests still use one
 connection. Manual tests can also measure four connections.
+
+A skip gives up the reads it interrupts, and their connections close with them.
+So that the next skip does not wait for a new one, a short request opens a spare
+whenever a film read or the read-ahead leaves none free. These connections have
+a pool of their own, apart from the ordinary transport's.
+
+A Matroska file usually keeps its seek index (Cues) at the end, and Media3 reads
+it before the first picture. `EarlyStartMatroskaExtractor` lets the film start
+without it and reads the index beside the film. For a remote original file it
+also asks for the last 128 KiB together with the first request, which holds the
+index of most films. A seek waits only for the part of the index that says where
+it goes. Files on the device and on a server with a local address skip that extra
+request.
+
+An MP4 file lists every sample of every track in one index (`moov`), often more
+than 10 MB for a film, and Media3 reads all of it before the first picture.
+`EarlyStartMp4Extractor` reads only the parts that describe the place being
+played. It makes a small index of them for Media3's own extractor, and the next
+one as playback goes on. It finds its way with reads of 10 KiB, because a new
+connection needs a second round trip for more, or 128 KiB where short tracks
+such as subtitles follow each other. A part of 64 KiB or more from a remote
+server takes an HTTP/1.1 connection of its own, so the short ones do not wait
+behind it on a shared HTTP/2 one. The player's sockets send each short request at
+once instead of holding it back until the server confirms the one before
+(`PromptSockets`). Media3 reads the whole index itself when that
+is under 2 MiB or has something in it that this extractor does not know.
 
 A range request copies the headers of the request that opened the stream. When
 that request carried the session's own `Authorization` header, each later range

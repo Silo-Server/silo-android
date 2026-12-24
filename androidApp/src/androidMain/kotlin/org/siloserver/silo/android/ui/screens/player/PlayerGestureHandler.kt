@@ -10,10 +10,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import org.siloserver.silo.android.ui.components.SeekIntervalIcon
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +58,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +93,8 @@ import kotlin.math.roundToInt
  *   MobilePlayerGestureLayer parity — evaluated on release, mostly-vertical
  *   drags over 140dp only; no velocity check). A "Pull down to close" hint
  *   turns into "Release to close" once releasing would dismiss.
+ * Hold, drag and pinch share one owner per touch (see [PlayerGestureOwnership]),
+ * so a thumb that slips while it holds 2x keeps 2x.
  * Each gesture also answers with a haptic when it takes effect.
  * Large seeks are intentionally handled only by the visible timeline. This
  * matches Silo Apple and avoids an invisible full-screen gesture committing a
@@ -105,7 +113,8 @@ fun PlayerGestureHandler(
     // Resolved video intervals, shown in the double-tap flash badge.
     skipBackSeconds: Int = PlayerViewModel.LEGACY_VIDEO_SEEK_INTERVALS.backSeconds,
     skipForwardSeconds: Int = PlayerViewModel.LEGACY_VIDEO_SEEK_INTERVALS.forwardSeconds,
-    onFastForwardHold: (Boolean) -> Unit = {},
+    // Null while 2x can't play (a Watch Party, a Remote group, or paused): a hold then leaves the touch free.
+    onFastForwardHold: ((Boolean) -> Unit)? = null,
     // Called once per completed pinch: true = pinch-out (step toward
     // fill/stretch), false = pinch-in (step back toward fit).
     onPinchVideoGravity: (Boolean) -> Unit = {},
@@ -122,6 +131,7 @@ fun PlayerGestureHandler(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     val currentSeekEnabled by rememberUpdatedState(seekEnabled)
+    val currentFastForwardHold by rememberUpdatedState(onFastForwardHold)
     val currentSkipBackSeconds by rememberUpdatedState(skipBackSeconds)
     val currentSkipForwardSeconds by rememberUpdatedState(skipForwardSeconds)
     // The tap detector is created once (keyed on Unit): read the latest skip
@@ -134,6 +144,7 @@ fun PlayerGestureHandler(
     val currentDismissEnabled by rememberUpdatedState(dismissEnabled)
 
     var suppressTapAfterFastForwardHold by remember { mutableStateOf(false) }
+    val ownership = remember { PlayerGestureOwnership() }
 
     // Double-tap skip feedback (iOS MobilePlayerGestureLayer skipFlash parity):
     // the badge appears instantly, holds 700ms, then fades out. The nonce makes
@@ -179,12 +190,17 @@ fun PlayerGestureHandler(
                 // directional step per pinch, with a dead zone between the
                 // pinch-in and pinch-out thresholds.
                 awaitEachGesture {
+                    // The outermost handler's Initial pass comes before the
+                    // other gestures see the touch, so each one starts clean.
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    ownership.reset()
+                    suppressTapAfterFastForwardHold = false
                     var zoomAccumulator = 1f
                     var isPinch = false
                     do {
                         val event = awaitPointerEvent()
                         val pressed = event.changes.filter { it.pressed }
-                        if (pressed.size >= 2) {
+                        if (pressed.size >= 2 && ownership.claim(PlayerGestureOwnership.Gesture.Pinch)) {
                             isPinch = true
                             val first = pressed[0]
                             val second = pressed[1]
@@ -215,21 +231,26 @@ fun PlayerGestureHandler(
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
-                        var holdTriggered = false
+                        var hold: ((Boolean) -> Unit)? = null
                         coroutineScope {
                             val holdJob = launch {
                                 delay(500)
-                                holdTriggered = true
+                                // Moves arrive with the next frame. After a stall the
+                                // timer can beat them, and would take a swipe for a hold.
+                                withFrameNanos { }
+                                val start = currentFastForwardHold ?: return@launch
+                                if (!ownership.claim(PlayerGestureOwnership.Gesture.Hold)) return@launch
+                                hold = start
                                 view.performGestureHaptic(GestureHaptic.HoldStart)
-                                onFastForwardHold(true)
+                                start(true)
                             }
                             try {
                                 tryAwaitRelease()
                             } finally {
                                 holdJob.cancel()
-                                if (holdTriggered) {
+                                hold?.let { release ->
                                     suppressTapAfterFastForwardHold = true
-                                    onFastForwardHold(false)
+                                    release(false)
                                 }
                             }
                         }
@@ -283,7 +304,8 @@ fun PlayerGestureHandler(
                     dismissProgress = 0f
                     dismissArmed = false
                 }
-                detectVerticalDragGestures(
+                detectOwnedVerticalDrag(
+                    ownership = ownership,
                     onDragStart = { start ->
                         totalDrag = Offset.Zero
                         mode = verticalDragMode(
@@ -443,9 +465,7 @@ private fun VolumeHud(level: Float) {
     val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
-            .clip(shape)
-            .background(PlayerChrome.Disc)
-            .border(1.dp, PlayerChrome.DiscStroke, shape)
+            .playerGlass(shape, dimmed = false)
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -488,9 +508,7 @@ private fun DismissHint(armed: Boolean, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = modifier
-            .clip(shape)
-            .background(if (armed) PlayerChrome.Paper else PlayerChrome.Disc)
-            .border(1.dp, PlayerChrome.DiscStroke, shape)
+            .then(if (armed) Modifier.clip(shape).background(PlayerChrome.Paper) else Modifier.playerGlass(shape, dimmed = false))
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -509,6 +527,53 @@ private fun DismissHint(armed: Boolean, modifier: Modifier = Modifier) {
             style = PlayerType.PillLabel.copy(color = tint),
         )
     }
+}
+
+/**
+ * Which gesture owns the current touch. Hold for 2x, vertical drags and pinch
+ * run side by side; without one owner, a thumb slipping while it held 2x ended
+ * it and moved the volume or began closing the player. The first gesture to
+ * claim the touch keeps it until every finger lifts (iOS `PlayerGestureOwnership`).
+ */
+internal class PlayerGestureOwnership {
+    enum class Gesture { Hold, Drag, Pinch }
+
+    private var owner: Gesture? = null
+
+    /** Gives the touch to [gesture] if none owns it, and returns whether [gesture] owns it now. */
+    fun claim(gesture: Gesture): Boolean {
+        if (owner == null) owner = gesture
+        return owner == gesture
+    }
+
+    /** A new touch: nothing owns it yet. */
+    fun reset() {
+        owner = null
+    }
+}
+
+/**
+ * `detectVerticalDragGestures` for a touch no other gesture owns. A drag that
+ * can't have the touch leaves its moves unconsumed, so the owner carries on.
+ */
+private suspend fun PointerInputScope.detectOwnedVerticalDrag(
+    ownership: PlayerGestureOwnership,
+    onDragStart: (Offset) -> Unit,
+    onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
+    onVerticalDrag: (PointerInputChange, Float) -> Unit,
+) = awaitEachGesture {
+    val down = awaitFirstDown(requireUnconsumed = false)
+    var overSlop = 0f
+    val drag = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
+        if (ownership.claim(PlayerGestureOwnership.Gesture.Drag)) {
+            change.consume()
+            overSlop = over
+        }
+    } ?: return@awaitEachGesture
+    onDragStart(drag.position)
+    onVerticalDrag(drag, overSlop)
+    if (verticalDrag(drag.id) { onVerticalDrag(it, it.positionChange().y) }) onDragEnd() else onDragCancel()
 }
 
 /** iOS pinch dead zone: >1.08 steps out, <1/1.08 steps in, between = no-op. */

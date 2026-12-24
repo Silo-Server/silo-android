@@ -4,6 +4,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import java.io.IOException
 import java.net.InetAddress
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -113,6 +114,32 @@ class ParallelRangeTest {
         assertEquals(4, client.dispatcher.maxRequestsPerHost)
         assertEquals("bytes=17-4194320", server.takeRequest().getHeader("Range"))
         assertContentEquals(bytes.copyOfRange(17, bytes.size), result)
+    }
+
+    @Test
+    fun aSkipFindsAnOpenConnectionHoweverManyCameBefore() {
+        val requestsBefore = CopyOnWriteArrayList<Int>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val range = request.getHeader("Range") ?: return MockResponse().setBody("{}")
+                requestsBefore += request.sequenceNumber
+                return MockResponse().setResponseCode(206).setHeader("ETag", "\"one\"")
+                    .setHeader("Content-Range", "bytes ${range.substringAfter('=')}/${bytes.size}")
+                    .setBody(Buffer().write(bytes, 0, chunk)).throttleBody(64 * 1024, 20, TimeUnit.MILLISECONDS)
+            }
+        }
+        val film = parallelRangeFactory(base)
+        val connections = http11Only(base).connectionPool
+        repeat(6) { skip ->
+            val source = film.createDataSource(null)
+            source.open(DataSpec.Builder().setUri(url.toString()).setPosition(skip * 1_000L).build())
+            source.close()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (connections.idleConnectionCount() == 0 && System.nanoTime() < deadline) Thread.sleep(1)
+        }
+        connections.evictAll()
+        assertEquals(6, requestsBefore.size)
+        assertTrue(requestsBefore.drop(1).all { it > 0 }, "requests before each film's on its connection: $requestsBefore")
     }
 
     @Test

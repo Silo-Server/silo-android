@@ -110,7 +110,9 @@ fun AudiobookPlaybackBridge(session: ActiveAudiobook) {
         c.setMediaItem(mediaItem, startMs)
         c.prepare()
         if (resume != null && resume > 0) viewModel.consumeResumePosition()
-        c.playWhenReady = true
+        // The view model's pause intent decides, not the mount: a chapter picked
+        // while paused can load another file, and the book stays paused there.
+        c.playWhenReady = !viewModel.uiState.value.isPaused
         session.preparedUrl = url
     }
 
@@ -158,6 +160,7 @@ fun AudiobookPlaybackBridge(session: ActiveAudiobook) {
                 viewModel.onPositionChanged(
                     c.currentPosition / 1000.0,
                     c.currentMediaItem?.localConfiguration?.uri?.toString(),
+                    isLoaded = c.playbackState == Player.STATE_READY || c.playbackState == Player.STATE_ENDED,
                 )
             }
             delay(250)

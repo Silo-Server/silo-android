@@ -1,6 +1,7 @@
 package org.siloserver.silo.tv.cast
 
 import java.security.SecureRandom
+import org.siloserver.silo.cast.SiloCastCommandReceipt
 
 /**
  * Pure decisions for a receiver that serves several controllers at once,
@@ -185,6 +186,58 @@ internal object TvSiloCastReceiverPolicy {
         companion object {
             const val PER_SECOND = 20.0
             const val BURST = 40.0
+        }
+    }
+
+    /**
+     * Decides about each command of one controller and remembers the answers: a phone that lost one
+     * sends its command again, which must not run twice. Used by the connection's single reader only.
+     */
+    class CommandLog {
+        sealed interface Admission {
+            data object Perform : Admission
+            data object RateLimited : Admission
+            /** Its ID is too long to store or to send back. */
+            data object UnusableId : Admission
+            /** Over the budget, and so was one that got an answer just now. */
+            data object Ignored : Admission
+            data class Replay(val receipt: SiloCastCommandReceipt) : Admission
+        }
+
+        private val budget = CommandBudget()
+        private val receipts = linkedMapOf<String, SiloCastCommandReceipt>()
+        private var noticedAtMs: Long? = null
+        val remembered: Collection<SiloCastCommandReceipt> get() = receipts.values
+
+        fun admit(id: String?, nowMs: Long): Admission {
+            // Every delivery counts, a repeated one too.
+            val isWithinBudget = budget.allow(nowMs)
+            if (!isWithinBudget && !allowNotice(nowMs)) return Admission.Ignored
+            if (id != null) {
+                if (id.length > LONGEST_ID) return Admission.UnusableId
+                // Over the budget as well, a repeat hears what it heard at first.
+                receipts[id]?.let { return Admission.Replay(it) }
+            }
+            return if (isWithinBudget) Admission.Perform else Admission.RateLimited
+        }
+
+        /** Replying to every dropped command would only add to the flood. */
+        private fun allowNotice(nowMs: Long): Boolean {
+            if (noticedAtMs?.let { nowMs - it < NOTICE_MS } == true) return false
+            noticedAtMs = nowMs
+            return true
+        }
+
+        fun remember(receipt: SiloCastCommandReceipt) {
+            if (receipts.size >= MAX_RECEIPTS) receipts.remove(receipts.keys.first())
+            receipts[receipt.commandId] = receipt
+        }
+
+        companion object {
+            /** Phones send a UUID. */
+            const val LONGEST_ID = 64
+            const val MAX_RECEIPTS = 128
+            const val NOTICE_MS = 1_000L
         }
     }
 }

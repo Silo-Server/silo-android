@@ -25,7 +25,13 @@ package org.siloserver.silo.common.player
  * scope (Dispatchers.Main).
  */
 class AutoPlayGuard(private val threshold: () -> Int) {
-    private var consecutiveAutoAdvances: Int = 0
+    var consecutiveAutoAdvances: Int = 0
+        private set
+
+    /** Continues the streak of the player this one replaces. */
+    fun carryOver(autoAdvances: Int) {
+        consecutiveAutoAdvances = autoAdvances
+    }
 
     /** Record that an episode was auto-advanced (not user-chosen). */
     fun recordAutoAdvance() {

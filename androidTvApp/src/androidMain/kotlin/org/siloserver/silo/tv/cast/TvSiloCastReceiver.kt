@@ -32,6 +32,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.siloserver.silo.cast.SiloCastCloseReason
+import org.siloserver.silo.cast.SiloCastCommandReceipt
 import org.siloserver.silo.cast.SiloCastControlCommand
 import org.siloserver.silo.cast.SiloCastError
 import org.siloserver.silo.cast.SiloCastFeature
@@ -58,6 +59,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.IdentityTransitionPhase
 import org.siloserver.silo.network.TokenManager
+import org.siloserver.silo.tv.cast.TvSiloCastReceiverPolicy.CommandLog
 
 /**
  * TV-side SiloCast receiver for the cross-platform v2 protocol shared with
@@ -616,8 +618,13 @@ class TvSiloCastReceiver(
                 // under another profile, or queued before this controller lost
                 // access, is dropped instead of sent.
                 val stateWriter = launch {
+                    var revision = 0L
                     for (published in session.stateUpdates) {
-                        session.sendIf(SiloCastMessage.State(published.state)) {
+                        val state = published.state.copy(
+                            contextActions = published.state.contextActions.takeIf { session.supports(SiloCastFeature.ContextActions) },
+                            revision = if (session.supports(SiloCastFeature.CommandReceipt)) ++revision else null,
+                        )
+                        session.sendIf(SiloCastMessage.State(state)) {
                             synchronized(this@TvSiloCastReceiver) {
                                 session.isAuthorized && identityManager.activeIdentity?.generationId == published.generation
                             }
@@ -751,34 +758,7 @@ class TvSiloCastReceiver(
             }
             is SiloCastMessage.Control -> {
                 if (!requireAuthorized(session)) return true
-                if (!session.commandBudget.allow(nowMs())) {
-                    noteRateLimited(session)
-                    return true
-                }
-                if (message.control.name !in SiloCastControlCommand.knownNames) {
-                    // A command from a newer (or retired, like set_hdr_enabled)
-                    // remote. Ignored without an error, as tvOS does: the phone
-                    // shows errors as banners, and nothing happened anyway.
-                    Log.i(TAG, "SiloCast ignoring unsupported command ${message.control.name}")
-                    return true
-                }
-                val player = activePlayer
-                if (player == null) {
-                    session.send(
-                        SiloCastMessage.Error(
-                            SiloCastError(code = "player_not_ready", message = "The TV player is not ready yet."),
-                        ),
-                    )
-                    return true
-                }
-                // Media3 controllers and the Compose-backed state provider are
-                // application-thread confined. The receiver reads the socket
-                // on IO, so cross that boundary before touching the player.
-                withContext(Dispatchers.Main.immediate) {
-                    player.adapter.handle(message.control)
-                }
-                // Everyone sees the change, not only the controller that made it.
-                broadcastState()
+                handleControl(session, message.control)
             }
             is SiloCastMessage.Presence -> {
                 if (session.didReceiveHello) {
@@ -792,6 +772,7 @@ class TvSiloCastReceiver(
                 session.peerClosed = true
                 return false
             }
+            is SiloCastMessage.CommandReceipt,
             is SiloCastMessage.State,
             is SiloCastMessage.Error,
             is SiloCastMessage.HandoffChallenge,
@@ -799,6 +780,51 @@ class TvSiloCastReceiver(
             -> Unit
         }
         return true
+    }
+
+    private suspend fun handleControl(session: ControllerSession, command: SiloCastControlCommand) {
+        val id = command.commandId?.takeIf { it.isNotEmpty() && session.supports(SiloCastFeature.CommandReceipt) }
+        when (val admission = session.commands.admit(id, nowMs())) {
+            CommandLog.Admission.Perform -> Unit
+            CommandLog.Admission.Ignored -> return
+            is CommandLog.Admission.Replay -> return session.send(SiloCastMessage.CommandReceipt(admission.receipt))
+            CommandLog.Admission.UnusableId ->
+                return session.send(SiloCastMessage.Error(SiloCastError("command_failed", "The command ID is too long.")))
+            CommandLog.Admission.RateLimited -> {
+                Log.i(TAG, "SiloCast rate-limiting a controller")
+                return session.send(
+                    // Not remembered: the phone may send this command again later.
+                    if (id != null) SiloCastMessage.CommandReceipt(SiloCastCommandReceipt(id, false, "rate_limited"))
+                    else SiloCastMessage.Error(SiloCastError("rate_limited", "Too many commands. Slow down and try again.")),
+                )
+            }
+        }
+        val code = when {
+            command.name !in SiloCastControlCommand.knownNames -> if (id == null) return else "command_failed"
+            command.name == SiloCastControlCommand.ContextAction && !session.supports(SiloCastFeature.ContextActions) ->
+                "command_failed"
+            else -> withContext(Dispatchers.Main.immediate) {
+                val player = activePlayer
+                when {
+                    !session.isAuthorized || player == null -> "player_not_ready"
+                    command.sessionId != null && player.stateProvider().sessionId != command.sessionId -> "command_failed"
+                    !player.adapter.handle(command) -> "command_failed"
+                    else -> null
+                }
+            }
+        }
+        if (id != null) {
+            val receipt = SiloCastCommandReceipt(id, code == null, code)
+            session.commands.remember(receipt)
+            session.send(SiloCastMessage.CommandReceipt(receipt))
+        } else if (code == "player_not_ready") {
+            session.send(SiloCastMessage.Error(SiloCastError(code, "The TV player is not ready yet.")))
+        } else if (code != null && command.name == SiloCastControlCommand.ContextAction &&
+            session.supports(SiloCastFeature.ContextActions)
+        ) {
+            session.send(SiloCastMessage.Error(SiloCastError(code, "This action is no longer available.")))
+        }
+        if (code == null) broadcastState()
     }
 
     private suspend fun handleHello(session: ControllerSession, hello: SiloCastHello): Boolean {
@@ -1310,21 +1336,6 @@ class TvSiloCastReceiver(
             ),
         )
         return false
-    }
-
-    /**
-     * Tells a controller over its command budget once a second at most;
-     * replying to every dropped command would only add to the flood.
-     */
-    private suspend fun noteRateLimited(session: ControllerSession) {
-        val now = nowMs()
-        val last = session.rateLimitNoticeAtMs
-        if (last != null && now - last < RATE_LIMIT_NOTICE_MS) return
-        session.rateLimitNoticeAtMs = now
-        Log.i(TAG, "SiloCast rate-limiting a controller")
-        session.send(
-            SiloCastMessage.Error(SiloCastError(code = "rate_limited", message = "Too many commands. Slow down and try again.")),
-        )
     }
 
     /**
@@ -1905,9 +1916,7 @@ class TvSiloCastReceiver(
         @Volatile
         var missedHeartbeats: Int = 0
 
-        @Volatile
-        var rateLimitNoticeAtMs: Long? = null
-        val commandBudget = TvSiloCastReceiverPolicy.CommandBudget()
+        val commands = CommandLog()
 
         /** The latest state for this controller's writer; older frames are dropped. */
         val stateUpdates = Channel<PublishedState>(Channel.CONFLATED)
@@ -2036,7 +2045,6 @@ class TvSiloCastReceiver(
         const val MAX_MISSED_HEARTBEATS = 3
         const val AUTH_GRACE_MS = 5_000L
         const val GOODBYE_TIMEOUT_MS = 1_000L
-        const val RATE_LIMIT_NOTICE_MS = 1_000L
         const val IDENTITY_END_GRACE_MS = 2_000L
         const val PLAYBACK_TEARDOWN_TIMEOUT_MS = 15_000L
         const val PENDING_LAUNCH_TIMEOUT_MS = 30_000L

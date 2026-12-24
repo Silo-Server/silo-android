@@ -75,6 +75,8 @@ internal class ForYouMenuState(
     val showingFallback: Boolean,
     val feed: LazyListState,
     val grid: LazyGridState,
+    /** Scrolls the page on screen to its top. */
+    val scrollToTop: suspend () -> Unit,
     val selectPage: (ForYouPage) -> Unit,
     val selectMedia: (ForYouMedia) -> Unit,
 )
@@ -105,6 +107,14 @@ internal fun rememberForYouMenuState(
     val favorites = rememberCatalogGridState()
     val grid = if (page == ForYouPage.Favorites) favorites else watchlist
     val scope = rememberCoroutineScope()
+    val scrollToTop: suspend () -> Unit = {
+        // Empty and loading pages have no attached list to animate.
+        if (page == ForYouPage.Recommendations) {
+            if (feed.canScrollBackward) feed.animateScrollToItem(0)
+        } else if (grid.canScrollBackward) {
+            grid.animateScrollToItem(0)
+        }
+    }
 
     return ForYouMenuState(
         page = page,
@@ -113,18 +123,10 @@ internal fun rememberForYouMenuState(
         showingFallback = fallback,
         feed = feed,
         grid = grid,
+        scrollToTop = scrollToTop,
         selectPage = { next ->
             selection = next
-            if (next == page) {
-                scope.launch {
-                    // Empty and loading pages have no attached list to animate.
-                    if (page == ForYouPage.Recommendations) {
-                        if (feed.canScrollBackward) feed.animateScrollToItem(0)
-                    } else if (grid.canScrollBackward) {
-                        grid.animateScrollToItem(0)
-                    }
-                }
-            }
+            if (next == page) scope.launch { scrollToTop() }
             onPageChanged(next == page)
         },
         selectMedia = { next ->

@@ -1,10 +1,12 @@
 package org.siloserver.silo.android.cast
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.siloserver.silo.cast.SiloCastPlaybackState
+import org.siloserver.silo.common.cast.SiloCastTarget
 
 /** The phone's rules for a TV that keeps several controllers (silo-apple SiloControlPhonePolicy). */
 class SiloCastPhonePolicyTest {
@@ -23,6 +25,8 @@ class SiloCastPhonePolicyTest {
         assertEquals("tok-1", tokens.token("tv-1", "srv-1", "alex"))
     }
 
+    private val target = SiloCastTarget(deviceId = "tv-1", name = "Living Room", host = "10.0.0.2", port = 4711, version = 2)
+
     private val ready = SiloCastPlaybackState(
         contentId = "previous", sessionId = "one", title = "Previous",
         isPlaying = false, isLoading = false, isBuffering = false, currentTime = 0.0, duration = 100.0,
@@ -31,6 +35,18 @@ class SiloCastPhonePolicyTest {
         hdrEnabled = false, supportsVideoGravity = false, supportsHDRToggle = false,
         volume = 1.0, isMuted = false, hasNextEpisode = true,
     )
+
+    @Test
+    fun aPassiveProbeCannotBecomeThePlayDestinationBeforePlaybackIsConfirmed() {
+        val pending = SiloCastControllerState(connectedTarget = target, isAutoResuming = true)
+        assertFalse(pending.hasActiveSession)
+        assertFalse(pending.isConnected)
+        assertFalse(pending.copy(isReconnecting = true).hasActiveSession)
+        val active = pending.copy(playbackState = ready, isAutoResuming = false)
+        assertTrue(active.hasActiveSession)
+        assertTrue(active.isConnected)
+        assertTrue(active.copy(isReconnecting = true).hasActiveSession)
+    }
 
     @Test
     fun restartRejectsStaleFramesAndCanSettlePaused() {

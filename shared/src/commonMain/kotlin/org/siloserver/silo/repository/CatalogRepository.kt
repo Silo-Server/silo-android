@@ -137,6 +137,8 @@ class CatalogRepository(
         windowCursor: String? = null,
         /** True when the caller already knows the list's size (a letter index's total). */
         skipTotal: Boolean = false,
+        /** Called when the answer is the library's saved offline page, not the server's. */
+        onCached: () -> Unit = {},
     ): ApiResult<CatalogResponse> {
         val requestIdentityGeneration = identityTransitions.generation.value
         val sized = if (continuation == null) artwork.sizedRead(ArtworkSurface.BROWSE) else null
@@ -183,7 +185,10 @@ class CatalogRepository(
             return result
         }
         if (result.canServeCache()) {
-            catalogCache.getCachedDefaultLibraryPage(cacheableLibraryId)?.let { return ApiResult.Success(it.copy(hasMore = false, continuation = null)) }
+            catalogCache.getCachedDefaultLibraryPage(cacheableLibraryId)?.let {
+                onCached()
+                return ApiResult.Success(it.copy(hasMore = false, continuation = null))
+            }
         }
         return result
     }

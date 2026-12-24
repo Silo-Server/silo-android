@@ -11,6 +11,38 @@ import org.siloserver.silo.network.*
 import kotlin.test.*
 
 class PlaybackMutationRoutingTest {
+    @Test fun remoteSyncRefreshesThePinnedBearerBeforeItsOnlySend() = runTest {
+        val owner = AuthScopeSnapshot("saved-owner", "profile", "https://fixture.example", "profile-proof")
+        var access = "expired"
+        val tokens = object : TokenManager by TokenManagerImpl() {
+            override suspend fun getAccessTokenForScope(scope: AuthScopeSnapshot) = access
+            override suspend fun accessTokenExpiresWithin(scope: AuthScopeSnapshot, marginMs: Long) = access == "expired"
+            override suspend fun getRefreshTokenForScope(scope: AuthScopeSnapshot) = "refresh"
+            override suspend fun saveTokensForScope(
+                scope: AuthScopeSnapshot, accessToken: String, refreshToken: String, expiresIn: Long,
+            ) { assertEquals(owner, scope); access = accessToken }
+        }
+        val calls = mutableListOf<Pair<String, String?>>()
+        val client = HttpClient(MockEngine { request ->
+            calls += request.url.encodedPath to request.headers[HttpHeaders.Authorization]
+            if (request.url.encodedPath == "/api/v2/auth/refresh") {
+                respond("""{"access_token":"fresh","refresh_token":"next","expires_in":900}""",
+                    HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+            } else {
+                respond("""{"code":"invalid_token","detail":"Rejected."}""",
+                    HttpStatusCode.Unauthorized, headersOf(HttpHeaders.ContentType, "application/problem+json"))
+            }
+        }) {
+            install(ContentNegotiation) { json(SiloJson) }
+            install(SiloAuthPlugin) { tokenManager = tokens }
+        }
+        try {
+            val api = PlaybackV2Api(client, ApiV2Gate.Unrestricted)
+            assertEquals(401, assertIs<ApiResult.Error>(api.remoteSync(owner, RemotePresence("TV", "android_tv"))).code)
+            assertEquals(listOf("/api/v2/auth/refresh" to null, "/api/v2/playback/remote/sync" to "Bearer fresh"), calls)
+        } finally { client.close() }
+    }
+
     @Test fun sessionMutationsResolveCapturedOriginThroughProductionAuthWithoutChangingBodies() = runTest {
         val owner = AuthScopeSnapshot("saved-owner", "captured-profile", "https://fixture.example:9443", "captured-profile-proof")
         val tokens = object : TokenManager by TokenManagerImpl() {

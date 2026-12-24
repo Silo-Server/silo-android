@@ -9,14 +9,13 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.SettingsRemote
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -24,6 +23,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
@@ -36,15 +36,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
@@ -58,15 +62,21 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 
 /**
- * Shared vocabulary for the phone tab headers, mirroring iOS
- * `TabTopBarActions` / `TopBarIconButton` / `ProfileAvatarMenu`: bare 40dp
- * circular hit targets with no chip fill or border, a 36dp avatar, and a
- * tight trailing cluster. Home, Libraries and the shared [MainAppTopBar] all
- * draw from here so the three headers read as one bar.
+ * Shared vocabulary for the phone tab headers, mirroring iOS's
+ * `siloRootToolbar`: the page's own action, Search and Remote share one glass
+ * pill, and the profile picture sits in a glass circle beside it. Libraries,
+ * Calendar and the shared [MainAppTopBar] all draw from here so every tab's
+ * header reads as one bar.
  */
 
-/** iOS `topBarIconSpacing`. */
-val TopBarActionSpacing = 4.dp
+/** Between the pill of actions and the profile circle. */
+val TopBarActionSpacing = 12.dp
+
+/** Height of the header's glass. */
+val TopBarGlassHeight = 44.dp
+
+/** Width of each button in the header's pills. */
+private val TopBarPillButtonWidth = 50.dp
 
 /**
  * Page edge margin for top controls. Home, the shared tab bar, Libraries'
@@ -96,7 +106,7 @@ val TabContentGap = 12.dp
 val TabContentTop = TopBarRowTopInset + TabHeaderRowHeight + TabContentGap
 
 /** Scroll distance over which a tab header's glass fades in. */
-val TopBarGlassFadeDistance = 80.dp
+private val TopBarGlassFadeDistance = 80.dp
 
 /**
  * Where a tab's scrolling content reports how far it sits under the shared
@@ -104,6 +114,18 @@ val TopBarGlassFadeDistance = 80.dp
  * Downloads provide it; elsewhere the reporters below do nothing.
  */
 val LocalTabHeaderScrim = staticCompositionLocalOf<MutableFloatState?> { null }
+
+/** How far [state]'s content sits under a header the tab draws itself, from 0 (at rest) to 1 (glass fully on). */
+@Composable
+fun rememberTabHeaderScrim(state: LazyListState): State<Float> {
+    val fadePx = with(LocalDensity.current) { TopBarGlassFadeDistance.toPx() }
+    return remember(state, fadePx) {
+        derivedStateOf { headerScrim(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset, fadePx) }
+    }
+}
+
+private fun headerScrim(index: Int, offset: Int, fadePx: Float): Float =
+    if (index > 0) 1f else (offset / fadePx).coerceIn(0f, 1f)
 
 /** Reports [state]'s scroll position to [LocalTabHeaderScrim]. */
 @Composable
@@ -129,7 +151,7 @@ private fun ReportTabHeaderScrim(key: Any, position: () -> Pair<Int, Int>) {
     LaunchedEffect(key, sink, fadePx) {
         snapshotFlow {
             val (index, offset) = position()
-            if (index > 0) 1f else (offset / fadePx).coerceIn(0f, 1f)
+            headerScrim(index, offset, fadePx)
         }.collect { sink.floatValue = it }
     }
     DisposableEffect(key, sink) {
@@ -150,23 +172,29 @@ private fun ReportTabHeaderScrim(key: Any, position: () -> Pair<Int, Int>) {
 fun TopBarIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     isActive: Boolean = false,
+    width: Dp = TopBarPillButtonWidth,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        color = if (isActive) Color.White.copy(alpha = 0.18f) else Color.Transparent,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = CircleShape,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-    ) {
-        Box(
-            modifier = Modifier.size(40.dp),
-            contentAlignment = Alignment.Center,
-            content = content,
-        )
+    // Laid out at the glass's own size. Touches still reach it from 48dp around its centre.
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Surface(
+            onClick = onClick,
+            enabled = enabled,
+            modifier = modifier,
+            color = if (isActive) Color.White.copy(alpha = 0.18f) else Color.Transparent,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = CircleShape,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+        ) {
+            Box(
+                modifier = Modifier.size(width, TopBarGlassHeight),
+                contentAlignment = Alignment.Center,
+                content = content,
+            )
+        }
     }
 }
 
@@ -180,15 +208,12 @@ internal fun SectionToolbarMenu(
     var expanded by remember { mutableStateOf(false) }
     val close = { expanded = false }
     val sections = stringResource(CommonR.string.library_page_a11ySections)
-    Box(modifier = Modifier.padding(end = TopBarActionSpacing)) {
+    Box {
         TopBarIconButton(
             onClick = { expanded = true },
             modifier = Modifier.semantics { stateDescription = title },
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, contentDescription = sections, modifier = Modifier.size(22.dp))
-                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(16.dp))
-            }
+            Icon(icon, contentDescription = sections, modifier = Modifier.size(22.dp))
         }
         SiloDropdownMenu(expanded = expanded, onDismissRequest = close) {
             content(close)
@@ -209,9 +234,11 @@ internal fun SectionMenuHeading(title: String) {
     )
 }
 
-/** The 36dp avatar disc that anchors the profile menu (iOS `ProfileAvatarView` size 36). */
+/** The avatar that anchors the profile menu, inside its glass circle. */
 @Composable
-fun TopBarProfileMenu(
+private fun TopBarProfileMenu(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
     activeProfile: Profile?,
     onRequestsClick: (() -> Unit)?,
     onWatchPartyClick: (() -> Unit)?,
@@ -220,19 +247,18 @@ fun TopBarProfileMenu(
     onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
 ) {
-    var menuExpanded by rememberSaveable { mutableStateOf(false) }
     Box {
-        TopBarIconButton(onClick = { menuExpanded = true }) {
+        TopBarIconButton(onClick = { onExpandedChange(true) }, width = TopBarGlassHeight) {
             if (activeProfile != null) {
                 ProfileAvatar(
                     avatar = activeProfile.avatarRef(),
                     name = activeProfile.name,
-                    size = 36.dp,
+                    size = TopBarAvatarSize,
                 )
             } else {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(TopBarAvatarSize)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)),
                     contentAlignment = Alignment.Center,
@@ -246,8 +272,8 @@ fun TopBarProfileMenu(
             }
         }
         ProfileMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false },
+            expanded = expanded,
+            onDismissRequest = { onExpandedChange(false) },
             onRequestsClick = onRequestsClick,
             onWatchPartyClick = onWatchPartyClick,
             onSettingsClick = onSettingsClick,
@@ -267,77 +293,65 @@ fun TopBarProfileMenu(
 class TopBarRemoteControl(
     /** True while this phone is controlling a TV. */
     val isActive: Boolean,
-    /** "Connected to Living Room" while it is; heads the menu so it says which TV Play goes to. */
+    /** "Connected to Living Room" while it is, for screen readers. */
     val status: String?,
-    /** Opens the remote, or the TV picker when nothing is connected. */
+    /** Opens the sheet with what plays and the TVs. */
     val onOpen: () -> Unit,
-    val onChooseTv: () -> Unit,
-    val onDisconnect: () -> Unit,
 )
 
-/**
- * Mirrors Apple's SiloControlModeButton: chrome-free at rest, a filled disc
- * while controlling a TV. In that state it opens a menu instead of jumping
- * straight to the remote.
- */
+/** Mirrors Apple's SiloControlModeButton: chrome-free at rest, a filled disc while controlling a TV. */
 @Composable
 private fun TopBarRemoteControlButton(remoteControl: TopBarRemoteControl) {
-    Box {
-        var menuExpanded by remember { mutableStateOf(false) }
-        TopBarIconButton(
-            onClick = {
-                if (remoteControl.isActive) menuExpanded = true else remoteControl.onOpen()
-            },
-            isActive = remoteControl.isActive,
-            modifier = Modifier.semantics { remoteControl.status?.let { stateDescription = it } },
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.SettingsRemote,
-                contentDescription = stringResource(CommonR.string.topBar_remote_title),
-            )
-        }
-        SiloDropdownMenu(
-            expanded = menuExpanded,
-            onDismissRequest = { menuExpanded = false },
-        ) {
-            remoteControl.status?.let { SiloMenuHeader(title = it) }
-            SiloDropdownMenuItem(
-                text = { Text(stringResource(CommonR.string.topBar_remote_title)) },
-                onClick = {
-                    menuExpanded = false
-                    remoteControl.onOpen()
-                },
-            )
-            SiloDropdownMenuItem(
-                text = { Text(stringResource(CommonR.string.topBar_remote_chooseTv)) },
-                onClick = {
-                    menuExpanded = false
-                    remoteControl.onChooseTv()
-                },
-            )
-            HorizontalDivider()
-            SiloDropdownMenuItem(
-                text = {
-                    Text(
-                        stringResource(CommonR.string.topBar_remote_turnOff),
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                },
-                onClick = {
-                    menuExpanded = false
-                    remoteControl.onDisconnect()
-                },
-            )
-        }
+    TopBarIconButton(
+        onClick = remoteControl.onOpen,
+        isActive = remoteControl.isActive,
+        modifier = Modifier.semantics { remoteControl.status?.let { stateDescription = it } },
+    ) {
+        Icon(
+            imageVector = TvRemoteIcon,
+            contentDescription = stringResource(CommonR.string.topBar_remote_title),
+        )
+    }
+}
+
+/** One button in its own circle of glass, over artwork or a page without the shared header. */
+@Composable
+internal fun TopBarGlassButton(
+    glass: HazeState?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    isActive: Boolean = false,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    Box(modifier) {
+        SiloGlassCapsule(glass, Modifier.matchParentSize())
+        TopBarIconButton(onClick, enabled = enabled, isActive = isActive, width = TopBarGlassHeight, content = content)
+    }
+}
+
+/** A capsule of the header's glass around [content]. */
+@Composable
+private fun TopBarGlassPill(
+    glass: HazeState?,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit,
+) {
+    Box(modifier) {
+        SiloGlassCapsule(glass, Modifier.matchParentSize())
+        Row(verticalAlignment = Alignment.CenterVertically, content = content)
     }
 }
 
 /**
- * iOS `TabTopBarActions`: remote control, search, then the profile avatar
- * menu. [remoteControl] is required so no tab shows search without the remote.
+ * iOS `siloRootToolbar`: [pageAction], search and the remote in one pill, then
+ * the profile menu. [remoteControl] is required so no tab shows search without
+ * the remote. The glass shows the content registered on [glass], which must not
+ * contain this header.
  */
 @Composable
 fun TabTopBarActions(
+    glass: HazeState?,
     activeProfile: Profile?,
     remoteControl: TopBarRemoteControl,
     onSearchClick: () -> Unit,
@@ -348,30 +362,42 @@ fun TabTopBarActions(
     onChangeAccountClick: () -> Unit,
     onSignOutClick: (removeServer: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    pageAction: (@Composable () -> Unit)? = null,
 ) {
     Row(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(TopBarActionSpacing),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TopBarRemoteControlButton(remoteControl)
-        TopBarIconButton(onClick = onSearchClick) {
-            Icon(
-                imageVector = Icons.Outlined.Search,
-                contentDescription = stringResource(CommonR.string.topBar_search),
+        TopBarGlassPill(glass) {
+            pageAction?.invoke()
+            TopBarIconButton(onClick = onSearchClick) {
+                Icon(
+                    imageVector = Icons.Outlined.Search,
+                    contentDescription = stringResource(CommonR.string.topBar_search),
+                )
+            }
+            TopBarRemoteControlButton(remoteControl)
+        }
+        var profileMenuOpen by rememberSaveable { mutableStateOf(false) }
+        // The menu opens over the circle, and its rounded corner would leave an edge of it showing.
+        TopBarGlassPill(glass, Modifier.graphicsLayer { alpha = if (profileMenuOpen) 0f else 1f }) {
+            TopBarProfileMenu(
+                expanded = profileMenuOpen,
+                onExpandedChange = { profileMenuOpen = it },
+                activeProfile = activeProfile,
+                onRequestsClick = onRequestsClick,
+                onWatchPartyClick = onWatchPartyClick,
+                onSettingsClick = onSettingsClick,
+                onSwitchProfileClick = onSwitchProfileClick,
+                onChangeAccountClick = onChangeAccountClick,
+                onSignOutClick = onSignOutClick,
             )
         }
-        TopBarProfileMenu(
-            activeProfile = activeProfile,
-            onRequestsClick = onRequestsClick,
-            onWatchPartyClick = onWatchPartyClick,
-            onSettingsClick = onSettingsClick,
-            onSwitchProfileClick = onSwitchProfileClick,
-            onChangeAccountClick = onChangeAccountClick,
-            onSignOutClick = onSignOutClick,
-        )
     }
 }
+
+private val TopBarAvatarSize = 30.dp
 
 // iOS `siloGlass(tint: black 0.08)`: a light blur with a faint dark wash.
 private val TopBarGlassTint = Color.Black.copy(alpha = 0.08f)
@@ -385,9 +411,8 @@ private val TopBarGlassFallback = Color(0xFF0A0A0A).copy(alpha = 0.86f)
  * via `hazeSource` is blurred and lightly tinted beneath this node. With
  * [progressive] the glass feathers out along its bottom edge. Over an
  * empty top runway the blur is invisible, so pinned bars only "turn on" once
- * content slides beneath — iOS's scroll-edge effect for free. To fade the
- * glass with scroll (Home), put it on a background-only box behind a
- * `graphicsLayer { alpha }`, so the style stays one shared constant.
+ * content slides beneath — iOS's scroll-edge effect for free. [TabHeaderGlass]
+ * fades it with scroll and shortens it with the header.
  */
 fun Modifier.topBarGlass(state: HazeState, progressive: Boolean = false): Modifier =
     hazeBlur(

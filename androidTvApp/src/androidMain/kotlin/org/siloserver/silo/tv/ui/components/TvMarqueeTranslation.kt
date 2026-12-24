@@ -1,6 +1,5 @@
 package org.siloserver.silo.tv.ui.components
 
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -10,6 +9,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -65,6 +68,7 @@ internal class TvMarqueeTranslationState(
     /** Descriptions re-read while this feed was on screen, by content id. */
     private val landed = mutableStateMapOf<String, Landed>()
     private var translationJob: Job? = null
+    private var newestRun = 0
     private var focusedContentId: String? = null
     private var failedPreflightContentId: String? = null
     val working = MutableStateFlow(false)
@@ -74,8 +78,10 @@ internal class TvMarqueeTranslationState(
         focusedContentId = contentId
     }
 
+    /** The feed was left, or another app is in front. The card in focus gets a fresh look on return. */
     fun close() {
         translationJob?.cancel()
+        failedPreflightContentId = null
     }
 
     fun pendingLanguage(item: SectionItem): String? =
@@ -83,10 +89,16 @@ internal class TvMarqueeTranslationState(
         else item.pendingTranslationLanguage?.takeIf { it.isNotBlank() }
 
     fun translateOnView(item: SectionItem, onLanded: () -> Unit) {
-        if (translationJob?.isActive == true) return
+        if (working.value) return
         val contentId = item.contentId
         val hintedTarget = pendingLanguage(item) ?: return
         if (failedPreflightContentId == contentId || !controller.shouldAutoFire(contentId, hintedTarget)) return
+        // A translation past its status only reads quietly; this card takes its place.
+        translationJob?.cancel()
+        val run = ++newestRun
+        fun release() {
+            if (run == newestRun) working.value = false
+        }
         working.value = true
         translationJob = scope.launch {
             try {
@@ -130,9 +142,10 @@ internal class TvMarqueeTranslationState(
                         }
                     },
                     onTranslated = { onLanded() },
+                    onQuiet = ::release,
                 )
             } finally {
-                working.value = false
+                release()
             }
         }
     }
@@ -183,7 +196,8 @@ internal fun rememberTvMarqueeTranslation(
     val languageRevision by language.revision.collectAsState()
     val scope = rememberCoroutineScope()
     val state = remember(repository, scope, languageRevision) { TvMarqueeTranslationState(repository, scope) }
-    DisposableEffect(state) { onDispose { state.close() } }
+    LifecycleResumeEffect(state) { onPauseOrDispose { state.close() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val phase by state.phase.collectAsState()
     val runningId by state.runningContentId.collectAsState()
     val pending = item?.let(state::pendingLanguage)
@@ -196,8 +210,10 @@ internal fun rememberTvMarqueeTranslation(
         if (!autoTranslate || item == null || pending == null || status.onView != MetadataAiOnView.Auto) {
             return@LaunchedEffect
         }
-        delay(TvMarqueeTranslateDwellMs)
-        state.translateOnView(item) { latestOnTranslated() }
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            delay(TvMarqueeTranslateDwellMs)
+            state.translateOnView(item) { latestOnTranslated() }
+        }
     }
     return item?.let { state.presentation(it, phase, runningId) }
 }

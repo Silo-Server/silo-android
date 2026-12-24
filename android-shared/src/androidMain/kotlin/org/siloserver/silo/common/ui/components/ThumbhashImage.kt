@@ -15,6 +15,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -32,6 +34,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.compose.asPainter
@@ -42,8 +47,11 @@ import coil3.network.HttpException
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
+import org.siloserver.silo.common.images.ArtworkRetryPolicy
+import kotlin.time.Duration
 
 private val DefaultPlaceholderColor = Color(0xFF1A1D27)
 
@@ -99,8 +107,9 @@ private fun decodeThumbhashPainter(hash: String): BitmapPainter? =
  * Decodes [thumbhash] (a tiny base64-encoded ThumbHash) into a small bitmap and
  * shows it immediately, crossfading to the full network image as it loads — so
  * posters/backdrops blur up instead of popping in from a flat color. The
- * ThumbHash stays up when the image fails to load. Falls back to a neutral
- * placeholder when no thumbhash is supplied or decoding fails.
+ * ThumbHash stays up when the image fails to load, and a failure that can pass
+ * is tried again while the image is on screen ([ArtworkRetryPolicy]). Falls
+ * back to a neutral placeholder when no thumbhash is supplied or decoding fails.
  *
  * @param url The remote image URL to load.
  * @param thumbhash Base64-encoded ThumbHash for the instant blurred preview.
@@ -120,7 +129,8 @@ private fun decodeThumbhashPainter(hash: String): BitmapPainter? =
  *   presigned profile-avatar URL re-signs its query on every fetch, so keying
  *   by the URL would miss the cache every time. Must still be unique per image.
  * @param onError Optional signal that the fetch or decode failed, so the caller
- *   can retire the URL and fall back rather than leave an empty box.
+ *   can retire the URL and fall back rather than leave an empty box. Called for
+ *   the first failure of a URL, not again for each retry.
  * @param onMissing Also called when the server reports HTTP 404 or 410.
  * @param defaultArtwork For posters, covers and stills: when the image is
  *   missing or fails to load and there is no ThumbHash, show [DefaultArtwork]
@@ -206,16 +216,16 @@ fun ThumbhashImage(
         return
     }
 
+    val retry = rememberArtworkRetry(url)
     // A failed load keeps the ThumbHash; only without one does a poster fall
-    // back to the default artwork.
-    var failed by remember(url) { mutableStateOf(false) }
-    val failedArtwork = defaultArtwork?.takeIf { failed && !hasUsableThumbhash }
+    // back to the default artwork, once no retry is on its way.
+    val failedArtwork = defaultArtwork?.takeIf { retry.failed && !hasUsableThumbhash }
     val reportError: (AsyncImagePainter.State.Error) -> Unit = { error ->
-        failed = true
+        val isFirstFailure = retry.onFailure(error.result.throwable)
         when ((error.result.throwable as? HttpException)?.response?.code) {
             404, 410 -> onMissing?.invoke()
         }
-        onError?.invoke()
+        if (isFirstFailure) onError?.invoke()
     }
 
     val model = remember(url, decodeSizePx, crossfadeMillis, cacheKey) {
@@ -239,6 +249,8 @@ fun ThumbhashImage(
             DefaultArtwork(failedArtwork, modifier = modifier, contentDescription = contentDescription)
             return
         }
+        // Coil doesn't load an equal request again, so a retry is a new image.
+        key(retry.attempt) {
         AsyncImage(
             model = model,
             contentDescription = contentDescription,
@@ -250,6 +262,7 @@ fun ThumbhashImage(
             error = placeholder,
             colorFilter = colorFilter,
             onSuccess = {
+                retry.onSuccess()
                 rememberLoaded()
                 onSuccess?.invoke()
             },
@@ -259,6 +272,7 @@ fun ThumbhashImage(
                 else -> modifier.background(DefaultPlaceholderColor)
             },
         )
+        }
         return
     }
 
@@ -329,6 +343,7 @@ fun ThumbhashImage(
             }
         }
 
+        key(retry.attempt) {
         AsyncImage(
             model = gatedModel,
             contentDescription = contentDescription,
@@ -340,6 +355,7 @@ fun ThumbhashImage(
             error = placeholder,
             colorFilter = colorFilter,
             onSuccess = { state ->
+                retry.onSuccess()
                 rememberLoaded()
                 fullImageReady = true
                 if (
@@ -368,7 +384,79 @@ fun ThumbhashImage(
                     if (fullImagePresented) drawContent()
                 },
         )
+        }
     }
+}
+
+/** One image URL's failures while it is on screen, and the attempt being shown. */
+private class ArtworkRetryState {
+    var attempt by mutableIntStateOf(0)
+        private set
+
+    /** The last failure when it is worth another try; each one restarts the wait. */
+    var pending by mutableStateOf<Failure?>(null)
+        private set
+
+    /** The load failed and nothing is on its way to replace it. */
+    var failed by mutableStateOf(false)
+        private set
+
+    private var failures = 0
+    private var reported = false
+
+    class Failure(val wait: Duration?)
+
+    /** Records a failed load; true for the URL's first one. */
+    fun onFailure(error: Throwable): Boolean {
+        failures++
+        pending = if (ArtworkRetryPolicy.isRetryable(error)) Failure(ArtworkRetryPolicy.delayAfter(failures)) else null
+        failed = pending?.wait == null
+        val isFirst = !reported
+        reported = true
+        return isFirst
+    }
+
+    fun onSuccess() {
+        failures = 0
+        pending = null
+        failed = false
+    }
+
+    /** Loads again; a screen that came back to the front starts the waits over. */
+    fun retry(startOver: Boolean) {
+        if (startOver) failures = 0
+        pending = null
+        failed = false
+        attempt++
+    }
+}
+
+/**
+ * Tries [url] again after a failure that can pass: after a growing wait while
+ * the screen is in front, and at once when it comes back to the front. An image
+ * that loads costs only the remembered state.
+ */
+@Composable
+private fun rememberArtworkRetry(url: String): ArtworkRetryState {
+    val state = remember(url) { ArtworkRetryState() }
+    val failure = state.pending ?: return state
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, failure) {
+        // A failure while the screen was away counts as before its return.
+        var cameBack = !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (cameBack) {
+                state.retry(startOver = true)
+            } else {
+                cameBack = true
+                failure.wait?.let {
+                    delay(it)
+                    state.retry(startOver = false)
+                }
+            }
+        }
+    }
+    return state
 }
 
 /** A result this soon after the request was never visibly waited on. */
