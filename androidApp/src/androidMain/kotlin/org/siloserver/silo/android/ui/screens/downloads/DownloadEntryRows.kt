@@ -79,13 +79,15 @@ internal fun downloadItemHidesArtwork(item: DownloadItem, prefs: EpisodeSpoilerP
     item.mediaType == DownloadMediaType.TvShow &&
         prefs.hidesImage(EpisodeSpoilers.isUnwatched(item.episodeUserData), item.posterIsEpisodeStill)
 
+/** Every download under this entry. */
+internal fun DownloadEntry.items(): List<DownloadItem> = when (this) {
+    is DownloadEntry.Single -> listOf(item)
+    is DownloadEntry.Season -> episodes.map { it.item }
+    is DownloadEntry.Series -> seasons.flatMap { it.episodes }.map { it.item }
+    is DownloadEntry.Author -> books.map { it.item }
+}
+
 internal fun downloadEntryHidesArtwork(entry: DownloadEntry, prefs: EpisodeSpoilerPrefs): Boolean {
-    fun items(node: DownloadEntry): List<DownloadItem> = when (node) {
-        is DownloadEntry.Single -> listOf(node.item)
-        is DownloadEntry.Season -> node.episodes.map { it.item }
-        is DownloadEntry.Series -> node.seasons.flatMap { it.episodes }.map { it.item }
-        is DownloadEntry.Author -> node.books.map { it.item }
-    }
     // A season row shows the series-wide poster, which may come from another
     // season's episode, so grouped rows name the download it came from.
     val declared = when (entry) {
@@ -93,7 +95,7 @@ internal fun downloadEntryHidesArtwork(entry: DownloadEntry, prefs: EpisodeSpoil
         is DownloadEntry.Series -> entry.posterSource
         else -> null
     }
-    val source = declared ?: items(entry).firstOrNull { it.posterUrl == entry.posterUrl } ?: return false
+    val source = declared ?: entry.items().firstOrNull { it.posterUrl == entry.posterUrl } ?: return false
     return downloadItemHidesArtwork(source, prefs)
 }
 

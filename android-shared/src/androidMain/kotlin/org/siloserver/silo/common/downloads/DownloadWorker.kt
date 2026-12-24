@@ -417,6 +417,10 @@ class DownloadWorker(
                 }
             }
 
+            // From here a delete that spares finished downloads lets this run end, so the
+            // file, its completion report and its tracks all make it. A stop asked for
+            // before this must not leave a finished file behind.
+            if (!DownloadWorkerLifetime.beginFinishing(downloadId)) throw CancellationException("stopped before the file was saved")
             val pendingUri = activeUri ?: error("download target was not created")
             val finalBytes = storage.partialSize(pendingUri)
             // Publish the file and flip the sidecar to completed under one
@@ -1005,6 +1009,13 @@ class DownloadWorker(
                     .get(CANCEL_ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS)
             }
             DownloadWorkerLifetime.awaitIdle(downloadId)
+        }
+
+        /** [cancelTransferAndAwait], unless the worker is already saving its finished file. Returns whether it was stopped. */
+        suspend fun cancelTransferUnlessFinishing(context: Context, downloadId: String): Boolean {
+            if (!DownloadWorkerLifetime.beginCancellationUnlessFinishing(downloadId)) return false
+            cancelTransferAndAwait(context, downloadId)
+            return true
         }
 
         internal const val CANCEL_ACK_TIMEOUT_SECONDS = 30L

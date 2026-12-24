@@ -16,6 +16,7 @@ internal object DownloadWorkerLifetime {
     private class State {
         var active = 0
         var cancelling = false
+        var finishing = false
         var idle = CompletableDeferred(Unit)
     }
 
@@ -34,6 +35,23 @@ internal object DownloadWorkerLifetime {
     fun beginCancellation(downloadId: String) = synchronized(lock) {
         states.getOrPut(downloadId) { State() }.cancelling = true
         trimCancelledTombstones()
+    }
+
+    /**
+     * The worker is about to save its finished file. False when a stop was asked
+     * for first. After true, [beginCancellationUnlessFinishing] leaves it alone.
+     */
+    fun beginFinishing(downloadId: String): Boolean = synchronized(lock) {
+        val state = states[downloadId] ?: return@synchronized false
+        state.finishing = !state.cancelling
+        state.finishing
+    }
+
+    /** [beginCancellation], unless the worker is already saving its finished file. Returns whether it began. */
+    fun beginCancellationUnlessFinishing(downloadId: String): Boolean = synchronized(lock) {
+        if (states[downloadId]?.finishing == true) return@synchronized false
+        beginCancellation(downloadId)
+        true
     }
 
     suspend fun awaitIdle(downloadId: String) {
