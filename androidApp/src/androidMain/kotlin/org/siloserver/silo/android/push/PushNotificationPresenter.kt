@@ -11,7 +11,6 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import org.siloserver.silo.android.MainActivity
-import org.siloserver.silo.android.R
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.AppLocales
@@ -95,7 +94,7 @@ class PushNotificationPresenter internal constructor(
             }
         }
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(CommonR.drawable.ic_notification)
             .setContentTitle(content.title)
             .setContentText(content.body)
             .setSubText(attribution?.let(::tileSubtitle))
