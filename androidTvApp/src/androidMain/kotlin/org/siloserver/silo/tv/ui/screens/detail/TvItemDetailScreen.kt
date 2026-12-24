@@ -884,8 +884,8 @@ private fun TvDetailContent(
     }
     var selectedPartIndex by remember(rangeAnchor?.contentId) { mutableStateOf(0) }
     val heroTitle = activeSeriesEpisode?.let { episode ->
-        activeSeriesPlaybackDetail?.title
-            ?: episode.title
+        activeSeriesPlaybackDetail?.title?.trim()?.takeIf { it.isNotEmpty() }
+            ?: episode.title?.trim()?.takeIf { it.isNotEmpty() }
             ?: resources.getString(CommonR.string.detail_episode, LocaleFormat.integer(episode.episodeNumber))
     } ?: detail.title
     // Spoiler protection: the focused episode's (or an episode page's)
@@ -901,12 +901,13 @@ private fun TvDetailContent(
         detail.type == "episode" -> spoilerPrefs.hidesOverview(EpisodeSpoilers.isUnwatched(detail.userData))
         else -> false
     }
-    val heroOverview = if (hidesHeroOverview) {
-        null
-    } else {
-        activeSeriesEpisode?.let { episode ->
-            activeSeriesPlaybackDetail?.overview ?: episode.overview
-        } ?: detail.overview
+    // An episode never borrows the series' description: without one of its own
+    // the hero shows its title alone, as on tvOS.
+    val heroOverview = when {
+        hidesHeroOverview -> null
+        activeSeriesEpisode != null ->
+            activeSeriesPlaybackDetail?.overview?.takeIf { it.isNotBlank() } ?: activeSeriesEpisode.overview
+        else -> detail.overview
     }
     // Episode tabs when the anchor's episodes have different descriptions;
     // spoiler protection hides the description, and the tabs with it.
@@ -1233,7 +1234,6 @@ private fun TvDetailContent(
                                 }
                             },
                             compactSeries = isSeriesDetail,
-                            namesEpisodeWithoutSynopsis = gapHero != null,
                             playbackSummary = {
                                 if (gapHero == null && offersPlay) {
                                     TvDetailPlaybackSelectionSummary(
