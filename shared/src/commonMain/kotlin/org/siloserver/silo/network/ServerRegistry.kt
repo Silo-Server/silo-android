@@ -107,6 +107,14 @@ interface ServerRegistry {
      */
     suspend fun remove(serverId: String)
 
+    /**
+     * [remove]s [serverId] only while it has no account and no data waiting
+     * for one ([ServerEntry.legacyDataUnclaimed]). A sign-in that is being
+     * saved counts: this waits for it. Returns whether it removed the server.
+     * The default removes nothing, so single-purpose fakes need not decide.
+     */
+    suspend fun removeIfUnused(serverId: String): Boolean = false
+
     /** Sign out — keep the entry but drop its profileId. Tokens are dropped by [TokenManager.signOutCurrentServer]. */
     suspend fun signOut(serverId: String)
 

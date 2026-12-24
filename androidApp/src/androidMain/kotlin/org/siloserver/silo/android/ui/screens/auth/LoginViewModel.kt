@@ -124,7 +124,10 @@ class LoginViewModel(
     private val _uiState = MutableStateFlow(LoginUiState())
     val uiState: StateFlow<LoginUiState> = _uiState.asStateFlow()
 
-    /** The saved server this screen signs in to; results of flows started for another saved server are ignored. */
+    /**
+     * The saved server this screen signs in to: nothing typed here goes to
+     * another one, and results of flows started for another are ignored.
+     */
     private val screenServerId: String? = serverRegistry.activeServerId.value
 
     /** The account that was open, if any, when this screen opened. */
@@ -257,7 +260,7 @@ class LoginViewModel(
         _uiState.update { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
 
-            when (val result = authRepository.login(current.username, current.password)) {
+            when (val result = authRepository.login(current.username, current.password, screenServerId)) {
                 is ApiResult.Success -> {
                     onSignedIn()
                     finishSignIn { it.copy(isLoading = false) }
@@ -305,7 +308,9 @@ class LoginViewModel(
         if (state.signInBusy) return
         _uiState.update { it.copy(networkSignInBusy = true, error = null) }
         viewModelScope.launch {
-            val result = authRepository.signInWith { serverUrl -> externalSignIn.signInWithNetworkIdentity(serverUrl, path) }
+            val result = authRepository.signInWith(screenServerId) { serverUrl ->
+                externalSignIn.signInWithNetworkIdentity(serverUrl, path)
+            }
             when (result) {
                 is ApiResult.Success -> {
                     onSignedIn()

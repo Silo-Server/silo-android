@@ -41,6 +41,8 @@ import org.siloserver.silo.common.ui.marquee.MarqueeScrimStyle
 fun SetupScreen(
     onNavigateToProfiles: () -> Unit,
     onLeave: () -> Unit,
+    /** Replaces [onLeave] on a server that was just connected to: the form closes with it. */
+    onLeaveNewServer: (() -> Unit)? = null,
     viewModel: SetupViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -58,8 +60,15 @@ fun SetupScreen(
     MarqueeStage(
         scrim = MarqueeScrimStyle.BottomDeep,
         frostStart = 0.40f,
-        onBack = discardingAutofill(onLeave),
-        blockBack = state.isLoading,
+        onBack = discardingAutofill {
+            if (onLeaveNewServer != null) {
+                viewModel.onLeaving()
+                onLeaveNewServer()
+            } else {
+                onLeave()
+            }
+        },
+        blockBack = state.busy,
         topBar = { MarqueeWordmark() },
     ) {
         MarqueeHeadline(
@@ -73,7 +82,7 @@ fun SetupScreen(
                 icon = Icons.Outlined.Person,
                 placeholder = stringResource(CommonR.string.tvSignIn_form_usernamePlaceholder),
                 contentType = ContentType.NewUsername,
-                enabled = !state.isLoading,
+                enabled = !state.busy,
             )
             MarqueeSeparator()
             MarqueeTextField(
@@ -83,7 +92,7 @@ fun SetupScreen(
                 placeholder = stringResource(CommonR.string.account_create_email),
                 contentType = ContentType.EmailAddress,
                 keyboardType = KeyboardType.Email,
-                enabled = !state.isLoading,
+                enabled = !state.busy,
             )
             MarqueeSeparator()
             MarqueeTextField(
@@ -93,9 +102,9 @@ fun SetupScreen(
                 placeholder = stringResource(CommonR.string.tvSignIn_form_passwordPlaceholder),
                 contentType = ContentType.NewPassword,
                 isSecure = true,
+                enabled = !state.busy,
                 imeAction = ImeAction.Go,
                 onImeAction = viewModel::onCreateAccountClick,
-                enabled = !state.isLoading,
             )
         }
         state.error?.let { MarqueeErrorText(it.text(), Modifier.padding(top = 10.dp)) }
@@ -103,7 +112,7 @@ fun SetupScreen(
             text = stringResource(if (state.isLoading) CommonR.string.account_create_creating else CommonR.string.account_create_submit),
             onClick = viewModel::onCreateAccountClick,
             isLoading = state.isLoading,
-            enabled = !state.isLoading,
+            enabled = !state.busy,
             modifier = Modifier.padding(top = 14.dp),
         )
     }

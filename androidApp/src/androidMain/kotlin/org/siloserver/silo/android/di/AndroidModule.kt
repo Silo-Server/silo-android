@@ -685,7 +685,7 @@ val androidModule = module {
     viewModel {
         org.siloserver.silo.android.ui.screens.settings.SignInSettingsViewModel(get(), get(), get(), get(), get())
     }
-    viewModel { SetupViewModel(get()) }
+    viewModel { SetupViewModel(get(), get()) }
     viewModel { SignupViewModel(get()) }
     viewModel { (login: String, serverId: String, serverUrl: String) ->
         ForgotPasswordViewModel(login, serverId, serverUrl, get(), get())

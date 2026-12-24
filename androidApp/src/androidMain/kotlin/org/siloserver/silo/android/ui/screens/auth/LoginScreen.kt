@@ -111,6 +111,8 @@ import org.siloserver.silo.network.ServerRegistry
  * field holds and the server that offered it.
  * @param onNavigateToProfiles Called after a successful sign-in.
  * @param onChangeServer Back, or "Use a different server" from the server chip.
+ * @param onLeaveNewServer Replaces [onChangeServer] on a server that was just
+ * connected to and isn't kept without an account: the form closes with it.
  */
 @Composable
 fun LoginScreen(
@@ -122,6 +124,7 @@ fun LoginScreen(
     onForgotPassword: (login: String, server: ServerEntry) -> Unit,
     onNavigateToProfiles: () -> Unit,
     onChangeServer: () -> Unit = {},
+    onLeaveNewServer: (() -> Unit)? = null,
     viewModel: LoginViewModel = koinViewModel(parameters = { parametersOf(addsAccount) }),
     brandingLoader: ServerBrandingLoader = koinInject(),
     serverRegistry: ServerRegistry = koinInject(),
@@ -164,7 +167,7 @@ fun LoginScreen(
             onNavigateToProfiles()
         }
     }
-    LaunchedEffect(state.left) { if (state.left) onChangeServer() }
+    LaunchedEffect(state.left) { if (state.left) (onLeaveNewServer ?: onChangeServer)() }
     // Each rejected password shakes the fields; an error already showing
     // when the screen comes back doesn't.
     val initialError = remember { state.error }
