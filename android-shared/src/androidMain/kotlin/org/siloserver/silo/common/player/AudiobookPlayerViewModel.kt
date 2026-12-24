@@ -1281,7 +1281,9 @@ class AudiobookPlayerViewModel(
         val isWholeBook = cachedDetail != null && isWholeBookFile(cachedDetail.versions, media.fileId, bookTotal)
         val bookSeconds = when {
             cachedTimeline != null && offlinePart != null -> cachedTimeline.totalSeconds
-            isWholeBook -> bookTotal ?: media.sidecar.durationSeconds
+            isWholeBook -> bookTotal?.takeIf { it > 0.0 } ?: media.sidecar.durationSeconds
+            // A place comes with the length it was measured against.
+            offline.local != null -> offline.local.durationSeconds
             offline.fromDownloads -> offline.stored?.durationSeconds
             else -> null
         }

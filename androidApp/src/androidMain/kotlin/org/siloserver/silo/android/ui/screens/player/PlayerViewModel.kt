@@ -8461,7 +8461,9 @@ class PlayerViewModel(
             null
         }
         if (!ownsLoad(loadOwner)) return false
-        val knownDuration = localVersion?.duration ?: sidecar.durationSeconds ?: offlinePlace?.stored?.durationSeconds
+        // Without an answer [localVersion] is a stand-in, whose duration is 0.
+        val knownDuration = localVersion?.duration?.takeIf { it > 0.0 } ?: sidecar.durationSeconds
+            ?: offlinePlace?.local?.durationSeconds ?: offlinePlace?.stored?.durationSeconds
         val detailPos = (localPos ?: watchDetail?.userData?.positionSeconds ?: offlinePlace?.positionSeconds)
             ?.takeUnless { isAtPlaybackEnd(it, knownDuration) }
         val startPos = resolvePlaybackStartPosition(
