@@ -98,6 +98,7 @@ class DownloadWorker(
     private val transitions: IdentityTransitionBarrier? = null,
     private val devices: DeviceMetadataProvider? = null,
     private val gate: org.siloserver.silo.network.apiv2.ApiV2Gate,
+    private val offlineTrackChoices: org.siloserver.silo.common.settings.OfflineTrackChoices? = null,
 ) : CoroutineWorker(appContext, params) {
 
     /**
@@ -613,6 +614,11 @@ class DownloadWorker(
                         "seriesPoster=${artwork.seriesPosterPath != null}",
                 )
             }
+            // The series' audio and subtitle choice too, so the first play
+            // starts with it even without a connection.
+            val sidecar = metadataStore.readSidecar(serverId, accountId, profileId, fileId) ?: return
+            val owner = transferAuthority?.scope ?: return
+            sidecar.trackChoiceKey()?.let { offlineTrackChoices?.refresh(owner, it) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

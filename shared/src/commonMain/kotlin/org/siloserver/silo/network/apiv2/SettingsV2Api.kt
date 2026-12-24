@@ -4,7 +4,10 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.*
 import io.ktor.client.statement.HttpResponse
 import io.ktor.http.*
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.*
+import org.siloserver.silo.model.playback.SeriesAudioChoice
+import org.siloserver.silo.model.playback.SeriesSubtitleChoice
 import org.siloserver.silo.model.settings.*
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.api.OverlayConfigResponse
@@ -206,6 +209,46 @@ class SettingsV2Api(
             client.delete("/api/v2/subtitle-prefs/${seriesId.encodeURLPathPart()}") { authScope(owner); requireSiloAuth() }
         }) { _, _ -> }
 
+    /**
+     * GET /api/v2/subtitle-prefs/{series_id}: the profile's saved subtitle
+     * choice and when it last changed. No choice (a 404) is a success.
+     */
+    suspend fun subtitlePreference(seriesId: String, expected: AuthScopeSnapshot): ApiResult<TrackPreferenceRead<SeriesSubtitleChoice>> =
+        trackPreference("/api/v2/subtitle-prefs/${seriesId.encodeURLPathPart()}", SeriesSubtitleChoice.serializer(), expected)
+
+    /** [subtitlePreference] for the series' audio track. */
+    suspend fun audioPreference(seriesId: String, expected: AuthScopeSnapshot): ApiResult<TrackPreferenceRead<SeriesAudioChoice>> =
+        trackPreference("/api/v2/audio-prefs/${seriesId.encodeURLPathPart()}", SeriesAudioChoice.serializer(), expected)
+
+    private suspend fun <T> trackPreference(
+        path: String,
+        choice: KSerializer<T>,
+        expected: AuthScopeSnapshot,
+    ): ApiResult<TrackPreferenceRead<T>> {
+        var serverTimeMs: Long? = null
+        val result = exchange<JsonObject, Pair<T, String?>>(expected, HttpStatusCode.OK, block = { owner ->
+            client.get(path) { authScope(owner); requireSiloAuth() }.also { response ->
+                serverTimeMs = response.headers[HttpHeaders.Date]?.let { date ->
+                    runCatching { date.fromHttpToGmtDate().timestamp }.getOrNull()
+                }
+            }
+        }) { body, _ ->
+            SiloJson.decodeFromJsonElement(choice, body) to body["updated_at"]?.jsonPrimitive?.contentOrNull
+        }
+        return when (result) {
+            is ApiResult.Success -> {
+                val (saved, updatedAt) = result.data
+                ApiResult.Success(TrackPreferenceRead(saved, updatedAt, serverTimeMs))
+            }
+            is ApiResult.Error -> if (result.code == HttpStatusCode.NotFound.value) {
+                ApiResult.Success(TrackPreferenceRead(choice = null, updatedAt = null, serverTimeMs = serverTimeMs))
+            } else {
+                result
+            }
+            is ApiResult.NetworkError -> result
+        }
+    }
+
     // ---- per-series audio choice ----
 
     /**
@@ -247,3 +290,6 @@ class SettingsV2Api(
 
     private fun libraryID(value: JsonElement): Int = checkedPositiveId(stringID(value))
 }
+
+/** A series' saved track choice, null when there is none, and the server's clock as it answered. */
+data class TrackPreferenceRead<T>(val choice: T?, val updatedAt: String?, val serverTimeMs: Long?)

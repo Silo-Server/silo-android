@@ -50,6 +50,14 @@ fun DownloadSidecar.isEpisodeDownload(): Boolean =
         else -> false
     }
 
+/**
+ * The id this download's audio and subtitle choices are remembered under: the
+ * series of an episode, else the item itself. Null for an episode saved
+ * without its series, whose own id no other episode would look up.
+ */
+fun DownloadSidecar.trackChoiceKey(): String? =
+    if (isEpisodeDownload()) seriesContentId?.takeIf { it.isNotBlank() } else record.contentId.takeIf { it.isNotBlank() }
+
 private fun isSavedArtworkFile(path: String): Boolean = File(path).isFile
 
 private fun localArtworkUrl(path: String): String = "file://$path"

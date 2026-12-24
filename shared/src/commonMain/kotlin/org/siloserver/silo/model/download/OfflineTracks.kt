@@ -215,4 +215,14 @@ fun isOfflineSubtitleFetchUrl(url: String): Boolean {
     return trimmed.substring(OFFLINE_DOWNLOADS_PREFIX.length).contains("/subtitles/")
 }
 
+/**
+ * Where the server took a saved subtitle from: `embedded`, `external` or
+ * `downloaded`, as its reference says (`…/subtitles/external:0`). Null for a
+ * file saved before references were kept.
+ */
+fun OfflineSubtitleFile.originalSource(): String? =
+    fetchUrl?.substringAfterLast("/subtitles/", missingDelimiterValue = "")
+        ?.substringBefore(':')
+        ?.takeIf { it in setOf("embedded", "external", "downloaded") }
+
 private const val OFFLINE_DOWNLOADS_PREFIX = "/api/v2/downloads/"

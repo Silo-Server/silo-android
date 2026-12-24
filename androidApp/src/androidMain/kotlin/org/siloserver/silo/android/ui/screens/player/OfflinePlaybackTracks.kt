@@ -4,7 +4,9 @@ import org.siloserver.silo.common.player.MountedSubtitleTrack
 import org.siloserver.silo.common.player.isSubtitleArtifactTrackId
 import org.siloserver.silo.common.player.subtitleArtifactTrackId
 import org.siloserver.silo.model.download.OfflineSubtitleFile
+import org.siloserver.silo.model.download.originalSource
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
+import org.siloserver.silo.model.playback.SubtitleTrackSignature
 import org.siloserver.silo.playback.canonicalSubtitleCodecFamily
 import org.siloserver.silo.playback.isBitmapSubtitleCodecFamily
 import org.siloserver.silo.playback.isClientMountableBitmapCodecFamily
@@ -21,6 +23,8 @@ internal data class OfflineSubtitlePreferences(
     val preferredLanguage: String?,
     val mode: String?,
     val showForced: Boolean,
+    /** The track remembered for the series; its exact match wins over the language. */
+    val trackSignature: SubtitleTrackSignature? = null,
 )
 
 /**
@@ -42,12 +46,24 @@ internal fun offlineSidecarSubtitleRows(
             source = "external",
             forced = file.forced,
             hearingImpaired = file.hearingImpaired,
-            url = "file://" + java.io.File(file.path).toURI().rawPath,
+            url = file.localUrl(),
             // The id the mount gives this sidecar; also keeps two otherwise
             // identical sidecars distinct when the menu resolves a selection.
             mediaTrackId = subtitleArtifactTrackId(index),
         )
     }
+
+private fun OfflineSubtitleFile.localUrl(): String = "file://" + java.io.File(path).toURI().rawPath
+
+/**
+ * [this] row described as the server knows the track, for remembering a pick
+ * and for finding a remembered one. The rows themselves call every saved file
+ * external, because that is how it is mounted.
+ */
+internal fun PlayerSubtitleInfo.asServerTrack(files: List<OfflineSubtitleFile>): PlayerSubtitleInfo {
+    val file = files.firstOrNull { it.localUrl() == url } ?: return this
+    return copy(label = file.title, hearingImpaired = file.hearingImpaired, catalogSource = file.originalSource())
+}
 
 /**
  * Menu rows for the text tracks inside the downloaded file itself (MP4 timed

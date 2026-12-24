@@ -13,6 +13,8 @@ import org.siloserver.silo.common.player.LEGACY_PLAYER_SEEK_INTERVALS
 import org.siloserver.silo.common.player.AudiobookSettingsStore
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
+import org.siloserver.silo.common.downloads.DownloadMetadataStore
+import org.siloserver.silo.common.downloads.trackChoiceKey
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackSessionTracker
 import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.settings.AccountDeviceSettings
@@ -39,6 +41,9 @@ import org.siloserver.silo.common.settings.ServerSettingsFlusher
 import org.siloserver.silo.domain.player.IntroAutoSkipController
 import org.siloserver.silo.domain.settings.SeekIntervalController
 import org.siloserver.silo.domain.settings.TitleArtController
+import org.siloserver.silo.model.playback.SeriesAudioChoice
+import org.siloserver.silo.model.playback.SeriesSubtitleChoice
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DeviceMetadataProvider
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
@@ -343,6 +348,38 @@ val playerInfraModule = module {
                 .distinctUntilChanged()
                 .map { },
             autoResets = org.siloserver.silo.common.settings.SharedPreferencesSeriesAutoResetStore(androidContext()),
+            offlineChoices = { getOrNull() },
+        )
+    }
+
+    // The same choices for downloads, kept on the device so they work offline.
+    single {
+        val v2 = get<org.siloserver.silo.network.apiv2.SettingsV2Api>()
+        org.siloserver.silo.common.settings.OfflineTrackChoices(
+            api = object : org.siloserver.silo.common.settings.OfflineTrackChoices.Api {
+                override suspend fun subtitle(seriesKey: String, owner: AuthScopeSnapshot) = v2.subtitlePreference(seriesKey, owner)
+                override suspend fun audio(seriesKey: String, owner: AuthScopeSnapshot) = v2.audioPreference(seriesKey, owner)
+                override suspend fun saveSubtitle(seriesKey: String, choice: SeriesSubtitleChoice, owner: AuthScopeSnapshot) =
+                    v2.putSubtitlePreference(seriesKey, choice, owner)
+                override suspend fun saveAudio(seriesKey: String, choice: SeriesAudioChoice, owner: AuthScopeSnapshot) =
+                    v2.putAudioPreference(seriesKey, choice, owner)
+            },
+            store = org.siloserver.silo.common.settings.SharedPreferencesOfflineTrackChoiceStore(androidContext()),
+            captureOwner = {
+                get<TokenManager>().snapshotCurrentScope()?.takeIf { !it.profileId.isNullOrBlank() }
+            },
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            streamingChoices = { getOrNull() },
+            hasDownload = { key ->
+                getOrNull<DownloadMetadataStore>()
+                    ?.listSidecars(key.serverId, key.accountId, key.profileId)
+                    ?.any { it.trackChoiceKey() == key.seriesKey } == true
+            },
+            resumeSignals = get<ServerReachabilityMonitor>().state
+                .filter { it.status == org.siloserver.silo.common.network.ServerReachabilityStatus.Reachable }
+                .map { it.lastCheckedAtMs }
+                .distinctUntilChanged()
+                .map { },
         )
     }
 
