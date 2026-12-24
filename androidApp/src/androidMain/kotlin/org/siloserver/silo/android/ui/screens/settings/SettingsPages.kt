@@ -191,7 +191,15 @@ private fun SettingsGeneralHost(
         // Startup
         item(key = "startup") {
             val behaviors = ProfileLaunchBehavior.entries
-            SettingsSection(title = stringResource(CommonR.string.settings_section_startup)) {
+            SettingsSection(
+                title = stringResource(CommonR.string.settings_section_startup),
+                footer = stringResource(
+                    profileLaunchDescription(
+                        launchState.behavior,
+                        CommonR.string.settings_profileLaunch_automatic_detailPhone,
+                    ),
+                ),
+            ) {
                 SettingsIndexedDropdownRow(
                     label = stringResource(CommonR.string.settings_control_profileSelection),
                     value = stringResource(profileLaunchTitle(launchState.behavior)),
