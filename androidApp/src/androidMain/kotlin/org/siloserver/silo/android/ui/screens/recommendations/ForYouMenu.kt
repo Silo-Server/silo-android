@@ -184,6 +184,7 @@ internal fun ForYouSectionMenu(menu: ForYouMenuState, onCollectionsClick: () -> 
         SiloMenuItem(
             label = stringResource(CommonR.string.collections_title),
             icon = Icons.Filled.CollectionsBookmark,
+            alignWithChoices = true,
             onClick = {
                 close()
                 onCollectionsClick()

@@ -84,7 +84,8 @@ class CollectionsV2Test {
                     respond("""{"items":[
                         {"id":"mine","name":"Films","creator_profile_id":"viewer","contains":true},
                         {"id":"shared","name":"Family","creator_profile_id":"other","is_shared":true},
-                        {"id":"smart","name":"Recent","creator_profile_id":"viewer","collection_type":"smart"}
+                        {"id":"smart","name":"Recent","creator_profile_id":"viewer","collection_type":"smart",
+                         "query_definition":{"match":"all","groups":[{"match":"all","rules":[{"field":"year","op":"gte","value":1990}]}]}}
                     ]}""")
                 }
                 "/api/v2/collections/mine/items/movie:1" -> {
