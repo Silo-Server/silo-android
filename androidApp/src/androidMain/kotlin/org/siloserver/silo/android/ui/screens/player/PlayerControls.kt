@@ -104,13 +104,15 @@ internal fun captionReach(timeline: Dp, transportCenter: Dp): Dp {
  * Transport controls over the video, after iOS `MobilePlayerControls`:
  *
  * The times sit over the ends of the seek bar. The three player menus
- * stay on the right below it in every orientation.
+ * stay on the right below it in every orientation, after the next-episode
+ * button when an episode follows.
  *
  * While the seek bar is being scrubbed everything except the bar fades to 12%
  * so the bubble and the picture carry the moment.
  *
  * Tabletop posture groups the same pieces into the lower pane and adds the
- * brightness, volume, speed, and next-episode shortcuts when they fit.
+ * brightness, volume, and speed shortcuts when they fit. The next-episode
+ * button moves there with them.
  */
 @Composable
 fun PlayerControls(
@@ -332,6 +334,10 @@ fun PlayerControls(
                         onOpenTracks = onOpenTracks,
                         onOpenSettings = onOpenSettings,
                         onOpenRooms = onOpenRooms,
+                        // The full tabletop utility row has its own.
+                        onPlayNextEpisode = onPlayNextEpisode.takeIf {
+                            nextEpisode != null && !(tabletopMode && showFullUtilityRow)
+                        },
                         modifier = Modifier.alpha(chromeAlpha),
                     )
                 }
@@ -563,8 +569,10 @@ private fun PlayerActionPillRow(
     onOpenTracks: (TrackPicker) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenRooms: (() -> Unit)?,
+    onPlayNextEpisode: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val next = stringResource(CommonR.string.cast_remote_nextEpisode)
     val rooms = stringResource(CommonR.string.remote_devices_title)
     val audio = stringResource(CommonR.string.player_tracks_audio)
     val subtitles = stringResource(CommonR.string.player_tracks_subtitles)
@@ -580,24 +588,40 @@ private fun PlayerActionPillRow(
     LeftToRight {
         BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
             val gap = 8.dp
-            val widths = labels.map { label ->
+            fun textWidth(label: String): Dp {
                 val px = measure.measure(label, PlayerType.PillLabel, softWrap = false).size.width
-                with(density) { px.toDp() } + 28.dp
+                return with(density) { px.toDp() } + 28.dp
             }
+            val widths = labels.map(::textWidth)
             val textOnly = widths.fold(0.dp) { sum, width -> sum + maxOf(width, PlayerChrome.TouchSize) }
             val full = textOnly + 28.dp * labels.size
-            val available = maxWidth - gap * (labels.size - 1)
+            val nextSpace = if (onPlayNextEpisode != null) PlayerChrome.TouchSize + gap else 0.dp
+            val available = maxWidth - gap * (labels.size - 1) - nextSpace
             // Play on is known by its icon, so names without icons are no option beside it.
             val showLabels = (if (onOpenRooms == null) textOnly else full) <= available
             val showIcons = !showLabels || full <= available
             // Play on keeps its name when the others have only their icons, as on iOS.
             val showRoomsLabel = showLabels ||
                 onOpenRooms != null && widths.first() + 28.dp + PlayerChrome.TouchSize * (labels.size - 1) <= available
+            // The next-episode button is known by its icon, so it gives up its
+            // name before the menus lose anything.
+            val showNextLabel = onPlayNextEpisode != null &&
+                full + textWidth(next) + 28.dp - PlayerChrome.TouchSize <= available
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // Down here, away from skip forward, so a missed tap on that
+                // doesn't leave the episode.
+                if (onPlayNextEpisode != null) {
+                    PlayerActionPill(
+                        icon = Icons.Rounded.SkipNext,
+                        label = next,
+                        onClick = onPlayNextEpisode,
+                        showLabel = showNextLabel,
+                    )
+                }
                 if (onOpenRooms != null) {
                     PlayerActionPill(
                         icon = RoomsIcon,
