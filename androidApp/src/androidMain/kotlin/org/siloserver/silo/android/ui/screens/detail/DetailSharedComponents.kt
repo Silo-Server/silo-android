@@ -1375,6 +1375,7 @@ fun PrimaryPillButton(
      * connected TV doesn't decorate a pill whose playback never goes there.
      */
     playsOnConnectedTv: Boolean = true,
+    enabled: Boolean = true,
 ) {
     val castState by koinInject<SiloCastController>().state.collectAsState()
     val remoteStatus = castState.engagedStatus()?.takeIf { playsOnConnectedTv }
@@ -1386,7 +1387,7 @@ fun PrimaryPillButton(
     ) {
         Button(
             onClick = onClick,
-            enabled = ready,
+            enabled = ready && enabled,
             shape = PillShape,
             colors = ButtonDefaults.buttonColors(
                 containerColor = Color.White,
@@ -1688,8 +1689,24 @@ fun HeroActionStack(
     /** See [PrimaryPillButton]'s `playsOnConnectedTv`. */
     playsOnConnectedTv: Boolean = true,
     primaryIcon: ImageVector = Icons.Filled.PlayArrow,
+    /** False shows Play disabled: there is nothing to play yet, as after a failed load. */
+    playEnabled: Boolean = true,
+    /**
+     * What to play is still loading. Play stays live and keeps a tap until
+     * this ends, then acts on it if [playEnabled].
+     */
+    isPlayLoading: Boolean = false,
+    /** A new value drops the kept tap: the viewer asked for something else, or the load failed. */
+    keptPlayKey: Any? = null,
 ) {
     var showResumeDialog by remember { mutableStateOf(false) }
+    var keptPlay by remember(keptPlayKey) { mutableStateOf(false) }
+    val play: () -> Unit = { if (onPlayFromBeginning != null) showResumeDialog = true else onPlay?.invoke() }
+    LaunchedEffect(isPlayLoading) {
+        if (isPlayLoading || !keptPlay) return@LaunchedEffect
+        keptPlay = false
+        if (playEnabled) play()
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1698,10 +1715,11 @@ fun HeroActionStack(
         if (onPlay != null) {
             PrimaryPillButton(
                 label = primaryLabel,
-                onClick = { if (onPlayFromBeginning != null) showResumeDialog = true else onPlay() },
+                onClick = { if (isPlayLoading) keptPlay = true else play() },
                 progress = primaryProgress,
                 playsOnConnectedTv = playsOnConnectedTv,
                 icon = primaryIcon,
+                enabled = playEnabled || isPlayLoading,
             )
         }
         Row(

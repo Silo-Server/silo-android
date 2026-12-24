@@ -841,11 +841,7 @@ fun ItemDetailScreen(
                         // when nextEpisode has none, or the dialog would show a
                         // "stopped at" time that Resume won't honor (both buttons
                         // would start the episode at 0).
-                        val seriesResume = if (nextEpisode != null) {
-                            playbackResumePosition(nextEpisode)
-                        } else {
-                            playbackResumePosition(detail.userData)
-                        }
+                        val seriesResume = nextEpisode?.let { playbackResumePosition(it) }
                         val selectedEpisode = EpisodeRange.rowFor(state.episodes, state.selectedEpisodeContentId)
                         val selectedEpisodeDetail = state.selectedEpisodeDetail?.takeIf { it.contentId == selectedEpisode?.contentId }
                         // Auto resolves like the movie page and playback, so
@@ -968,8 +964,9 @@ fun ItemDetailScreen(
                                 }
                             },
                             playLabel = seriesTv?.let { playingOn(it) },
-                            onPlayClick = if (seriesTv != null) onOpenCastRemote else ({
-                                selectedEpisode?.let {
+                            // Only an episode plays; the player can't open the series itself.
+                            onPlayClick = onOpenCastRemote.takeIf { seriesTv != null } ?: selectedEpisode?.let {
+                                {
                                     guardedPlay(
                                         it.contentId,
                                         selectedEpisodeFileId,
@@ -978,23 +975,15 @@ fun ItemDetailScreen(
                                         state.pickedSubtitleIndex,
                                         if (episodeMatchesEdition) selectedEpisodeResume else 0.0,
                                     )
-                                } ?: nextEpisode?.let {
-                                    guardedPlay(it.contentId, null, false, null, null, playbackResumePosition(it))
-                                } ?: guardedPlay(
-                                    detail.contentId,
-                                    null,
-                                    false,
-                                    null,
-                                    null,
-                                    playbackResumePosition(detail.userData),
-                                )
-                            }),
+                                }
+                            } ?: nextEpisode?.let {
+                                { guardedPlay(it.contentId, null, false, null, null, playbackResumePosition(it)) }
+                            },
                             primaryProgress = if (seriesTv != null) null else resumeFraction(
                                 activeSeriesResume,
                                 when {
                                     selectedEpisode != null -> selectedEpisode.userData?.durationSeconds
-                                    nextEpisode != null -> nextEpisode.userData?.durationSeconds
-                                    else -> detail.userData?.durationSeconds
+                                    else -> nextEpisode?.userData?.durationSeconds
                                 },
                             ),
                             onPlayFromBeginning = activeSeriesResume?.takeIf { seriesTv == null }?.let {
@@ -1010,7 +999,7 @@ fun ItemDetailScreen(
                                         )
                                     } ?: nextEpisode?.let { ep ->
                                         guardedPlay(ep.contentId, null, false, null, null, fromBeginning = true)
-                                    } ?: guardedPlay(detail.contentId, null, false, null, null, fromBeginning = true)
+                                    }
                                 }
                             },
                             resumeStoppedAtLabel = activeSeriesResume?.let { formatResumeStoppedAt(it) },
