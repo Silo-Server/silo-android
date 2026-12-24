@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.downloads.trackChoiceKey
 import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.i18n.EnglishText
 import org.siloserver.silo.common.player.DirectGatewayRoutes
@@ -146,7 +147,10 @@ import org.siloserver.silo.model.playback.rebaseDownloadedSubtitleUrl
 import org.siloserver.silo.model.playback.resolvedSelectedSubtitleIndex
 import org.siloserver.silo.model.playback.resolvePlaybackStartPosition
 import org.siloserver.silo.model.playback.deliveredAs
+import org.siloserver.silo.model.playback.madeOffline
 import org.siloserver.silo.model.playback.playsAs
+import org.siloserver.silo.model.playback.resolveOnDownload
+import org.siloserver.silo.model.playback.withSeriesChoice
 import org.siloserver.silo.playback.PlaybackMarkersUpdate
 import org.siloserver.silo.playback.RemoteCommandNotice
 import org.siloserver.silo.playback.PlaybackSubtitleReady
@@ -241,6 +245,7 @@ import org.siloserver.silo.network.isTimeout
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.download.OfflineSubtitleFile
 
 /**
  * ViewModel for the video player screen.
@@ -506,6 +511,8 @@ class PlayerViewModel(
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     /** Tells the series page which episode to land on. Optional for the same reason. */
     private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
+    /** The same choices for downloads, which work with no connection. */
+    private val offlineTrackChoices: org.siloserver.silo.common.settings.OfflineTrackChoices? = null,
     /** The server's seek-bar previews. Optional for the same reason as the others. */
     trickplayManifests: org.siloserver.silo.playback.trickplay.TrickplayManifestSource? = null,
     private val remoteDevices: RemoteDevices? = null,
@@ -6384,9 +6391,9 @@ class PlayerViewModel(
      *
      * Saved only once the change commits, so a pick whose request fails or
      * rolls back never becomes a preference; a pick of what already plays has
-     * nothing to commit and is saved at once. A download's subtitle rows are
-     * its own sidecars, not the server's combined index space, so a pick
-     * there is carried within this player but not saved.
+     * nothing to commit and is saved at once. A pick in a download is kept on
+     * this device and sent later ([OfflineTrackChoices]), without its place in
+     * the download's own list, which means nothing to the server.
      */
     private fun rememberSeriesSubtitleChoice(state: PlayerUiState, index: Int, identity: SubtitleIdentity) {
         val key = trackChoiceKey(state) ?: return
@@ -6394,6 +6401,7 @@ class PlayerViewModel(
             org.siloserver.silo.model.playback.SeriesSubtitleChoice.Off
         } else {
             state.subtitleTracks.getOrNull(index)
+                ?.let { if (state.isLocalFilePlayback()) it.asServerTrack(localSubtitleState?.savedFiles.orEmpty()) else it }
                 ?.let { org.siloserver.silo.model.playback.SeriesSubtitleChoice.of(it) }
                 ?: return
         }
@@ -6405,7 +6413,7 @@ class PlayerViewModel(
             choice = choice,
             owner = trackChoiceOwner,
             identity = identity,
-            save = !state.isLocalFilePlayback(),
+            offline = state.isLocalFilePlayback(),
         )
         if (state.pendingSubtitleIdentity == null && identity.playsAs(state.committedSubtitleIdentity)) {
             stagedSubtitleWrite.set(null)
@@ -6421,6 +6429,8 @@ class PlayerViewModel(
      * by the episode would save a choice no other episode reads.
      */
     private fun trackChoiceKey(state: PlayerUiState): String? {
+        // The page's own data may be missing offline; the download knows its series.
+        if (state.isLocalFilePlayback()) return localTrackChoiceKey
         if (state.contentType == "episode" && state.seriesId.isNullOrBlank()) return null
         return org.siloserver.silo.model.playback.seriesTrackChoiceKey(state.seriesId, state.contentId)
     }
@@ -6436,14 +6446,17 @@ class PlayerViewModel(
      */
     private fun rememberSeriesAudioChoice(state: PlayerUiState, catalogOrdinal: Int) {
         val key = trackChoiceKey(state) ?: return
-        // A download that lists the file's own tracks by position describes
-        // them differently from the catalog the server matches against.
-        if (state.offlineAudioByPosition) return
-        val choice = org.siloserver.silo.model.playback.SeriesAudioChoice.of(state.audioTracks, catalogOrdinal) ?: return
-        // A pick on a download (at any quality) is carried within this player
-        // and kept in its per-file memory, but never becomes the profile's
-        // series choice: that would change every device's playback of the
-        // series from an offline copy.
+        // A download lists its own tracks, which the server can only find
+        // again by their language (and place, in an original file).
+        val choice = if (state.isLocalFilePlayback()) {
+            org.siloserver.silo.model.playback.offlineAudioChoice(
+                state.audioTracks,
+                catalogOrdinal,
+                sourceOrder = !state.offlineAudioByPosition,
+            )
+        } else {
+            org.siloserver.silo.model.playback.SeriesAudioChoice.of(state.audioTracks, catalogOrdinal)
+        } ?: return
         val write = StagedAudioWrite(
             contentId = state.contentId,
             key = key,
@@ -6451,7 +6464,7 @@ class PlayerViewModel(
             owner = trackChoiceOwner,
             catalogOrdinal = catalogOrdinal,
             fileId = state.mediaFileId,
-            save = !state.isLocalFilePlayback(),
+            offline = state.isLocalFilePlayback(),
         )
         stagedAudioWrite.set(write)
     }
@@ -6488,7 +6501,8 @@ class PlayerViewModel(
         val choice: org.siloserver.silo.model.playback.SeriesSubtitleChoice,
         val owner: org.siloserver.silo.network.AuthScopeSnapshot?,
         val identity: SubtitleIdentity,
-        val save: Boolean = true,
+        /** Made in a download: kept on this device and sent later. */
+        val offline: Boolean,
     )
 
     private data class StagedAudioWrite(
@@ -6499,7 +6513,8 @@ class PlayerViewModel(
         val catalogOrdinal: Int,
         /** The file it was picked on; a replan can commit it on another. */
         val fileId: Int?,
-        val save: Boolean = true,
+        /** Made in a download: kept on this device and sent later. */
+        val offline: Boolean,
     )
 
     /**
@@ -6562,16 +6577,22 @@ class PlayerViewModel(
 
     private fun saveSeriesSubtitle(write: StagedSubtitleWrite) {
         sessionTrackChoices = sessionTrackChoices.withPick(write.key, subtitle = write.choice)
-        if (!write.save) return
         val owner = write.owner ?: return
+        if (write.offline) {
+            write.choice.madeOffline()?.let { offlineTrackChoices?.pick(owner, write.key, it) }
+            return
+        }
         val writer = seriesTrackChoiceWriter ?: return
         viewModelScope.launch { writer.saveSubtitle(write.key, write.choice, owner) }
     }
 
     private fun saveSeriesAudio(write: StagedAudioWrite) {
         sessionTrackChoices = sessionTrackChoices.withPick(write.key, audio = write.choice)
-        if (!write.save) return
         val owner = write.owner ?: return
+        if (write.offline) {
+            offlineTrackChoices?.pick(owner, write.key, write.choice)
+            return
+        }
         val writer = seriesTrackChoiceWriter ?: return
         viewModelScope.launch { writer.saveAudio(write.key, write.choice, owner) }
     }
@@ -8483,19 +8504,24 @@ class PlayerViewModel(
         } else {
             versions
         }
+        val choiceKey = sidecar.trackChoiceKey()
+        val choices = choiceKey?.let { key -> localTrackChoiceOwner?.let { offlineTrackChoices?.choices(it, key) } }
+        if (!ownsLoad(loadOwner)) return false
         // Another try at the same file goes on with the tracks it failed with.
         val retained = trackChoices?.takeIf { it.fileId == fileId }
         val localSelectedAudio = retained?.audioPosition?.takeIf { it in localAudioTracks.indices }
+            ?: choices?.audio?.resolveOnDownload(localAudioTracks, sourceOrder = !offlineAudioByPosition)
             ?: offlineTracks?.defaultAudioPosition()
             ?: 0
         val sidecarSubtitles = withContext(Dispatchers.IO) {
             offlineSidecarSubtitleRows(offlineTracks?.subtitles.orEmpty())
         }
-        val subtitlePreferences = offlineSubtitlePreferences(watchDetail)
+        val subtitlePreferences = offlineSubtitlePreferences(watchDetail, choices?.subtitle)
         if (!ownsLoad(loadOwner)) return false
 
         val published = loadOwners.runIfOwned(loadOwner) {
             trackChoiceOwner = localTrackChoiceOwner
+            localTrackChoiceKey = choiceKey
             localPlaybackRunStartedAtMs = System.currentTimeMillis()
             localEndCreditsStartSeconds = offlineTracks?.endCreditsStartSeconds
             localIsEpisode = sidecar.mediaType == DownloadMediaType.TvShow.wire
@@ -8586,6 +8612,7 @@ class PlayerViewModel(
                 mountGeneration = mountGeneration,
                 preferences = subtitlePreferences,
                 retained = retained?.subtitle,
+                savedFiles = offlineTracks?.subtitles.orEmpty(),
             )
             mobileSubtitleTransactions.resetContent(
                 context = mobileSubtitleContext(_uiState.value),
@@ -8659,11 +8686,16 @@ class PlayerViewModel(
         val preferences: OfflineSubtitlePreferences,
         /** What this file showed before a retry, Off included; it replaces the auto-selection. */
         val retained: SubtitleIdentity? = null,
+        /** The subtitles saved with the download, which say where each came from. */
+        val savedFiles: List<OfflineSubtitleFile>,
         val embeddedTracks: List<MountedSubtitleTrack>? = null,
         val autoSelectionPending: Boolean = true,
     )
 
     private var localSubtitleState: LocalSubtitleState? = null
+
+    /** What the playing download's audio and subtitle choices are remembered under. */
+    private var localTrackChoiceKey: String? = null
 
     /**
      * Called by PlayerScreen with every Media3 track snapshot of the current
@@ -8706,7 +8738,7 @@ class PlayerViewModel(
         val published = _uiState.value
         val identity = current.retained
             ?.takeIf { resolveMobileSubtitleOrdinal(it, published.subtitleTracks) != null }
-            ?: autoSelectedLocalSubtitle(published, current.preferences)
+            ?: autoSelectedLocalSubtitle(published, current)
             ?: return
         if (identity == published.committedSubtitleIdentity) return
         Log.i(TAG, "local subtitle selection applied")
@@ -8716,15 +8748,16 @@ class PlayerViewModel(
 
     private fun autoSelectedLocalSubtitle(
         published: PlayerUiState,
-        preferences: OfflineSubtitlePreferences,
+        current: LocalSubtitleState,
     ): SubtitleIdentity? {
         val selection = resolveMobileAutoSubtitleSelection(
             audioTracks = published.audioTracks,
             selectedAudioIndex = published.selectedAudioIndex,
-            subtitles = published.subtitleTracks,
-            preferredLanguage = preferences.preferredLanguage,
-            subtitleMode = preferences.mode,
-            showForcedSubtitles = preferences.showForced,
+            subtitles = published.subtitleTracks.map { it.asServerTrack(current.savedFiles) },
+            preferredLanguage = current.preferences.preferredLanguage,
+            subtitleMode = current.preferences.mode,
+            showForcedSubtitles = current.preferences.showForced,
+            trackSignature = current.preferences.trackSignature,
         )
         return when (selection) {
             is MobileSubtitleAutoSelection.Select ->
@@ -8739,14 +8772,21 @@ class PlayerViewModel(
      * Subtitle preferences for offline playback, resolved the way the online
      * starter does: the server's effective values for this item when the
      * detail could be read, then the cached active profile, then the
-     * defaults. Nothing here waits on the server, so an unreachable one cannot
-     * delay the local file.
+     * defaults. The series' own [choice] comes before all of them: it may be a
+     * pick the server hasn't been told of. Nothing here waits on the server,
+     * so an unreachable one cannot delay the local file.
      */
     private suspend fun offlineSubtitlePreferences(
         watchDetail: org.siloserver.silo.model.catalog.WatchDetail?,
+        choice: org.siloserver.silo.model.playback.SeriesSubtitleChoice?,
     ): OfflineSubtitlePreferences {
-        val language = watchDetail?.effectiveSubtitleLanguage.orNullIfBlank()
-        val mode = watchDetail?.effectiveSubtitleMode.orNullIfBlank()
+        val effective = org.siloserver.silo.model.playback.EffectiveSubtitleFields(
+            language = watchDetail?.effectiveSubtitleLanguage,
+            mode = watchDetail?.effectiveSubtitleMode,
+            signature = watchDetail?.effectiveSubtitleTrackSignature,
+        ).withSeriesChoice(choice)
+        val language = effective.language.orNullIfBlank()
+        val mode = effective.mode.orNullIfBlank()
         val forced = watchDetail?.effectiveShowForcedSubtitles
         val profile = if (language == null || mode == null || forced == null) {
             val activeId = profileRepository.getActiveProfileId()
@@ -8758,6 +8798,7 @@ class PlayerViewModel(
             preferredLanguage = language ?: profile?.subtitleLanguage.orNullIfBlank(),
             mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
             showForced = forced ?: profile?.showForcedSubtitles ?: true,
+            trackSignature = effective.signature,
         )
     }
 

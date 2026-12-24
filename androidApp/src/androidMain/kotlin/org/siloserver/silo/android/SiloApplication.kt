@@ -192,6 +192,14 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         }.onFailure {
             android.util.Log.w("SiloApplication", "Route event replay starter init failed: ${it::class.simpleName}")
         }
+        // Send the audio and subtitle picks made in downloads that an earlier
+        // launch left unsent, once the server can be reached. Guarded — never
+        // load-bearing for cold start.
+        runCatching {
+            koinApp.koin.get<org.siloserver.silo.common.settings.OfflineTrackChoices>()
+        }.onFailure {
+            android.util.Log.w("SiloApplication", "Offline track choices init failed: ${it::class.simpleName}")
+        }
         // Drain the user-state outbox (Track B) on launch + when connectivity
         // returns. Guarded — never load-bearing for cold start.
         runCatching {

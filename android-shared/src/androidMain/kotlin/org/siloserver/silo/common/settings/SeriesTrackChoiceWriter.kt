@@ -55,6 +55,15 @@ interface SeriesTrackChoiceWriter {
     /** [saveSubtitle] for the series' audio track. */
     suspend fun saveAudio(seriesKey: String, choice: SeriesAudioChoice?, owner: AuthScopeSnapshot? = null)
 
+    /**
+     * Takes back [owner]'s unsent subtitle choice for [seriesKey]: a later one
+     * was made in a download, and [OfflineTrackChoices] sends that one.
+     */
+    fun withdrawSubtitle(owner: AuthScopeSnapshot, seriesKey: String) = Unit
+
+    /** [withdrawSubtitle] for the series' audio track. */
+    fun withdrawAudio(owner: AuthScopeSnapshot, seriesKey: String) = Unit
+
     /** Send whatever is still queued (a failed write retried), and wait for it. */
     suspend fun flushNow()
 
@@ -214,6 +223,8 @@ class DefaultSeriesTrackChoiceWriter(
     resumeSignals: Flow<Unit> = emptyFlow(),
     /** Where Auto set on this device is remembered across launches. */
     private val autoResets: SeriesAutoResetStore = SeriesAutoResetStore.InMemory(),
+    /** Told of each choice the server took, so downloads start with it too. */
+    private val offlineChoices: () -> OfflineTrackChoices? = { null },
 ) : SeriesTrackChoiceWriter {
 
     private enum class Kind(val label: String) { AUDIO("audio"), SUBTITLE("subtitle") }
@@ -312,6 +323,21 @@ class DefaultSeriesTrackChoiceWriter(
             retryJob = null
         }
         scope.launch { drain() }
+    }
+
+    override fun withdrawSubtitle(owner: AuthScopeSnapshot, seriesKey: String) = withdraw(owner, seriesKey, Kind.SUBTITLE)
+
+    override fun withdrawAudio(owner: AuthScopeSnapshot, seriesKey: String) = withdraw(owner, seriesKey, Kind.AUDIO)
+
+    private fun withdraw(owner: AuthScopeSnapshot, seriesKey: String, kind: Kind) {
+        val profileId = owner.profileId?.takeIf { it.isNotBlank() } ?: return
+        val key = Key(profileId, owner.serverId, seriesKey, kind, owner.accountId)
+        synchronized(lock) {
+            // Also outranks a save that was called earlier and has not queued yet.
+            newestSequence[key] = sequence.incrementAndGet()
+            pending.remove(key)
+            unsent.value = unsent.value - key
+        }
     }
 
     init {
@@ -511,6 +537,8 @@ class DefaultSeriesTrackChoiceWriter(
             SiloLog.i(CATEGORY, TAG, "$verb ${key.kind.label} choice dropped: the login it was made under ended")
             return false
         }
+        // Withdrawn while it waited its turn in this batch.
+        if (key !in unsent.value) return false
         val owner = when {
             active == null -> return true
             op.owner.sameProfileAs(active) -> active
@@ -538,6 +566,14 @@ class DefaultSeriesTrackChoiceWriter(
                 // Counted before the op settles, so a reader that sees it
                 // gone also sees the count move.
                 landed.incrementAndGet()
+                // Withdrawn while the request was out: a later pick in a
+                // download waits, and hearing of this one would discard it.
+                if (unsent.value[key] === op) {
+                    when (key.kind) {
+                        Kind.SUBTITLE -> offlineChoices()?.landed(owner, key.seriesKey, op.choice as SeriesSubtitleChoice?)
+                        Kind.AUDIO -> offlineChoices()?.landedAudio(owner, key.seriesKey, op.choice as SeriesAudioChoice?)
+                    }
+                }
                 false
             }
             is ApiResult.NetworkError -> {

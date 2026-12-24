@@ -61,6 +61,7 @@ class AppWorkerFactory : WorkerFactory() {
                     devices = koin.get(),
                     transitions = koin.get(),
                     gate = koin.get(),
+                    offlineTrackChoices = koin.get(),
                     activeScope = {
                         koin.get<org.siloserver.silo.network.ServerRegistry>().activeServerId.value to
                             koin.get<org.siloserver.silo.repository.ProfileRepository>().getActiveProfileId()

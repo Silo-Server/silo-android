@@ -435,6 +435,7 @@ val androidModule = module {
             devices = get(),
             transitions = get(),
             gate = get(),
+            offlineTrackChoices = get(),
         )
     }
     worker {
@@ -511,6 +512,7 @@ val androidModule = module {
             throughputMeter = get(),
             seriesTrackChoiceWriter = get(),
             seriesPlaybackReturns = get(),
+            offlineTrackChoices = get(),
             trickplayManifests = get(),
         )
     }
