@@ -154,6 +154,7 @@ val repositoryModule = module {
             get(), get(),
             captureAuthority = { get<TokenManager>().snapshotCurrentScope() },
             invalidateCatalogMetadata = { get<CatalogRepository>().invalidateLocalizedMetadata() },
+            queue = getOrNull(),
         )
     }
     single { LibraryPlaybackPrefsRepository(get()) }

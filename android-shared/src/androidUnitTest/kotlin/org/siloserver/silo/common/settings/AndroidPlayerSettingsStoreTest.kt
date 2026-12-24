@@ -729,7 +729,7 @@ private class FakeServerSettingsFlusher : ServerSettingsFlusher {
 
     /** Keys whose write is still queued after a flush, as offline would leave them. */
     var pending: Set<String> = emptySet()
-    override fun pendingKeys(profileId: String): Set<String> = pending
+    override fun pendingKeys(ownerKey: String): Set<String> = pending
 }
 
 /**
