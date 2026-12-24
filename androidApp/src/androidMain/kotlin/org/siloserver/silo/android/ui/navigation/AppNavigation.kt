@@ -51,6 +51,7 @@ import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.repository.ProfileCommitResult
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.android.auth.ActiveProfileReset
+import org.siloserver.silo.android.auth.openAccountForPairing
 import org.siloserver.silo.android.profiles.ProfileLaunchAction
 import org.siloserver.silo.android.profiles.profileLaunchAction
 import org.siloserver.silo.common.downloads.DownloadStorage
@@ -217,6 +218,9 @@ private fun NavBackStackEntry.displayedDetailContentId(): String? =
 
 /** Set on a picker opened by the switcher's Manage profiles, until manage mode starts. */
 private const val StartsManagingKey = "startsManaging"
+
+/** Set on a sign-in page opened for a saved account that the server turned down: whose it is. */
+private const val SignInAgainAccountKey = "signInAgainAccount"
 
 /** Set on a detail entry that a title's "More like this" rail opened. */
 private const val OpenedFromRelatedRailKey = "openedFromRelatedRail"
@@ -1203,8 +1207,9 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.Login.route) {
+        composable(Route.Login.route) { backStackEntry ->
             LoginScreen(
+                signInAgainAccountId = backStackEntry.savedStateHandle.get<String>(SignInAgainAccountKey),
                 onNavigateToSignup = {
                     navController.navigate(Route.Signup.route)
                 },
@@ -1406,32 +1411,40 @@ fun AppNavigation(
              * the server becomes active with no account and sign-in follows,
              * its provider asked to offer another account; [startSignIn] (a
              * provider that takes it) has the login screen start that
-             * sign-in by itself, as on silo-apple. Either way the request is
-             * re-queued and comes back once that account has a profile.
+             * sign-in by itself, as on silo-apple. [signInAgain]: the server
+             * turned the account down, so its sign-in page comes first.
+             * Either way the request is re-queued and comes back once that
+             * account has a profile.
              */
-            fun switchAccountThenReturn(serverId: String?, pendingCode: String?, accountId: String?, startSignIn: Boolean) {
+            fun switchAccountThenReturn(
+                serverId: String?,
+                pendingCode: String?,
+                accountId: String?,
+                startSignIn: Boolean = false,
+                signInAgain: Boolean = false,
+            ) {
                 navScope.launch {
                     val target = serverId ?: serverRegistry.activeServerId.value ?: return@launch
                     // Settings still waiting to sync go to the account they
                     // were made on, before the switch.
                     signOutTeardown.flushPendingSettings()
-                    authRepository.switchToAccount(target, accountId)
-                    if (serverRegistry.activeServerId.value != target || serverRegistry.activeAccountId.value != accountId) {
-                        return@launch
-                    }
+                    val destination = openAccountForPairing(
+                        serverId = target,
+                        accountId = accountId,
+                        signInAgain = signInAgain,
+                        authRepository = authRepository,
+                        serverRegistry = serverRegistry,
+                        tokenManager = tokenManager,
+                        activeProfileReset = activeProfileReset,
+                    ) ?: return@launch
                     clearSwitchedIdentityCaches()
                     if (accountId == null) nativeSignInCoordinator.requestAccountChoice(target, autoStart = startSignIn)
                     onRequeueExternalRoute(pairDeviceRoute(pendingCode ?: code))
-                    val destination = if (tokenManager.getAccessToken().isNullOrBlank()) {
-                        Route.Login.route
-                    } else {
-                        activeProfileReset.clearActiveProfile()
-                        SignInHandoff.skipsSingleProfilePicker = true
-                        Route.ProfileSelection.route
-                    }
+                    if (destination == Route.ProfileSelection.route) SignInHandoff.skipsSingleProfilePicker = true
                     navController.navigate(destination) {
                         popUpTo(0) { inclusive = true }
                     }
+                    if (signInAgain) navController.currentBackStackEntry?.savedStateHandle?.set(SignInAgainAccountKey, accountId)
                 }
             }
             when (val resolved = match) {
@@ -1457,6 +1470,9 @@ fun AppNavigation(
                             },
                             onSwitchAccount = { selectedServerId, typedCode, accountId, startSignIn ->
                                 switchAccountThenReturn(selectedServerId ?: inPlace.id, typedCode, accountId, startSignIn)
+                            },
+                            onSignInAgain = { selectedServerId, typedCode, accountId ->
+                                switchAccountThenReturn(selectedServerId ?: inPlace.id, typedCode, accountId, signInAgain = true)
                             },
                         )
                     } else {
@@ -1545,6 +1561,9 @@ fun AppNavigation(
                         // "Not you? Switch account": an account to sign in to
                         // on the server the card names; then back to this code.
                         switchAccountThenReturn(selectedServerId, typedCode, accountId, startSignIn)
+                    },
+                    onSignInAgain = { selectedServerId, typedCode, accountId ->
+                        switchAccountThenReturn(selectedServerId, typedCode, accountId, signInAgain = true)
                     },
                 )
             }
