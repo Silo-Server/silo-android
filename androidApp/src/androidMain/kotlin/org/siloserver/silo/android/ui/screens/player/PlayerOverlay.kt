@@ -97,6 +97,7 @@ fun PlayerOverlay(
     // True for the whole life of a Watch Party player, even while the room
     // snapshot is briefly unavailable, so its gates never fall back to solo.
     inRoom: Boolean = roomSnapshot != null,
+    inGroup: Boolean = false,
     // Playback is held locally (audio focus, sleep timer, background): Play
     // stays available so the viewer can resume this device.
     roomSuspended: Boolean = false,
@@ -131,6 +132,7 @@ fun PlayerOverlay(
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
     onSeek: (Double) -> Unit,
+    onSkipBy: (Double) -> Unit,
     onToggleControls: () -> Unit,
     onFastForwardHold: (Boolean) -> Unit = {},
     onSelectSubtitle: (Int) -> Unit,
@@ -139,6 +141,7 @@ fun PlayerOverlay(
     // Google Cast (Chromecast) button rendered in the transport top bar; the
     // modifier dresses it as a player disc.
     castSlot: @Composable (Modifier) -> Unit = {},
+    onOpenRooms: (() -> Unit)? = null,
     pictureInPictureAvailable: Boolean = false,
     onEnterPictureInPicture: () -> Unit = {},
     // Left edge (root px) of an open docked menu, null when none is open, so
@@ -197,7 +200,7 @@ fun PlayerOverlay(
                 val live = viewModel.uiState.value
                 gatedSeek(roomSkipTarget(roomSeekOrigin(live.position), step, live.duration))
             } else {
-                viewModel.onSkipBy(step)
+                onSkipBy(step)
             }
         }
     }
@@ -208,12 +211,12 @@ fun PlayerOverlay(
                 val live = viewModel.uiState.value
                 gatedSeek(roomSkipTarget(roomSeekOrigin(live.position), -step, live.duration))
             } else {
-                viewModel.onSkipBy(-step)
+                onSkipBy(-step)
             }
         }
     }
     val gatedPlayPause: () -> Unit = { if (playPauseEnabled) onPlayPause() }
-    val gatedFastForwardHold: (Boolean) -> Unit = if (!inRoom) onFastForwardHold else { _: Boolean -> }
+    val speedEnabled = !inRoom && !inGroup
 
     val context = LocalContext.current
     val strings = LocalResources.current
@@ -397,7 +400,7 @@ fun PlayerOverlay(
                 seekEnabled = seekEnabled,
                 skipBackSeconds = seekIntervals.backSeconds,
                 skipForwardSeconds = seekIntervals.forwardSeconds,
-                onFastForwardHold = gatedFastForwardHold,
+                onFastForwardHold = onFastForwardHold.takeIf { speedEnabled },
                 onPinchVideoGravity = stepVideoGravity,
                 onDismiss = handleBack,
                 // Only allow swipe-down-to-dismiss once playback is established —
@@ -612,9 +615,8 @@ fun PlayerOverlay(
                 isOrientationLocked = isOrientationLocked,
                 orientationLockSupported = orientationLockSupported,
                 tabletopMode = tabletopMode,
-                // A party plays at 1x; the saved speed is never changed from it.
-                playbackSpeed = if (inRoom) 1.0 else playbackSpeed,
-                playbackSpeedEnabled = !inRoom,
+                playbackSpeed = if (speedEnabled) playbackSpeed else 1.0,
+                playbackSpeedEnabled = speedEnabled,
                 // A shuffle replaces the series order: no sequential next episode.
                 nextEpisode = state.nextEpisode.takeUnless { inRoom || state.shuffle != null },
                 brightnessFraction = brightnessFraction,
@@ -637,6 +639,7 @@ fun PlayerOverlay(
                 scrubThumbnail = trickplayThumbnail,
                 onScrubTarget = viewModel::showTrickplay,
                 castSlot = castSlot,
+                onOpenRooms = onOpenRooms,
                 onBottomReachChanged = { timeline, captions ->
                     bottomReach = timeline
                     captionReach = captions
@@ -661,13 +664,11 @@ fun PlayerOverlay(
             ) {
                 IntroAutoSkipBanner(
                     state = introSkipState,
-                    onSelect = if (inRoom) {
-                        {
-                            val target = viewModel.selectIntroPromptTarget()
-                            if (target != null && seekEnabled) onRoomMarker(target, RoomTransportIntent.SkipIntro)
+                    onSelect = {
+                        if (seekEnabled) viewModel.selectIntroPromptTarget()?.let { target ->
+                            if (inRoom) onRoomMarker(target, RoomTransportIntent.SkipIntro)
+                            else onSeek(target)
                         }
-                    } else {
-                        viewModel::onSelectIntroPrompt
                     },
                     totalSeconds = viewModel.introSkipTotalSeconds,
                     countdownRun = introSkipCountdownRun,
@@ -879,8 +880,7 @@ fun PlayerOverlay(
             onSetHdrEnabled = viewModel::onSetHdrEnabled,
             dolbyVisionEnabled = viewModel.dolbyVisionEnabled.collectAsState().value,
             onSetDolbyVisionEnabled = viewModel::onSetDolbyVisionEnabled,
-            // A party hides speed (session-only 1x) and the version picker.
-            showPlaybackSpeed = !inRoom,
+            showPlaybackSpeed = speedEnabled,
             showQuality = hasQualityMenu,
             qualityLabel = playbackQualityValueLabel(qualityOptions, activeQualityId, state.qualityPreference).text(),
             onOpenQuality = {

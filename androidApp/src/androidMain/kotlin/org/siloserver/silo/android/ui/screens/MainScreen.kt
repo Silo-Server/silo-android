@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens
 
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.activeRooms
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
@@ -495,15 +497,7 @@ fun MainScreen(
     val remoteControl = TopBarRemoteControl(
         isActive = siloCastState.hasActiveSession,
         status = siloCastState.engagedStatus(),
-        onOpen = {
-            if (siloCastState.hasActiveSession) {
-                navController.navigate(Route.SiloCastRemote.route)
-            } else {
-                showSiloCastTargetPicker = true
-            }
-        },
-        onChooseTv = { showSiloCastTargetPicker = true },
-        onDisconnect = { siloCastController.disconnect() },
+        onOpen = { showSiloCastTargetPicker = true },
     )
     // Resolved here, above both cast-bar placements, so the bar keeps its
     // title and poster while it moves between them.
@@ -790,6 +784,7 @@ fun MainScreen(
             if (showSiloCastTargetPicker) {
                 SiloCastTargetPickerSheet(
                     onDismiss = { showSiloCastTargetPicker = false },
+                    onOpenRemote = { navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true } },
                     controller = siloCastController,
                 )
             }

@@ -104,7 +104,7 @@ fun PlayerGestureHandler(
     // Resolved video intervals, shown in the double-tap flash badge.
     skipBackSeconds: Int = PlayerViewModel.LEGACY_VIDEO_SEEK_INTERVALS.backSeconds,
     skipForwardSeconds: Int = PlayerViewModel.LEGACY_VIDEO_SEEK_INTERVALS.forwardSeconds,
-    onFastForwardHold: (Boolean) -> Unit = {},
+    onFastForwardHold: ((Boolean) -> Unit)? = null,
     // Called once per completed pinch: true = pinch-out (step toward
     // fill/stretch), false = pinch-in (step back toward fit).
     onPinchVideoGravity: (Boolean) -> Unit = {},
@@ -121,6 +121,7 @@ fun PlayerGestureHandler(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     val currentSeekEnabled by rememberUpdatedState(seekEnabled)
+    val currentFastForwardHold by rememberUpdatedState(onFastForwardHold)
     val currentSkipBackSeconds by rememberUpdatedState(skipBackSeconds)
     val currentSkipForwardSeconds by rememberUpdatedState(skipForwardSeconds)
     // The tap detector is created once (keyed on Unit): read the latest skip
@@ -214,21 +215,22 @@ fun PlayerGestureHandler(
             .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
-                        var holdTriggered = false
+                        var hold: ((Boolean) -> Unit)? = null
                         coroutineScope {
                             val holdJob = launch {
                                 delay(500)
-                                holdTriggered = true
+                                val start = currentFastForwardHold ?: return@launch
+                                hold = start
                                 view.performGestureHaptic(GestureHaptic.HoldStart)
-                                onFastForwardHold(true)
+                                start(true)
                             }
                             try {
                                 tryAwaitRelease()
                             } finally {
                                 holdJob.cancel()
-                                if (holdTriggered) {
+                                hold?.let { release ->
                                     suppressTapAfterFastForwardHold = true
-                                    onFastForwardHold(false)
+                                    release(false)
                                 }
                             }
                         }

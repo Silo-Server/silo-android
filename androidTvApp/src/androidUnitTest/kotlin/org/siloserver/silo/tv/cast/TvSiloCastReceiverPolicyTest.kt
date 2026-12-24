@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.cast
 
+import org.siloserver.silo.cast.SiloCastCommandReceipt
+import org.siloserver.silo.tv.cast.TvSiloCastReceiverPolicy.Admission
+import org.siloserver.silo.tv.cast.TvSiloCastReceiverPolicy.CommandLog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,5 +50,68 @@ class TvSiloCastReceiverPolicyTest {
         val displaced = policy.reauthorize(true, false, null, "g2")
         assertFalse(displaced.isAuthorized)
         assertTrue(displaced.notifyServerMismatch)
+    }
+
+    /** A thousand commands a second for ten seconds. Returns how many got an answer. */
+    private fun CommandLog.flood(id: (Int) -> String?): Int = (0 until 10_000).count { i ->
+        when (admit(id(i), 1_000_000L + i)) {
+            CommandLog.Admission.Perform -> {
+                id(i)?.let { remember(SiloCastCommandReceipt(it, accepted = true)) }
+                true
+            }
+            CommandLog.Admission.Ignored -> false
+            else -> true
+        }
+    }
+
+    // What the budget lets through in that time, and one notice a second.
+    private val mostAnswers = 40 + 10 * 20 + 11
+
+    @Test
+    fun aFloodOfNewCommandsGetsFewAnswers() {
+        val log = CommandLog()
+        val answers = log.flood { "command-$it" }
+        assertTrue("$answers answers", answers <= mostAnswers)
+        assertTrue("${log.remembered.size} stored", log.remembered.size <= 128)
+    }
+
+    @Test
+    fun aFloodOfOneCommandGetsFewAnswersToo() {
+        val log = CommandLog()
+        val answers = log.flood { "command" }
+        assertTrue("$answers answers", answers <= mostAnswers)
+        assertEquals(1, log.remembered.size)
+    }
+
+    @Test
+    fun anIdThatIsTooLongIsNeitherRunNorStored() {
+        val log = CommandLog()
+        val answers = log.flood { "x".repeat(100_000) + it }
+        assertTrue("$answers answers", answers <= mostAnswers)
+        assertEquals(0, log.remembered.size)
+        assertEquals(CommandLog.Admission.UnusableId, CommandLog().admit("x".repeat(65), 0))
+        assertEquals(CommandLog.Admission.Perform, CommandLog().admit("x".repeat(64), 0))
+    }
+
+    @Test
+    fun aRepeatedCommandHearsItsFirstAnswer() {
+        val log = CommandLog()
+        val first = SiloCastCommandReceipt("a", accepted = false, code = "command_failed")
+        assertEquals(CommandLog.Admission.Perform, log.admit("a", 0))
+        log.remember(first)
+        assertEquals(CommandLog.Admission.Replay(first), log.admit("a", 500))
+        // Also when the phone has just used up its budget.
+        repeat(40) { assertEquals(CommandLog.Admission.Perform, log.admit(null, 10_000)) }
+        assertEquals(CommandLog.Admission.Replay(first), log.admit("a", 10_000))
+        assertEquals(CommandLog.Admission.Ignored, log.admit("a", 10_010))
+    }
+
+    @Test
+    fun aCommandOverTheBudgetCanBeSentAgainLater() {
+        val log = CommandLog()
+        repeat(40) { log.admit(null, 0) }
+        assertEquals(CommandLog.Admission.RateLimited, log.admit("a", 0))
+        assertEquals(CommandLog.Admission.Ignored, log.admit("b", 10))
+        assertEquals(CommandLog.Admission.Perform, log.admit("a", 100))
     }
 }

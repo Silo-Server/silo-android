@@ -1,9 +1,17 @@
 package org.siloserver.silo.tv.ui.navigation
 
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.whileRemoteAppVisible
+import org.siloserver.silo.common.remote.IncomingRemotePlayback
+import org.siloserver.silo.common.remote.RemotePlaybackStatus
+
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.tv.ui.screens.boxset.TvBoxSetScreen
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import android.net.Uri
 import android.util.Log
 import android.widget.Toast
@@ -252,6 +260,14 @@ internal fun tvRecordedPlaybackNavigation(
     } else {
         null
     }
+
+/**
+ * Goes back from [entry] while it is on top. A player also leaves when it is stopped, and one that is being
+ * replaced is stopped in the middle of that navigation. Going back then would take away what is behind it.
+ */
+internal fun NavHostController.leave(entry: NavBackStackEntry) {
+    if (currentBackStackEntry?.id == entry.id) popBackStack()
+}
 
 /** The content id argument for whichever player destination [route] is. */
 private fun tvPlayerContentIdArg(route: String?): String? = when (route) {
@@ -956,6 +972,43 @@ fun TvAppNavigation(
     ) {
         value = tokenManager.getProfileId()
     }
+
+    val remoteDevices: RemoteDevices = koinInject()
+    val remoteContext = androidx.compose.ui.platform.LocalContext.current
+    val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    // A dialog has a window of its own, and waits for somebody at this TV. The rooms picker is where
+    // they ask for this TV to start.
+    val remoteWindow = androidx.compose.ui.platform.LocalWindowInfo.current
+    LaunchedEffect(remoteDevices, remoteLifecycle) {
+        remoteLifecycle.whileRemoteAppVisible(remoteDevices.unfinished) { canReceive ->
+            remoteDevices.foreground(
+                tv = true,
+                // Phones find this TV by the same name, and people know it by that one.
+                name = org.siloserver.silo.common.pairing.TvDeviceName.current(remoteContext),
+                canOpen = {
+                    canReceive() && (remoteWindow.isWindowFocused || remoteDevices.picker.value) && navController.currentDestination?.route?.let {
+                        it !in preMainAuthRoutes && it !in TvProfilePromptPickerRoutes &&
+                            it != TvRoute.Player.ROUTE && it != TvRoute.AudiobookPlayer.ROUTE &&
+                            it != TvRoute.WatchPartyLobby.ROUTE && it != TvRoute.WatchPartyHub.ROUTE
+                    } == true
+                },
+                open = { start ->
+                    navController.navigate(
+                        TvRoute.Player(
+                            contentId = start.contentId,
+                            fileId = start.fileId,
+                            versionChosen = true,
+                            resumePositionSeconds = start.position,
+                            audioTrackIndex = start.audio,
+                            subtitleTrackIndex = start.subtitle,
+                        ).route,
+                    )
+                    navController.currentBackStackEntry?.savedStateHandle?.set("remote_command", start.commandId)
+                },
+            )
+        }
+    }
+    IncomingRemotePlayback(remoteDevices)
 
     ProvideCardOverlays(store = overlayPrefsStore, sessionKey = overlaySessionKey) {
     ProvideCardPresentation(store = cardPresentationStore, sessionKey = overlaySessionKey) {
@@ -1875,6 +1928,14 @@ fun TvAppNavigation(
                 },
             ),
         ) { backStack ->
+            val commandId = backStack.savedStateHandle.get<String>("remote_command")
+            val remoteStart = remember(backStack.id) { commandId?.let(remoteDevices::pendingStart) }
+            if (commandId != null && remoteStart == null) {
+                LaunchedEffect(backStack.id) {
+                    if (navController.currentBackStackEntry?.id == backStack.id) navController.popBackStack()
+                }
+                return@composable
+            }
             val castLaunchId = backStack.arguments?.getString(TvRoute.Player.ARG_CAST_LAUNCH)
             // Acts only while this entry is on top: once a newer launch has
             // replaced it, that navigation already tears this player down.
@@ -1963,6 +2024,7 @@ fun TvAppNavigation(
                 capabilityDetector.bindPlaybackDisplay(earlyPlaybackDisplayId)
             }
             TvPlayerScreen(
+                remotePlayback = remoteStart,
                 libraryId = backStack.arguments?.getString("libraryId")?.toIntOrNull(),
                 contentId = contentId,
                 preferredFileId = preferredFileId,
@@ -1980,7 +2042,7 @@ fun TvAppNavigation(
                 shuffleId = backStack.arguments?.getString(TvRoute.Player.ARG_SHUFFLE_ID),
                 castLaunchId = castLaunchId,
                 onStaleCastLaunch = leaveStaleCastLaunch,
-                onExit = { navController.popBackStack() },
+                onExit = { navController.leave(backStack) },
                 // Up Next On Deck pick: replace this player with the pick's.
                 // No resume override: the On Deck snapshot dates from when
                 // this item started, so the player reads the saved position.
@@ -2288,6 +2350,17 @@ fun TvAppNavigation(
             ),
         )
     }
+
+    // Above the player, which can close or open underneath it.
+    org.siloserver.silo.tv.ui.screens.player.TvRoomsPickerHost(remoteDevices)
+
+    // Below the top navigation and the player's top row, above its transport.
+    RemotePlaybackStatus(
+        remoteDevices,
+        tv = true,
+        Modifier.align(androidx.compose.ui.Alignment.TopCenter).padding(top = 88.dp),
+        onBack = { dismiss -> BackHandler(onBack = dismiss) },
+    )
 
     org.siloserver.silo.tv.ui.screens.profiles.TvHouseholdReverifyHost(profileRepository)
     siloCastStandby?.let { state ->

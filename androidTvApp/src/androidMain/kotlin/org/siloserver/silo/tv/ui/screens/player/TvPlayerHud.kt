@@ -296,6 +296,7 @@ internal fun TvPlayerHud(
      * same file's ladder).
      */
     versionAndSpeedControlsVisible: Boolean = true,
+    speedControlsVisible: Boolean = versionAndSpeedControlsVisible,
     modifier: Modifier = Modifier,
 ) {
     // The active picker, shared by every menu. Null = none. It takes the
@@ -539,7 +540,7 @@ internal fun TvPlayerHud(
                             onFillModeChanged = onVideoFillModeChanged,
                             playbackSpeed = playbackSpeed,
                             onPlaybackSpeedChanged = onPlaybackSpeedChanged,
-                            speedRowVisible = versionAndSpeedControlsVisible,
+                            speedRowVisible = speedControlsVisible,
                             sleepTimerState = sleepTimerState,
                             onStartSleepTimer = onStartSleepTimer,
                             onCancelSleepTimer = onCancelSleepTimer,

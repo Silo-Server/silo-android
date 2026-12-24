@@ -582,10 +582,18 @@ class PlaybackSessionLifecycle(
     suspend fun retireUnpublishedSession(sessionId: String): Boolean =
         stopOwnedSession(sessionId, unpublished = true)
 
+    /**
+     * A transfer can yield the source only after the native stop reached the server. [sessionId] is the
+     * session on screen: a replacement staged over it but not shown yet is rolled back first.
+     */
+    suspend fun stopForRemote(sessionId: String): Boolean =
+        stopOwnedSession(sessionId, unpublished = false, endStaged = true, requireReceipt = true)
+
     private suspend fun stopOwnedSession(
         expectedSessionId: String?,
         unpublished: Boolean,
         endStaged: Boolean = false,
+        requireReceipt: Boolean = false,
     ): Boolean {
         DiagnosticsPlaybackLogger.sessionEvent("session stop requested")
         return mutex.withLock {
@@ -598,9 +606,21 @@ class PlaybackSessionLifecycle(
                 // "no id" there let a stale stop cancel a live recovery.
                 val activeSessionId =
                     (_state.value as? SessionState.Active)?.session?.sessionId ?: lastAdoptedSessionId
-                if ((unpublished || activeSessionId != null) && activeSessionId != expectedSessionId) {
+                if ((requireReceipt || unpublished || activeSessionId != null) && activeSessionId != expectedSessionId) {
                     DiagnosticsPlaybackLogger.sessionEvent("session stop skipped, ownership moved")
                     return@withLock false
+                }
+            }
+            // Remote targets the session already on screen. Settle its publication
+            // under the same lock, or rollback would discard its stop result and
+            // report the predecessor's receipt instead.
+            if (requireReceipt) {
+                val replacement = pendingActiveSessionPublication?.replacementSessionId
+                if (replacement != null) {
+                    if (replacement != expectedSessionId || !sessionManager.confirmVideoSessionPublication(replacement)) {
+                        return@withLock false
+                    }
+                    pendingActiveSessionPublication = null
                 }
             }
             // Past the ownership guard: this stop is going to tear down, so any
@@ -650,6 +670,7 @@ class PlaybackSessionLifecycle(
 
             // A failed stop stays in the playback journal, which retries it before the next
             // start; the server expires the session if that never comes.
+            var confirmed = false
             if (sessionId != null && stopActiveSessionOnStop) {
                 val stopResult = if (sequencedStopWithFinalSample) {
                     sessionManager.stopSession(
@@ -660,6 +681,7 @@ class PlaybackSessionLifecycle(
                 } else {
                     sessionManager.stopSession(sessionId)
                 }
+                confirmed = sessionId == expectedSessionId && stopResult is ApiResult.Success
                 when (stopResult) {
                     is ApiResult.Error -> Log.w(TAG, "stopSession error: ${stopResult.code} ${stopResult.message}")
                     is ApiResult.NetworkError ->
@@ -676,7 +698,7 @@ class PlaybackSessionLifecycle(
             _notice.value = null
             _state.value = SessionState.Idle
             DiagnosticsPlaybackLogger.sessionEvent("session stopped")
-            true
+            !requireReceipt || confirmed
         }
     }
 

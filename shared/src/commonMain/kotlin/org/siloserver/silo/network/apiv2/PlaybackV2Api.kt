@@ -383,6 +383,31 @@ class PlaybackV2Api(
             }
         }) { it }
 
+    suspend fun remoteSync(scope: AuthScopeSnapshot, body: RemotePresence) =
+        remote(scope, "sync", body)
+
+    suspend fun remoteOperation(scope: AuthScopeSnapshot, body: RemoteOperation) =
+        remote(scope, "operations", body)
+
+    suspend fun remoteRespond(scope: AuthScopeSnapshot, body: RemoteResponse) =
+        remote(scope, "responses", body)
+
+    private suspend inline fun <reified T : Any> remote(
+        scope: AuthScopeSnapshot,
+        resource: String,
+        body: T,
+    ): ApiResult<RemoteSnapshot> =
+        exchange<RemoteSnapshot, RemoteSnapshot>(HttpStatusCode.OK, {
+            client.post("/api/v2/playback/remote/$resource") {
+                authScope(scope)
+                requireSiloAuth()
+                freshSiloAuth()
+                singleAttempt()
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }
+        }) { it }
+
     suspend fun account(scope: AuthScopeSnapshot): ApiResult<Account> = safeApiV2Call(gate) {
         client.get("/api/v2/account/me") { authScope(scope); requireSiloAuth() }
     }

@@ -5,11 +5,10 @@ import org.siloserver.silo.common.i18n.stringResourceWithNames
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material.icons.outlined.TvOff
-import androidx.compose.material3.LinearProgressIndicator
+import org.siloserver.silo.common.ui.components.RemoteLaunchIndicator
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +18,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -56,8 +57,11 @@ fun TvSiloCastStandbyView(
 
 /** Never steal focus from the player or cover a recovery prompt. */
 @Composable
-internal fun TvRemotePlaybackTransition(preparing: TvSiloCastReceiver.StandbyState.Preparing) {
-    RemoteStatus(TvSiloCastReceiver.StandbyState(preparing.controllerName, null, preparing))
+internal fun TvRemotePlaybackTransition(
+    preparing: TvSiloCastReceiver.StandbyState.Preparing,
+    joining: Boolean = false,
+) {
+    RemoteStatus(TvSiloCastReceiver.StandbyState(preparing.controllerName, null, preparing), joining = joining)
 }
 
 private val RemoteBlue = Color(0xFFA6CBFF)
@@ -67,6 +71,7 @@ private fun RemoteStatus(
     state: TvSiloCastReceiver.StandbyState,
     onDisconnect: (() -> Unit)? = null,
     disconnectFocus: FocusRequester? = null,
+    joining: Boolean = false,
 ) {
     val preparing = state.preparing
     val loading = preparing != null
@@ -82,16 +87,16 @@ private fun RemoteStatus(
             modifier = Modifier.padding(horizontal = 96.dp, vertical = 24.dp),
         ) {
             Box(
-                modifier = Modifier.size(104.dp)
-                    .background(RemoteBlue.copy(alpha = 0.09f), CircleShape)
-                    .border(1.dp, RemoteBlue.copy(alpha = 0.18f), CircleShape),
+                modifier = Modifier.size(128.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 if (loading) {
-                    CircularProgressIndicator(
-                        color = RemoteBlue,
-                        strokeWidth = 3.dp,
-                        modifier = Modifier.fillMaxSize(),
+                    RemoteLaunchIndicator(Modifier.fillMaxSize(), RemoteBlue)
+                } else {
+                    Box(
+                        Modifier.size(115.dp)
+                            .background(RemoteBlue.copy(alpha = 0.09f), CircleShape)
+                            .border(1.dp, RemoteBlue.copy(alpha = 0.18f), CircleShape),
                     )
                 }
                 Icon(
@@ -112,7 +117,7 @@ private fun RemoteStatus(
                         Icon(Icons.Default.SwapHoriz, null, tint = RemoteBlue, modifier = Modifier.size(20.dp))
                     }
                     Text(
-                        stringResource(CommonR.string.cast_startingPlayback),
+                        stringResource(if (joining) CommonR.string.remote_devices_joining else CommonR.string.cast_startingPlayback),
                         color = RemoteBlue,
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -123,6 +128,7 @@ private fun RemoteStatus(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                     text = if (preparing == null) readyFor(state)
                         else preparing.title?.takeIf { it.isNotBlank() } ?: stringResource(CommonR.string.common_loading),
                     color = Color.White,
@@ -146,13 +152,6 @@ private fun RemoteStatus(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
-                )
-            }
-            if (loading) {
-                LinearProgressIndicator(
-                    modifier = Modifier.width(260.dp),
-                    color = RemoteBlue,
-                    trackColor = RemoteBlue.copy(alpha = 0.16f),
                 )
             }
             if (onDisconnect != null && disconnectFocus != null) {
