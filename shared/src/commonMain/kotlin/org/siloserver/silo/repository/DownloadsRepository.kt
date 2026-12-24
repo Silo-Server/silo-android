@@ -296,11 +296,29 @@ class DownloadsRepository(
      * returned records are upserted so the Downloads tab + per-row UI
      * update immediately. Caller is responsible for enqueueing one worker
      * per record on the Android side.
+     *
+     * Of the series' existing entries, those [replaceable] returns follow this
+     * request's version and quality, whatever an earlier one asked for: one that
+     * failed, or one whose answer never arrived. The others stay as they are.
      */
-    suspend fun createBatch(request: DownloadRequest, expectedAuthority: org.siloserver.silo.network.DurableLoginAuthority? = null): ApiResult<org.siloserver.silo.model.download.DownloadsListResponse> {
+    suspend fun createBatch(
+        request: DownloadRequest,
+        expectedAuthority: org.siloserver.silo.network.DurableLoginAuthority? = null,
+        replaceable: suspend (List<DownloadRecord>) -> List<DownloadRecord>,
+    ): ApiResult<org.siloserver.silo.model.download.DownloadsListResponse> {
         val authority = expectedAuthority ?: authorities?.snapshotDurableLoginAuthority()
         if (!current(authority)) return changed()
-        return when (val r = api.createBatch(request, authority?.scope)) {
+        val listed = when (val r = api.list(authority?.scope)) {
+            is ApiResult.Success -> r.data.downloads
+            is ApiResult.Error -> return r
+            is ApiResult.NetworkError -> return r
+        }
+        val existing = listed.filter {
+            // A revoked entry is the administrator's; the next refresh removes it.
+            it.contentId == request.contentId && !it.episodeId.isNullOrBlank() && it.revision != null &&
+                !it.status.equals(REVOKED_STATUS, ignoreCase = true)
+        }
+        return when (val r = api.createBatch(request, authority?.scope, replaceable(existing))) {
             is ApiResult.Success -> {
                 if (!localWrite(authority) { r.data.downloads.forEach { upsertLocal(it) } }) return changed()
                 ApiResult.Success(r.data)

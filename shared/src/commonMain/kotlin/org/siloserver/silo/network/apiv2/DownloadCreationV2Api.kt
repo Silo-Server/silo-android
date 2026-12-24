@@ -100,46 +100,75 @@ class DownloadCreationV2Api(
         }
     }
 
+    /**
+     * One season or series, page by page. The server keeps an existing entry's
+     * version and quality unless a page names it, so [replaceable] lists the
+     * entries that should follow this request instead, in the order of the
+     * pages: each names as many as fit of those left. When a later page fails,
+     * the entries accepted so far are returned with the failure.
+     */
     @OptIn(ExperimentalUuidApi::class)
-    suspend fun createBatch(request: DownloadRequest, scope: AuthScopeSnapshot): ApiResult<DownloadsListResponse> {
+    suspend fun createBatch(
+        request: DownloadRequest,
+        scope: AuthScopeSnapshot,
+        replaceable: List<DownloadRecord> = emptyList(),
+    ): ApiResult<DownloadsListResponse> {
         val device = devices.current()?.id?.takeIf { it.isNotBlank() } ?: return identityChanged()
         if (!current(scope,device)) return identityChanged()
-        if (!request.series || request.fileId != null || request.episodeId != null) return invalid()
+        if (!request.series || request.episodeId != null) return invalid()
         val batch = Uuid.random().toString()
         val fields = body(request)
         fields["series"] = JsonPrimitive(true)
         // Sent whenever it is set: 0 is the Specials season, not "every season".
         request.seasonNumber?.let { fields["season_number"] = JsonPrimitive(it) }
         fields["batch_id"] = JsonPrimitive(batch)
-        // Explicit empty batch guards preserve ALL existing episode entries.
-        fields["expected_entries"] = JsonObject(emptyMap())
-        val payload = JsonObject(fields)
+        val replaceableByEpisode = replaceable.associateBy { it.episodeId }.toMutableMap()
         val rows = linkedMapOf<String,DownloadRecord>()
         val skipped = mutableListOf<SkippedDownload>()
         val cursors = mutableSetOf<String>()
         var cursor: String? = null
+        // The server has registered these for good, so they are never dropped with the page that failed.
+        fun stopped(failure: ApiResult<Nothing>): ApiResult<DownloadsListResponse> =
+            if (rows.isEmpty()) failure else ApiResult.Success(DownloadsListResponse(rows.values.toList(),skipped,failure))
         repeat(100) {
-            when (val result = send(scope,device,payload,cursor)) {
+            fields["expected_entries"] = expectedEntries(replaceableByEpisode.values)
+            when (val result = send(scope,device,JsonObject(fields),cursor)) {
                 is ApiResult.Success -> {
                     val page = result.data
-                    if (page.batchId != batch || page.items.size + page.skipped.size > 100) return invalid()
+                    if (page.batchId != batch || page.items.size + page.skipped.size > 100) return stopped(invalid())
                     for (wire in page.items) {
-                        val row = try { wire.project(device) } catch (_: IllegalArgumentException) { return invalid() }
-                        if (row.contentId != request.contentId || rows.put(row.id,row) != null) return invalid()
+                        val row = try { wire.project(device) } catch (_: IllegalArgumentException) { return stopped(invalid()) }
+                        if (row.contentId != request.contentId || rows.put(row.id,row) != null) return stopped(invalid())
+                        // Its revision has moved on; naming it again would be refused.
+                        replaceableByEpisode.remove(row.episodeId)
                     }
                     skipped.addAll(page.skipped)
+                    page.skipped.forEach { replaceableByEpisode.remove(it.episodeId) }
                     if (!page.page.hasMore) {
-                        if (!page.page.nextCursor.isNullOrBlank()) return invalid()
+                        if (!page.page.nextCursor.isNullOrBlank()) return stopped(invalid())
                         return ApiResult.Success(DownloadsListResponse(rows.values.toList(),skipped))
                     }
                     val next = page.page.nextCursor
-                    if (next.isNullOrBlank() || !cursors.add(next)) return invalid()
+                    if (next.isNullOrBlank() || !cursors.add(next)) return stopped(invalid())
                     cursor = next // empty items with has_more is valid progress
                 }
-                is ApiResult.Error -> return result
-                is ApiResult.NetworkError -> return result
+                is ApiResult.Error -> return stopped(result)
+                is ApiResult.NetworkError -> return stopped(result)
             }
         }
-        return invalid()
+        return stopped(invalid())
+    }
+
+    /** The server ignores one whose episode is on another page. */
+    private fun expectedEntries(entries: Collection<DownloadRecord>) = buildJsonObject {
+        for (entry in entries.take(MAX_EXPECTED_ENTRIES)) {
+            val episode = entry.episodeId ?: continue
+            putJsonObject(episode) { put("id",entry.id); put("revision",entry.revision) }
+        }
+    }
+
+    companion object {
+        /** The server refuses a page that names more. */
+        const val MAX_EXPECTED_ENTRIES = 100
     }
 }

@@ -120,15 +120,14 @@ fun SeriesDetailContent(
     onPersonClick: (String) -> Unit,
     onSimilarItemClick: (String) -> Unit,
     onPlayExtra: (ItemExtra) -> Unit = {},
-    onSeriesDownloadClick: (() -> Unit)? = null,
-    onEpisodeDownloadClick: (() -> Unit)? = null,
+    /** Opens the sheet that downloads an episode, the season on screen or the series. */
+    onDownloadClick: (() -> Unit)? = null,
+    /** Set while the selected episode is downloading. */
+    onCancelEpisodeDownload: (() -> Unit)? = null,
     episodeDownloadState: DetailDownloadState = DetailDownloadState(),
     /** Series-level roll-up across ALL seasons: isDownloaded when every episode
      *  is downloaded, progress = downloaded/total fraction while partial. */
     seriesDownloadState: DetailDownloadState = DetailDownloadState(),
-    /** Downloads the season on screen; null where the server doesn't offer season downloads. */
-    onSeasonDownloadClick: ((Season) -> Unit)? = null,
-    isSeasonDownloaded: Boolean = false,
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
     /** The same action for any episode, in its card's long-press menu. */
@@ -224,10 +223,6 @@ fun SeriesDetailContent(
     // Hidden on a season with fewer than two playable episodes.
     val shuffleableSelectedSeason = selectedSeason?.takeIf {
         onShuffleSeason != null && org.siloserver.silo.model.shuffle.canShuffleSeason(episodes)
-    }
-    // A season the library has none of has nothing to download.
-    val downloadableSelectedSeason = selectedSeason?.takeIf {
-        onSeasonDownloadClick != null && selectedUnavailableSeason == null && it.episodeCount > 0
     }
     val episodeCountSubtitle = selectedSeason?.episodeCount?.takeIf { it > 0 }?.let { count ->
         pluralStringResource(CommonR.plurals.detail_episodeCount, count, count, LocaleFormat.integer(count))
@@ -550,81 +545,39 @@ fun SeriesDetailContent(
                         TitleMenuActions(detail, addToCollection, trailerFetch, onFindTrailers, dismiss)
                         ManageRow(MetadataTarget(detail.contentId, "series", detail.title), children, dismiss)
                     },
-                    downloadSlot = if (onSeriesDownloadClick != null || onEpisodeDownloadClick != null) {
+                    downloadSlot = if (onDownloadClick != null || onCancelEpisodeDownload != null) {
                         {
                             var showDownloadMenu by remember { mutableStateOf(false) }
-                            val downloadState = if (onEpisodeDownloadClick != null) {
-                                episodeDownloadState
-                            } else {
-                                seriesDownloadState
-                            }
+                            val downloadState = if (selectedEpisodeContentId != null) episodeDownloadState else seriesDownloadState
                             Box {
                                 DownloadCircleButton(
                                     isDownloaded = downloadState.isDownloaded,
                                     progress = downloadState.progress,
-                                    // A selected episode must never fall back to
-                                    // downloading the whole series while it loads.
-                                    enabled = selectedEpisodeContentId == null || onEpisodeDownloadClick != null,
+                                    // The sheet opens on the selected episode, so it waits for its versions.
+                                    enabled = selectedEpisodeContentId == null || !isLoadingSelectedEpisodeDetail,
                                     onClick = {
-                                        val choices = listOfNotNull(
-                                            onEpisodeDownloadClick,
-                                            downloadableSelectedSeason,
-                                            onSeriesDownloadClick,
-                                        )
-                                        if (choices.size > 1) {
-                                            showDownloadMenu = true
-                                        } else {
-                                            (onEpisodeDownloadClick ?: onSeriesDownloadClick)?.invoke()
-                                        }
+                                        if (onCancelEpisodeDownload != null) showDownloadMenu = true else onDownloadClick?.invoke()
                                     },
                                 )
                                 SiloDropdownMenu(
                                     expanded = showDownloadMenu,
                                     onDismissRequest = { showDownloadMenu = false },
                                 ) {
-                                    if (onEpisodeDownloadClick != null) {
+                                    if (onCancelEpisodeDownload != null) {
                                         SiloDropdownMenuItem(
-                                            text = { Text(stringResource(when {
-                                                episodeDownloadState.isDownloaded -> CommonR.string.detail_episodeDownloaded
-                                                episodeDownloadState.progress != null -> CommonR.string.detail_cancelEpisodeDownload
-                                                else -> CommonR.string.detail_downloadEpisode
-                                            })) },
-                                            enabled = !episodeDownloadState.isDownloaded,
+                                            text = { Text(stringResource(CommonR.string.detail_cancelEpisodeDownload)) },
                                             onClick = {
                                                 showDownloadMenu = false
-                                                onEpisodeDownloadClick()
+                                                onCancelEpisodeDownload()
                                             },
                                         )
                                     }
-                                    if (downloadableSelectedSeason != null && onSeasonDownloadClick != null) {
+                                    if (onDownloadClick != null) {
                                         SiloDropdownMenuItem(
-                                            text = {
-                                                Text(seasonDownloadLabel(resources, downloadableSelectedSeason, isSeasonDownloaded))
-                                            },
-                                            enabled = !isSeasonDownloaded,
+                                            text = { Text(stringResource(CommonR.string.detail_more_downloadOptions)) },
                                             onClick = {
                                                 showDownloadMenu = false
-                                                onSeasonDownloadClick(downloadableSelectedSeason)
-                                            },
-                                        )
-                                    }
-                                    if (onSeriesDownloadClick != null) {
-                                        SiloDropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    stringResource(
-                                                        if (seriesDownloadState.isDownloaded) {
-                                                            CommonR.string.detail_seriesDownloaded
-                                                        } else {
-                                                            CommonR.string.detail_downloadSeries
-                                                        },
-                                                    ),
-                                                )
-                                            },
-                                            enabled = !seriesDownloadState.isDownloaded,
-                                            onClick = {
-                                                showDownloadMenu = false
-                                                onSeriesDownloadClick()
+                                                onDownloadClick()
                                             },
                                         )
                                     }
@@ -717,20 +670,6 @@ internal fun seriesSeasonSectionTitle(resources: Resources, season: Season?): St
 // Retained for formatter tests and non-visual accessibility copy.
 internal fun seriesSeasonSectionLabel(resources: Resources, season: Season?): String =
     season?.let { phoneSeasonLabel(resources, it) } ?: resources.getString(CommonR.string.detail_episodes_title)
-
-/** The Download menu's season item: "Download Season 2", or "Season 2 downloaded" once it is. */
-internal fun seasonDownloadLabel(
-    resources: Resources,
-    season: Season,
-    isDownloaded: Boolean,
-): String {
-    val label = phoneSeasonLabel(resources, season)
-    return if (isDownloaded) {
-        resources.getString(CommonR.string.detail_seasonDownloaded, label)
-    } else {
-        resources.getString(CommonR.string.detail_downloadSeason, label)
-    }
-}
 
 /** An episode card's Play waiting for Resume or Play from Beginning. */
 private data class CardResume(val contentId: String, val position: Double?)
