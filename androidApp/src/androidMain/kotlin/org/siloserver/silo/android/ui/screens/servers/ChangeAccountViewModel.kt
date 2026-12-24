@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,7 +86,11 @@ class ChangeAccountViewModel(
                 _uiState.update { it.copy(groups = groups) }
             }
         }
-        viewModelScope.launch { runCatching { profilesRefresher.refreshAll() } }
+        viewModelScope.launch {
+            // The saved counts are on screen already, and redrawing them while the screen or sheet opens drops frames.
+            delay(ENTER_MS)
+            runCatching { profilesRefresher.refreshAll() }
+        }
     }
 
     /**
@@ -146,13 +151,22 @@ class ChangeAccountViewModel(
                 }
                 if (!switched) _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } catch (cancel: CancellationException) {
+                // The screen closed, but the switch itself finishes.
+                closeProfileOf(serverId, accountId)
                 throw cancel
             } catch (_: Exception) {
+                closeProfileOf(serverId, accountId)
                 _uiState.update { it.copy(failedSwitch = FailedAccountSwitch(serverId, accountId)) }
             } finally {
                 _uiState.update { it.copy(isWorking = false) }
             }
         }
+    }
+
+    /** A switch that did not end normally may still have made the account active, with its remembered profile open. */
+    private suspend fun closeProfileOf(serverId: String, accountId: String?) {
+        if (accountId == null || registry.activeServerId.value != serverId || registry.activeAccountId.value != accountId) return
+        withContext(NonCancellable) { profileRepository.clearProfile() }
     }
 
     fun onDestinationConsumed() {
@@ -205,5 +219,8 @@ internal suspend fun switchActiveAccount(
         accountSwitch.unlock()
     }
 }
+
+/** Longer than Change Account or the profile switcher takes to open. */
+private const val ENTER_MS = 600L
 
 private const val ACCOUNT_SWITCH_FLUSH_TIMEOUT_MS = 5_000L

@@ -677,6 +677,9 @@ val androidModule = module {
         )
     }
     viewModel {
+        org.siloserver.silo.android.ui.screens.profiles.ProfileSwitcherViewModel(get(), registry = get(), profilesRefresher = get())
+    }
+    viewModel {
         val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()
         org.siloserver.silo.android.ui.screens.servers.ChangeAccountViewModel(
             registry = get(),

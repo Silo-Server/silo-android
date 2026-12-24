@@ -34,6 +34,8 @@ data class ServerSetupUiState(
     val error: UiText? = null,
     /** Destination after successful server validation. */
     val navigateTo: ServerSetupDestination? = null,
+    /** The server is becoming the active one, so what is below this screen no longer applies: Back waits. */
+    val isActivating: Boolean = false,
     val pendingCleartextUrl: String? = null,
     /** The found server being connected to, so its row can show progress while [isLoading]. */
     val connectingServerUrl: String? = null,
@@ -309,7 +311,13 @@ class ServerSetupViewModel(
         destination: ServerSetupDestination,
         contract: ServerContract?,
     ) {
-        authRepository.setServerUrl(serverUrl, contract)
+        _uiState.update { it.copy(isActivating = true) }
+        try {
+            authRepository.setServerUrl(serverUrl, contract)
+        } catch (e: Throwable) {
+            _uiState.update { it.copy(isActivating = false) }
+            throw e
+        }
         // A saved server that is still signed in goes straight to its
         // profiles; only a server without a session needs sign-in.
         val next = if (destination is ServerSetupDestination.Login && hasSession()) {
