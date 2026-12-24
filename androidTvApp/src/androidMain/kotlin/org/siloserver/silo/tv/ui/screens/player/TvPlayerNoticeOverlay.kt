@@ -53,6 +53,9 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -152,7 +155,9 @@ private fun TvNoticePill(notice: PlayerNotice) {
     Surface(
         color = backgroundColor,
         shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.widthIn(max = 480.dp),
+        modifier = Modifier
+            .widthIn(max = 480.dp)
+            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
@@ -165,12 +170,23 @@ private fun TvNoticePill(notice: PlayerNotice) {
                 modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = notice.text(),
-                color = Color.White,
-                fontSize = 18.sp,
-                lineHeight = 24.sp,
-            )
+            Column {
+                notice.titleRes?.let { title ->
+                    Text(
+                        text = stringResource(title),
+                        color = Color.White,
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Text(
+                    text = notice.text(),
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    lineHeight = 24.sp,
+                )
+            }
         }
     }
 }
