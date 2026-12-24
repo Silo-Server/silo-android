@@ -83,6 +83,8 @@ private fun illustrationFor(key: String?): ImageVector = when (key) {
 @Composable
 fun OnboardingTourScreen(
     onDone: () -> Unit,
+    /** There is a tour to show. Without one this screen only passes through to [onDone]. */
+    onTourShown: () -> Unit = {},
     viewModel: OnboardingTourViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -91,6 +93,9 @@ fun OnboardingTourScreen(
 
     LaunchedEffect(state.finished) {
         if (state.finished) onDone()
+    }
+    LaunchedEffect(state.steps.isNotEmpty()) {
+        if (state.steps.isNotEmpty()) onTourShown()
     }
 
     // scrollable = false: this screen sizes itself against the display — pips
