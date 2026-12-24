@@ -17,6 +17,7 @@ import org.siloserver.silo.network.api.PersonalDataApi
 import org.siloserver.silo.network.api.ProgressSince
 import org.siloserver.silo.repository.port.WriteOutcome
 import org.siloserver.silo.repository.port.toWriteOutcome
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -41,9 +42,8 @@ class SyncEngine(
     @Volatile
     private var clockAgreesWithServerId: String? = null
 
-    /** The run whose place the server took last. It holds that run's place now, so the rest needs no comparing. */
-    @Volatile
-    private var runAheadOfServer: String? = null
+    /** When the last place the server took from here was played, by title. What it holds from up to then is no news. */
+    private val lastTakenAtMs = ConcurrentHashMap<String, Long>()
 
     data class DrainResult(
         val synced: Int = 0,
@@ -199,8 +199,9 @@ class SyncEngine(
     /** One queued download position, sent with the time it was played. */
     private suspend fun dispatchDownloadProgress(op: DirtyOperationEntity, scope: AuthScopeSnapshot): WriteOutcome {
         val (position, duration) = OutboxOperation.decodePositionPayload(op.payloadJson)
-        val unseen = OutboxOperation.decodeUnseen(op.payloadJson)
-        if (unseen != null && op.coalesceKey != runAheadOfServer) {
+        val title = "${op.serverId}|${op.accountId}|${op.profileId}|${op.targetContentId}"
+        val unseen = OutboxOperation.decodeUnseen(op.payloadJson)?.let { maxOf(it.first, lastTakenAtMs[title] ?: 0L)..it.last }
+        if (unseen != null && !unseen.isEmpty()) {
             when (val server = personalDataApi.progressSince(op.targetContentId, unseen.first, scope)) {
                 is ApiResult.Success -> if (server.data.hasFurtherPlace(position, unseen)) return WriteOutcome.TERMINAL
                 is ApiResult.NetworkError -> return WriteOutcome.RETRIABLE
@@ -218,7 +219,7 @@ class SyncEngine(
         return when {
             result is ApiResult.Success -> when (result.data) {
                 DownloadProgressReceipt.ACCEPTED -> {
-                    if (unseen != null) runAheadOfServer = op.coalesceKey
+                    lastTakenAtMs[title] = op.createdAtMs
                     WriteOutcome.SYNCED
                 }
                 DownloadProgressReceipt.NOT_FOUND -> WriteOutcome.TERMINAL

@@ -178,6 +178,22 @@ class SyncEngineTest {
     }
 
     @Test
+    fun aSecondRunWithoutTheServerIsNotMeasuredAgainstTheFirst() = runTest {
+        // Finished at 5 s, then started again at 8 s and stopped part way.
+        queueDownloadPosition()
+        val first = db.dirtyOperationDao().dueTargetHeads("s1", "", "p1", Long.MAX_VALUE, 10).single()
+        db.dirtyOperationDao().insert(first.copy(
+            id = 0, coalesceKey = "s1||p1|c1|SET_POSITION|8000", idempotencyKey = "second", createdAtMs = 9_000L,
+            payloadJson = OutboxOperation.encodePositionPayload(200.0, 1453.0, unseen = 1_000L..8_000L),
+        ))
+        serverProgress = """{"items":[{"media_item_id":"c1","position_seconds":0,"completed":true,""" +
+            """"updated_at":"1970-01-01T00:00:05Z"}],"page":{"has_more":false}}"""
+
+        assertEquals(2, progressEngine().drainOnce().synced)
+        assertTrue("\"position_ms\":200000" in progressBodies.last(), progressBodies.last())
+    }
+
+    @Test
     fun downloadProgressStrandedInFlightIsSentAgainNotDropped() = runTest {
         queueDownloadPosition()
         val op = db.dirtyOperationDao().dueTargetHeads("s1", "", "p1", Long.MAX_VALUE, 10).single()
