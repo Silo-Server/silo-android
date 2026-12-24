@@ -702,7 +702,7 @@ private fun Modifier.hudPanel(window: HudPanelWindow? = null): Modifier {
 }
 
 /** A shadow drawn only around [shape]: under see-through glass it would show as a darker frame. */
-private fun Modifier.outerShadow(shape: Shape): Modifier = drawWithCache {
+internal fun Modifier.outerShadow(shape: Shape): Modifier = drawWithCache {
     val outline = shape.createOutline(size, layoutDirection, this)
     val panel = Path().apply { addOutline(outline) }
     val shadow = obtainGraphicsLayer().apply {

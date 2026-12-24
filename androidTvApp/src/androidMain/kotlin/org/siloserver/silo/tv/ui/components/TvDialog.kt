@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -33,17 +34,20 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.tv.material3.Text
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerChrome
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerType
+import org.siloserver.silo.tv.ui.screens.player.outerShadow
 
 /** How a dialog button reads: the safe way out, the recommended action, or a destructive one. */
 enum class TvDialogActionStyle { Default, Primary, Destructive }
@@ -57,16 +61,26 @@ data class TvDialogAction(
 /** The one TV dialog surface: an opaque card with a hairline over a deep scrim. */
 internal object TvDialogDefaults {
     val Scrim = Color.Black.copy(alpha = 0.78f)
+
+    /** Behind a glass card: Apple TV's dim, light enough for the page to show through. */
+    val GlassScrim = Color.Black.copy(alpha = 0.45f)
     val Shape: Shape = RoundedCornerShape(22.dp)
     val Width = 470.dp
 }
 
-/** The card every TV dialog and content modal is drawn on. */
-internal fun Modifier.tvDialogSurface(shape: Shape = TvDialogDefaults.Shape): Modifier = this
-    .shadow(elevation = 30.dp, shape = shape, ambientColor = Color.Black, spotColor = Color.Black)
-    .clip(shape)
-    .background(TvPlayerChrome.Card)
-    .border(1.dp, TvPlayerChrome.PanelStroke, shape)
+/** The card every TV dialog and content modal is drawn on; with [glass], the glass of the player's panels. */
+internal fun Modifier.tvDialogSurface(shape: Shape = TvDialogDefaults.Shape, glass: Boolean = false): Modifier =
+    if (glass) {
+        outerShadow(shape)
+            .clip(shape)
+            .background(TvPlayerChrome.PanelGlass)
+            .border(1.dp, TvPlayerChrome.GlassStroke, shape)
+    } else {
+        shadow(elevation = 30.dp, shape = shape, ambientColor = Color.Black, spotColor = Color.Black)
+            .clip(shape)
+            .background(TvPlayerChrome.Card)
+            .border(1.dp, TvPlayerChrome.PanelStroke, shape)
+    }
 
 /**
  * The one TV confirmation and alert: a title, what happens, and a row of
@@ -76,6 +90,8 @@ internal fun Modifier.tvDialogSurface(shape: Shape = TvDialogDefaults.Shape): Mo
  *
  * Drawn in its own window. Callers already inside a Popup or an in-window
  * overlay use [TvDialogCard] directly so they keep their own window.
+ *
+ * With [glass] the card is the glass of the player's panels, over a lighter scrim.
  */
 @Composable
 fun TvDialog(
@@ -86,6 +102,7 @@ fun TvDialog(
     message: String? = null,
     initialFocusIndex: Int = defaultTvDialogFocusIndex(actions),
     width: Dp = TvDialogDefaults.Width,
+    glass: Boolean = false,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     BackHandler(onBack = onDismissRequest)
@@ -93,10 +110,15 @@ fun TvDialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        if (glass) {
+            // Android dims behind a dialog window by itself; under glass the scrim is the whole dim.
+            val view = LocalView.current
+            SideEffect { (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0f) }
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(TvDialogDefaults.Scrim),
+                .background(if (glass) TvDialogDefaults.GlassScrim else TvDialogDefaults.Scrim),
             contentAlignment = Alignment.Center,
         ) {
             TvDialogCard(
@@ -106,6 +128,7 @@ fun TvDialog(
                 message = message,
                 initialFocusIndex = initialFocusIndex,
                 width = width,
+                glass = glass,
                 content = content,
             )
         }
@@ -128,6 +151,7 @@ fun TvDialogCard(
     message: String? = null,
     initialFocusIndex: Int = defaultTvDialogFocusIndex(actions),
     width: Dp = TvDialogDefaults.Width,
+    glass: Boolean = false,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val initialFocus = remember { FocusRequester() }
@@ -146,7 +170,7 @@ fun TvDialogCard(
     Column(
         modifier = modifier
             .width(width)
-            .tvDialogSurface()
+            .tvDialogSurface(glass = glass)
             .tvModalFocusBoundary()
             .padding(start = 32.dp, end = 32.dp, top = 30.dp, bottom = 28.dp),
     ) {

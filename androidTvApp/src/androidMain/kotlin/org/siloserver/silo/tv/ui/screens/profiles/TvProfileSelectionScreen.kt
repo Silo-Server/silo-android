@@ -82,12 +82,10 @@ import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.tv.ui.components.TvDialog
 import org.siloserver.silo.tv.ui.components.TvDialogAction
 import org.siloserver.silo.tv.ui.components.TvDialogActionStyle
-import org.siloserver.silo.tv.ui.components.TvDialogOption
 import org.siloserver.silo.tv.ui.components.TvChoice
 import org.siloserver.silo.tv.ui.components.TvChoiceSheet
 import org.siloserver.silo.tv.ui.components.TvErrorScreen
 import org.siloserver.silo.tv.ui.components.TvLoadingScreen
-import org.siloserver.silo.tv.ui.components.TvOptionDialog
 import org.siloserver.silo.tv.ui.components.TvPinEntryDialog
 import org.siloserver.silo.tv.ui.components.TvSignOutDialog
 import org.siloserver.silo.tv.ui.components.marquee.TvMarqueeButton
@@ -435,28 +433,24 @@ fun TvProfileSelectionScreen(
         )
     }
 
-    // Delete confirmation — modeled as a two-option dialog (TV-native). Focus
-    // starts on Cancel, as for Remove server: a second press of Select must
-    // not delete the profile and its history.
+    // Delete confirmation, laid out like Apple TV's alert. Focus starts on
+    // Cancel, as for Remove server: a second press of Select must not delete
+    // the profile and its history.
     val deleteCandidate = state.deleteCandidate
     if (deleteCandidate != null) {
-        TvOptionDialog(
+        TvDialog(
             title = stringResourceWithNames(CommonR.string.profiles_delete_confirmTitle, deleteCandidate.name),
-            options = listOf(
-                TvDialogOption(
-                    key = "delete",
-                    title = stringResource(CommonR.string.profiles_delete_option),
-                    subtitle = stringResource(CommonR.string.profiles_delete_body),
-                    onClick = { viewModel.confirmDelete() },
-                ),
-                TvDialogOption(
-                    key = "cancel",
-                    title = stringResource(CommonR.string.common_cancel),
-                    onClick = { viewModel.dismissDelete() },
+            message = stringResource(CommonR.string.profiles_delete_body),
+            onDismissRequest = viewModel::dismissDelete,
+            actions = listOf(
+                TvDialogAction(label = stringResource(CommonR.string.common_cancel), onClick = viewModel::dismissDelete),
+                TvDialogAction(
+                    label = stringResource(CommonR.string.profiles_delete_option),
+                    onClick = viewModel::confirmDelete,
+                    style = TvDialogActionStyle.Destructive,
                 ),
             ),
-            onDismiss = { viewModel.dismissDelete() },
-            initialFocusKey = "cancel",
+            glass = true,
         )
     }
 }
