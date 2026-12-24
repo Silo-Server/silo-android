@@ -1888,8 +1888,11 @@ class TvPlayerViewModel(
      * per-item subtitle preference is held back here. An automatic pick must
      * never be written back as though the viewer had made it; the next explicit
      * selection clears this and persists normally.
+     *
+     * Off until a plan arrives, then the plan's own subtitle until the tracks
+     * land: leaving before anything was decided is not a pick either.
      */
-    private var autoSelectedSubtitleIdentity: SubtitleIdentity? = null
+    private var autoSelectedSubtitleIdentity: SubtitleIdentity? = SubtitleIdentity.Off
 
     /** True from issuing an automatic selection until the adapter commits it. */
     private var autoSubtitleSelectionInFlight = false
@@ -3302,7 +3305,6 @@ class TvPlayerViewModel(
         // own file: an earlier automatic Off left text disabled, and only a new
         // decision mounts the subtitle this plan commits.
         autoTextSubtitleSelectionAttempted = false
-        autoSelectedSubtitleIdentity = null
         autoSubtitleSelectionInFlight = false
         // Cleared here and raised only if the carried choice actually RESOLVES
         // against this episode's tracks.
@@ -3707,6 +3709,9 @@ class TvPlayerViewModel(
                                         catalogOrdinal = plannedAudioOrdinal,
                                     )
                                 }
+                                // A restored preference is a pick the viewer made before.
+                                autoSelectedSubtitleIdentity = committedIdentity
+                                    .takeIf { freshRestore.resolution == null }
                                 subtitleTransactions.resetContent(
                                     context = publishedSubtitleContext,
                                     committedIdentity = committedIdentity,
@@ -4507,6 +4512,18 @@ class TvPlayerViewModel(
         "flac" -> androidx.media3.common.MimeTypes.AUDIO_FLAC
         "opus" -> androidx.media3.common.MimeTypes.AUDIO_OPUS
         else -> this?.takeIf { it.startsWith("audio/") }
+    }
+
+    /**
+     * Whether the subtitle that plays was decided by Auto, not by the viewer. A title moved
+     * here from another screen names its subtitle without saying who chose it, so it counts
+     * as automatic until the viewer picks one here.
+     */
+    private fun playsAutomaticSubtitle(state: UiState): Boolean {
+        val movedHere = launchArgs.remotePlayback
+            ?.let { it.contentId == state.contentId && !it.subtitlePicked } == true
+        return (!manualSubtitleSelectionApplied || movedHere) &&
+            autoSelectedSubtitleIdentity?.playsAs(state.committedSubtitleIdentity) == true
     }
 
     internal fun selectedSubtitleTrackIndex(state: UiState): Int? {
@@ -6064,12 +6081,8 @@ class TvPlayerViewModel(
         )
         if (identity != null) {
             _pendingRemoteSubtitleIndex.compareAndSet(index, null)
-            subtitleChoiceGeneration += 1
-            rememberSeriesSubtitleChoice(identity)
-            playbackMutationFence.beginReplan()
-            launchSubtitleTransaction(_uiState.value) {
-                subtitleTransactions.select(identity)
-            }
+            // The viewer's pick, as in this TV's own menu.
+            selectSubtitleOption(identity)
         } else {
             _pendingRemoteSubtitleIndex.value = index
         }
@@ -8710,7 +8723,9 @@ class TvPlayerViewModel(
             contentId = contentId,
             fileId = state.selectedFileId ?: state.mediaFileId,
             audio = null,
-            subtitle = selectedSubtitleTrackIndex(state),
+            // A subtitle Auto chose isn't the viewer's: the page would show it
+            // ticked as a pick and start every later play with it.
+            subtitle = selectedSubtitleTrackIndex(state).takeUnless { playsAutomaticSubtitle(state) },
             positionSeconds = state.position,
             durationSeconds = state.duration.takeIf { it > 0.0 },
         )

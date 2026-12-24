@@ -1084,6 +1084,7 @@ fun PlayerScreen(
             routeResumePositionSeconds = resumePositionOverride,
             suppressResumeRewind = remotePlayback != null,
             remoteAttempt = remotePlayback?.attempt,
+            subtitlePicked = remotePlayback?.subtitlePicked != false,
             preservePaused = remotePlayback?.paused,
             playIntent = true,
         )
