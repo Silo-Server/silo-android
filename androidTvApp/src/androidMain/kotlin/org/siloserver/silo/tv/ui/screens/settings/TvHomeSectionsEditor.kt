@@ -248,9 +248,10 @@ private fun SectionPanel(
         val target = index + offset
         if (closing || index < 0 || target !in rows.indices) return
         val lastIndex = rows.lastIndex
+        // Home's other settings sit above the rows in the same list, so ask it where the row is.
+        val listIndex = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == row.id }?.index
         editor.move(row.id, offset)
-        // The Next Up card, when shown, is the list's first item.
-        listState.keepMovedRowInView(if (state.separateNextUp != null) target + 1 else target)
+        if (listIndex != null) listState.keepMovedRowInView(listIndex + offset)
 
         scope.launch {
             val requesters = rowFocusRequesters[row.id] ?: return@launch
