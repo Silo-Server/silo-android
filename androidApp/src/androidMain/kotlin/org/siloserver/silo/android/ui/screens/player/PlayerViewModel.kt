@@ -119,6 +119,7 @@ import org.siloserver.silo.domain.player.MarkerTimeline
 import org.siloserver.silo.domain.player.NextUpPrompt
 import org.siloserver.silo.model.catalog.MarkerSegment
 import org.siloserver.silo.model.catalog.TimeRange
+import org.siloserver.silo.model.download.DownloadMediaType
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.playback.isCommittedAt
@@ -1834,6 +1835,8 @@ class PlayerViewModel(
      * finishes the title, as the server judges a streamed stop.
      */
     private var localEndCreditsStartSeconds: Double? = null
+    /** The playing download is an episode, known even without the server's details. */
+    private var localIsEpisode = false
     private val initialPlayerLoadGate = InitialPlayerLoadGate()
 
     fun claimInitialRouteLoad(): Boolean = initialPlayerLoadGate.claim()
@@ -2366,6 +2369,7 @@ class PlayerViewModel(
         finalPositionScope = null
         localPlaybackRunStartedAtMs = null
         localEndCreditsStartSeconds = null
+        localIsEpisode = false
         val loadStartPlayIntentRevision = playIntentRevision
         val newLoadJob = viewModelScope.launch {
             finalPositionScope = finalPlaybackPositionWriter.captureScope()
@@ -7539,7 +7543,8 @@ class PlayerViewModel(
     }
 
     private fun skipAutomaticNextUp(videoEnded: Boolean): Boolean {
-        if (nextUpEnabled.value || shufflePlayback != null || _uiState.value.contentType != "episode") return false
+        if (nextUpEnabled.value || shufflePlayback != null) return false
+        if (_uiState.value.contentType != "episode" && !localIsEpisode) return false
         pendingApproachingEndVideoEnded = null
         if (videoEnded) _closeOnPlaybackEnd.trySend(Unit)
         return true
@@ -8487,6 +8492,7 @@ class PlayerViewModel(
             trackChoiceOwner = localTrackChoiceOwner
             localPlaybackRunStartedAtMs = System.currentTimeMillis()
             localEndCreditsStartSeconds = offlineTracks?.endCreditsStartSeconds
+            localIsEpisode = sidecar.mediaType == DownloadMediaType.TvShow.wire
             val mountGeneration = expectNextMediaMount()
             val preservesNextUp = nextUpTransitionGate.expectMount(
                 contentId = contentId,

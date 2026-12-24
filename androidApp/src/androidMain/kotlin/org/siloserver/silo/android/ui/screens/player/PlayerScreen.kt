@@ -791,11 +791,6 @@ fun PlayerScreen(
             exitPlayer()
         }
     }
-    LaunchedEffect(Unit) {
-        viewModel.closeOnPlaybackEnd.collect {
-            if (!exitRequested) exitPlayer()
-        }
-    }
 
     // Surface transient Watch Party server rejections as a brief Toast. These
     // flow on the repository's errors stream and never eject the user. Only
@@ -922,6 +917,20 @@ fun PlayerScreen(
     LaunchedEffect(sessionPlayer, videoBackend) {
         viewModel.uiState.map { it.error != null }.distinctUntilChanged().collect { failed ->
             if (failed) clearFailedSessionStream(sessionPlayer, videoBackend?.activeMountInstanceId)
+        }
+    }
+
+    // Next episode is Off. In the background the position stops updating and
+    // composition stops, so report the end and clear the player here.
+    LaunchedEffect(Unit) {
+        viewModel.closeOnPlaybackEnd.collect {
+            if (exitRequested) return@collect
+            mediaController?.takeIf { it.mediaItemCount > 0 }
+                ?.let { viewModel.onPositionChanged(it.currentPosition, it.duration) }
+            exitPlayer()
+            stopSessionPlayerOnScreenExit(activePlayerHolder.player.value, latestVideoBackend?.activeMountInstanceId)
+            // Picture in picture would go on showing the page behind the player.
+            if (pictureInPictureCoordinator.isInPictureInPictureMode.value) activity?.moveTaskToBack(true)
         }
     }
 

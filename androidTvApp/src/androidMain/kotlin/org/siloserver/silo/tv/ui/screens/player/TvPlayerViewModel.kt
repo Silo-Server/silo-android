@@ -6480,7 +6480,15 @@ class TvPlayerViewModel(
     private fun skipAutomaticNextUp(videoEnded: Boolean): Boolean {
         if (nextUpEnabled.value || _uiState.value.shuffle != null || _uiState.value.contentType != "episode") return false
         pendingApproachingEndVideoEnded = null
-        if (videoEnded) _closeOnPlaybackEnd.trySend(Unit)
+        if (videoEnded) {
+            // An open Up Next, such as one the viewer opened, stays to choose from, as on Apple.
+            if (_uiState.value.showNextUp) {
+                cancelNextUpCountdown()
+                _uiState.update { it.copy(nextUpVideoEnded = true) }
+            } else {
+                _closeOnPlaybackEnd.trySend(Unit)
+            }
+        }
         return true
     }
 
