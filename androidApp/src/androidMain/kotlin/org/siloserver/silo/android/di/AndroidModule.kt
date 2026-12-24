@@ -10,11 +10,13 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
+import org.siloserver.silo.common.downloads.DownloadHttp
 import org.siloserver.silo.common.downloads.DownloadSubscriptionEvaluatorFactory
 import org.siloserver.silo.common.downloads.DownloadSubscriptionWorker
 import org.siloserver.silo.common.downloads.OfflineMediaResolver
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.downloads.DownloadWorker
+import org.siloserver.silo.common.downloads.withNewConnections
 import org.siloserver.silo.common.cast.SiloCastNsdBrowser
 import org.siloserver.silo.common.pairing.PairingDeviceId
 import org.siloserver.silo.common.pairing.CompanionDeviceLoginApprover
@@ -55,6 +57,7 @@ import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.CleartextOriginConsent
 import org.siloserver.silo.network.createSecureSharedPrefs
+import org.siloserver.silo.network.createSiloClient
 import org.siloserver.silo.android.push.AndroidPushRegistrar
 import org.siloserver.silo.android.push.AndroidPushTokenProvider
 import org.siloserver.silo.android.push.FirebaseAndroidPushTokenProvider
@@ -422,6 +425,16 @@ val androidModule = module {
     single { DownloadEnqueuer(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { DownloadSubscriptionEvaluatorFactory(get(), get(), get()) }
     single { org.siloserver.silo.common.downloads.DownloadWaitReasons.create(androidContext()) }
+    single(DownloadHttp) {
+        createSiloClient(
+            tokenManager = get(),
+            deviceMetadataProvider = getOrNull(),
+            diagnosticsObserver = getOrNull(),
+            cleartextOriginConsent = getOrNull(),
+            accessChangeSignals = get(),
+            http1Only = true,
+        ).withNewConnections()
+    }
     // CoroutineWorker constructed by Koin's WorkerFactory — see
     // SiloApplication.onCreate `workManagerFactory()` call.
     worker {
@@ -431,7 +444,7 @@ val androidModule = module {
             repository = get(),
             storage = get(),
             metadataStore = get(),
-            httpClient = get(),
+            httpClient = get(DownloadHttp),
             authorities = get(),
             devices = get(),
             transitions = get(),
