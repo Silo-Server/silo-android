@@ -565,8 +565,9 @@ fun AppNavigation(
     // cancelled while the server is still being checked. Ask who's watching
     // instead of leaving a profile's screens up with none open. Leave the
     // screen to a flow that chooses it itself: a notification opening its own
-    // profile, Profile Selection, "Sign out & remove server", and the PIN
-    // prompt above, which waits behind playback and reading.
+    // profile, Profile Selection, "Sign out & remove server", the switcher
+    // while it is open, Switch Profile, and the PIN prompt above, which waits
+    // behind playback and reading.
     val profileAwayTracker: ProfileAwayTracker = koinInject()
     val externalRoute by rememberUpdatedState(pendingExternalRoute)
     LaunchedEffect(navController) {
@@ -588,7 +589,8 @@ fun AppNavigation(
         merge(
             navController.currentBackStackEntryFlow,
             serverRegistry.activeAccount,
-            snapshotFlow { externalRoute },
+            snapshotFlow { externalRoute to switcherOpenOver },
+            profileSwitchTeardown.switching,
             profileAwayTracker.selectionRequired,
             signOutTeardown.removingServer,
             // Also looks again when a cast ends: until then its profile is the open one.
@@ -599,7 +601,9 @@ fun AppNavigation(
             }
             val opensOwnProfile = (externalRoute?.scope as? ExternalRouteScope.Identity)?.switchesToTile == true
             val chosenElsewhere = opensOwnProfile || profileAwayTracker.selectionRequired.value ||
-                signOutTeardown.removingServer.value || profileVerificationRecovery.pending.value != null
+                signOutTeardown.removingServer.value || profileVerificationRecovery.pending.value != null ||
+                profileSwitchTeardown.switching.value ||
+                (switcherOpenOver != null && switcherOpenOver == navController.currentBackStackEntry?.id)
             val signedIn = serverRegistry.activeAccount.value?.needsSignIn == false
             val route = navController.currentBackStackEntry?.destination?.route
             if (chosenElsewhere || !signedIn || route == null ||
