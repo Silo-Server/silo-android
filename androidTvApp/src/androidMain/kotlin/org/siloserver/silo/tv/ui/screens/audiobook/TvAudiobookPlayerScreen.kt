@@ -10,6 +10,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import android.content.ComponentName
 import android.net.Uri
@@ -48,6 +49,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -727,6 +729,8 @@ private fun TvAudiobookProgressBar(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     var preview by remember { mutableStateOf<Double?>(null) }
+    // Counts moves, so one that stays at the start or end of the book still restarts the rest.
+    var moves by remember { mutableIntStateOf(0) }
     val shown = preview ?: positionSeconds
     val fraction = (shown / durationSeconds.coerceAtLeast(1.0)).coerceIn(0.0, 1.0).toFloat()
     val trackHeight by animateDpAsState(if (isFocused) 16.dp else 10.dp, tween(150), label = "abTimelineHeight")
@@ -742,7 +746,7 @@ private fun TvAudiobookProgressBar(
         preview = null
     }
 
-    LaunchedEffect(preview) {
+    LaunchedEffect(moves) {
         if (preview != null) {
             delay(TvAudiobookScrubCommitMillis)
             commit()
@@ -765,6 +769,7 @@ private fun TvAudiobookProgressBar(
                             val move = if (event.key == Key.DirectionLeft) -step else step
                             // From the preview itself: a held key can repeat before the next frame.
                             preview = ((preview ?: positionSeconds) + move).coerceIn(0.0, durationSeconds)
+                            moves++
                         }
                         true
                     }
@@ -779,6 +784,14 @@ private fun TvAudiobookProgressBar(
                 contentDescription = positionLabel
                 stateDescription = positionState
                 progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f)
+                // For TalkBack, which moves the bar with an action instead of the keys.
+                if (durationSeconds > 0) {
+                    setProgress { target ->
+                        preview = null
+                        onSeek(target.coerceIn(0f, 1f) * durationSeconds)
+                        true
+                    }
+                }
             },
     ) {
         // Tall enough for the focused track, so focus doesn't move the labels.
