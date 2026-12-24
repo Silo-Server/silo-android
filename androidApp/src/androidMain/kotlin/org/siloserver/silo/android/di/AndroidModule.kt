@@ -640,8 +640,9 @@ val androidModule = module {
         }
     }
     single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
-    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
+    viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { DiagnosticsViewModel(get()) }
+    viewModel { org.siloserver.silo.android.auth.SignOutViewModel(get()) }
     viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }
     viewModel {

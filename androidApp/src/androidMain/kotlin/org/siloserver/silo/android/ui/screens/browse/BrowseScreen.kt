@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.browse
 
 import org.siloserver.silo.android.ui.components.SiloMenuItem
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.metadata.LocalManagement
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -282,6 +283,7 @@ fun BrowseScreen(
                         hasMore = state.hasMore,
                         onItemClick = onItemClick,
                         onLoadMore = { viewModel.loadMore() },
+                        bottomContentInset = LocalBottomChromeInset.current,
                         // Date sorts surface the sorted-by date under each card.
                         cardSubtitle = when (state.filterState.sort) {
                             "added_at" -> { item -> formatCardDate(item.addedAt, dateLocale) }

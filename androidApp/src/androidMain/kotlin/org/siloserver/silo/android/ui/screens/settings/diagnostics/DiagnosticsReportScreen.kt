@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.settings.diagnostics
 
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -100,7 +101,7 @@ fun DiagnosticsReportScreen(
             }
             else -> LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(padding),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + LocalBottomChromeInset.current),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
                 item {

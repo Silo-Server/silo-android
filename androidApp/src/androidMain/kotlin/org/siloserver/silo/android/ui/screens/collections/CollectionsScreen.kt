@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.collections
 
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.i18n.pluralStringResourceWithNames
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -94,7 +95,7 @@ fun CollectionsScreen(
                         .padding(padding),
                 ) {
                     LazyColumn(
-                        contentPadding = PaddingValues(16.dp),
+                        contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + LocalBottomChromeInset.current),
                     ) {
                         for (section in state.sections) {
                             item(key = "header:${section.groupId ?: "ungrouped"}") {

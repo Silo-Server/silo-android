@@ -24,6 +24,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.metadata.LocalManagement
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
@@ -85,6 +86,7 @@ fun SectionBrowseScreen(
                         state.items.firstOrNull { it.contentId == contentId }?.let(onItemClick)
                     },
                     onLoadMore = viewModel::loadMore,
+                    bottomContentInset = LocalBottomChromeInset.current,
                     modifier = Modifier.fillMaxSize(),
                 )
                 if (state.loadMoreError != null) {
@@ -92,7 +94,7 @@ fun SectionBrowseScreen(
                         onRetry = viewModel::loadMore,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(16.dp),
+                            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + LocalBottomChromeInset.current),
                     )
                 }
             }

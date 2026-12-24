@@ -26,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
+import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 
@@ -56,7 +58,11 @@ internal fun RequestsLargeTitlePage(
 ) {
     val density = LocalDensity.current
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + BarHeight
-    val bottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // The tab bar's height includes the system bar below it.
+    val bottomInset = maxOf(
+        WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+        LocalBottomChromeInset.current,
+    )
     val titleProgress by remember(listState, density) {
         derivedStateOf {
             if (listState.firstVisibleItemIndex > 0) {
@@ -67,6 +73,7 @@ internal fun RequestsLargeTitlePage(
             }
         }
     }
+    ReportBottomNavPageTop(listState)
     val pullState = rememberPullToRefreshState()
     Box(modifier = modifier.fillMaxSize().siloPageBackdrop()) {
         PullToRefreshBox(

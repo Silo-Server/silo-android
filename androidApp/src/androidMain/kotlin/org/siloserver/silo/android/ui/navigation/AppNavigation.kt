@@ -35,6 +35,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -270,10 +272,6 @@ private val AudiobookSessionEndingRoutes: Set<String> = setOf(
 /** Page-to-page cross-fade duration (ms). Snappier than Compose Nav's 700ms default. */
 private const val PageFadeDurationMs = 200
 
-/** Both ends of this navigation are pages of the tab bar. */
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.switchesTabs(): Boolean =
-    listOf(initialState, targetState).all { entry -> entry.destination.route?.let(::tabForRoute) != null }
-
 /** Longest the Profile Selection cover stays up while Who's Watching replaces the previous profile's screens. */
 private const val PROFILE_COVER_MAX_MS = 2_000L
 
@@ -397,7 +395,40 @@ fun AppNavigation(
             switcherOpenOver = navController.currentBackStackEntry?.id
         }
     }
-    val switchTab = rememberTabSwitch(navController) {
+    // Held while another account opens over the last one's pages, until its own
+    // page has replaced them (see LocalAccountIsChanging). Runs in the nav
+    // host's scope, so neither Back nor a newer link ends it in between and
+    // leaves those pages open under the other account.
+    val accountChange = remember { Mutex() }
+    fun changeAccount(change: suspend () -> Unit) = navScope.launch { accountChange.withLock { change() } }
+    // The switcher changes profile or account over the open pages too.
+    val accountIsChanging = remember { { accountChange.isLocked || switcherOpenOver != null || profileCover.profile != null } }
+    // Activity-scoped, so neither leaving the page that asked nor recreating the
+    // activity (a new font size does) stops a sign-out that waits on the network.
+    val signOutViewModel: org.siloserver.silo.android.auth.SignOutViewModel = koinViewModel()
+    LaunchedEffect(navController) {
+        // After a recreation the answer can already be there: let the graph be set first.
+        navController.currentBackStackEntryFlow.first()
+        signOutViewModel.signedOut.filter { it }.collect {
+            // Removing the server waits on the network once more, and a
+            // notification can open another account meanwhile. Its pages stay.
+            val anotherAccountIsOpen = serverRegistry.activeAccount.value?.needsSignIn == false
+            if (!anotherAccountIsOpen) {
+                navController.navigate(serverRegistry.routeAfterSignOut()) {
+                    popUpTo(0) { inclusive = true }
+                    launchSingleTop = true
+                }
+            }
+            signOutViewModel.onPagesClosed()
+        }
+    }
+    // The pages last swapped by a tab switch. A tab can come back with pages
+    // open in it, so their routes alone do not tell a switch from a push.
+    var lastTabSwitch by remember { mutableStateOf<Pair<String?, String?>?>(null) }
+    fun AnimatedContentTransitionScope<NavBackStackEntry>.switchesTabs(): Boolean =
+        lastTabSwitch == Pair(initialState.id, targetState.id) ||
+            listOf(initialState, targetState).all { entry -> entry.destination.route?.let(::tabForRoute) != null }
+    val switchTab = rememberTabSwitch(navController, onSwitched = { from, to -> lastTabSwitch = Pair(from, to) }) {
         serverRegistry.activeEntry.value?.let { Triple(it.id, it.accountId, it.profileId) }
     }
     val diagnosticsViewModel = koinViewModel<DiagnosticsViewModel>()
@@ -887,7 +918,7 @@ fun AppNavigation(
     // come back under it, and neither must a profile it had open: that one
     // asks for its PIN again, as Change Account makes it.
     fun leaveForActiveAccount() {
-        navScope.launch {
+        changeAccount {
             if (tokenManager.getAccessToken().isNullOrBlank()) {
                 navController.navigate(serverRegistry.routeAfterSignOut()) { popUpTo(0) { inclusive = true } }
             } else {
@@ -918,19 +949,21 @@ fun AppNavigation(
         val tileServerId = tile?.serverId
         val tileAccountId = tile?.accountId
         val tileProfileId = tile?.profileId
-        if (tileServerId != null && tileAccountId != null && tileProfileId != null) {
+        // Any other link waits as well while an account is opening: it would
+        // close again together with the last account's pages.
+        changeAccount {
+            if (tileServerId == null || tileAccountId == null || tileProfileId == null) return@changeAccount
             val destination = notificationTileSwitch.switchTo(tileServerId, tileAccountId, tileProfileId)
-            if (destination != null) {
-                clearSwitchedIdentityCaches()
-                navController.navigate(destination) {
-                    popUpTo(0) { inclusive = true }
-                    launchSingleTop = true
-                }
-                if (destination == Route.OnboardingTour.route) {
-                    navScope.launch { hydrateProfileStores() }
-                }
+                ?: return@changeAccount
+            clearSwitchedIdentityCaches()
+            navController.navigate(destination) {
+                popUpTo(0) { inclusive = true }
+                launchSingleTop = true
             }
-        }
+            if (destination == Route.OnboardingTour.route) {
+                navScope.launch { hydrateProfileStores() }
+            }
+        }.join()
         consumeExternalRouteOnce(
             pendingExternalRoute = pendingExternalRoute,
             // While Profile Selection is replacing the previous profile's
@@ -1060,6 +1093,8 @@ fun AppNavigation(
         LocalProfileSwitcher provides openSwitcher,
         LocalProfileOpeningCover provides profileCover,
         LocalTabSwitch provides switchTab,
+        LocalAccountIsChanging provides accountIsChanging,
+        LocalSignOut provides signOutViewModel::signOut,
         LocalAudiobookSession provides audiobookSession,
         LocalTabBarMotion provides tabBarMotion,
         LocalGlassBackdrop provides glassBackdrop,
@@ -1103,10 +1138,21 @@ fun AppNavigation(
             if (switchesTabs()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
         },
         exitTransition = {
-            if (switchesTabs()) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+            when {
+                switchesTabs() -> ExitTransition.None
+                // Stays whole under the page fading in, and so does the bar they share.
+                navController.sharesTabBar(below = initialState, above = targetState) -> ExitTransition.KeepUntilTransitionsFinished
+                else -> fadeOut(tween(PageFadeDurationMs))
+            }
         },
         popEnterTransition = {
-            if (switchesTabs() || detailPull?.owns(initialState) == true) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+            if (switchesTabs() || detailPull?.owns(initialState) == true ||
+                navController.sharesTabBar(below = targetState, above = initialState)
+            ) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(PageFadeDurationMs))
+            }
         },
         popExitTransition = {
             if (switchesTabs() || detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
@@ -1115,7 +1161,13 @@ fun AppNavigation(
         // rectangle. A detail page slides off the page below it instead, and
         // other pages keep the usual fades.
         predictivePopEnterTransition = {
-            if (switchesTabs() || leavesDetailPage()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+            if (switchesTabs() || leavesDetailPage() ||
+                navController.sharesTabBar(below = targetState, above = initialState)
+            ) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(PageFadeDurationMs))
+            }
         },
         predictivePopExitTransition = { swipeEdge ->
             when {
@@ -1323,7 +1375,6 @@ fun AppNavigation(
                 serverUrl = linkServerUrl,
             ).route
             val requeueRoute = pairDeviceRoute(code)
-            val pairingScope = rememberCoroutineScope()
             val pairingDone: () -> Unit = {
                 if (!navController.popBackStack()) {
                     navController.navigate(Route.Home.route) {
@@ -1336,11 +1387,10 @@ fun AppNavigation(
              * come back to [pendingCode]: signing in ends at profile selection,
              * whose popUpTo(0) wipes this destination, so the request is
              * re-queued. Sign-in runs on the active server, so a different
-             * server becomes active. Runs in the nav host's scope: it
-             * outlives this destination.
+             * server becomes active.
              */
             fun signInThenReturn(serverId: String?, pendingCode: String?) {
-                navScope.launch {
+                changeAccount {
                     val switchTo = serverId?.takeIf { it != serverRegistry.activeServerId.value }
                     if (switchTo != null) authRepository.switchToServer(switchTo)
                     onRequeueExternalRoute(pairDeviceRoute(pendingCode ?: code))
@@ -1363,14 +1413,14 @@ fun AppNavigation(
              * re-queued and comes back once that account has a profile.
              */
             fun switchAccountThenReturn(serverId: String?, pendingCode: String?, accountId: String?, startSignIn: Boolean) {
-                navScope.launch {
-                    val target = serverId ?: serverRegistry.activeServerId.value ?: return@launch
+                changeAccount {
+                    val target = serverId ?: serverRegistry.activeServerId.value ?: return@changeAccount
                     // Settings still waiting to sync go to the account they
                     // were made on, before the switch.
                     signOutTeardown.flushPendingSettings()
                     authRepository.switchToAccount(target, accountId)
                     if (serverRegistry.activeServerId.value != target || serverRegistry.activeAccountId.value != accountId) {
-                        return@launch
+                        return@changeAccount
                     }
                     clearSwitchedIdentityCaches()
                     if (accountId == null) nativeSignInCoordinator.requestAccountChoice(target, autoStart = startSignIn)
@@ -1417,7 +1467,7 @@ fun AppNavigation(
                         DevicePairingWrongServerScreen(
                             serverName = resolved.entry.displayName,
                             onSwitch = {
-                                pairingScope.launch {
+                                changeAccount {
                                     authRepository.switchToServer(resolved.entry.id)
                                     // Following a link is not choosing the
                                     // profile last open there: it needs
@@ -1644,15 +1694,7 @@ fun AppNavigation(
                 },
                 onAddServer = { navController.navigate(Route.ServerSetup.route) },
                 onSignInAgain = { openAccountSignIn() },
-                onSignOut = { removeServer ->
-                    navScope.launch {
-                        val signedOut = if (removeServer) signOutTeardown.signOutAndRemoveServer() else signOutTeardown.signOut()
-                        if (!signedOut) return@launch
-                        navController.navigate(serverRegistry.routeAfterSignOut()) {
-                            popUpTo(0) { inclusive = true }
-                        }
-                    }
-                },
+                onSignOut = signOutViewModel::signOut,
                 onPasswordChangeRequired = {
                     // The restricted session can't use any screen beneath
                     // (another server's, or Home), so this becomes the root
@@ -1671,15 +1713,7 @@ fun AppNavigation(
                         popUpTo(0) { inclusive = true }
                     }
                 },
-                onSignOut = {
-                    navScope.launch {
-                        if (!signOutTeardown.signOut()) return@launch
-                        // As the picker's Sign out: another signed-in account opens Change Account.
-                        navController.navigate(serverRegistry.routeAfterSignOut()) {
-                            popUpTo(0) { inclusive = true }
-                        }
-                    }
-                },
+                onSignOut = { signOutViewModel.signOut(removeServer = false) },
             )
         }
         composable(Route.CreateProfile.route) {
@@ -1728,23 +1762,23 @@ fun AppNavigation(
         }
 
         // ---- Main tabs ----
-        composable(Route.Home.route) {
+        composable(Route.Home.route) { entry ->
             // Publish this destination's visibility scope so poster cards in the
             // home rails can morph into the detail hero on tap.
             CompositionLocalProvider(LocalNavAnimatedVisibilityScope provides this) {
-                MainScreen(navController, Tab.Home)
+                MainScreen(navController, entry, Tab.Home)
             }
         }
-        composable(Route.Libraries.route) {
-            MainScreen(navController, Tab.Libraries)
+        composable(Route.Libraries.route) { entry ->
+            MainScreen(navController, entry, Tab.Libraries)
         }
-        composable(Route.Recommendations.route) {
-            MainScreen(navController, Tab.ForYou)
+        composable(Route.Recommendations.route) { entry ->
+            MainScreen(navController, entry, Tab.ForYou)
         }
-        composable(Route.Downloads.route) {
-            MainScreen(navController, Tab.Downloads)
+        composable(Route.Downloads.route) { entry ->
+            MainScreen(navController, entry, Tab.Downloads)
         }
-        composable(Route.Inbox.route) {
+        tabPage(navController, Route.Inbox.route) {
             InboxScreen(
                 onBackClick = { navController.popBackStack() },
                 onItemClick = { contentId ->
@@ -1810,7 +1844,11 @@ fun AppNavigation(
                 }
             }
         }
-        composable(Route.Settings.route) {
+        // A new report opens once it is captured, which can be after a tab was tapped.
+        fun openDiagnosticsReport(from: NavBackStackEntry, reportId: String) {
+            if (navController.isOpen(from)) navController.navigate(Route.DiagnosticsReport(reportId).route)
+        }
+        tabPage(navController, Route.Settings.route) { entry ->
             SettingsScreen(
                 onOpenGeneral = { navController.navigate(Route.SettingsGeneral.route) },
                 onOpenInterface = { navController.navigate(Route.SettingsInterface.route) },
@@ -1828,58 +1866,52 @@ fun AppNavigation(
                 // The open account's picker: push pending settings,
                 // leave the shell, then drop the per-profile caches.
                 onSwitchProfile = switchProfile,
-                onReportSelected = { reportId ->
-                    navController.navigate(Route.DiagnosticsReport(reportId).route)
-                },
-                onLoggedOut = {
-                    navController.navigate(serverRegistry.routeAfterSignOut()) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                },
+                onReportSelected = { reportId -> openDiagnosticsReport(entry, reportId) },
+                onSignOut = { signOutViewModel.signOut(removeServer = false) },
                 onBackClick = { navController.popBackStack() },
             )
         }
         // Settings sub-pages share the overview's view model, so the value a
         // page changes is the value its overview row shows on the way back.
-        composable(Route.SettingsGeneral.route) { entry ->
+        tabPage(navController, Route.SettingsGeneral.route) { entry ->
             SettingsGeneralRoute(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SettingsInterface.route) { entry ->
+        tabPage(navController, Route.SettingsInterface.route) { entry ->
             SettingsInterfaceScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SettingsPlayback.route) { entry ->
+        tabPage(navController, Route.SettingsPlayback.route) { entry ->
             SettingsPlaybackScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
                 onOpenAdvanced = { navController.navigate(Route.SettingsPlaybackAdvanced.route) },
             )
         }
-        composable(Route.SettingsPlaybackAdvanced.route) { entry ->
+        tabPage(navController, Route.SettingsPlaybackAdvanced.route) { entry ->
             SettingsPlaybackAdvancedScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SettingsSubtitles.route) { entry ->
+        tabPage(navController, Route.SettingsSubtitles.route) { entry ->
             SettingsSubtitlesScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SettingsDownloads.route) { entry ->
+        tabPage(navController, Route.SettingsDownloads.route) { entry ->
             SettingsDownloadsScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 downloadsViewModel = koinViewModel(),
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SettingsAccountServer.route) { entry ->
+        tabPage(navController, Route.SettingsAccountServer.route) { entry ->
             SettingsAccountServerScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 signInViewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
@@ -1890,55 +1922,54 @@ fun AppNavigation(
                 onOpenExternalSignIn = { navController.navigate(Route.SettingsExternalSignIn.route) },
             )
         }
-        composable(Route.SettingsExternalSignIn.route) { entry ->
+        tabPage(navController, Route.SettingsExternalSignIn.route) { entry ->
             SettingsExternalSignInScreen(
                 signInViewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SettingsSupportAbout.route) { entry ->
+        tabPage(navController, Route.SettingsSupportAbout.route) { entry ->
             SettingsSupportAboutScreen(
                 diagnosticsViewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
-                onReportSelected = { reportId ->
-                    navController.navigate(Route.DiagnosticsReport(reportId).route)
-                },
+                onReportSelected = { reportId -> openDiagnosticsReport(entry, reportId) },
                 onOpenAcknowledgements = { navController.navigate(Route.SettingsAcknowledgements.route) },
             )
         }
-        composable(Route.SettingsAcknowledgements.route) {
+        tabPage(navController, Route.SettingsAcknowledgements.route) {
             SettingsAcknowledgementsScreen(
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SettingsNotifications.route) { entry ->
+        tabPage(navController, Route.SettingsNotifications.route) { entry ->
             SettingsNotificationsScreen(
                 viewModel = koinViewModel(viewModelStoreOwner = settingsOwner(navController, entry)),
                 onBackClick = { navController.popBackStack() },
             )
         }
-        composable(Route.SettingsProfileSelection.route) {
+        tabPage(navController, Route.SettingsProfileSelection.route) {
             SettingsProfileSelectionScreen(onBackClick = { navController.popBackStack() })
         }
-        composable(Route.Diagnostics.route) {
+        tabPage(navController, Route.Diagnostics.route) { entry ->
             DiagnosticsSettingsScreen(
                 onBackClick = { navController.popBackStack() },
-                onReportSelected = { reportId ->
-                    navController.navigate(Route.DiagnosticsReport(reportId).route)
-                },
+                onReportSelected = { reportId -> openDiagnosticsReport(entry, reportId) },
             )
         }
-        composable(
+        tabPage(
+            navController,
             route = Route.DiagnosticsReport.ROUTE,
             arguments = listOf(navArgument("reportId") { type = NavType.StringType }),
         ) { backStackEntry ->
             DiagnosticsReportScreen(
                 reportId = backStackEntry.arguments?.getString("reportId").orEmpty(),
-                onBackClick = { navController.popBackStack() },
+                // Also when the report is deleted, which can be after a tab was tapped.
+                onBackClick = { if (navController.isOpen(backStackEntry)) navController.popBackStack() },
             )
         }
         remoteDestination(navController)
-        composable(
+        tabPage(
+            navController,
             route = Route.Search.ROUTE,
             arguments = listOf(
                 navArgument("mediaType") {
@@ -1980,7 +2011,7 @@ fun AppNavigation(
         val openRequestLibraryItem: (String) -> Unit = { contentId ->
             navController.navigate(Route.ItemDetail(contentId).route)
         }
-        composable(Route.Requests.route) {
+        tabPage(navController, Route.Requests.route) {
             RequestsScreen(
                 onBackClick = { navController.popBackStack() },
                 onMyRequestsClick = { navController.navigate(Route.MyRequests.route) },
@@ -1989,7 +2020,8 @@ fun AppNavigation(
                 onDiscoverRowClick = { key, title -> navController.navigate(Route.RequestDiscoverRow(key, title).route) },
             )
         }
-        composable(
+        tabPage(
+            navController,
             route = Route.RequestDiscoverRow.ROUTE,
             arguments = listOf(
                 navArgument("key") { type = NavType.StringType },
@@ -2004,7 +2036,7 @@ fun AppNavigation(
                 onLibraryItemClick = openRequestLibraryItem,
             )
         }
-        composable(Route.MyRequests.route) {
+        tabPage(navController, Route.MyRequests.route) {
             MyRequestsScreen(
                 onBackClick = { navController.popBackStack() },
                 onRequestDetailClick = openRequestDetail,
@@ -2031,7 +2063,8 @@ fun AppNavigation(
         }
 
         // ---- Browse / Catalog ----
-        composable(
+        tabPage(
+            navController,
             route = Route.Browse.ROUTE,
             arguments = listOf(
                 navArgument("libraryId") {
@@ -2059,6 +2092,7 @@ fun AppNavigation(
         detailPage(
             detailPull,
             route = Route.CollectionDetail.ROUTE,
+            insideTabs = navController,
             arguments = listOf(
                 navArgument("collectionId") { type = NavType.StringType },
                 navArgument("libraryId") {
@@ -2095,7 +2129,8 @@ fun AppNavigation(
             )
         }
 
-        composable(
+        tabPage(
+            navController,
             route = Route.SectionBrowse.ROUTE,
             arguments = listOf(
                 navArgument("sectionId") { type = NavType.StringType },
@@ -2367,7 +2402,8 @@ fun AppNavigation(
         }
 
         // ---- Watch Party ----
-        composable(
+        tabPage(
+            navController,
             route = Route.WatchPartyHub.ROUTE,
             arguments = listOf(
                 navArgument(Route.WatchPartyHub.ARG_INVITE) {
@@ -2499,6 +2535,7 @@ fun AppNavigation(
         detailPage(
             detailPull,
             route = Route.PersonDetail.ROUTE,
+            insideTabs = navController,
             arguments = listOf(
                 navArgument("personId") { type = NavType.LongType },
             ),
@@ -2617,7 +2654,7 @@ fun AppNavigation(
         }
 
         // ---- Personal data ----
-        composable(Route.Favorites.route) {
+        tabPage(navController, Route.Favorites.route) {
             FavoritesScreen(
                 onBackClick = { navController.popBackStack() },
                 onItemClick = { contentId ->
@@ -2625,7 +2662,7 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.Watchlist.route) {
+        tabPage(navController, Route.Watchlist.route) {
             WatchlistScreen(
                 onBackClick = { navController.popBackStack() },
                 onItemClick = { contentId ->
@@ -2633,7 +2670,7 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.PersonalLists.route) {
+        tabPage(navController, Route.PersonalLists.route) {
             PersonalListsScreen(
                 onBackClick = { navController.popBackStack() },
                 onItemClick = { contentId ->
@@ -2641,10 +2678,10 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.Calendar.route) {
-            MainScreen(navController, Tab.Calendar)
+        composable(Route.Calendar.route) { entry ->
+            MainScreen(navController, entry, Tab.Calendar)
         }
-        composable(Route.History.route) {
+        tabPage(navController, Route.History.route) {
             HistoryScreen(
                 onBackClick = { navController.popBackStack() },
                 onItemClick = { contentId ->
@@ -2652,7 +2689,7 @@ fun AppNavigation(
                 },
             )
         }
-        composable(Route.Collections.route) {
+        tabPage(navController, Route.Collections.route) {
             CollectionsScreen(
                 onBackClick = { navController.popBackStack() },
                 onCollectionClick = { collectionId ->
@@ -2705,21 +2742,13 @@ fun AppNavigation(
                 canManageConsent = !diagnosticsState.isChild,
             )
         }
-        // Menu-less routes (detail screens etc.) get the cast bar as a bottom
-        // overlay, in the same glass capsule. Tab routes render it inside
-        // MainScreen's Scaffold, stacked above the nav menu (iOS placement);
-        // the full remote and the local player own their whole screen.
+        // Pages without the tab bar (titles etc.) get the cast bar as a bottom
+        // overlay, in the same glass capsule. The others show it above their
+        // tabs (iOS placement); the full remote and the local player own their
+        // whole screen.
         val currentRoute = currentEntry?.destination?.route
-        val castBarInlineRoutes = setOf(
-            Route.Home.route,
-            Route.Libraries.route,
-            Route.Recommendations.route,
-            Route.Downloads.route,
-            Route.Calendar.route,
-            Route.SiloCastRemote.route,
-            Route.Player.ROUTE,
-        )
-        if (currentRoute !in castBarInlineRoutes) {
+        val showsTabBar = currentEntry?.let(navController::tabOfPage) != null
+        if (!showsTabBar && currentRoute != Route.SiloCastRemote.route && currentRoute != Route.Player.ROUTE) {
             SiloCastMiniBar(
                 controller = siloCastController,
                 onOpenRemote = { navController.navigate(Route.SiloCastRemote.route) },
@@ -2729,18 +2758,11 @@ fun AppNavigation(
         }
 
         // Google Cast (Chromecast) mini controller — app-wide except the player,
-        // which shows the full cast takeover overlay instead. On tab routes it
-        // stacks above MainScreen's bottom nav menu.
+        // which shows the full cast takeover overlay instead. It stacks above
+        // the tab bar on pages that have one.
         val googleCastManager: SiloCastSessionManager = koinInject()
         val googleCastState by googleCastManager.castState.collectAsState()
         if (googleCastState.isConnected && currentRoute != Route.Player.ROUTE) {
-            val tabRoutes = setOf(
-                Route.Home.route,
-                Route.Libraries.route,
-                Route.Recommendations.route,
-                Route.Downloads.route,
-                Route.Calendar.route,
-            )
             // Profile-wide video intervals; the mini bar's 30s/30s on older servers.
             val castSeekIntervals = rememberVideoSeekIntervals(GOOGLE_CAST_LEGACY_SEEK_INTERVALS)
             GoogleCastMiniBar(
@@ -2755,7 +2777,7 @@ fun AppNavigation(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(bottom = if (currentRoute in tabRoutes) 80.dp else 0.dp),
+                    .padding(bottom = if (showsTabBar) 80.dp else 0.dp),
             )
         }
 

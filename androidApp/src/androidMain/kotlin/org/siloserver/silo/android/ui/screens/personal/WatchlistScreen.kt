@@ -31,7 +31,7 @@ fun WatchlistScreen(
         val query = controls.currentQuery()
         WatchlistGridContent(
             onItemClick = onItemClick,
-            contentPadding = padding,
+            contentPadding = padding.withTabBarRoom(),
             query = query,
             header = { state -> PersonalListControlsRow(controls = controls, total = state.total) },
         )

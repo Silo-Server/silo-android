@@ -195,7 +195,8 @@ private fun SectionPagesDialog(
 
     Dialog(
         onDismissRequest = ::close,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        // Covers the strips behind the system bars too: a page inside a tab draws there.
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize().theatreGlassCanvas(),
