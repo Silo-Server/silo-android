@@ -90,6 +90,7 @@ import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.android.ui.screens.libraries.libraryIcon
 import org.siloserver.silo.android.ui.screens.settings.SettingsSectionCard
 import org.siloserver.silo.android.ui.screens.settings.SettingsSegmentedRow
+import org.siloserver.silo.android.ui.screens.settings.SettingsSwitchRow
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.pluralStringResourceWithNames
 import org.siloserver.silo.common.i18n.sectionTitle
@@ -98,6 +99,8 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.ui.settings.description
+import org.siloserver.silo.common.ui.settings.label
 import org.siloserver.silo.common.ui.settings.rememberSectionLibraries
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
 import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
@@ -108,6 +111,7 @@ import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel
+import org.siloserver.silo.viewmodel.HomeSwitch
 
 /** One editor per profile page. The server saves changes as they are made. */
 @Composable
@@ -250,6 +254,8 @@ private fun SectionPagesDialog(
                                 libraryName = libraries.find { it.id == selectedId }?.name,
                                 separateNextUp = state.separateNextUp,
                                 onToggleNextUp = editor::toggleNextUp,
+                                switches = state.switches,
+                                onSetSwitch = editor::setSwitch,
                                 previews = state.previews,
                                 enabled = !state.isLoading && !closeAfterSave,
                                 saving = state.pendingSaves > 0,
@@ -315,6 +321,8 @@ private fun HomeSectionReorderList(
     libraryName: String?,
     separateNextUp: Boolean?,
     onToggleNextUp: () -> Unit,
+    switches: Map<HomeSwitch, Boolean>,
+    onSetSwitch: (HomeSwitch, Boolean) -> Unit,
     draggingId: String?,
     onDraggingIdChange: (String?) -> Unit,
     onReorder: (List<String>, List<String>) -> Unit,
@@ -360,6 +368,22 @@ private fun HomeSectionReorderList(
                         enabled = enabled && !saving && draggingId == null,
                         showDivider = false,
                     )
+                }
+            }
+        }
+        if (switches.isNotEmpty()) {
+            item {
+                SettingsSectionCard {
+                    switches.entries.forEachIndexed { index, (switch, on) ->
+                        SettingsSwitchRow(
+                            label = stringResource(switch.label),
+                            description = stringResource(switch.description),
+                            checked = on,
+                            onCheckedChange = { onSetSwitch(switch, it) },
+                            enabled = enabled && draggingId == null,
+                            showDivider = index > 0,
+                        )
+                    }
                 }
             }
         }
