@@ -112,8 +112,10 @@ import org.siloserver.silo.common.player.VideoRouteReturn
 import org.siloserver.silo.common.player.video.SERVER_TERMINAL_FALLBACK_MESSAGE
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
 import org.siloserver.silo.common.player.video.terminalUserMessageRes
+import org.siloserver.silo.common.settings.DeviceCaptions
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
+import org.siloserver.silo.common.settings.subtitleLanguage
 import org.siloserver.silo.common.player.BufferingQualityPlayerAdapter
 import org.siloserver.silo.common.player.awaitNetworkRetry
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
@@ -229,6 +231,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -244,6 +247,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 
 /**
  * Always-on tag for subtitle-ownership anomalies.
@@ -610,6 +614,8 @@ internal fun resolveTvAutoSubtitleIdentity(
      * mounted selection when unknown.
      */
     intendedAudioLanguage: String? = null,
+    /** See [AutoSubtitleContext.captionLanguage]. */
+    captionLanguage: String? = null,
 ): SubtitleIdentity {
     val context = AutoSubtitleContext(
         preferredLanguage = preferredLanguage,
@@ -618,6 +624,7 @@ internal fun resolveTvAutoSubtitleIdentity(
         audioLanguage = intendedAudioLanguage?.takeIf { it.isNotBlank() }
             ?: audioTracks.firstOrNull { it.isSelected }?.language,
         trackSignature = trackSignature,
+        captionLanguage = captionLanguage,
     )
     if (subtitleRows.isNotEmpty()) {
         val winner = resolveAutoSubtitle(
@@ -2438,6 +2445,23 @@ class TvPlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     val matchContentFrameRate: StateFlow<Boolean> = playerSettingsStore.matchContentFrameRateFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    /** Android's caption preferences while Silo follows them; null otherwise. */
+    val deviceCaptions: StateFlow<DeviceCaptions?> = playerSettingsStore.followedDeviceCaptionsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    // Below the property it reads: a launch on the main thread starts at once.
+    init {
+        viewModelScope.launch {
+            deviceCaptions.map { it?.subtitleLanguage }.distinctUntilChanged().drop(1).collectLatest {
+                // A switch already on its way settles first, so this change isn't
+                // lost; the yield lets the call that settled it return.
+                _uiState.first { !it.isLoading && it.pendingSubtitleIdentity == null }
+                yield()
+                reapplyAutomaticSubtitle()
+            }
+        }
+    }
+
     // Effective = custom appearance unless "Match Device Settings" is on
     // (then the OS captioning style, tvOS parity).
     val subtitleAppearance: StateFlow<SubtitleAppearance> = playerSettingsStore.effectiveSubtitleAppearanceFlow
@@ -7023,7 +7047,18 @@ class TvPlayerViewModel(
         // Media3, which is how "Auto - <external SRT>" started playing the
         // embedded PGS track instead. The adapter mounts the winner if it is
         // not mounted yet — a legitimate replan for a launch nobody decided.
-        val identity = resolveTvAutoSubtitleIdentity(
+        val identity = automaticSubtitle(audio, subtitle, state)
+        autoTextSubtitleSelectionAttempted = true
+        SubDiag.log("AUTO subtitle -> $identity")
+        applyAutomaticSubtitleSelection(identity, state)
+    }
+
+    private fun automaticSubtitle(
+        audio: List<PlayerTrackEntry>,
+        subtitle: List<PlayerTrackEntry>,
+        state: UiState,
+    ): SubtitleIdentity =
+        resolveTvAutoSubtitleIdentity(
             audioTracks = audio,
             subtitleTracks = subtitle,
             subtitleRows = state.subtitleUrls,
@@ -7034,10 +7069,19 @@ class TvPlayerViewModel(
             intendedAudioLanguage = state.desiredAudioOrdinal
                 ?.let { catalogAudioTracks(state).getOrNull(it) }
                 ?.language,
+            captionLanguage = deviceCaptions.value?.subtitleLanguage,
         )
-        autoTextSubtitleSelectionAttempted = true
-        SubDiag.log("AUTO subtitle -> $identity")
-        applyAutomaticSubtitleSelection(identity, state)
+
+    /**
+     * Captions were switched on or off, or to another language, in Android
+     * while this plays: Auto decides again, unless the viewer picked the
+     * subtitle.
+     */
+    private fun reapplyAutomaticSubtitle() {
+        val state = _uiState.value
+        if (state.isLoading || !playsAutomaticSubtitle(state)) return
+        val identity = automaticSubtitle(state.audioTracks, state.subtitleTracks, state)
+        if (!identity.playsAs(state.committedSubtitleIdentity)) applyAutomaticSubtitleSelection(identity, state)
     }
 
     /**

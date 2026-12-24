@@ -35,6 +35,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.toColorInt
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.theme.SettingsDimens
+import org.siloserver.silo.common.settings.DeviceCaptions
+import org.siloserver.silo.common.ui.DeviceCaptionPreview
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.player.ArabicSubtitleTypeface
@@ -58,6 +60,7 @@ import org.siloserver.silo.model.settings.pointSize
 @Composable
 fun PinnedSubtitlePreview(
     appearance: SubtitleAppearance,
+    deviceCaptions: DeviceCaptions?,
     brightness: Int,
     previewRange: SubtitleDynamicRange,
     onPreviewRangeChanged: (SubtitleDynamicRange) -> Unit,
@@ -66,7 +69,9 @@ fun PinnedSubtitlePreview(
 ) {
     val previewText = stringResource(CommonR.string.settings_subtitles_preview)
     val safe = appearance.sanitized()
-    val fontFamily = ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
+    val device = remember(deviceCaptions) { deviceCaptions?.let(::DeviceCaptionPreview) }
+    val fontFamily = device?.fontFamily
+        ?: ArabicSubtitleTypeface.previewFontFamily(LocalContext.current, safe.fontFamily, previewText)
     val fontSize = (safe.fontSize.pointSize * 0.36).sp
     val foreground = previewColor(safe.fontColor).copy(alpha = safe.textOpacity.coerceIn(1, 100) / 100f)
         .withSubtitleBrightness(brightness)
@@ -79,7 +84,7 @@ fun PinnedSubtitlePreview(
     val shadow = if (safe.backgroundStyle == SubtitleBackgroundStylePreset.Shadow) {
         Shadow(color = Color.Black, blurRadius = 6f)
     } else {
-        null
+        device?.shadow
     }
 
     val shape = RoundedCornerShape(SettingsDimens.groupRadius)
@@ -131,6 +136,7 @@ fun PinnedSubtitlePreview(
                             },
                         )
                         .clip(RoundedCornerShape(4.dp))
+                        .then(device?.window?.let { Modifier.background(it).padding(5.dp) } ?: Modifier)
                         .background(boxColor)
                         .padding(horizontal = if (boxed) 8.dp else 0.dp, vertical = if (boxed) 3.dp else 0.dp),
                     contentAlignment = Alignment.Center,
@@ -257,6 +263,8 @@ fun SubtitleAppearanceControlsSection(
             label = stringResource(CommonR.string.settings_subtitles_useSystemCaptions),
             checked = subtitleMatchesDevice,
             onCheckedChange = onSubtitleMatchesDeviceChanged,
+            description = stringResource(CommonR.string.settings_subtitles_followsDeviceCaptions)
+                .takeIf { subtitleMatchesDevice },
             showDivider = false,
         )
 

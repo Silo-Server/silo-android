@@ -447,6 +447,7 @@ fun TvPlayerScreen(
     // The buffering pill's focused action, if any: root Select acts on it.
     var bufferingPillFocusedAction by remember { mutableStateOf<TvBufferingPillAction?>(null) }
     val subtitleAppearance by viewModel.subtitleAppearance.collectAsState()
+    val deviceCaptions by viewModel.deviceCaptions.collectAsState()
     val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
     val subtitleTextOpacitySupported by viewModel.subtitleTextOpacitySupported.collectAsState()
     val brightnessState = viewModel.subtitleBrightnessState
@@ -2595,6 +2596,7 @@ fun TvPlayerScreen(
     LaunchedEffect(
         playerViewRef,
         subtitleAppearance,
+        deviceCaptions,
         subtitleBrightness,
         sessionPlayer,
         state.videoFillMode,
@@ -2608,7 +2610,7 @@ fun TvPlayerScreen(
             bottomFraction = (state.playbackPlan?.source?.letterboxBottomFraction ?: 0.0).toFloat(),
         )
         subtitleManager.titleSafeFraction = 0.05f
-        subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
+        subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness, deviceCaptions?.style)
     }
 
     // While the controls are up the cue rises above them (they reach ~207dp

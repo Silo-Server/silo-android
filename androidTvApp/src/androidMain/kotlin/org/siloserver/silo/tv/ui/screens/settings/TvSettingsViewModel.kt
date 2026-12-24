@@ -3,6 +3,7 @@ package org.siloserver.silo.tv.ui.screens.settings
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.common.settings.DeviceCaptions
 import org.siloserver.silo.common.direct.SiloDirect
 import org.siloserver.silo.common.settings.AdvisoryAgeState
 import org.siloserver.silo.common.settings.AdvisoryAgeStore
@@ -189,6 +190,8 @@ class TvSettingsViewModel(
         // Profile Selection (tvOS General → PROFILE AT LAUNCH), device-wide.
         val profileLaunchBehavior: ProfileLaunchBehavior = ProfileLaunchBehavior.Automatic,
         val subtitleMatchesDevice: Boolean = false,
+        /** Android's caption preferences while [subtitleMatchesDevice] is on. */
+        val deviceCaptions: DeviceCaptions? = null,
         val dvProfile7HDR10Fallback: Boolean = false,
         val forceHdrPassthrough: Boolean = false,
         val trueBlackBars: Boolean = false,
@@ -584,6 +587,11 @@ class TvSettingsViewModel(
         viewModelScope.launch {
             playerSettingsStore.subtitleUsesDeviceOverrideFlow.collect { enabled ->
                 _uiState.update { it.copy(subtitleUsesDeviceOverride = enabled) }
+            }
+        }
+        viewModelScope.launch {
+            playerSettingsStore.followedDeviceCaptionsFlow.collect { captions ->
+                _uiState.update { it.copy(deviceCaptions = captions) }
             }
         }
         viewModelScope.launch {

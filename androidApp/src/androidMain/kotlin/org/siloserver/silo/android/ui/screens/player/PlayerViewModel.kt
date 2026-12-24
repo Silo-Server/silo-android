@@ -91,9 +91,11 @@ import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
 import org.siloserver.silo.common.player.video.VideoPlayerUiState
 import org.siloserver.silo.common.player.video.serverTerminalUserMessage
 import org.siloserver.silo.common.player.video.terminalUserMessageRes
+import org.siloserver.silo.common.settings.DeviceCaptions
 import org.siloserver.silo.common.settings.LetterboxExpansion
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
+import org.siloserver.silo.common.settings.subtitleLanguage
 import org.siloserver.silo.common.player.BufferingQualityPlayerAdapter
 import org.siloserver.silo.common.player.awaitNetworkRetry
 import org.siloserver.silo.common.player.asPlaybackEventSink
@@ -137,6 +139,7 @@ import org.siloserver.silo.model.playback.withCarriedSeriesTrackChoices
 import org.siloserver.silo.model.playback.withPick
 import org.siloserver.silo.model.playback.CommittedSubtitle
 import org.siloserver.silo.model.playback.SubtitleIdentity
+import org.siloserver.silo.model.playback.SubtitleTrackSignature
 import org.siloserver.silo.model.playback.isLocalDownloadedSubtitle
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.mergeDownloadedSubtitles
@@ -224,6 +227,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -231,6 +235,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.siloserver.silo.playback.orNullIfBlank
 import java.util.concurrent.atomic.AtomicBoolean
 import org.siloserver.silo.common.i18n.UiText
@@ -1621,6 +1626,23 @@ class PlayerViewModel(
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
     val dolbyVisionEnabled: StateFlow<Boolean> = playerSettingsStore.dolbyVisionEnabledFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    /** Android's caption preferences while Silo follows them; null otherwise. */
+    val deviceCaptions: StateFlow<DeviceCaptions?> = playerSettingsStore.followedDeviceCaptionsFlow
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    // Below the property it reads: a launch on the main thread starts at once.
+    init {
+        viewModelScope.launch {
+            deviceCaptions.map { it?.subtitleLanguage }.distinctUntilChanged().drop(1).collectLatest {
+                // A switch already on its way settles first, so this change isn't
+                // lost; the yield lets the call that settled it return.
+                _uiState.first { !it.isLoading && it.pendingSubtitleIdentity == null }
+                yield()
+                reapplyAutomaticSubtitle()
+            }
+        }
+    }
+
     // Effective = custom appearance unless "Match Device Settings" is on
     // (then the OS captioning style, tvOS parity).
     val subtitleAppearance: StateFlow<SubtitleAppearance> = playerSettingsStore.effectiveSubtitleAppearanceFlow
@@ -2831,6 +2853,7 @@ class PlayerViewModel(
                 subtitleMode = playbackState.preferredSubtitleMode,
                 showForcedSubtitles = playbackState.showForcedSubtitles,
                 trackSignature = seriesSubtitleSignature,
+                captionLanguage = deviceCaptions.value?.subtitleLanguage,
             )
         } else {
             MobileSubtitleAutoSelection.NoChange
@@ -2970,6 +2993,21 @@ class PlayerViewModel(
                 context = mobileSubtitleContext(mountedState),
                 committedIdentity = committedIdentity,
             )
+            automaticSubtitleRules = AutomaticSubtitleRules(
+                contentId = playbackState.contentId,
+                preferences = OfflineSubtitlePreferences(
+                    preferredLanguage = playbackState.preferredTextLanguage,
+                    mode = playbackState.preferredSubtitleMode,
+                    showForced = playbackState.showForcedSubtitles,
+                ),
+                trackSignature = seriesSubtitleSignature,
+            )
+            // A pick this device remembered for the file is the viewer's too.
+            if (!isSessionRenewal && requestedCommittedSubtitleIndex == null) {
+                freshSubtitleRestore.persistedSelectionIdentity?.let {
+                    chosenSubtitles[playbackState.contentId] = ChosenSubtitle(mountedState.mediaFileId, it)
+                }
+            }
             if (explicitSubtitlePickResolved && openedWithSubtitlePick) {
                 chosenSubtitles[playbackState.contentId] = ChosenSubtitle(mountedState.mediaFileId, committedIdentity)
             }
@@ -8565,6 +8603,7 @@ class PlayerViewModel(
                 subtitleRefreshNonce = 0,
                 )
             }
+            automaticSubtitleRules = AutomaticSubtitleRules(contentId, subtitlePreferences, trackSignature = null)
             localSubtitleState = LocalSubtitleState(
                 contentId = contentId,
                 mountGeneration = mountGeneration,
@@ -8709,6 +8748,7 @@ class PlayerViewModel(
             preferredLanguage = preferences.preferredLanguage,
             subtitleMode = preferences.mode,
             showForcedSubtitles = preferences.showForced,
+            captionLanguage = deviceCaptions.value?.subtitleLanguage,
         )
         return when (selection) {
             is MobileSubtitleAutoSelection.Select ->
@@ -8717,6 +8757,43 @@ class PlayerViewModel(
             MobileSubtitleAutoSelection.NoChange,
             -> null
         }
+    }
+
+    /** What Auto goes by for the item that plays, apart from Android's captions. */
+    private data class AutomaticSubtitleRules(
+        val contentId: String,
+        val preferences: OfflineSubtitlePreferences,
+        val trackSignature: SubtitleTrackSignature?,
+    )
+
+    private var automaticSubtitleRules: AutomaticSubtitleRules? = null
+
+    /**
+     * Captions were switched on or off, or to another language, in Android
+     * while this plays: Auto decides again, unless the viewer picked the
+     * subtitle.
+     */
+    private fun reapplyAutomaticSubtitle() {
+        val state = _uiState.value
+        val rules = automaticSubtitleRules?.takeIf { it.contentId == state.contentId } ?: return
+        if (state.isLoading || state.pendingSubtitleIdentity != null || chosenSubtitles.containsKey(state.contentId)) return
+        val selection = resolveMobileAutoSubtitleSelection(
+            audioTracks = state.audioTracks,
+            selectedAudioIndex = state.selectedAudioIndex,
+            subtitles = state.subtitleTracks,
+            preferredLanguage = rules.preferences.preferredLanguage,
+            subtitleMode = rules.preferences.mode,
+            showForcedSubtitles = rules.preferences.showForced,
+            trackSignature = rules.trackSignature,
+            captionLanguage = deviceCaptions.value?.subtitleLanguage,
+        )
+        val identity = (selection as? MobileSubtitleAutoSelection.Select)
+            ?.let { state.subtitleTracks.getOrNull(it.ordinal) }
+            ?.let(::mobileSubtitleIdentity)
+            ?: SubtitleIdentity.Off
+        if (identity.playsAs(state.committedSubtitleIdentity)) return
+        mobileSubtitleTransactions.updatePlaybackContext(mobileSubtitleContext(state))
+        mobileSubtitleTransactions.select(identity)
     }
 
     /**

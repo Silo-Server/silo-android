@@ -528,15 +528,17 @@ class AndroidPlayerSettingsStore(
     override val showAudiobooksFlow: Flow<Boolean> =
         profileScopedFlow(true) { p, s -> p.boolFor(s, PlaybackSettingsKeys.NavShowAudiobooks, true) }
 
+    override val followedDeviceCaptionsFlow: Flow<DeviceCaptions?> =
+        subtitleMatchesDeviceFlow.distinctUntilChanged().flatMapLatest { matchDevice ->
+            if (matchDevice) deviceCaptionsFlow(context) else flowOf(null)
+        }
+
     // tvOS "Match Device Settings" parity: when on, playback styling follows
     // the OS captioning preferences (CaptioningManager); the stored custom
     // appearance stays untouched underneath.
     override val effectiveSubtitleAppearanceFlow: Flow<SubtitleAppearance> =
-        kotlinx.coroutines.flow.combine(
-            subtitleAppearanceFlow,
-            subtitleMatchesDeviceFlow,
-        ) { appearance, matchDevice ->
-            if (matchDevice) deviceCaptioningAppearance(context, appearance) else appearance
+        combine(subtitleAppearanceFlow, followedDeviceCaptionsFlow) { appearance, captions ->
+            captions?.let { deviceCaptioningAppearance(it, appearance) } ?: appearance
         }
 
     override val subtitleTextOpacitySupportedFlow: Flow<Boolean> =

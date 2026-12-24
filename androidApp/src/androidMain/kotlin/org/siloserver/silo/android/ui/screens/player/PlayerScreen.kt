@@ -2189,15 +2189,16 @@ fun PlayerScreen(
                 else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
             val subtitleAppearance by viewModel.subtitleAppearance.collectAsState()
+            val deviceCaptions by viewModel.deviceCaptions.collectAsState()
             val subtitleBrightness by viewModel.subtitleBrightnessState.effectiveBrightness.collectAsState()
 
             // Re-apply user subtitle styling whenever the PlayerView mounts or the
             // appearance flow emits a new value. The PlayerView's `subtitleView`
             // is a child added on first inflation, so the apply must happen at
             // least once after the AndroidView factory runs.
-            LaunchedEffect(playerViewRef, subtitleAppearance, subtitleBrightness, sessionPlayer, resizeMode, uiState.selectedSubtitleIndex) {
+            LaunchedEffect(playerViewRef, subtitleAppearance, deviceCaptions, subtitleBrightness, sessionPlayer, resizeMode, uiState.selectedSubtitleIndex) {
                 val pv = playerViewRef ?: return@LaunchedEffect
-                subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
+                subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness, deviceCaptions?.style)
             }
 
             val activeTabletopPaneLayout = tabletopPaneLayout.takeIf {

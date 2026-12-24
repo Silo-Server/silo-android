@@ -23,6 +23,7 @@ import org.siloserver.silo.common.player.video.resolveEpisodeSubtitleIntent
 import org.siloserver.silo.common.player.video.resolveEpisodeSourceIntent
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.dolbyVisionPolicySnapshot
+import org.siloserver.silo.common.settings.subtitleLanguage
 import org.siloserver.silo.domain.settings.ProfileSettingsController
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CastMember
@@ -193,6 +194,8 @@ data class TvItemDetailUiState(
     // preference" and "" is "no subtitles"; showForced defaults to true when
     // unset, as the player state does.
     val preferredSubtitleLanguage: String? = null,
+    /** The language Android's captions are on in, while Silo follows them; null otherwise. */
+    val captionLanguage: String? = null,
     val subtitleMode: String? = null,
     val showForcedSubtitles: Boolean = true,
     /**
@@ -297,6 +300,7 @@ internal fun TvItemDetailUiState.subtitleAutoContext(
         showForced = detail?.effectiveShowForcedSubtitles ?: showForcedSubtitles,
         audioLanguage = audioLanguage,
         trackSignature = detail?.effectiveSubtitleTrackSignature,
+        captionLanguage = captionLanguage,
     )
 }
 
@@ -698,6 +702,11 @@ class TvItemDetailViewModel(
     }
 
     private fun observePreferredQuality() {
+        viewModelScope.launch {
+            playerSettingsStore.followedDeviceCaptionsFlow.collect { captions ->
+                _uiState.update { it.copy(captionLanguage = captions?.subtitleLanguage) }
+            }
+        }
         viewModelScope.launch {
             playerSettingsStore.preferredQualityFlow.collect { quality ->
                 val before = _uiState.value
