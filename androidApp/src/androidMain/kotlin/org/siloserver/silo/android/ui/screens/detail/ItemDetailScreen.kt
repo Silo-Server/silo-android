@@ -20,6 +20,7 @@ import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.parentPoster
 import org.siloserver.silo.android.ui.navigation.DetailLifecycleEffect
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
@@ -60,6 +61,7 @@ import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
 import org.siloserver.silo.android.ui.screens.downloads.openDownloadTargetInExternalApp
+import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDialog
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartyDetailActions
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
@@ -850,6 +852,33 @@ fun ItemDetailScreen(
                             seriesResume
                         }
                         val seriesTv = siloCastState.playing((selectedEpisode ?: nextEpisode)?.contentId)
+                        // An episode enters a party with the edition chosen for it on this page.
+                        val episodePartyAction: (EpisodeListItem) -> DetailPartyAction? = { episode ->
+                            partyActions.actionFor(
+                                WatchPartyItem(
+                                    contentId = episode.contentId,
+                                    contentType = "episode",
+                                    // The party item is sent to the server and shown to
+                                    // every member, so its fallback text stays English data.
+                                    title = episode.title?.takeIf { it.isNotBlank() }
+                                        ?: "Episode ${episode.episodeNumber}",
+                                    subtitle = "${detail.title} · " + EpisodeLabel.englishText(
+                                        episode.seasonNumber, episode.episodeNumber, detail.episodeLabels, episode.airDate,
+                                        EpisodeCodeStyle.Dotted,
+                                    ),
+                                    posterUrl = detail.posterUrl,
+                                    fileId = selectedEpisodeVersion?.fileId
+                                        ?.takeIf { episode.contentId == selectedEpisode?.contentId },
+                                    libraryId = libraryId,
+                                    // The series poster stands in for the episode.
+                                    spoilers = WatchPartySpoilers(
+                                        unwatchedEpisode = EpisodeSpoilers.isUnwatched(episode.userData),
+                                        posterIsEpisodeStill = false,
+                                        backdropIsEpisodeStill = false,
+                                    ),
+                                ),
+                            )
+                        }
                         SeriesDetailContent(
                             trailerFetch = state.trailerFetch,
                             onFindTrailers = viewModel::findTrailers,
@@ -1048,32 +1077,8 @@ fun ItemDetailScreen(
                             },
                             // A series enters a party through the episode Play
                             // would start: the selected one, else next up.
-                            partyAction = partyActions.actionFor(
-                                (selectedEpisode ?: nextEpisode)?.let { episode ->
-                                    WatchPartyItem(
-                                        contentId = episode.contentId,
-                                        contentType = "episode",
-                                        // The party item is sent to the server and shown to
-                                        // every member, so its fallback text stays English data.
-                                        title = episode.title?.takeIf { it.isNotBlank() }
-                                            ?: "Episode ${episode.episodeNumber}",
-                                        subtitle = "${detail.title} · " + EpisodeLabel.englishText(
-                                            episode.seasonNumber, episode.episodeNumber, detail.episodeLabels, episode.airDate,
-                                            EpisodeCodeStyle.Dotted,
-                                        ),
-                                        posterUrl = detail.posterUrl,
-                                        fileId = selectedEpisodeVersion?.fileId
-                                            ?.takeIf { episode.contentId == selectedEpisode?.contentId },
-                                        libraryId = libraryId,
-                                        // The series poster stands in for the episode.
-                                        spoilers = WatchPartySpoilers(
-                                            unwatchedEpisode = EpisodeSpoilers.isUnwatched(episode.userData),
-                                            posterIsEpisodeStill = false,
-                                            backdropIsEpisodeStill = false,
-                                        ),
-                                    )
-                                },
-                            ),
+                            partyAction = (selectedEpisode ?: nextEpisode)?.let(episodePartyAction),
+                            episodePartyAction = episodePartyAction,
                         )
                     }
 

@@ -130,6 +130,8 @@ fun SeriesDetailContent(
     isSeasonDownloaded: Boolean = false,
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
+    /** The same action for any episode, in its card's long-press menu. */
+    episodePartyAction: (EpisodeListItem) -> org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = { null },
     trailerFetch: TrailerFetchState = TrailerFetchState.Hidden,
     onFindTrailers: () -> Unit = {},
     onCollectionsChanged: () -> Unit = {},
@@ -370,6 +372,7 @@ fun SeriesDetailContent(
                     onEpisodePlayClick = onCardPlayClick,
                     onEpisodeDetailClick = onEpisodeDetailClick,
                     onEpisodeWatchedChange = onEpisodeWatchedChange,
+                    episodePartyAction = episodePartyAction,
                     // A folded episode has no card; its row is the current one.
                     highlightContentId = foldedAnchor?.contentId ?: selectedEpisodeContentId,
                     showsSeasonSelector = false,
