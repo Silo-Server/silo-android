@@ -6,9 +6,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogBoxSet
+import org.siloserver.silo.model.catalog.CatalogQueryGroup
+import org.siloserver.silo.model.catalog.CatalogQueryRule
 import org.siloserver.silo.model.catalog.Person
-import org.siloserver.silo.model.navigation.MediaMode
-import org.siloserver.silo.model.navigation.mobileMediaModeForLibraryType
+import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
+import org.siloserver.silo.model.navigation.mobileMediaModeCapabilities
+import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
@@ -31,81 +34,65 @@ import androidx.annotation.StringRes
 import org.siloserver.silo.common.R as CommonR
 
 /**
- * Media type filter for mobile search. Video intentionally maps to null
- * until the server supports a single movie-or-series query filter.
+ * What a phone search looks for. The server applies each filter, so its count
+ * and its pages are for that filter alone.
  */
-enum class MobileSearchMediaType(@StringRes val label: Int, val wire: String?) {
-    All(CommonR.string.search_filter_all, null),
-    Video(CommonR.string.search_filter_video, null),
-    Audio(CommonR.string.search_filter_audio, "audio"),
-    Reading(CommonR.string.search_filter_reading, null);
+enum class MobileSearchMediaType(
+    @StringRes val label: Int,
+    /**
+     * The server's media types this filter covers; empty searches everything.
+     * People are searched in the same types.
+     */
+    val types: List<String> = emptyList(),
+) {
+    All(CommonR.string.search_filter_all),
+    Movies(CommonR.string.search_filter_movies, listOf("movie")),
+    Series(CommonR.string.search_filter_series, listOf("series")),
+    Audiobooks(CommonR.string.search_filter_audiobooks, listOf("audiobook")),
+    Reading(CommonR.string.search_filter_reading, listOf("ebook", "manga"));
 
     companion object {
+        /** Routes keep the names of the older, wider filters. */
         fun fromRouteValue(value: String?): MobileSearchMediaType? =
             when (value?.trim()?.lowercase()) {
-                "video" -> Video
-                "audio" -> Audio
+                "audio" -> Audiobooks
                 "reading" -> Reading
-                "all" -> All
+                "all", "video" -> All
                 else -> null
             }
+
+        /** The filters that can find something in [libraries]. */
+        fun availableIn(libraries: List<UserLibrary>): List<MobileSearchMediaType> {
+            val modes = libraries.mobileMediaModeCapabilities()
+            return buildList {
+                add(All)
+                if (modes.hasVideo) {
+                    add(Movies)
+                    add(Series)
+                }
+                // Not every audio library: search has no music.
+                if (libraries.any { isAudiobookLikeLibraryType(it.type) }) add(Audiobooks)
+                if (modes.hasReading) add(Reading)
+            }
+        }
     }
 }
 
-internal fun MobileSearchMediaType.filterResults(items: List<BrowseItem>): List<BrowseItem> =
-    when (this) {
-        MobileSearchMediaType.Video -> items.filter {
-            mobileMediaModeForLibraryType(it.type) == MediaMode.Video
-        }
-        MobileSearchMediaType.Audio -> items.filter {
-            mobileMediaModeForLibraryType(it.type) == MediaMode.Audio
-        }
-        MobileSearchMediaType.Reading -> items.filter {
-            mobileMediaModeForLibraryType(it.type) == MediaMode.Reading
-        }
-        else -> items
+/** The server takes one type by name; several go as rules, any of which may match. */
+private val MobileSearchMediaType.queryGroups: List<CatalogQueryGroup>
+    get() = if (types.size < 2) {
+        emptyList()
+    } else {
+        listOf(CatalogQueryGroup(match = "any", rules = types.map { CatalogQueryRule("type", "is", it) }))
     }
 
-/**
- * People-search scopes for each filter. Audio people are audiobook authors and
- * narrators; Reading covers both ebooks and manga, which the server scopes
- * separately.
- */
+/** People-search scopes for each filter: audiobook people are authors and narrators. */
 internal val MobileSearchMediaType.peopleMediaScopes: List<String?>
-    get() = when (this) {
-        MobileSearchMediaType.All -> listOf(null)
-        MobileSearchMediaType.Video -> listOf("video")
-        MobileSearchMediaType.Audio -> listOf("audiobook")
-        MobileSearchMediaType.Reading -> listOf("ebook", "manga")
-    }
-
-private val MobileSearchMediaType.isClientFiltered: Boolean
-    get() = this != MobileSearchMediaType.All
+    get() = types.ifEmpty { listOf(null) }
 
 /** Box sets are movies; filters without movies leave them out. */
 internal val MobileSearchMediaType.includesBoxSets: Boolean
-    get() = this == MobileSearchMediaType.All || this == MobileSearchMediaType.Video
-
-internal const val MAX_FILTERED_SEARCH_PAGES = 5
-
-/**
- * Decides whether a client-filtered search should silently fetch the next
- * page because no visible results have accumulated yet. Capped at
- * [MAX_FILTERED_SEARCH_PAGES] pages per search so a query matching only
- * non-literary items cannot serially crawl the entire catalog; `hasMore`
- * stays true in the UI state, so [SearchViewModel.loadMore] continues from
- * [SearchUiState.nextOffset] on the next scroll-to-end.
- */
-internal fun shouldAutoAdvanceFilteredSearchPage(
-    isClientFiltered: Boolean,
-    visibleItemCount: Int,
-    hasMore: Boolean,
-    pagesFetched: Int,
-): Boolean =
-    isClientFiltered &&
-        visibleItemCount == 0 &&
-        hasMore &&
-        pagesFetched < MAX_FILTERED_SEARCH_PAGES
+    get() = this == MobileSearchMediaType.All || this == MobileSearchMediaType.Movies
 
 /**
  * UI state for the search screen.
@@ -128,7 +115,6 @@ data class SearchUiState(
     val searchDiagnostics: org.siloserver.silo.network.apiv2.CatalogSearchDiagnosticsV2? = null,
     val error: UiText? = null,
     val hasSearched: Boolean = false,
-    val nextOffset: Int = 0,
 )
 
 /**
@@ -195,7 +181,6 @@ class SearchViewModel(
                                 isSearching = false,
                                 error = null,
                                 hasSearched = false,
-                                nextOffset = 0,
                             )
                         }
                     } else {
@@ -257,7 +242,6 @@ class SearchViewModel(
                 total = 0,
                 error = null,
                 hasSearched = false,
-                nextOffset = 0,
             )
         }
         _queryFlow.value = ""
@@ -272,13 +256,7 @@ class SearchViewModel(
         if (query.isNotBlank() && query == lastSearchedQuery) viewModelScope.launch { performSearch(query, reset = true) }
     }
 
-    fun setAvailableModes(modes: List<MediaMode>) {
-        val types = buildList {
-            add(MobileSearchMediaType.All)
-            if (MediaMode.Video in modes) add(MobileSearchMediaType.Video)
-            if (MediaMode.Audio in modes) add(MobileSearchMediaType.Audio)
-            if (MediaMode.Reading in modes) add(MobileSearchMediaType.Reading)
-        }
+    fun setAvailableMediaTypes(types: List<MobileSearchMediaType>) {
         val current = _uiState.value
         val nextMediaType = current.mediaType.takeIf { it in types } ?: MobileSearchMediaType.All
         _uiState.update {
@@ -345,14 +323,7 @@ class SearchViewModel(
         // by the older request's results. Loading more continues the newest.
         val generation = if (reset) ++searchGeneration else searchGeneration
         if (reset) lastSearchedQuery = query
-        val currentState = _uiState.value
-        val requestedMediaType = currentState.mediaType
-        var offset = if (reset) 0 else currentState.nextOffset
-        var cursor = if (reset) null else continuation
-        var pagesFetched = 0
-        val visibleItems = mutableListOf<BrowseItem>()
-        var hasMore = false
-        var total = 0
+        val requestedMediaType = _uiState.value.mediaType
 
         _uiState.update { it.copy(isSearching = true, error = null) }
         if (reset) searchPeople(query, requestedMediaType)
@@ -367,80 +338,47 @@ class SearchViewModel(
         // The box set request ends with the search, whether a newer query or a
         // cleared field replaces it, it fails, or it answers.
         try {
-            while (true) {
-                val result = catalogRepository.browse(
-                    source = "query",
-                    query = query,
-                    mediaType = requestedMediaType.wire,
-                    continuation = cursor,
-                    limit = pageSize,
-                )
-                val latest = _uiState.value
-                if (generation != searchGeneration || latest.query != query || latest.mediaType != requestedMediaType) return
+            val result = catalogRepository.browse(
+                source = "query",
+                query = query,
+                mediaType = requestedMediaType.types.singleOrNull(),
+                queryGroups = requestedMediaType.queryGroups,
+                continuation = if (reset) null else continuation,
+                limit = pageSize,
+            )
+            val latest = _uiState.value
+            if (generation != searchGeneration || latest.query != query || latest.mediaType != requestedMediaType) return
 
-                when (result) {
-                    is ApiResult.Success -> {
-                        val response = result.data
-                        cursor = response.continuation
-                        val rawCount = response.items.size
-                        val pageVisibleItems = requestedMediaType.filterResults(response.items)
-
-                        pagesFetched += 1
-                        visibleItems += pageVisibleItems
-                        offset += rawCount
-                        hasMore = response.hasMore && rawCount > 0
-                        total = response.total
-
-                        val shouldAdvanceFilteredPage = shouldAutoAdvanceFilteredSearchPage(
-                            isClientFiltered = requestedMediaType.isClientFiltered,
-                            visibleItemCount = visibleItems.size,
-                            hasMore = hasMore,
-                            pagesFetched = pagesFetched,
+            when (result) {
+                is ApiResult.Success -> {
+                    val response = result.data
+                    // Box sets only add to the titles, so a slow answer never holds them
+                    // back for long: past the grace period this query shows none.
+                    val boxSets = withTimeoutOrNull(BOX_SET_SEARCH_GRACE_MILLIS) { boxSetsRequest?.await() }.orEmpty()
+                    val current = _uiState.value
+                    if (generation != searchGeneration || current.query != query || current.mediaType != requestedMediaType) return
+                    continuation = response.continuation
+                    _uiState.update {
+                        it.copy(
+                            isSearching = false,
+                            results = if (reset) response.items else it.results + response.items,
+                            boxSets = if (reset) boxSets else it.boxSets,
+                            hasMore = response.hasMore && response.items.isNotEmpty(),
+                            total = response.total,
+                            totalExact = response.totalExact == true,
+                            searchDiagnostics = response.searchDiagnostics,
+                            error = null,
+                            hasSearched = true,
                         )
-                        if (shouldAdvanceFilteredPage) continue
-
-                        // Box sets only add to the titles, so a slow answer never holds them
-                        // back for long: past the grace period this query shows none.
-                        val boxSets = withTimeoutOrNull(BOX_SET_SEARCH_GRACE_MILLIS) { boxSetsRequest?.await() }.orEmpty()
-                        val current = _uiState.value
-                        if (generation != searchGeneration || current.query != query || current.mediaType != requestedMediaType) return
-                        continuation = cursor
-                        _uiState.update {
-                            val nextResults = if (reset) visibleItems else it.results + visibleItems
-                            it.copy(
-                                isSearching = false,
-                                results = nextResults,
-                                boxSets = if (reset) boxSets else it.boxSets,
-                                hasMore = hasMore,
-                                total = if (requestedMediaType.isClientFiltered) nextResults.size else total,
-                                totalExact = if (requestedMediaType.isClientFiltered) !hasMore else response.totalExact == true,
-                                searchDiagnostics = response.searchDiagnostics,
-                                error = null,
-                                hasSearched = true,
-                                nextOffset = offset,
-                            )
-                        }
-                        return
                     }
-                    is ApiResult.Error -> {
-                        _uiState.update {
-                            it.copy(
-                                isSearching = false,
-                                error = result.errorText(CommonR.string.search_failed),
-                                hasSearched = true,
-                            )
-                        }
-                        return
-                    }
-                    is ApiResult.NetworkError -> {
-                        _uiState.update {
-                            it.copy(
-                                isSearching = false,
-                                error = result.errorText(CommonR.string.search_failed),
-                                hasSearched = true,
-                            )
-                        }
-                        return
+                }
+                is ApiResult.Error, is ApiResult.NetworkError -> {
+                    _uiState.update {
+                        it.copy(
+                            isSearching = false,
+                            error = result.errorText(CommonR.string.search_failed),
+                            hasSearched = true,
+                        )
                     }
                 }
             }
