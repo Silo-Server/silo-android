@@ -7858,6 +7858,7 @@ class PlayerViewModel(
         // gate stops onCleared from trying again. The replacement runs on.
         val ownedSessionId = retainedOwnedSessionId ?: _uiState.value.sessionId
         retainedOwnedSessionId = ownedSessionId
+        if (ownedSessionId != null) lifecycleTeardown.announceStop()
         viewModelScope.launch {
             mobileSubtitleTransactions.persistCommittedSelectionAndFlush()
             // Never unqualified. A null expectedSessionId disables the ownership

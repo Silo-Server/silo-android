@@ -1,6 +1,7 @@
 package org.siloserver.silo.common.player
 
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Job
 
 /**
  * Serialises one player screen's teardown of the process-scoped
@@ -30,6 +31,16 @@ class PlaybackTeardownGate(private val lifecycle: PlaybackSessionLifecycle) {
 
     private val claimed = AtomicBoolean(false)
 
+    /** Completes once the claimed stop, or the one it was handed to, has reached the server or failed. */
+    private val stopEnded = Job()
+
+    /**
+     * Call before the screen navigates away, when one of the two routes below
+     * will follow: [PlaybackSessionLifecycle.awaitPlayerExit] then waits for
+     * that stop, even if this screen is gone by the time it ends.
+     */
+    fun announceStop() = lifecycle.expectPlayerStop(stopEnded)
+
     /**
      * Ordered teardown, awaited before navigating to the next item.
      *
@@ -43,9 +54,9 @@ class PlaybackTeardownGate(private val lifecycle: PlaybackSessionLifecycle) {
     suspend fun stopOrdered(expectedSessionId: String?): Boolean {
         if (!claimed.compareAndSet(false, true)) return false
         try {
-            return lifecycle.stop(expectedSessionId = expectedSessionId)
+            return lifecycle.stop(expectedSessionId = expectedSessionId).also { stopEnded.complete() }
         } catch (t: Throwable) {
-            lifecycle.stopAsync(expectedSessionId = expectedSessionId)
+            handOver(expectedSessionId)
             throw t
         }
     }
@@ -64,8 +75,10 @@ class PlaybackTeardownGate(private val lifecycle: PlaybackSessionLifecycle) {
      * [PlaybackSessionLifecycle.acquireOwnershipEpoch].
      */
     fun stopDetached(expectedSessionId: String?) {
-        if (claimed.compareAndSet(false, true)) {
-            lifecycle.stopAsync(expectedSessionId = expectedSessionId)
-        }
+        if (claimed.compareAndSet(false, true)) handOver(expectedSessionId)
+    }
+
+    private fun handOver(expectedSessionId: String?) {
+        lifecycle.stopAsync(expectedSessionId = expectedSessionId).invokeOnCompletion { stopEnded.complete() }
     }
 }

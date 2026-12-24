@@ -209,6 +209,8 @@ class ItemDetailViewModel(
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     /** Where the player leaves the episode a series page lands on after playback. */
     private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
+    /** Waits for a closing player's last write to reach the server; false when none was closing. */
+    private val awaitPlayerExit: suspend () -> Boolean = { false },
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -1006,6 +1008,7 @@ class ItemDetailViewModel(
         trailers.pause()
         routeActive = false
         allEpisodeFileIdsJob?.cancel()
+        refreshAfterExitJob?.cancel()
     }
 
     fun onRouteResumed() {
@@ -1035,12 +1038,17 @@ class ItemDetailViewModel(
             }
             if (_uiState.value.detail?.type == "series") {
                 unsettledReturn = seriesPlaybackReturns?.take(contentId)
-                settleSeriesPlaybackReturn()
+                if (unsettledReturn != null) {
+                    settleSeriesPlaybackReturn()
+                    staleSeasonNumbers += _uiState.value.episodesBySeason.keys
+                }
             }
             // The selected episode's effective fields predate the playback;
             // the parent refresh below does not re-read them.
             refreshSelectedEpisodeDetail()
         }
+        // Asked before the reads below, so a stop landing during them still counts.
+        if (wasPaused) refreshAfterPlayerExit()
         refreshOnReturn()
         settleReturnAfterRefresh()
         // A list that settled off screen waits for the season read just
@@ -1055,6 +1063,33 @@ class ItemDetailViewModel(
                     skipSeasonNumber = request.skipSeasonNumber,
                 )
             }
+        }
+    }
+
+    /** Seasons whose rows playback may have changed since they were read; opening one reads it again. */
+    private val staleSeasonNumbers = mutableSetOf<Int>()
+
+    private var refreshAfterExitJob: Job? = null
+
+    /**
+     * The player's stop also writes watch history and marks the later episodes
+     * of a multi-episode file, and it can land after the reads of
+     * [refreshOnReturn]. Reads the page again, fresh, once it has.
+     */
+    private fun refreshAfterPlayerExit() {
+        refreshAfterExitJob?.cancel()
+        refreshAfterExitJob = viewModelScope.launch {
+            if (!awaitPlayerExit()) return@launch
+            // Loads under way finish first: a fresh read has no cache to fall
+            // back on, and its failure would undo a season switch.
+            returnSettleJob?.join()
+            while (episodeLoadJob?.isActive == true) episodeLoadJob?.join()
+            staleSeasonNumbers += _uiState.value.episodesBySeason.keys
+            quietRefresh(fresh = true)
+            // The refresh skips an episode that is still loading, and that load
+            // may have read the position from before the stop.
+            while (selectedEpisodeLoadJob?.isActive == true) selectedEpisodeLoadJob?.join()
+            refreshSelectedEpisodeDetail(fresh = true)
         }
     }
 
@@ -1302,7 +1337,7 @@ class ItemDetailViewModel(
      * for its own detail (a completed download keeps it); a transient failure
      * keeps it.
      */
-    private fun refreshSelectedEpisodeDetail() {
+    private fun refreshSelectedEpisodeDetail(fresh: Boolean = false) {
         val state = _uiState.value
         val contentId = state.selectedEpisodeContentId ?: return
         if (state.selectedEpisodeDetail == null || state.isLoadingSelectedEpisodeDetail) return
@@ -1310,7 +1345,7 @@ class ItemDetailViewModel(
         val generation = ++selectedEpisodeLoadGeneration
         selectedEpisodeLoadJob = viewModelScope.launch {
             val owner = catalogRepository.captureWatchAuthority() ?: return@launch
-            val result = catalogRepository.getItemDetail(contentId, libraryId = libraryId)
+            val result = catalogRepository.getItemDetail(contentId, libraryId = libraryId, fresh = fresh)
             fun owns() = generation == selectedEpisodeLoadGeneration &&
                 _uiState.value.selectedEpisodeContentId == contentId
             if (!owns() || !catalogRepository.isWatchAuthorityCurrent(owner) || !owns()) return@launch
@@ -1441,6 +1476,9 @@ class ItemDetailViewModel(
                     skipSeasonNumber = seasonNumber,
                 )
             }
+            if (seasonNumber in staleSeasonNumbers) {
+                loadEpisodes(seriesId, seasonNumber, forceRefresh = true, fresh = true)
+            }
             return
         }
         val descriptionRevision = episodeDescriptionRevisions[seasonNumber] ?: 0L
@@ -1464,6 +1502,7 @@ class ItemDetailViewModel(
                 is ApiResult.Success -> {
                     val episodes = withLocalProgress(result.data.episodes)
                     loadedSeasonNumber = seasonNumber
+                    staleSeasonNumbers -= seasonNumber
                     episodeRebuildGenerations[seasonNumber] = (episodeRebuildGenerations[seasonNumber] ?: 0L) + 1
                     _uiState.update {
                         val current = it.episodesBySeason[seasonNumber].orEmpty().associateBy { row -> row.contentId }

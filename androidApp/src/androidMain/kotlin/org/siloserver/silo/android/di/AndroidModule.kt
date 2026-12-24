@@ -553,6 +553,7 @@ val androidModule = module {
             getOrNull<org.siloserver.silo.repository.port.UserItemStatePort>() ?: org.siloserver.silo.repository.port.NoOpUserItemStatePort,
             seriesTrackChoiceWriter = get(),
             seriesPlaybackReturns = get(),
+            awaitPlayerExit = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()::awaitPlayerExit,
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
