@@ -4,6 +4,10 @@ import android.view.KeyEvent
 import androidx.compose.foundation.focusable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -84,7 +88,13 @@ internal fun TvPlayerErrorScreen(
 ) {
     // A failed skip or reload leaves the last stream on the player, sound and all.
     LaunchedEffect(player) { clearFailedSessionStream(player, ownMountInstanceId) }
+    // The root loses focus as this screen appears, and Android then focuses a
+    // button by itself, before the button listens for focus. It would have focus
+    // without showing it, for good where it is the only one. So no button takes
+    // focus until the request below.
+    var buttonsTakeFocus by remember { mutableStateOf(false) }
     LaunchedEffect(focusRequester, secondaryActionLabel, onRetry == null) {
+        buttonsTakeFocus = true
         var asked = false
         requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
@@ -111,6 +121,7 @@ internal fun TvPlayerErrorScreen(
         // first focusable child, in composition order: the first button.
         modifier = Modifier
             .focusRequester(focusRequester)
-            .onFocusChanged { onHasFocusChange(it.hasFocus) },
+            .onFocusChanged { onHasFocusChange(it.hasFocus) }
+            .focusProperties { canFocus = buttonsTakeFocus },
     )
 }
