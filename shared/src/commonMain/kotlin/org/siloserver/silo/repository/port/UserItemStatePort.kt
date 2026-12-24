@@ -1,5 +1,7 @@
 package org.siloserver.silo.repository.port
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import org.siloserver.silo.network.AuthScopeSnapshot
 
 data class PlaybackWriteScope(
@@ -82,8 +84,11 @@ interface UserItemStatePort {
      * even if a rewatch follows before reconnecting. [reachedEndCredits] marks a
      * sample at or past the file's end credits: the server receives the full
      * [durationSeconds] for it, so it counts the title watched, while the local
-     * resume point stays at [positionSeconds]. Returns true only when the write
-     * was accepted.
+     * resume point stays at [positionSeconds]. [placeKnownAtMs] is set when the run
+     * started without an answer from the server: when its start place was last known
+     * to be the server's. A place further on that another device saved between then
+     * and the start stays; the viewer never saw it. Returns true only when the
+     * write was accepted.
      */
     suspend fun recordPosition(
         scope: PlaybackWriteScope,
@@ -94,6 +99,7 @@ interface UserItemStatePort {
         eventTimeMs: Long? = null,
         runStartedAtMs: Long? = null,
         reachedEndCredits: Boolean = false,
+        placeKnownAtMs: Long? = null,
     ): Boolean = false
 
     /**
@@ -242,6 +248,15 @@ interface UserItemStatePort {
 
     /** Local writes that must take precedence over a server read started at [sinceMs]. */
     suspend fun contentIdsWithPendingOrNewerUserState(contentIds: List<String>, sinceMs: Long): Set<String> = emptySet()
+
+    /** Whether the open profile marked anything watched or unwatched here since [sinceMs], a whole season or series included. */
+    suspend fun hasWatchedMarkSince(sinceMs: Long): Boolean = false
+
+    /**
+     * Downloads the open profile played to the end here and the server doesn't know about yet.
+     * One leaves once the server has the play, or when it's marked watched or unwatched here.
+     */
+    fun finishedPlaysWaiting(): Flow<Set<String>> = flowOf(emptySet())
 }
 
 /**
@@ -259,7 +274,13 @@ data class LocalContentState(
     val favorite: Boolean?,
     val watchedPending: Boolean = false,
     val watchedAtMs: Long? = null,
-)
+) {
+    /**
+     * Whether [watched] still replaces what the server said in a read that started at [readAtMs], or null when it was
+     * never read: until the server has the mark and has been read since. The one rule for cards and for downloads.
+     */
+    fun markStands(readAtMs: Long?): Boolean = readAtMs == null || watchedPending || (watchedAtMs ?: 0L) >= readAtMs
+}
 
 /** Local per-file track choices; null fields mean "no local override". */
 data class LocalTrackSelection(val audioFingerprint: String?, val subtitleFingerprint: String?)

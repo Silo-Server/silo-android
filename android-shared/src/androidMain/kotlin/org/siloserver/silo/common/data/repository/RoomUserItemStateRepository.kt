@@ -19,6 +19,11 @@ import org.siloserver.silo.repository.port.PlaybackWriteScope
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import org.siloserver.silo.repository.port.UserItemStatePort
 import org.siloserver.silo.repository.port.WriteOutcome
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -200,6 +205,7 @@ class RoomUserItemStateRepository(
         eventTimeMs: Long?,
         runStartedAtMs: Long?,
         reachedEndCredits: Boolean,
+        placeKnownAtMs: Long?,
     ): Boolean {
         val current = snapshotProvider() ?: return false
         if (current.serverId != scope.serverId ||
@@ -222,6 +228,7 @@ class RoomUserItemStateRepository(
             queueForServer = scope.credentialGenerationId == null,
             runStartedAtMs = runStartedAtMs,
             reachedEndCredits = reachedEndCredits,
+            placeKnownAtMs = placeKnownAtMs,
         )
     }
 
@@ -237,6 +244,7 @@ class RoomUserItemStateRepository(
         queueForServer: Boolean,
         runStartedAtMs: Long?,
         reachedEndCredits: Boolean = false,
+        placeKnownAtMs: Long? = null,
     ): Boolean {
         // Reject values that would enqueue invalid JSON and poison the drain
         // (a NaN/Infinity/negative would parse-fail after claim and retry forever).
@@ -312,7 +320,10 @@ class RoomUserItemStateRepository(
                     coalesceKey = coalesceKey,
                     idempotencyKey = idGenerator(),
                     opVersion = 2,
-                    payloadJson = OutboxOperation.encodePositionPayload(sentPosition, safeDuration),
+                    payloadJson = OutboxOperation.encodePositionPayload(
+                        sentPosition, safeDuration,
+                        unseen = placeKnownAtMs?.let { known -> runStartedAtMs?.let { known..it } },
+                    ),
                     createdAtMs = eventTimeMs,
                     nextAttemptAtMs = queuedAtMs,
                 ),
@@ -654,6 +665,27 @@ class RoomUserItemStateRepository(
         }.toSet()
     }
 
+    override suspend fun hasWatchedMarkSince(sinceMs: Long): Boolean {
+        val snapshot = snapshotProvider() ?: return false
+        val profileId = snapshot.profileId ?: return false
+        return contentDao.hasWatchedMarkSince(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, sinceMs)
+    }
+
+    // The queue says it, not the stored position: that stays after the server has the play, moves back
+    // on a rewatch, and can belong to one part of a book.
+    override fun finishedPlaysWaiting(): Flow<Set<String>> = flow {
+        val snapshot = snapshotProvider()
+        val profileId = snapshot?.profileId ?: return@flow emit(emptySet())
+        emitAll(
+            outboxDao.queuedPositionsSinceMark(snapshot.serverId, snapshot.accountId.orEmpty(), profileId).map { queued ->
+                queued.filter {
+                    val (position, duration) = OutboxOperation.decodePositionPayload(it.payloadJson)
+                    duration != null && position > duration * FINISHED_FRACTION
+                }.mapTo(mutableSetOf()) { it.targetContentId }
+            },
+        )
+    }.distinctUntilChanged()
+
     private suspend fun record(
         contentId: String,
         opKind: String,
@@ -796,6 +828,9 @@ private fun TrackSelectionFingerprintUpdate.applyTo(current: String?): String? =
 // variables, and a customized Home can hold more distinct items than that.
 // Batches stay under the limit alongside the serverId/profileId arguments.
 private const val MAX_IN_LIST_IDS = 900
+
+/** The server's own default for when a title counts as watched, or an ebook as read. */
+private const val FINISHED_FRACTION = 0.9
 
 // Newest local write wins — NOT the furthest position. Picking the max
 // position made a deliberate backward seek (or an old row for a different

@@ -14,6 +14,11 @@ import org.siloserver.silo.common.store.containedLegacyChild
 import org.siloserver.silo.common.store.containedSafeChild
 import org.siloserver.silo.common.store.safePathSegment
 import org.siloserver.silo.model.download.DownloadMediaType
+import org.siloserver.silo.model.download.OFFLINE_ARTWORK_BACKDROP
+import org.siloserver.silo.model.download.OFFLINE_ARTWORK_LOGO
+import org.siloserver.silo.model.download.OFFLINE_TITLE_FILE
+import org.siloserver.silo.model.download.OfflineTitleInfo
+import org.siloserver.silo.model.download.decodeOfflineTitleInfo
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
@@ -217,6 +222,14 @@ class DownloadStorage(
     fun offlineArtworkDirectory(serverId: String, accountId: String, profileId: String, fileId: Int): File? =
         containedSafeChild(offlineAssetsRoot, *writeScope(serverId, accountId, profileId).toTypedArray(), fileId.toString(), ARTWORK_DIR)
 
+    /** What was saved for a movie's offline page, or null for a download without it. Reads files. */
+    fun offlineTitle(serverId: String, accountId: String, profileId: String, fileId: Int): OfflineTitle? {
+        val directory = offlineArtworkDirectory(serverId, accountId, profileId, fileId) ?: return null
+        val info = runCatching { File(directory, OFFLINE_TITLE_FILE).readText() }.getOrNull()?.let(::decodeOfflineTitleInfo) ?: return null
+        fun image(kind: String) = File(directory, kind).takeIf { it.isFile }?.let { "file://${it.absolutePath}" }
+        return OfflineTitle(info, backdropUrl = image(OFFLINE_ARTWORK_BACKDROP), logoUrl = image(OFFLINE_ARTWORK_LOGO))
+    }
+
     private val offlineAssetsRoot: File get() = File(baseDir, OFFLINE_ASSETS_DIR)
 
     /** Where a slot's new files go. */
@@ -315,6 +328,9 @@ private class LegacyDownloadOwners(private val dir: File) {
 
     private fun markerFor(serverId: String): File? = containedSafeChild(dir, serverId)
 }
+
+/** What a downloaded movie's page shows beyond its saved row. The images are `file://` URLs. */
+data class OfflineTitle(val info: OfflineTitleInfo, val backdropUrl: String?, val logoUrl: String?)
 
 data class DownloadTarget(
     val uriString: String,

@@ -132,6 +132,9 @@ import org.siloserver.silo.android.ui.screens.calendar.CalendarScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionsScreen
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailScreen
+import org.siloserver.silo.android.ui.screens.downloads.OfflineSeriesScreen
+import org.siloserver.silo.android.ui.screens.downloads.OfflineTitleScreen
+import org.siloserver.silo.android.ui.screens.downloads.playDownload
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailViewModel
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHandoff
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHubScreen
@@ -2131,6 +2134,31 @@ fun AppNavigation(
         // ---- Detail screens ----
         detailPage(
             detailPull,
+            route = Route.OfflineTitle.ROUTE,
+            arguments = listOf(navArgument("downloadId") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            OfflineTitleScreen(
+                downloadId = backStackEntry.arguments?.getString("downloadId").orEmpty(),
+                viewModel = koinViewModel(viewModelStoreOwner = downloadsOwner(navController, backStackEntry)),
+                onPlay = { item, startOver -> navController.playDownload(item, audiobookSession, startOver) },
+                onBackClick = { navController.popBackStack() },
+            )
+        }
+        detailPage(
+            detailPull,
+            route = Route.OfflineSeries.ROUTE,
+            arguments = listOf(navArgument("seriesKey") { type = NavType.StringType }),
+        ) { backStackEntry ->
+            OfflineSeriesScreen(
+                seriesKey = backStackEntry.arguments?.getString("seriesKey").orEmpty(),
+                viewModel = koinViewModel(viewModelStoreOwner = downloadsOwner(navController, backStackEntry)),
+                onPlay = { item, startOver -> navController.playDownload(item, audiobookSession, startOver) },
+                onBackClick = { navController.popBackStack() },
+            )
+        }
+
+        detailPage(
+            detailPull,
             route = Route.BoxSet.ROUTE,
             arguments = listOf(
                 navArgument("boxSetId") { type = NavType.StringType },
@@ -2974,6 +3002,18 @@ private suspend fun pairingAuthRouteOrNull(
  */
 @Composable
 private fun settingsOwner(navController: NavHostController, entry: NavBackStackEntry): ViewModelStoreOwner =
+    pageOwner(navController, entry, Route.Settings.route)
+
+/**
+ * The Downloads tab's back-stack entry, whose DownloadsViewModel its title and
+ * series pages share, so a delete goes on after the page that asked has closed.
+ */
+@Composable
+private fun downloadsOwner(navController: NavHostController, entry: NavBackStackEntry): ViewModelStoreOwner =
+    pageOwner(navController, entry, Route.Downloads.route)
+
+@Composable
+private fun pageOwner(navController: NavHostController, entry: NavBackStackEntry, route: String): ViewModelStoreOwner =
     remember(entry) {
-        runCatching { navController.getBackStackEntry(Route.Settings.route) }.getOrNull() ?: entry
+        runCatching { navController.getBackStackEntry(route) }.getOrNull() ?: entry
     }

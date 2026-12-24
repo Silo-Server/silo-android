@@ -114,8 +114,8 @@ class PersonalDataApi(
      * listing does and is newest first, so this reads back until it finds the
      * title or passes [sinceMs]. An error when it can't read that far.
      */
-    suspend fun progressSince(contentId: String, sinceMs: Long): ApiResult<ProgressSince> {
-        val scope = tokenManager?.snapshotCurrentScope()
+    suspend fun progressSince(contentId: String, sinceMs: Long, owner: AuthScopeSnapshot? = null): ApiResult<ProgressSince> {
+        val scope = owner ?: tokenManager?.snapshotCurrentScope()
         if (tokenManager != null && scope == null) return identityChanged()
         var cursor: String? = null
         repeat(PROGRESS_MAX_PAGES) {

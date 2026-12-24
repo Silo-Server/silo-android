@@ -301,6 +301,7 @@ val playerInfraModule = module {
                     eventTimeMs = snapshot.eventTimeMs,
                     runStartedAtMs = snapshot.runStartedAtMs,
                     reachedEndCredits = snapshot.reachedEndCredits,
+                    placeKnownAtMs = snapshot.placeKnownAtMs,
                 )
             }
         }

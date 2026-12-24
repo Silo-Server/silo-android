@@ -219,6 +219,20 @@ sealed class Route(val route: String) {
         }
     }
 
+    /** The page of a downloaded movie or audiobook, from what is saved on the device. */
+    data class OfflineTitle(val downloadId: String) : Route("offline/title/${downloadId.routeEncode()}") {
+        companion object {
+            const val ROUTE = "offline/title/{downloadId}"
+        }
+    }
+
+    /** The page of a downloaded series. */
+    data class OfflineSeries(val seriesKey: String) : Route("offline/series/${seriesKey.routeEncode()}") {
+        companion object {
+            const val ROUTE = "offline/series/{seriesKey}"
+        }
+    }
+
     data class PersonDetail(val personId: Long) : Route("person/$personId") {
         companion object {
             const val ROUTE = "person/{personId}"

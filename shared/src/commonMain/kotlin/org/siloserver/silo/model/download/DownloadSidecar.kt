@@ -32,7 +32,10 @@ data class DownloadSidecar(
     val posterThumbhash: String? = null,
     /** Null on older downloads; episode artwork is protected conservatively. */
     val posterIsEpisodeStill: Boolean? = null,
+    /** What the profile had watched of it at [userDataReadAtMs], or when the download started. Any title, not only episodes. */
     val episodeUserData: LeafItemUserData? = null,
+    /** When [episodeUserData] was last read from the server; null when it still is what the download started with. */
+    val userDataReadAtMs: Long? = null,
     val year: Int? = null,
     val seriesTitle: String? = null,
     /** Stable parent series/show content id — the rename-safe grouping key for the

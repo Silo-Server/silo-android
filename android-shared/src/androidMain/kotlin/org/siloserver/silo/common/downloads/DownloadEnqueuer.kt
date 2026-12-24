@@ -159,6 +159,7 @@ class DownloadEnqueuer(
             episodeNumber = episodeNumber,
             fileName = version?.fileName,
             container = version?.container,
+            durationSeconds = version?.duration?.takeIf { it > 0.0 },
             mediaType = DownloadMediaType.TvShow.wire,
             updatedAtMs = System.currentTimeMillis(),
         )
@@ -244,6 +245,7 @@ class DownloadEnqueuer(
                 episodeNumber = ep?.episodeNumber,
                 fileName = version?.fileName,
                 container = version?.container ?: ep?.files?.firstOrNull { it.fileId == record.mediaFileId }?.container,
+                durationSeconds = version?.duration?.takeIf { it > 0.0 },
                 mediaType = DownloadMediaType.TvShow.wire,
                 updatedAtMs = System.currentTimeMillis(),
             )
@@ -483,13 +485,15 @@ class DownloadEnqueuer(
             else -> null
         }
         val version = detail?.versionFor(record.mediaFileId)
+        val mediaType = DownloadMediaType.fromCatalogType(detail?.type)
         return DownloadSidecar(
             record = record,
             title = detail?.title ?: fallbackTitle,
             posterUrl = detail?.posterUrl,
             posterThumbhash = detail?.posterThumbhash,
             posterIsEpisodeStill = detail?.posterIsEpisodeStill,
-            episodeUserData = detail?.userData.takeIf { detail?.type == "episode" },
+            // The server's progress list leaves ebooks out, so nothing would ever correct theirs.
+            episodeUserData = detail?.userData?.takeIf { mediaType != DownloadMediaType.Ebook },
             year = detail?.year?.takeIf { it > 0 },
             seriesTitle = detail?.seriesTitle,
             // Stable TV grouping key — present for episode detail downloads via the
@@ -509,7 +513,7 @@ class DownloadEnqueuer(
             },
             fileName = version?.fileName,
             container = version?.container,
-            mediaType = DownloadMediaType.fromCatalogType(detail?.type).wire,
+            mediaType = mediaType.wire,
             overview = detail?.overview,
             // Author drives the Downloads-tab books tiering (author → book) — capture
             // it for ebooks too, not just audiobooks.

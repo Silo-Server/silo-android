@@ -10,8 +10,8 @@ import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.util.formatBytes
 import android.content.Context
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -86,8 +86,8 @@ import org.koin.compose.viewmodel.koinViewModel
  * (completed, sorted by added-at via the server's record order), and
  * Failed (collapsed by default in v1 — just shows the count for now).
  *
- * @param onItemClick Called when a download item is tapped — typically
- *                    routes to ItemDetail.
+ * @param onItemClick Plays a download.
+ * @param onOpenPage  Opens the page of a downloaded movie, audiobook or series.
  * @param showTopBar  Whether to show the screen's own top bar (false when
  *                    used as tab content under the main BottomNavBar).
  * @param onBackClick Back navigation handler for standalone mode.
@@ -95,6 +95,7 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun DownloadsScreen(
     onItemClick: (DownloadItem) -> Unit,
+    onOpenPage: (DownloadEntry) -> Unit,
     onReadEbook: (String, Int?) -> Unit = { _, _ -> },
     showTopBar: Boolean = false,
     onBackClick: (() -> Unit)? = null,
@@ -103,15 +104,7 @@ fun DownloadsScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(viewModel) { viewModel.refreshLocalUserState() }
-    DisposableEffect(lifecycleOwner, viewModel) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) viewModel.refreshLocalUserState()
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    FollowWatchState(viewModel)
 
     // Multi-select delete (mirrors iOS's edit-mode selection). Selection unit
     // is a top-level entry — selecting a series selects all its episodes.
@@ -204,7 +197,7 @@ fun DownloadsScreen(
                     item(contentType = "downloads-total") {
                         DownloadsTotalCard(
                             totalBytesUsed = state.totalBytesUsed,
-                            sectionCount = state.sections.size,
+                            mediaTypeCount = state.sections.count { it.mediaType != null },
                         )
                     }
 
@@ -258,6 +251,7 @@ fun DownloadsScreen(
                         renderSection(
                             section = section,
                             onItemClick = onItemClick,
+                            onOpenPage = onOpenPage,
                             onReadEbook = { item -> onReadEbook(item.contentId, item.fileId) },
                             onOpenExternalDownload = { item ->
                                 if (!openDownloadInExternalApp(context, item)) {
@@ -269,6 +263,7 @@ fun DownloadsScreen(
                             onDeleteSingle = { item -> viewModel.removeDownload(item.id) },
                             onDeleteEntry = { entry -> viewModel.removeEntry(entry) },
                             onDeleteSection = { sec -> viewModel.removeSection(sec) },
+                            bytesPerSecond = viewModel::bytesPerSecond,
                             selecting = isSelecting,
                             selectedIds = selectedEntryIds,
                             onToggleSelect = { entry ->
@@ -356,6 +351,15 @@ fun DownloadsScreen(
     }
 }
 
+/** Keeps what has been watched up to date while the calling page shows. */
+@Composable
+internal fun FollowWatchState(viewModel: DownloadsViewModel) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(viewModel, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.followWatchState() }
+    }
+}
+
 /**
  * Compact card above the list — title + section count on the left,
  * total storage used on the right. Per-section size + per-row size are
@@ -365,7 +369,7 @@ fun DownloadsScreen(
 @Composable
 private fun DownloadsTotalCard(
     totalBytesUsed: Long,
-    sectionCount: Int,
+    mediaTypeCount: Int,
 ) {
     Row(
         modifier = Modifier
@@ -383,9 +387,9 @@ private fun DownloadsTotalCard(
                 fontWeight = FontWeight.SemiBold,
                 fontSize = 16.sp,
             )
-            if (sectionCount > 0) {
+            if (mediaTypeCount > 0) {
                 Text(
-                    text = pluralStringResource(CommonR.plurals.downloads_total_mediaTypes, sectionCount, sectionCount),
+                    text = pluralStringResource(CommonR.plurals.downloads_total_mediaTypes, mediaTypeCount, mediaTypeCount),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 13.sp,
                 )

@@ -88,6 +88,9 @@ interface CatalogCachePort {
     }
     suspend fun getCachedItemDetail(contentId: String): ItemDetail? = null
 
+    /** When [getCachedItemDetail]'s answer was cached. */
+    suspend fun itemDetailCachedAtMs(contentId: String): Long? = null
+
     /**
      * Cache a series' season list + a season's episode list (offline series
      * detail). Episodes are kept per [ArtworkSurface] they are drawn on.

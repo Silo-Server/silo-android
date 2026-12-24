@@ -289,13 +289,14 @@ fun AdaptiveDetailHero(
  * the bottom so Play ends level with the poster. When the text does not quite
  * fit, the title gives up the difference (it is weighted in [text]) and the
  * column stays the poster's height. When it would lose more than
- * [TitleSqueezeAllowance], as with a request's Notify me line and status
- * card, the column grows to fit the whole text and actions instead.
+ * [titleSqueeze], as with a request's Notify me line and status card, the
+ * column grows to fit the whole text and actions instead.
  */
 @Composable
 private fun PosterAlignedHeroColumn(
     minHeight: Dp,
     gap: Dp,
+    titleSqueeze: Dp,
     modifier: Modifier = Modifier,
     text: @Composable () -> Unit,
     actions: @Composable () -> Unit,
@@ -316,7 +317,7 @@ private fun PosterAlignedHeroColumn(
         val actionsPlaceable = measurables[1].measure(Constraints(maxWidth = width))
         val besidePoster = (minHeight.roundToPx() - gap.roundToPx() - actionsPlaceable.height).coerceAtLeast(0)
         val naturalText = measurables[0].maxIntrinsicHeight(width)
-        val textHeight = if (naturalText - besidePoster <= TitleSqueezeAllowance.roundToPx()) {
+        val textHeight = if (naturalText - besidePoster <= titleSqueeze.roundToPx()) {
             besidePoster
         } else {
             naturalText
@@ -470,6 +471,8 @@ private fun ExpandedDetailHero(
                     PosterAlignedHeroColumn(
                         minHeight = posterHeight,
                         gap = 12.dp,
+                        // Beside a short square cover a line of text would vanish; a logo scales down.
+                        titleSqueeze = if (coverAspectRatio == null) TitleSqueezeAllowance else 0.dp,
                         modifier = Modifier.weight(1f),
                         text = textBlock,
                         actions = actions,
@@ -2153,13 +2156,19 @@ fun DetailFactsList(
     modifier: Modifier = Modifier,
     /** Rows to show in place of the film facts (an audiobook's author, narrator, length and format). */
     facts: List<Pair<String, String>>? = null,
-) {
-    val rows = facts ?: buildDetailFacts(detail, runtimeMinutes)
-    if (rows.isEmpty()) return
+) = DetailFactsList(
+    title = stringResource(CommonR.string.detail_details),
+    facts = facts ?: buildDetailFacts(detail, runtimeMinutes),
+    modifier = modifier,
+)
 
-    SectionHeader(title = stringResource(CommonR.string.detail_details))
+@Composable
+fun DetailFactsList(title: String, facts: List<Pair<String, String>>, modifier: Modifier = Modifier) {
+    if (facts.isEmpty()) return
+
+    SectionHeader(title = title)
     Spacer(modifier = Modifier.height(14.dp))
-    DetailFactRows(rows, modifier)
+    DetailFactRows(facts, modifier)
 }
 
 /** Label and value rows with a thin divider between them. */

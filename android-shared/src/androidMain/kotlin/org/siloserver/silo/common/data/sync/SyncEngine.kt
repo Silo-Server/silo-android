@@ -14,8 +14,10 @@ import org.siloserver.silo.network.api.DownloadProgressReceipt
 import org.siloserver.silo.network.api.EbookReaderApi
 import org.siloserver.silo.network.api.MAX_CLOCK_SKEW_MS
 import org.siloserver.silo.network.api.PersonalDataApi
+import org.siloserver.silo.network.api.ProgressSince
 import org.siloserver.silo.repository.port.WriteOutcome
 import org.siloserver.silo.repository.port.toWriteOutcome
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -39,6 +41,9 @@ class SyncEngine(
     /** The server this device's clock was last found to agree with. */
     @Volatile
     private var clockAgreesWithServerId: String? = null
+
+    /** When the last place the server took from here was played, by title. What it holds from up to then is no news. */
+    private val lastTakenAtMs = ConcurrentHashMap<String, Long>()
 
     data class DrainResult(
         val synced: Int = 0,
@@ -194,6 +199,16 @@ class SyncEngine(
     /** One queued download position, sent with the time it was played. */
     private suspend fun dispatchDownloadProgress(op: DirtyOperationEntity, scope: AuthScopeSnapshot): WriteOutcome {
         val (position, duration) = OutboxOperation.decodePositionPayload(op.payloadJson)
+        val title = "${op.serverId}|${op.accountId}|${op.profileId}|${op.targetContentId}"
+        val unseen = OutboxOperation.decodeUnseen(op.payloadJson)?.let { maxOf(it.first, lastTakenAtMs[title] ?: 0L)..it.last }
+        if (unseen != null && !unseen.isEmpty()) {
+            when (val server = personalDataApi.progressSince(op.targetContentId, unseen.first, scope)) {
+                is ApiResult.Success -> if (server.data.hasFurtherPlace(position, unseen)) return WriteOutcome.TERMINAL
+                is ApiResult.NetworkError -> return WriteOutcome.RETRIABLE
+                // Without an answer to compare with, the newest listening or watching counts, as for any other run.
+                is ApiResult.Error -> if (server.code >= 500) return WriteOutcome.RETRIABLE
+            }
+        }
         val result = personalDataApi.syncDownloadProgress(
             scope = scope,
             contentId = op.targetContentId,
@@ -203,7 +218,10 @@ class SyncEngine(
         )
         return when {
             result is ApiResult.Success -> when (result.data) {
-                DownloadProgressReceipt.ACCEPTED -> WriteOutcome.SYNCED
+                DownloadProgressReceipt.ACCEPTED -> {
+                    lastTakenAtMs[title] = op.createdAtMs
+                    WriteOutcome.SYNCED
+                }
                 DownloadProgressReceipt.NOT_FOUND -> WriteOutcome.TERMINAL
                 DownloadProgressReceipt.RETRY -> WriteOutcome.RETRIABLE
             }
@@ -232,6 +250,12 @@ class SyncEngine(
                 WriteOutcome.RETRIABLE
             }
         }
+    }
+
+    /** The server got a place past [position], or the end, while the run that reached [position] couldn't know of it. */
+    private fun ProgressSince.hasFurtherPlace(position: Double, unseen: LongRange): Boolean {
+        val saved = record?.takeIf { clocksAgree && it.savedAtSecond * 1000 > unseen.first && it.savedAtSecond * 1000 <= unseen.last } ?: return false
+        return saved.completed || saved.positionSeconds > position
     }
 
     /**

@@ -58,10 +58,15 @@ class SyncEngineTest {
     private var progressResult = SUCCESS
     private var progressFailure: Throwable? = null
     private val progressBodies = mutableListOf<String>()
+    private var serverProgress: String? = null
     private val progressApi = PersonalDataApi(
         HttpClient(MockEngine { request ->
             // Its clock isn't known here, so a sample goes out with its own time.
-            if (request.method == HttpMethod.Get) return@MockEngine respond("", HttpStatusCode.ServiceUnavailable)
+            if (request.method == HttpMethod.Get) {
+                return@MockEngine serverProgress?.let {
+                    respond(it, HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
+                } ?: respond("", HttpStatusCode.ServiceUnavailable)
+            }
             progressBodies += String(request.body.toByteArray())
             progressFailure?.let { throw it }
             respond("{\"items\":[$progressResult]}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json"))
@@ -71,14 +76,14 @@ class SyncEngineTest {
     )
     private fun progressEngine() = SyncEngine(db, progressApi, ebookApi, { snapshot }, now = { clock })
 
-    private suspend fun queueDownloadPosition() {
+    private suspend fun queueDownloadPosition(unseen: LongRange? = null) {
         db.userItemStateDao().upsert(UserItemStateEntity("s1", "", "p1", "c1", 7, 646.5, 1453.0, "audio", null, null, null,
             clientUpdatedAtMs = 5_000L, serverUpdatedAtMs = null, positionUpdatedAtMs = 5_000L))
         db.dirtyOperationDao().insert(DirtyOperationEntity(
             opKind = OutboxOperation.SET_POSITION, serverId = "s1", accountId = "", profileId = "p1",
             targetContentId = "c1", targetFileId = 7, coalesceKey = "s1||p1|c1|SET_POSITION|4000",
             idempotencyKey = "download", opVersion = 2,
-            payloadJson = OutboxOperation.encodePositionPayload(646.5, 1453.0), createdAtMs = 5_000L,
+            payloadJson = OutboxOperation.encodePositionPayload(646.5, 1453.0, unseen), createdAtMs = 5_000L,
         ))
     }
     private suspend fun storedPosition() = db.userItemStateDao().get("s1", "", "p1", "c1", 7)?.positionSeconds
@@ -146,6 +151,46 @@ class SyncEngineTest {
         assertEquals(1, progressEngine().drainOnce().retriable)
 
         assertEquals(1, unsentPositions().size, "nothing reached the server")
+    }
+
+    @Test
+    fun aRunStartedWithoutTheServerKeepsAFurtherPlaceItNeverSaw() = runTest {
+        fun saved(second: Int, position: Int) =
+            """{"items":[{"media_item_id":"c1","position_seconds":$position,"duration_seconds":1453,"completed":false,""" +
+                """"updated_at":"1970-01-01T00:00:0${second}Z"}],"page":{"has_more":false}}"""
+        // Started at 4 s from a place known at 1 s. Another device went further at 3 s.
+        queueDownloadPosition(unseen = 1_000L..4_000L)
+        assertEquals(1, progressEngine().drainOnce().retriable, "no answer to compare with yet")
+
+        serverProgress = saved(second = 3, position = 900)
+        clock = 10_000_000L
+        assertEquals(1, progressEngine().drainOnce().dropped)
+        assertTrue(progressBodies.isEmpty())
+
+        // Behind this run, or known when it started: the newest watching counts.
+        for (known in listOf(saved(second = 3, position = 300), saved(second = 1, position = 900))) {
+            progressBodies.clear()
+            serverProgress = known
+            queueDownloadPosition(unseen = 1_000L..4_000L)
+            assertEquals(1, progressEngine().drainOnce().synced)
+            assertEquals(1, progressBodies.size)
+        }
+    }
+
+    @Test
+    fun aSecondRunWithoutTheServerIsNotMeasuredAgainstTheFirst() = runTest {
+        // Finished at 5 s, then started again at 8 s and stopped part way.
+        queueDownloadPosition()
+        val first = db.dirtyOperationDao().dueTargetHeads("s1", "", "p1", Long.MAX_VALUE, 10).single()
+        db.dirtyOperationDao().insert(first.copy(
+            id = 0, coalesceKey = "s1||p1|c1|SET_POSITION|8000", idempotencyKey = "second", createdAtMs = 9_000L,
+            payloadJson = OutboxOperation.encodePositionPayload(200.0, 1453.0, unseen = 1_000L..8_000L),
+        ))
+        serverProgress = """{"items":[{"media_item_id":"c1","position_seconds":0,"completed":true,""" +
+            """"updated_at":"1970-01-01T00:00:05Z"}],"page":{"has_more":false}}"""
+
+        assertEquals(2, progressEngine().drainOnce().synced)
+        assertTrue("\"position_ms\":200000" in progressBodies.last(), progressBodies.last())
     }
 
     @Test

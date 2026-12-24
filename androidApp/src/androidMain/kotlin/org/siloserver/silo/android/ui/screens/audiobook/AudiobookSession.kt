@@ -91,6 +91,15 @@ class ActiveAudiobook(
     internal var preparedUrl: String? by mutableStateOf(null)
 }
 
+/** Lets a download's removal end the book that plays from it. Main thread only. */
+class PlayingAudiobook {
+    internal var session: AudiobookSessionViewModel? = null
+
+    fun end(contentId: String) {
+        session?.takeIf { it.active.value?.request?.contentId == contentId }?.stop()
+    }
+}
+
 /**
  * Owns the phone's audiobook playback session, scoped to the activity, so a
  * book keeps playing after its full player closes and the mini player above
@@ -106,6 +115,7 @@ class ActiveAudiobook(
  */
 class AudiobookSessionViewModel(
     identity: Flow<Any?>,
+    private val playing: PlayingAudiobook,
     private val createPlayer: (SavedStateHandle) -> AudiobookPlayerViewModel,
 ) : ViewModel() {
     private val _active = MutableStateFlow<ActiveAudiobook?>(null)
@@ -119,6 +129,7 @@ class AudiobookSessionViewModel(
     private var sessionIdentity: Any? = null
 
     init {
+        playing.session = this
         viewModelScope.launch {
             identity.collect { id ->
                 currentIdentity = id
@@ -168,6 +179,7 @@ class AudiobookSessionViewModel(
 
     override fun onCleared() {
         stop()
+        if (playing.session === this) playing.session = null
         super.onCleared()
     }
 }
