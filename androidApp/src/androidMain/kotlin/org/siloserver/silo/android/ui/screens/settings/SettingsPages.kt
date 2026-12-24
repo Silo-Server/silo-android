@@ -498,6 +498,7 @@ private fun SettingsPlaybackHost(
                 onBufferingQualityModeChanged = viewModel::setBufferingQualityMode,
                 onResetLearnedLimit = viewModel::resetLearnedLimit,
                 onTestSpeed = { viewModel.connectionSpeed?.testSpeed() },
+                onUseProfileSetting = viewModel::useProfileSetting,
             )
         }
 
@@ -514,6 +515,7 @@ private fun SettingsPlaybackHost(
                 pictureInPictureEnabled = state.pictureInPictureEnabled,
                 deviceOverrides = state.deviceOverrides,
                 onAudioLanguageChanged = viewModel::setAudioLanguage,
+                onUseProfileSetting = viewModel::useProfileSetting,
                 onNextEpisodeModeChanged = viewModel::setNextEpisodeMode,
                 onIntroSkipModeChanged = viewModel::setIntroSkipMode,
                 onAutoSkipRecapChanged = viewModel::setAutoSkipRecap,
