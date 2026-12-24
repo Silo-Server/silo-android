@@ -8659,6 +8659,7 @@ class TvPlayerViewModel(
             if (!hdrOutput) return@launch
             // A version being picked starts or is refused first. Restarting the
             // playing one now would drop the pick.
+            val sessionBefore = _uiState.value.sessionId
             while (true) {
                 val load = contentLoadJob?.takeIf { it.isActive } ?: break
                 _outputSwitchInFlight.value = setting
@@ -8670,6 +8671,8 @@ class TvPlayerViewModel(
             }
             val state = _uiState.value
             if (state.streamUrl == null) return@launch
+            // A pick that started may have read the new setting already.
+            if (setting == TvOutputSetting.Hdr && state.sessionId != sessionBefore && hdrEnabledAtStart == value) return@launch
             val fileId = state.selectedFileId ?: state.mediaFileId
             val currentIsAffected = state.fileVersions.firstOrNull { it.fileId == fileId }?.let(affects)
                 ?: state.playbackPlan?.claims?.video?.let(planAffected)
