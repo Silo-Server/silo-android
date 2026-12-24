@@ -13,6 +13,12 @@ class DownloadTransferRates {
     @Synchronized
     fun record(downloadId: String, bytes: Long, nowMs: Long) {
         val window = samples.getOrPut(downloadId) { ArrayDeque() }
+        window.lastOrNull()?.let { last ->
+            // Every running transfer's news records them all: unchanged bytes must not keep a stalled one's speed alive.
+            if (bytes == last.bytes) return
+            // Started over.
+            if (bytes < last.bytes) window.clear()
+        }
         window.addLast(Sample(nowMs, bytes))
         while (nowMs - window.first().atMs > WINDOW_MS) window.removeFirst()
     }

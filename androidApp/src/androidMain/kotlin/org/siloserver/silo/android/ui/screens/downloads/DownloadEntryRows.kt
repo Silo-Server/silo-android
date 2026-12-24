@@ -68,6 +68,7 @@ import org.siloserver.silo.model.ebook.ebookFormatKey
 import org.siloserver.silo.model.ebook.isInAppReadableEbookFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.koin.compose.koinInject
+import org.siloserver.silo.common.i18n.isRightToLeftText
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
@@ -780,17 +781,21 @@ private fun downloadTransferLine(item: DownloadItem, bytesPerSecond: (String) ->
         }
     }
     val locale = currentFormatLocale()
-    val saved = formatBytes(item.fileSizeBytes, locale)
+    val saved = isolated(formatBytes(item.fileSizeBytes, locale))
     val sizeKnown = item.expectedBytes > 0
     return listOfNotNull(
         if (sizeKnown) LocaleFormat.percent((item.progress * 100).toInt()) else null,
-        if (sizeKnown) stringResource(CommonR.string.downloads_activity_bytes, saved, formatBytes(item.expectedBytes, locale)) else saved,
-        if (speed > 0) stringResource(CommonR.string.downloads_activeRow_speed, formatBytes(speed, locale)) else null,
+        if (sizeKnown) stringResource(CommonR.string.downloads_activity_bytes, saved, isolated(formatBytes(item.expectedBytes, locale))) else saved,
+        if (speed > 0) isolated(stringResource(CommonR.string.downloads_activeRow_speed, formatBytes(speed, locale))) else null,
         if (speed > 0 && item.expectedBytes > item.fileSizeBytes) {
             downloadTimeLeft((item.expectedBytes - item.fileSizeBytes) / speed)
         } else null,
     ).joinToString(" · ")
 }
+
+/** Keeps a number with its own unit in a right-to-left line, where "3 GB · 12 MB/s" would swap them. */
+@Composable
+private fun isolated(size: String): String = if (isRightToLeftText()) "\u2068$size\u2069" else size
 
 @Composable
 private fun downloadTimeLeft(seconds: Long): String {

@@ -486,12 +486,7 @@ class DownloadsViewModel(
                 if (result is ApiResult.Success) publishSections(repository.records.value, forceReload = true)
             }
 
-            repository.records.collect { records ->
-                val now = SystemClock.elapsedRealtime()
-                records.filter { it.statusEnum() == DownloadStatus.Downloading }
-                    .forEach { transferRates.record(it.id, it.bytesSent, now) }
-                publishSections(records)
-            }
+            repository.records.collect { records -> publishSections(records) }
         }
     }
 
@@ -993,6 +988,8 @@ class DownloadsViewModel(
         // No real bytes on disk: a completed-but-missing row is 0 (don't show a
         // stale size or inflate the header); an in-flight row uses live bytesSent.
             ?: if (status == DownloadStatus.Completed) 0L else rec.bytesSent
+        // Not the live record's bytes: a list refresh or a restart sets those back to 0, and the jump would count as speed.
+        if (status == DownloadStatus.Downloading) transferRates.record(record.id, shownBytes, SystemClock.elapsedRealtime())
         // From the bytes shown: after a restart the live record counts from 0 again until the transfer resumes.
         val displayProgress = downloadItemDisplayProgress(
             status = status,
