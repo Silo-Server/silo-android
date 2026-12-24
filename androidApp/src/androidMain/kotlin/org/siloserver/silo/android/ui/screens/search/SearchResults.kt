@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.components.BoxSetCard
 import org.siloserver.silo.android.ui.components.MediaCard
 import org.siloserver.silo.android.ui.components.MediaGridDefaults
+import org.siloserver.silo.android.ui.components.cardCaption
 import org.siloserver.silo.android.ui.components.rememberBrowseItemCardActions
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.model.catalog.BrowseItem
@@ -175,15 +176,18 @@ fun SearchResults(
             val seriesBackdrop = item.seriesHeroBackdrop()
             val hideDetailArtwork = seriesBackdrop == null &&
                 EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, selectBackdrop = true, positionSeconds = positionSeconds)
+            val caption = item.cardCaption()
             MediaCard(
                 hideArtwork = hideArtwork,
                 hideDetailArtwork = hideDetailArtwork,
-                title = item.title,
+                title = caption.title,
                 posterUrl = item.posterUrl,
                 posterThumbhash = item.posterThumbhash,
                 detailBackdropUrl = seriesBackdrop?.url ?: item.backdropUrl,
                 detailBackdropThumbhash = if (seriesBackdrop != null) seriesBackdrop.thumbhash else item.backdropThumbhash,
                 year = item.year,
+                subtitle = caption.line,
+                subtitleMaxLines = 1,
                 type = item.type,
                 userState = userState,
                 onClick = {
