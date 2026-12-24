@@ -948,7 +948,7 @@ fun PlayerOverlay(
 
         PlaybackStatsSheet(
             isVisible = statsSheetVisible,
-            sections = if (statsSheetVisible) state.statsSections(if (inRoom) 1.0 else playbackSpeed) else emptyList(),
+            sections = if (statsSheetVisible) state.statsSections(if (speedEnabled) playbackSpeed else 1.0) else emptyList(),
             onDismiss = { statsSheetVisible = false },
             onBack = {
                 statsSheetVisible = false
