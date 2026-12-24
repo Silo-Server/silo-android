@@ -1,5 +1,12 @@
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.common.player.videoCodecShortName
+import org.siloserver.silo.common.player.sections
+import org.siloserver.silo.common.player.audioFormatShortName
+import org.siloserver.silo.common.player.playMethodLabel
+import org.siloserver.silo.common.player.PlaybackStatsSection
+import org.siloserver.silo.common.player.PlaybackStatsContext
+import androidx.compose.ui.platform.LocalResources
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
@@ -139,7 +146,6 @@ import org.siloserver.silo.model.settings.SubtitleDynamicRange
 import org.siloserver.silo.model.settings.QualityChoices
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
-import org.siloserver.silo.model.playback.PlaybackDelivery
 import org.siloserver.silo.model.playback.PlaybackExecutionPlan
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
@@ -248,6 +254,8 @@ internal fun TvPlayerHud(
     onSelectFileVersion: (Int) -> Unit = {},
     subtitlePresentation: TvSubtitleHudPresentation,
     stats: PlayerStatsSnapshot,
+    /** What the stats need besides the analytics and what this HUD already knows. */
+    statsContext: PlaybackStatsContext = PlaybackStatsContext(),
     playbackPlan: PlaybackExecutionPlan? = null,
     desiredAudioOrdinal: Int? = null,
     desiredAudioConfirmed: Boolean = false,
@@ -584,7 +592,19 @@ internal fun TvPlayerHud(
                             },
                         )
                         TvPlaybackDetail.Info -> HudInfoPanel(content = infoPane)
-                        TvPlaybackDetail.Stats -> HudStatsPanel(stats)
+                        TvPlaybackDetail.Stats -> HudStatsPanel(
+                            stats.sections(
+                                statsContext.copy(
+                                    plan = playbackPlan,
+                                    subtitles = subtitlePresentation.rows
+                                        .firstOrNull { row -> row.checked }
+                                        ?.let { row -> tvSubtitleRowParts(row.label).title }
+                                        ?: stringResource(CommonR.string.player_tracks_subtitlesOff),
+                                    speed = playbackSpeed,
+                                ),
+                                LocalResources.current,
+                            ),
+                        )
                         null -> Unit
                     }
                 }
@@ -830,7 +850,7 @@ private fun HudInfoPanel(content: @Composable () -> Unit) {
 
 /** Stats in Playback's place, wide enough for its two columns. */
 @Composable
-private fun HudStatsPanel(stats: PlayerStatsSnapshot) {
+private fun HudStatsPanel(sections: List<PlaybackStatsSection>) {
     val focus = rememberHudPanelFocus("stats")
     Box(
         modifier = Modifier
@@ -844,10 +864,7 @@ private fun HudStatsPanel(stats: PlayerStatsSnapshot) {
             modifier = Modifier.width(HudStatsWidth),
             scroll = rememberScrollState(),
         ) {
-            Column {
-                HudEyebrow(stringResource(CommonR.string.options_tabStats))
-                HudStatsPane(stats)
-            }
+            HudStatsPane(sections)
         }
     }
 }
@@ -1929,7 +1946,7 @@ private fun HudInfoPane(
     val audioRowLabel = stringResource(CommonR.string.player_hud_audio)
     val subtitlesLabel = stringResource(CommonR.string.player_hud_subtitles)
     val playbackLabel = stringResource(CommonR.string.player_hud_playback)
-    val playMethod = playbackPlan?.delivery?.let { stringResource(playMethodLabel(it)) }
+    val playMethod = playMethodLabel(playbackPlan, isOffline = false, LocalResources.current)
     val chapterLabel = stringResource(CommonR.string.player_hud_chapter)
     val currentChapter = currentChapterTitle(chapters, positionSec)
     val streamRows = buildList<Pair<String, String>> {
@@ -1997,34 +2014,6 @@ private fun HudInfoPane(
     )
 }
 
-/** How the file reaches the TV. The route by name is in Stats. */
-@StringRes
-private fun playMethodLabel(delivery: PlaybackDelivery): Int = when (delivery) {
-    PlaybackDelivery.ORIGINAL_HTTP -> CommonR.string.player_stats_playMethodDirectPlay
-    PlaybackDelivery.SERVER_REMUX_HLS,
-    PlaybackDelivery.SERVER_REMUX_PROGRESSIVE,
-    -> CommonR.string.player_stats_playMethodRemuxed
-    PlaybackDelivery.SERVER_TRANSCODE_HLS -> CommonR.string.player_stats_playMethodTranscoded
-    PlaybackDelivery.CLIENT_LOCAL_NORMALIZATION -> CommonR.string.player_hud_deliveryPreparedOnTv
-}
-
-/** Media3 video codec ids / mimes → the short names users know. */
-private fun videoCodecShortName(codecOrMime: String?): String? {
-    val raw = codecOrMime?.trim()?.lowercase(java.util.Locale.US)?.takeIf { it.isNotBlank() } ?: return null
-    val id = raw.substringAfterLast('/')
-    return when {
-        id.startsWith("avc") || id == "h264" -> "H.264"
-        id.startsWith("hev") || id.startsWith("hvc") || id == "hevc" || id == "h265" -> "HEVC"
-        id.startsWith("dvh") || id.startsWith("dva") -> "Dolby Vision"
-        id.startsWith("av01") || id == "av1" -> "AV1"
-        id.startsWith("vp09") || id == "vp9" || id == "x-vnd.on2.vp9" -> "VP9"
-        id.startsWith("vp08") || id == "vp8" -> "VP8"
-        id.startsWith("mp4v") || id == "mpeg4" -> "MPEG-4"
-        id == "mpeg2" || id == "mpeg2video" -> "MPEG-2"
-        else -> id.substringBefore('.').uppercase(java.util.Locale.US).take(12)
-    }
-}
-
 private fun PlaybackExecutionPlan?.validatedHdrBadge(): String? {
     val claims = this?.claims?.video ?: return null
     return when {
@@ -2089,35 +2078,29 @@ private fun HudChip(text: String, onPaper: Boolean = false) {
 }
 
 /**
- * Stats pane — renders the live [PlayerStatsSnapshot] populated by
- * [PlaybackAnalyticsListener] events. Fields populate as events arrive
- * (format change, decoder init, bandwidth estimate); the pane shows only
- * non-null rows.
+ * Stats pane: what is playing on the left, whether it is keeping up and the
+ * player's internals on the right. Two columns, so each value stays near its
+ * label on a wide screen.
  */
 @Composable
-private fun HudStatsPane(stats: PlayerStatsSnapshot, modifier: Modifier = Modifier) {
-    val rows = stats.hudRows()
-
-    if (rows.isEmpty()) {
+private fun HudStatsPane(sections: List<PlaybackStatsSection>, modifier: Modifier = Modifier) {
+    if (sections.isEmpty()) {
         HudEmptyStatePane(stringResource(CommonR.string.player_hud_statsUnavailable), modifier)
         return
     }
-
-    // Two columns, filled top-to-bottom then across, so nine rows read as a
-    // 5+4 grid instead of a single column stretched over the full card width
-    // with each value 500dp from its label.
-    val split = (rows.size + 1) / 2
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(HudPaneColumnGap),
     ) {
-        listOf(rows.take(split), rows.drop(split)).forEach { column ->
+        listOf(sections.take(1), sections.drop(1)).forEach { column ->
             Column(modifier = Modifier.weight(1f)) {
-                column.forEach { row ->
-                    HudReadOnlyRow(
-                        label = stringResource(row.label),
-                        value = row.valueRes?.let { stringResource(it) } ?: row.value,
-                    )
+                column.forEachIndexed { index, section ->
+                    if (index > 0) HudSectionSpacer()
+                    HudEyebrow(section.title)
+                    section.rows.forEach { row ->
+                        // The server's warnings are whole sentences.
+                        HudReadOnlyRow(label = row.label, value = row.value, maxValueLines = 5)
+                    }
                 }
             }
         }
@@ -2190,7 +2173,7 @@ private fun onOffLabel(value: Boolean): String =
  * settings and should line up with them.
  */
 @Composable
-private fun HudReadOnlyRow(label: String, value: String) {
+private fun HudReadOnlyRow(label: String, value: String, maxValueLines: Int = 1) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2205,7 +2188,7 @@ private fun HudReadOnlyRow(label: String, value: String) {
         Text(
             text = value,
             style = TvPlayerType.Value,
-            maxLines = 1,
+            maxLines = maxValueLines,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f),
@@ -2835,49 +2818,6 @@ private fun Modifier.hudFadingEdges(
             )
         }
     }
-
-/** A Stats row: [label] and [valueRes] are catalog text, [value] is shown when [valueRes] is null. */
-private data class HudStatRow(@StringRes val label: Int, val value: String, @StringRes val valueRes: Int? = null)
-
-private fun PlayerStatsSnapshot.hudRows(): List<HudStatRow> = buildList {
-    backendDisplayName?.let { add(HudStatRow(CommonR.string.player_stats_backend, it)) }
-    backendRoute?.let { add(HudStatRow(CommonR.string.player_hud_route, it)) }
-    connectionPath?.let { add(HudStatRow(CommonR.string.settingsManifest_playback_connection_path_label, it.name, it.label)) }
-    subtitleRendering?.let { add(HudStatRow(CommonR.string.player_stats_subtitles, it)) }
-    // The ViewModel records "Yes"/"No"; shown in the interface language.
-    hardContainers?.let {
-        val valueRes = when (it) {
-            "Yes" -> CommonR.string.player_stats_yes
-            "No" -> CommonR.string.player_stats_no
-            else -> null
-        }
-        add(HudStatRow(CommonR.string.player_stats_hardContainers, it, valueRes))
-    }
-    videoCodec?.let { add(HudStatRow(CommonR.string.player_stats_videoCodec, it)) }
-    resolution?.let { add(HudStatRow(CommonR.string.player_stats_resolution, it)) }
-    frameRate?.let {
-        add(HudStatRow(CommonR.string.player_stats_frameRate, String.format(java.util.Locale.ROOT, "%.3f fps", it)))
-    }
-    hdrMode?.let { add(HudStatRow(CommonR.string.player_stats_hdrMode, it)) }
-    videoDecoderName?.let { add(HudStatRow(CommonR.string.player_stats_videoDecoder, it)) }
-    audioCodec?.let { add(HudStatRow(CommonR.string.player_stats_audioCodec, it)) }
-    audioDecoderName?.let { add(HudStatRow(CommonR.string.player_stats_audioDecoder, it)) }
-    // NOT the media bitrate: this is Media3's onBandwidthEstimate value, i.e.
-    // measured network throughput. Labelling it "Bitrate" read as a ~19 Mbps
-    // stream reporting 151.3 Mbps on a fast LAN, which is actively misleading
-    // in a panel whose whole job is diagnosing playback.
-    bitrateBps?.let { add(HudStatRow(CommonR.string.player_stats_estimatedBandwidth, formatBitrate(it))) }
-    if (droppedFrames > 0) add(HudStatRow(CommonR.string.player_stats_droppedFrames, droppedFrames.toString()))
-    if (audioUnderruns > 0) add(HudStatRow(CommonR.string.player_stats_audioUnderruns, audioUnderruns.toString()))
-}
-
-private fun formatBitrate(bps: Long): String = when {
-    // Locale.ROOT so the decimal separator is a dot everywhere, consistent with
-    // the rest of the HUD's formatted numbers on comma-decimal locales.
-    bps >= 1_000_000 -> String.format(java.util.Locale.ROOT, "%.1f Mbps", bps / 1_000_000.0)
-    bps >= 1_000 -> String.format(java.util.Locale.ROOT, "%.0f Kbps", bps / 1_000.0)
-    else -> "$bps bps"
-}
 
 /**
  * Empty pane used only for tabs that remain useful when their optional picker

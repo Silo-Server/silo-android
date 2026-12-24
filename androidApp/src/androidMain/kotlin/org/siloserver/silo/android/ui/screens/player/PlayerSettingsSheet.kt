@@ -87,6 +87,8 @@ fun PlayerSettingsSheet(
     onOpenSubtitleStyle: () -> Unit = {},
     onOpenSleepTimer: () -> Unit = {},
     stats: PlayerStatsSnapshot = PlayerStatsSnapshot(),
+    /** How the title reaches this device: "Direct play". */
+    playMethod: String? = null,
     onOpenPlaybackStats: () -> Unit = {},
     audioDelayMs: Int = 0,
     audioDelayEnabled: Boolean = true,
@@ -227,7 +229,7 @@ fun PlayerSettingsSheet(
                         )
                         PlayerValueRow(
                             label = stringResource(CommonR.string.player_stats_title),
-                            value = stats.summaryLabel(),
+                            value = stats.summaryLabel(playMethod),
                             onClick = { handOff(onOpenPlaybackStats) },
                             separator = true,
                         )
@@ -381,11 +383,9 @@ private fun formatSleepTimerSubtitle(state: SleepTimerState): String = when (sta
 }
 
 @Composable
-private fun PlayerStatsSnapshot.summaryLabel(): String {
-    val route = backendRoute ?: backendDisplayName
+private fun PlayerStatsSnapshot.summaryLabel(playMethod: String?): String {
     val waiting = stringResource(CommonR.string.player_stats_waiting)
-    return listOfNotNull(resolution, route, bitrateBps?.let(::formatStatsBitrate))
-        .take(2)
+    return listOfNotNull(playMethod, resolution)
         .joinToString(" · ")
         .ifBlank { waiting }
 }
