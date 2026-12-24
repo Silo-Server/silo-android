@@ -358,6 +358,19 @@ enum class SharedString(val key: String) {
     OverlayCancelled("overlays.cancelled"),
     OverlayUpcoming("overlays.upcoming"),
     OverlayCertifiedFresh("overlays.certifiedFresh"),
+
+    // Player notices about a remote command.
+    PlayerAdminPausedTitle("player.notice.adminPausedTitle"),
+    PlayerAdminPaused("player.notice.adminPaused"),
+    PlayerAdminResumedTitle("player.notice.adminResumedTitle"),
+    PlayerAdminResumed("player.notice.adminResumed"),
+    PlayerAdminSeekedTitle("player.notice.adminSeekedTitle"),
+    PlayerAdminSeeked("player.notice.adminSeeked"),
+    PlayerAdminMessageTitle("player.notice.adminMessageTitle"),
+    PlayerAdminStopped("player.notice.adminStopped"),
+    PlayerAdminEnded("player.notice.adminEnded"),
+    PlayerServerMessageTitle("player.notice.serverMessageTitle"),
+    PlayerServerMessage("player.notice.serverMessage"),
 }
 
 /**

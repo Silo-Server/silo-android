@@ -1,5 +1,6 @@
 package org.siloserver.silo.playback
 
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.network.PlaybackRealtimeEvent
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -27,7 +28,7 @@ class PlaybackCommandDispatchTest {
         assertTrue(PlaybackAction.SeekTo(1.0).isTransport)
         assertTrue(PlaybackAction.Stop().isTransport)
         // Informational / no-op actions are NOT transport (allowed during WT).
-        assertFalse(PlaybackAction.ShowMessage("hi").isTransport)
+        assertFalse(PlaybackAction.ShowMessage(RemoteCommandNotice(UiText.Raw("t"), UiText.Raw("hi"), 8)).isTransport)
         assertFalse(PlaybackAction.Ignore.isTransport)
         assertFalse(PlaybackAction.Reject.isTransport)
         // Track selection is per-client → NOT transport (allowed during WT).
