@@ -134,7 +134,8 @@ private fun OfflineManifestSubtitle.describes(saved: OfflineSubtitleFile): Boole
         forced == saved.forced &&
         hearingImpaired == saved.hearingImpaired
 
-private val offlineManifestJson = Json {
+/** Reads every part of a download manifest the app keeps. */
+internal val offlineManifestJson = Json {
     ignoreUnknownKeys = true
     coerceInputValues = true
     isLenient = true

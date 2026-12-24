@@ -2153,13 +2153,19 @@ fun DetailFactsList(
     modifier: Modifier = Modifier,
     /** Rows to show in place of the film facts (an audiobook's author, narrator, length and format). */
     facts: List<Pair<String, String>>? = null,
-) {
-    val rows = facts ?: buildDetailFacts(detail, runtimeMinutes)
-    if (rows.isEmpty()) return
+) = DetailFactsList(
+    title = stringResource(CommonR.string.detail_details),
+    facts = facts ?: buildDetailFacts(detail, runtimeMinutes),
+    modifier = modifier,
+)
 
-    SectionHeader(title = stringResource(CommonR.string.detail_details))
+@Composable
+fun DetailFactsList(title: String, facts: List<Pair<String, String>>, modifier: Modifier = Modifier) {
+    if (facts.isEmpty()) return
+
+    SectionHeader(title = title)
     Spacer(modifier = Modifier.height(14.dp))
-    DetailFactRows(rows, modifier)
+    DetailFactRows(facts, modifier)
 }
 
 /** Label and value rows with a thin divider between them. */

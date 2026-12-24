@@ -628,7 +628,7 @@ internal fun formatFileSize(resources: Resources, bytes: Long): String? {
     }
 }
 
-private fun formatResolutionLabel(raw: String?): String? {
+internal fun formatResolutionLabel(raw: String?): String? {
     val value = raw?.trim()?.lowercase() ?: return null
     return when {
         value.contains("2160") || value.contains("4k") -> "4K"

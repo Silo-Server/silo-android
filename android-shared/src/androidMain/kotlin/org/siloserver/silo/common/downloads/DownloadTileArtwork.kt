@@ -39,6 +39,10 @@ fun List<DownloadSidecar>.tileArtwork(isFile: (String) -> Boolean = ::isSavedArt
     )
 }
 
+/** An episode's own 16:9 image, saved with it. Checks the disk, so call off the main thread. */
+fun DownloadSidecar.savedEpisodeStill(): String? =
+    offlinePosterPath?.takeIf { isEpisodeDownload() && isSavedArtworkFile(it) }?.let(::localArtworkUrl)
+
 /**
  * True for a TV episode download. Rows written before `mediaType` was stored
  * count as episodes when they carry a series title, as the Downloads tab does.

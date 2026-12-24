@@ -17,8 +17,12 @@ import org.siloserver.silo.common.downloads.DownloadSlotLocks
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.downloads.DownloadSubscriptionEvaluatorFactory
 import org.siloserver.silo.common.downloads.DownloadTransferRates
+import org.siloserver.silo.common.downloads.OfflineTitle
+import org.siloserver.silo.common.downloads.savedEpisodeStill
 import org.siloserver.silo.common.downloads.tileArtwork
 import org.siloserver.silo.common.settings.PlayerSettingsStore
+import org.siloserver.silo.common.ui.eligibleResumePosition
+import org.siloserver.silo.common.ui.isAtPlaybackEnd
 import org.siloserver.silo.model.download.DownloadMediaType
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.download.DownloadRecord
@@ -87,6 +91,11 @@ data class DownloadItem(
     val failure: DownloadFailure? = null,
     val mediaType: DownloadMediaType = DownloadMediaType.Unknown,
     val fileId: Int? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    /** An episode's own 16:9 image saved with it; [posterUrl] is its series' poster. */
+    val stillUrl: String? = null,
+    val durationSeconds: Double? = null,
     val localUri: String? = null,
     val displayName: String? = null,
     val container: String? = null,
@@ -98,6 +107,20 @@ data class DownloadItem(
 ) {
     val isWatched: Boolean get() = episodeUserData?.played == true
 
+    /** Where playing goes on, or null when it starts from the beginning. */
+    val resumeSeconds: Double? get() = eligibleResumePosition(episodeUserData?.positionSeconds, durationSeconds)
+
+    /** The saved place is the end, so playing starts over. A book's place counts through all its parts, and this file can be one. */
+    val isAtEnd: Boolean
+        get() {
+            val place = episodeUserData?.positionSeconds ?: return false
+            val wholeBook = episodeUserData.durationSeconds.takeIf { mediaType == DownloadMediaType.Audiobook }
+            return isAtPlaybackEnd(place, wholeBook ?: durationSeconds)
+        }
+
+    /** A movie or audiobook opens a page of its own. An episode's is its series'. */
+    val hasOfflinePage: Boolean get() = mediaType == DownloadMediaType.Movie || mediaType == DownloadMediaType.Audiobook
+
     /** On its way to this device: transferring, or waiting for its turn or for the server. */
     val isRunning: Boolean
         get() = when (status) {
@@ -105,6 +128,9 @@ data class DownloadItem(
             else -> false
         }
 }
+
+/** What the page of one download shows beyond its row. [saved] is null for downloads made before it was kept. */
+data class DownloadTitleDetails(val sidecar: DownloadSidecar?, val saved: OfflineTitle?)
 
 data class DownloadSubscriptionUiItem(
     val id: String,
@@ -181,6 +207,7 @@ internal fun overlayDownloadEpisodeUserData(
     return original.copy(
         played = localState?.watched ?: original.played,
         positionSeconds = progress?.positionSeconds ?: if (resetProgress) 0.0 else original.positionSeconds,
+        durationSeconds = progress?.durationSeconds ?: original.durationSeconds,
         isInProgress = progress?.let { it.positionSeconds > 0 } ?: if (resetProgress) false else original.isInProgress,
     )
 }
@@ -527,6 +554,14 @@ class DownloadsViewModel(
 
     /** How fast a running download moves right now; 0 while it is unknown or stalled. */
     fun bytesPerSecond(id: String): Long = transferRates.bytesPerSecond(id, SystemClock.elapsedRealtime())
+
+    /** What the page of [item] shows beyond its row. */
+    suspend fun titleDetails(item: DownloadItem): DownloadTitleDetails = withContext(Dispatchers.IO) {
+        val saved = item.fileId?.let { fileId ->
+            scopeByFileId[fileId]?.let { storage.offlineTitle(it.serverId, it.accountId, it.profileId, fileId) }
+        }
+        DownloadTitleDetails(metadataByRecordId[item.id], saved)
+    }
 
     /** Keeps what has been watched up to date while the page shows. */
     suspend fun followWatchState() {
@@ -1018,6 +1053,7 @@ class DownloadsViewModel(
         // Saved artwork is checked on disk here, like the media file above;
         // callers build items on Dispatchers.IO.
         val artwork = tileArtwork()
+        val userData = userDataByRecordId[record.id] ?: episodeUserData
         return DownloadItem(
             id = record.id,
             contentId = record.contentId,
@@ -1026,7 +1062,7 @@ class DownloadsViewModel(
             posterUrl = artwork.url,
             posterThumbhash = artwork.thumbhash,
             posterIsEpisodeStill = artwork.isEpisodeStill,
-            episodeUserData = userDataByRecordId[record.id] ?: episodeUserData,
+            episodeUserData = userData,
             fileSizeBytes = shownBytes,
             expectedBytes = knownSize,
             progress = displayProgress,
@@ -1042,6 +1078,11 @@ class DownloadsViewModel(
             },
             mediaType = mediaType,
             fileId = record.mediaFileId,
+            seasonNumber = seasonNumber,
+            episodeNumber = episodeNumber,
+            stillUrl = savedEpisodeStill(),
+            // Episodes downloaded by older versions have none of their own.
+            durationSeconds = durationSeconds ?: userData?.durationSeconds,
             localUri = located?.uriString,
             displayName = located?.displayName ?: fileName,
             container = container,
@@ -1073,11 +1114,17 @@ class DownloadsViewModel(
         return sidecars.associate { sidecar ->
             val id = sidecar.watchedItemId
             val readAtMs = sidecar.userDataReadAtMs
+            // A place the server took since the read is no longer queued, but is still newer than what was read.
+            val place = positions[id] ?: if (readAtMs == null || id in changedSinceRead) {
+                userItemStatePort.localPositionForContent(id)?.takeIf { it.sampledAtMs >= (readAtMs ?: sidecar.updatedAtMs) }
+            } else {
+                null
+            }
             sidecar.record.id to resolveDownloadEpisodeUserData(
                 saved = sidecar.episodeUserData,
                 remote = sidecar.episodeUserData.takeIf { readAtMs != null },
                 localState = marks[id]?.takeIf { it.markStands(readAtMs) },
-                progress = positions[id],
+                progress = place,
                 localOverridesRemote = id in changedSinceRead,
                 finishedHere = id in finishedHere,
             )

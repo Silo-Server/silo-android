@@ -159,6 +159,7 @@ class DownloadEnqueuer(
             episodeNumber = episodeNumber,
             fileName = version?.fileName,
             container = version?.container,
+            durationSeconds = version?.duration?.takeIf { it > 0.0 },
             mediaType = DownloadMediaType.TvShow.wire,
             updatedAtMs = System.currentTimeMillis(),
         )
@@ -244,6 +245,7 @@ class DownloadEnqueuer(
                 episodeNumber = ep?.episodeNumber,
                 fileName = version?.fileName,
                 container = version?.container ?: ep?.files?.firstOrNull { it.fileId == record.mediaFileId }?.container,
+                durationSeconds = version?.duration?.takeIf { it > 0.0 },
                 mediaType = DownloadMediaType.TvShow.wire,
                 updatedAtMs = System.currentTimeMillis(),
             )

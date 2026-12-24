@@ -85,13 +85,15 @@ internal fun downloadItemHidesArtwork(item: DownloadItem, prefs: EpisodeSpoilerP
     item.mediaType == DownloadMediaType.TvShow &&
         prefs.hidesImage(EpisodeSpoilers.isUnwatched(item.episodeUserData), item.posterIsEpisodeStill)
 
+/** Every download under this entry. */
+internal fun DownloadEntry.items(): List<DownloadItem> = when (this) {
+    is DownloadEntry.Single -> listOf(item)
+    is DownloadEntry.Season -> episodes.map { it.item }
+    is DownloadEntry.Series -> seasons.flatMap { it.episodes }.map { it.item }
+    is DownloadEntry.Author -> books.map { it.item }
+}
+
 internal fun downloadEntryHidesArtwork(entry: DownloadEntry, prefs: EpisodeSpoilerPrefs): Boolean {
-    fun items(node: DownloadEntry): List<DownloadItem> = when (node) {
-        is DownloadEntry.Single -> listOf(node.item)
-        is DownloadEntry.Season -> node.episodes.map { it.item }
-        is DownloadEntry.Series -> node.seasons.flatMap { it.episodes }.map { it.item }
-        is DownloadEntry.Author -> node.books.map { it.item }
-    }
     // A season row shows the series-wide poster, which may come from another
     // season's episode, so grouped rows name the download it came from.
     val declared = when (entry) {
@@ -99,7 +101,7 @@ internal fun downloadEntryHidesArtwork(entry: DownloadEntry, prefs: EpisodeSpoil
         is DownloadEntry.Series -> entry.posterSource
         else -> null
     }
-    val source = declared ?: items(entry).firstOrNull { it.posterUrl == entry.posterUrl } ?: return false
+    val source = declared ?: entry.items().firstOrNull { it.posterUrl == entry.posterUrl } ?: return false
     return downloadItemHidesArtwork(source, prefs)
 }
 
@@ -153,6 +155,7 @@ private fun downloadRowActionLabel(action: DownloadRowAction): String =
 internal fun LazyListScope.renderSection(
     section: DownloadTypeSection,
     onItemClick: (DownloadItem) -> Unit,
+    onOpenPage: (DownloadEntry) -> Unit,
     onReadEbook: (DownloadItem) -> Unit,
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
@@ -184,6 +187,7 @@ internal fun LazyListScope.renderSection(
                     entry = entry,
                     depth = 0,
                     onItemClick = onItemClick,
+                    onOpenPage = onOpenPage,
                     onReadEbook = onReadEbook,
                     onOpenExternalDownload = onOpenExternalDownload,
                     onDeleteSingle = onDeleteSingle,
@@ -302,6 +306,7 @@ private fun renderEntry(
     entry: DownloadEntry,
     depth: Int,
     onItemClick: (DownloadItem) -> Unit,
+    onOpenPage: (DownloadEntry) -> Unit,
     onReadEbook: (DownloadItem) -> Unit,
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
@@ -315,6 +320,7 @@ private fun renderEntry(
             item = entry.item,
             modifier = Modifier.padding(start = leftInset),
             onItemClick = { onItemClick(entry.item) },
+            onOpenPage = { onOpenPage(entry) }.takeIf { entry.item.hasOfflinePage },
             onReadEbook = { onReadEbook(entry.item) },
             onOpenExternalDownload = { onOpenExternalDownload(entry.item) },
             onDeleteClick = { onDeleteSingle(entry.item) },
@@ -329,6 +335,7 @@ private fun renderEntry(
             children = if (entry.seasons.size == 1) entry.seasons.first().episodes else entry.seasons,
             modifier = Modifier.padding(start = leftInset),
             onItemClick = onItemClick,
+            onOpenPage = onOpenPage,
             onReadEbook = onReadEbook,
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
@@ -341,6 +348,7 @@ private fun renderEntry(
             children = entry.episodes,
             modifier = Modifier.padding(start = leftInset),
             onItemClick = onItemClick,
+            onOpenPage = onOpenPage,
             onReadEbook = onReadEbook,
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
@@ -353,6 +361,7 @@ private fun renderEntry(
             children = entry.books,
             modifier = Modifier.padding(start = leftInset),
             onItemClick = onItemClick,
+            onOpenPage = onOpenPage,
             onReadEbook = onReadEbook,
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
@@ -410,6 +419,8 @@ private fun SingleRow(
     item: DownloadItem,
     modifier: Modifier = Modifier,
     onItemClick: () -> Unit,
+    /** What a tap on the row opens, for a download with a page of its own; the buttons act as before. */
+    onOpenPage: (() -> Unit)? = null,
     onReadEbook: () -> Unit,
     onOpenExternalDownload: () -> Unit,
     onDeleteClick: () -> Unit,
@@ -435,7 +446,7 @@ private fun SingleRow(
                 when (rowAction) {
                     DownloadRowAction.ReadInApp -> onReadEbook()
                     DownloadRowAction.OpenExternally -> onOpenExternalDownload()
-                    DownloadRowAction.OpenInAppPlayer -> onItemClick()
+                    DownloadRowAction.OpenInAppPlayer -> (onOpenPage ?: onItemClick)()
                     DownloadRowAction.None -> Unit
                 }
             }
@@ -577,6 +588,7 @@ private fun ExpandableAggregateRow(
     children: List<DownloadEntry>,
     modifier: Modifier = Modifier,
     onItemClick: (DownloadItem) -> Unit,
+    onOpenPage: (DownloadEntry) -> Unit,
     onReadEbook: (DownloadItem) -> Unit,
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
@@ -595,6 +607,7 @@ private fun ExpandableAggregateRow(
             posterThumbhash = entry.posterThumbhash,
             hidden = downloadEntryHidesArtwork(entry, LocalEpisodeSpoilerPrefs.current),
             expanded = expanded,
+            onClick = { if (entry is DownloadEntry.Series) onOpenPage(entry) else expanded = !expanded },
             onToggleExpand = { expanded = !expanded },
             onDelete = { onDeleteEntry(entry) },
         )
@@ -605,6 +618,7 @@ private fun ExpandableAggregateRow(
                         entry = child,
                         depth = depth + 1,
                         onItemClick = onItemClick,
+                        onOpenPage = onOpenPage,
                         onReadEbook = onReadEbook,
                         onOpenExternalDownload = onOpenExternalDownload,
                         onDeleteSingle = onDeleteSingle,
@@ -618,7 +632,7 @@ private fun ExpandableAggregateRow(
 
 /** A tick with "Watched", or "Finished" for a book, at the end of a download's status line. */
 @Composable
-private fun WatchedMark(mediaType: DownloadMediaType) {
+internal fun WatchedMark(mediaType: DownloadMediaType) {
     val isBook = mediaType == DownloadMediaType.Audiobook || mediaType == DownloadMediaType.Ebook
     // One piece, so a narrow row or large text moves the tick to the next line with its word.
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -640,7 +654,7 @@ private fun WatchedMark(mediaType: DownloadMediaType) {
 
 /** An aggregate row's title: "Specials" or "Season N", the series, else the entry's own. */
 @Composable
-private fun downloadEntryTitle(entry: DownloadEntry): String = when (entry) {
+internal fun downloadEntryTitle(entry: DownloadEntry): String = when (entry) {
     // Season zero is Specials, which the detail page labels the same way.
     is DownloadEntry.Season -> if (entry.seasonNumber == 0) {
         stringResource(CommonR.string.detail_specials)
@@ -654,7 +668,7 @@ private fun downloadEntryTitle(entry: DownloadEntry): String = when (entry) {
 
 /** What an aggregate row holds: "8 episodes · 2 seasons", or "N of M episodes" / "N of M books" while some are missing. */
 @Composable
-private fun downloadEntrySubtitle(entry: DownloadEntry): String = when (entry) {
+internal fun downloadEntrySubtitle(entry: DownloadEntry): String = when (entry) {
     is DownloadEntry.Season ->
         if (entry.isComplete) episodeCount(entry.episodes.size) else episodesDone(entry.completedCount, entry.episodes.size)
     is DownloadEntry.Series ->
@@ -726,7 +740,7 @@ private fun storedDownloadTitle(stored: String, mediaType: DownloadMediaType): S
  * movie's, which is its year as digits (D44), in the app's digits (D77).
  */
 @Composable
-private fun storedDownloadSubtitle(stored: String?, mediaType: DownloadMediaType): String? = when {
+internal fun storedDownloadSubtitle(stored: String?, mediaType: DownloadMediaType): String? = when {
     stored == DownloadEnqueuer.UNKNOWN_EPISODE_SUBTITLE -> stringResource(CommonR.string.downloads_entry_episodeFallback)
     mediaType == DownloadMediaType.Movie -> stored?.toIntOrNull()?.let { LocaleFormat.integer(it, currentNumberLocale()) } ?: stored
     else -> stored
@@ -747,13 +761,14 @@ private fun AggregateRow(
     posterThumbhash: String?,
     hidden: Boolean,
     expanded: Boolean,
+    onClick: () -> Unit,
     onToggleExpand: () -> Unit,
     onDelete: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onToggleExpand)
+            .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -797,13 +812,7 @@ private fun AggregateRow(
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-            contentAlignment = Alignment.Center,
-        ) {
+        IconButton(onClick = onToggleExpand) {
             Icon(
                 imageVector = if (expanded) {
                     Icons.Default.KeyboardArrowDown
@@ -814,6 +823,11 @@ private fun AggregateRow(
                     if (expanded) CommonR.string.downloads_entry_collapse else CommonR.string.downloads_entry_expand,
                 ),
                 tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                    .padding(4.dp),
             )
         }
         IconButton(onClick = onDelete) {

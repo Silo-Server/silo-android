@@ -18,16 +18,20 @@ import io.ktor.utils.io.jvm.javaio.toInputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.siloserver.silo.model.download.DownloadMediaType
+import org.siloserver.silo.model.download.OFFLINE_ARTWORK_BACKDROP
+import org.siloserver.silo.model.download.OFFLINE_ARTWORK_LOGO
 import org.siloserver.silo.model.download.OFFLINE_ARTWORK_POSTER
 import org.siloserver.silo.model.download.OFFLINE_ARTWORK_SERIES_POSTER
+import org.siloserver.silo.model.download.OFFLINE_TITLE_FILE
 import org.siloserver.silo.model.download.OfflineArtworkFiles
-import org.siloserver.silo.model.download.OfflineManifestArtwork
 import org.siloserver.silo.model.download.OfflineManifestSubtitle
 import org.siloserver.silo.model.download.OfflineSubtitleFile
 import org.siloserver.silo.model.download.OfflineTrackInfo
 import org.siloserver.silo.model.download.decodeOfflineManifestArtwork
 import org.siloserver.silo.model.download.decodeOfflineManifestEndCreditsStart
 import org.siloserver.silo.model.download.decodeOfflineManifestTracks
+import org.siloserver.silo.model.download.decodeOfflineTitleInfo
+import org.siloserver.silo.model.download.encode
 import org.siloserver.silo.model.download.isOfflineArtworkFetchUrl
 import org.siloserver.silo.model.download.isOfflineSubtitleFetchUrl
 import org.siloserver.silo.model.download.offlineSubtitleExtension
@@ -86,7 +90,7 @@ internal class OfflineTrackAssetFetcher(
                 fetchSubtitle(downloadId, ordinal, subtitle, directory, configure)
             }
         }
-        val artwork = fetchArtwork(downloadId, serverId, accountId, profileId, fileId, decodeOfflineManifestArtwork(body), configure)
+        val artwork = fetchArtwork(downloadId, serverId, accountId, profileId, fileId, body, configure)
         val tracks = manifest.toOfflineTrackInfo(saved, decodeOfflineManifestEndCreditsStart(body))
         return OfflineAssets(tracks = tracks, artwork = artwork)
     }
@@ -124,7 +128,9 @@ internal class OfflineTrackAssetFetcher(
     /**
      * Saves the manifest's `poster` and, when listed, `series_poster` into the
      * download's artwork directory. Each image is independent: a failure leaves
-     * that path null and never affects the download or the other image.
+     * that path null and never affects the download or the other image. A movie
+     * has a page of its own offline, so it also saves the backdrop, the logo
+     * and the facts that page shows; [DownloadStorage.offlineTitle] reads them.
      */
     private suspend fun fetchArtwork(
         downloadId: String,
@@ -132,23 +138,38 @@ internal class OfflineTrackAssetFetcher(
         accountId: String,
         profileId: String,
         fileId: Int,
-        manifest: OfflineManifestArtwork?,
+        manifestBody: String,
         configure: HttpRequestBuilder.() -> Unit,
     ): OfflineArtworkFiles {
         val directory = storage.offlineArtworkDirectory(serverId, accountId, profileId, fileId)
         // Same slot, new revision: drop the previous revision's images first.
         directory?.deleteRecursively()
-        if (manifest == null) return OfflineArtworkFiles()
+        val manifest = decodeOfflineManifestArtwork(manifestBody) ?: return OfflineArtworkFiles()
         val urls = manifest.artworkUrls
         suspend fun save(kind: String, url: String?): String? =
             if (directory == null || url.isNullOrBlank()) null
             else fetchArtworkImage(downloadId, kind, url, directory, configure)
+        if (directory != null && manifest.type == "movie") {
+            save(OFFLINE_ARTWORK_BACKDROP, urls.backdrop)
+            save(OFFLINE_ARTWORK_LOGO, urls.logo)
+            saveTitleInfo(downloadId, directory, manifestBody)
+        }
         return OfflineArtworkFiles(
             posterPath = save(OFFLINE_ARTWORK_POSTER, urls.poster),
             seriesPosterPath = save(OFFLINE_ARTWORK_SERIES_POSTER, urls.seriesPoster),
             posterThumbhash = manifest.posterThumbhash.orNullIfBlank(),
             seriesPosterThumbhash = manifest.seriesPosterThumbhash.orNullIfBlank(),
         )
+    }
+
+    private fun saveTitleInfo(downloadId: String, directory: File, manifestBody: String) {
+        val info = decodeOfflineTitleInfo(manifestBody) ?: return
+        try {
+            if (!directory.isDirectory && !directory.mkdirs()) throw IOException("could not create $directory")
+            File(directory, OFFLINE_TITLE_FILE).writeText(info.encode())
+        } catch (e: IOException) {
+            Log.w(TAG, "title info save failed id=$downloadId", e)
+        }
     }
 
     private suspend fun fetchArtworkImage(

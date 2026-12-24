@@ -2,7 +2,6 @@ package org.siloserver.silo.model.download
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * The artwork part of `GET /api/v2/downloads/{id}/manifest`: the proxy URLs to
@@ -15,6 +14,8 @@ import kotlinx.serialization.json.Json
  */
 @Serializable
 data class OfflineManifestArtwork(
+    /** The item's type, such as `movie` or `episode`. */
+    val type: String? = null,
     @SerialName("poster_thumbhash") val posterThumbhash: String? = null,
     @SerialName("series_poster_thumbhash") val seriesPosterThumbhash: String? = null,
     @SerialName("artwork_urls") val artworkUrls: OfflineManifestArtworkUrls = OfflineManifestArtworkUrls(),
@@ -24,6 +25,8 @@ data class OfflineManifestArtwork(
 data class OfflineManifestArtworkUrls(
     val poster: String? = null,
     @SerialName("series_poster") val seriesPoster: String? = null,
+    val backdrop: String? = null,
+    val logo: String? = null,
 )
 
 /** Artwork saved beside a download, plus the thumbhashes the manifest listed. */
@@ -36,19 +39,15 @@ data class OfflineArtworkFiles(
     val seriesPosterThumbhash: String? = null,
 )
 
-private val offlineArtworkJson = Json {
-    ignoreUnknownKeys = true
-    coerceInputValues = true
-    isLenient = true
-}
-
 /** Decodes the manifest's artwork subset; null for a body that is not a manifest object. */
 fun decodeOfflineManifestArtwork(body: String): OfflineManifestArtwork? =
-    runCatching { offlineArtworkJson.decodeFromString(OfflineManifestArtwork.serializer(), body) }.getOrNull()
+    runCatching { offlineManifestJson.decodeFromString(OfflineManifestArtwork.serializer(), body) }.getOrNull()
 
 /** Artwork kinds saved with a download, as named by the manifest and the proxy route. */
 const val OFFLINE_ARTWORK_POSTER = "poster"
 const val OFFLINE_ARTWORK_SERIES_POSTER = "series_poster"
+const val OFFLINE_ARTWORK_BACKDROP = "backdrop"
+const val OFFLINE_ARTWORK_LOGO = "logo"
 
 /**
  * Only the same-server managed-download artwork proxy path for [kind]

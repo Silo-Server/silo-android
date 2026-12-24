@@ -7,8 +7,13 @@ import org.siloserver.silo.model.catalog.normalizedEditionKey
 /** A rewatch can have a saved position even when the played flag is still set. */
 fun eligibleResumePosition(positionSeconds: Double?, durationSeconds: Double?): Double? {
     val position = positionSeconds?.takeIf { it.isFinite() && it > 30.0 } ?: return null
-    val duration = durationSeconds?.takeIf { it.isFinite() && it > 0.0 }
-    return position.takeUnless { duration != null && it >= duration - 5.0 }
+    return position.takeUnless { isAtPlaybackEnd(it, durationSeconds) }
+}
+
+/** The last five seconds count as the end: nothing is left to resume. False while the duration is unknown. */
+fun isAtPlaybackEnd(positionSeconds: Double, durationSeconds: Double?): Boolean {
+    val duration = durationSeconds?.takeIf { it.isFinite() && it > 0.0 } ?: return false
+    return positionSeconds >= duration - 5.0
 }
 
 /**

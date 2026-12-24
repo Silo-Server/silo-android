@@ -82,12 +82,13 @@ import org.siloserver.silo.android.ui.navigation.visibleMobileTabs
 import org.siloserver.silo.android.ui.navigation.calendarDetailRoute
 import org.siloserver.silo.android.ui.navigation.continueWatchingDetailRoute
 import org.siloserver.silo.android.ui.screens.calendar.CalendarScreen
+import org.siloserver.silo.android.ui.screens.downloads.DownloadEntry
+import org.siloserver.silo.android.ui.screens.downloads.playDownload
 import org.siloserver.silo.android.ui.screens.home.HomeScreen
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.screens.cast.SiloCastMiniBar
 import org.siloserver.silo.android.ui.screens.cast.showsMiniBar
 import org.siloserver.silo.android.ui.screens.audiobook.AudiobookMiniPlayer
-import org.siloserver.silo.android.ui.screens.audiobook.AudiobookPreview
 import org.siloserver.silo.android.ui.screens.audiobook.LocalAudiobookSession
 import org.siloserver.silo.android.ui.screens.cast.rememberSiloCastArtwork
 import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
@@ -704,36 +705,19 @@ fun MainScreen(
                     }
                     Tab.Downloads -> CompositionLocalProvider(LocalTabHeaderScrim provides headerScrim) {
                         org.siloserver.silo.android.ui.screens.downloads.DownloadsScreen(
-                            // Tap on a downloaded row goes directly to the right
-                            // player so it works offline (ItemDetail needs the
-                            // server and would block with "No internet"). Route
-                            // audiobooks to the audiobook player so they get the
-                            // audiobook UI + offline resume; everything else uses
-                            // the video player's offline-first tryLocalPlayback.
+                            // Straight to the player: ItemDetail needs the server
+                            // and would block with "No internet".
                             onItemClick = { item ->
-                                soloGuard.run {
-                                    if (item.mediaType == org.siloserver.silo.model.download.DownloadMediaType.Audiobook) {
-                                        audiobookSession?.preview = AudiobookPreview(
-                                            contentId = item.contentId,
-                                            title = item.title,
-                                            author = null,
-                                            coverUrl = item.posterUrl,
-                                            coverThumbhash = item.posterThumbhash,
-                                        )
-                                        navController.navigate(
-                                            Route.AudiobookPlayer(item.contentId, item.fileId).route,
-                                        )
+                                soloGuard.run { navController.playDownload(item, audiobookSession) }
+                            },
+                            onOpenPage = { entry ->
+                                navController.navigate(
+                                    if (entry is DownloadEntry.Series) {
+                                        Route.OfflineSeries(entry.seriesKey).route
                                     } else {
-                                        // Downloads are explicitly local/offline;
-                                        // bypass playVideo's active-cast redirect.
-                                        navController.navigate(
-                                            Route.Player(
-                                                contentId = item.contentId,
-                                                fileId = item.fileId,
-                                            ).route,
-                                        )
-                                    }
-                                }
+                                        Route.OfflineTitle(entry.id).route
+                                    },
+                                )
                             },
                             onReadEbook = { contentId, fileId ->
                                 navController.navigate(Route.BookReader(contentId, fileId).route)
