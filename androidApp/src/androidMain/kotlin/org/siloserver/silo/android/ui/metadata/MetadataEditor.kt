@@ -91,8 +91,9 @@ internal fun ColumnScope.MetadataEditor(panel: Panel) {
             scope.launch {
                 panel.attempt {
                     draft.pending.keys.toList().forEach { draft.addPending(it) }
-                    // Ask again before using it: the server may have been rolled back since sign-in.
-                    val lockChanges = panel.management.awaitCapabilities()?.lockChanges == true &&
+                    // Ask again unless the server said no: the first read may have failed,
+                    // or the server may have been rolled back since.
+                    val lockChanges = panel.management.awaitCapabilities()?.lockChanges != false &&
                         api.capabilities()?.lockChanges == true
                     val patch = draft.patch(if (lockChanges) null else api.detail(target.id, target.library))
                     val id = if (patch.isEmpty()) null else api.patch(target.id, patch)
