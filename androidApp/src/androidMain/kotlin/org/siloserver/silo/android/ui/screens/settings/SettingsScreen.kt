@@ -136,6 +136,12 @@ private enum class TabletDetailSubpage {
     PlaybackAdvanced,
     ExternalSignIn,
     Acknowledgements,
+    OpenSourceLicenses,
+    ;
+
+    /** Where Back goes. */
+    val parent: TabletDetailSubpage
+        get() = if (this == OpenSourceLicenses) Acknowledgements else Root
 }
 
 /**
@@ -373,7 +379,7 @@ private fun TabletTwoPaneSettings(
     val search = SettingsSearch(query)
 
     BackHandler(enabled = detailSubpage != TabletDetailSubpage.Root) {
-        detailSubpage = TabletDetailSubpage.Root
+        detailSubpage = detailSubpage.parent
     }
 
     // Keep selection valid if Downloads disappears after capability refresh
@@ -496,11 +502,12 @@ private fun TabletTwoPaneSettings(
                 TabletDetailSubpage.PlaybackAdvanced -> stringResource(CommonR.string.settings_playback_advanced)
                 TabletDetailSubpage.ExternalSignIn -> stringResource(CommonR.string.settings_signIn_title)
                 TabletDetailSubpage.Acknowledgements -> stringResource(CommonR.string.settings_about_acknowledgements)
+                TabletDetailSubpage.OpenSourceLicenses -> stringResource(CommonR.string.settings_about_openSourceLicenses)
             }
             SiloTopBar(
                 title = detailTitle,
                 onBackClick = if (detailSubpage != TabletDetailSubpage.Root) {
-                    { detailSubpage = TabletDetailSubpage.Root }
+                    { detailSubpage = detailSubpage.parent }
                 } else {
                     null
                 },
@@ -512,7 +519,10 @@ private fun TabletTwoPaneSettings(
                 when (detailSubpage) {
                     TabletDetailSubpage.PlaybackAdvanced -> SettingsPlaybackAdvancedPane(viewModel = viewModel)
                     TabletDetailSubpage.ExternalSignIn -> SettingsExternalSignInPane(signInViewModel = signInViewModel)
-                    TabletDetailSubpage.Acknowledgements -> SettingsAcknowledgementsPane()
+                    TabletDetailSubpage.Acknowledgements -> SettingsAcknowledgementsPane(
+                        onOpenLicenses = { detailSubpage = TabletDetailSubpage.OpenSourceLicenses },
+                    )
+                    TabletDetailSubpage.OpenSourceLicenses -> OpenSourceLicenseTexts()
                     TabletDetailSubpage.Root -> when (activeCategory) {
                         MobileSettingsCategory.General -> SettingsGeneralPane(viewModel = viewModel)
                         MobileSettingsCategory.Appearance -> SettingsAppearancePane(viewModel = viewModel)

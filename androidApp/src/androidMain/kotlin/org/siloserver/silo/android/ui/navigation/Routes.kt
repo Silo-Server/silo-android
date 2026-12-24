@@ -149,6 +149,7 @@ sealed class Route(val route: String) {
     data object SettingsExternalSignIn : Route("settings/account_server/external_sign_in")
     data object SettingsSupportAbout : Route("settings/support_about")
     data object SettingsAcknowledgements : Route("settings/support_about/acknowledgements")
+    data object SettingsOpenSourceLicenses : Route("settings/support_about/acknowledgements/open_source_licenses")
     data object SettingsNotifications : Route("settings/notifications")
     data object SettingsProfileSelection : Route("settings/profile_selection")
     data object Diagnostics : Route("settings/diagnostics")

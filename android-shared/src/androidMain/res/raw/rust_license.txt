@@ -1,0 +1,41 @@
+The Rust crates and the Rust standard library built into the libdovi library.
+Each is available under the MIT license below.
+
+anyhow 1.0.103: Copyright (c) David Tolnay
+bitstream-io 4.10.0: Copyright (c) 2017 Brian Langenberger
+bitvec 1.0.1: Copyright (c) 2018 myrrlyn (Alexander Payne)
+bitvec_helpers 4.0.2: Copyright (c) 2026 quietvoid
+crc 3.3.0: Copyright (c) 2017 crc-rs Developers
+crc-catalog 2.4.0: Copyright (c) Akhil Velagapudi
+funty 2.0.0: Copyright (c) 2020 myrrlyn (Alexander Payne)
+libc 0.2.174: Copyright (c) 2014-2020 The Rust Project Developers
+no_std_io2 0.9.4: Copyright (c) 2020-2021 Brendan Molloy
+radium 0.7.0: Copyright (c) 2019 kneecaw (Nika Layzell)
+tap 1.0.1: Copyright (c) 2017 Elliot Linder
+tinyvec 1.9.0: Copyright (c) Daniel "Lokathor" Gee
+wyz 0.5.1: Copyright (c) 2018 myrrlyn (Alexander Payne)
+Rust standard library 1.85.0: Copyright (c) The Rust Project contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.

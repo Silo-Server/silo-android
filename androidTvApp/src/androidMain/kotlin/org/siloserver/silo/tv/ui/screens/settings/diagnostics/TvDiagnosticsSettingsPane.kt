@@ -32,10 +32,14 @@ import androidx.compose.ui.focus.onFocusEvent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -53,6 +57,7 @@ import org.siloserver.silo.common.diagnostics.TimedCaptureStatus
 import org.siloserver.silo.common.network.clientVersionLabel
 import org.siloserver.silo.common.ui.settings.SettingsAcknowledgements
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
+import org.siloserver.silo.common.ui.settings.rememberOpenSourceLicenseBlocks
 import org.siloserver.silo.tv.BuildConfig
 import org.siloserver.silo.tv.ui.components.TvDialogDefaults
 import org.siloserver.silo.tv.ui.components.tvDialogSurface
@@ -436,8 +441,8 @@ internal fun TvPrivacyPolicyDialog(onDismiss: () -> Unit) {
 }
 
 /**
- * TV modal listing third-party service credits, trademark notice, and open-source
- * notices (matching Phone/Tablet Acknowledgements).
+ * TV modal with the third-party service credits, then the open-source licenses,
+ * as one document the remote scrolls through (Phone and Tablet split them in two).
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -454,13 +459,22 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
     }
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        // The remote moves from block to block, so a whole block has to fit in
+        // the dialog, also with larger text. A dialog has the device's text
+        // size, not SiloTvTheme's, so this is read inside it.
+        val fontScale = LocalDensity.current.fontScale
+        val licenseBlocks = rememberOpenSourceLicenseBlocks(
+            linesPerBlock = (14 / fontScale).toInt(),
+            columns = (80 / fontScale).toInt(),
+        )
         Box(
             modifier = Modifier.fillMaxSize().background(TvDialogDefaults.Scrim),
             contentAlignment = Alignment.Center,
         ) {
             Column(
                 modifier = Modifier
-                    .width(520.dp)
+                    // Fits the 80-character lines most license texts use.
+                    .width(740.dp)
                     .heightIn(max = 460.dp)
                     .tvDialogSurface()
                     .padding(horizontal = 24.dp, vertical = 20.dp),
@@ -470,20 +484,18 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
                     text = stringResource(CommonR.string.settings_about_acknowledgements),
                     style = TvPlayerType.DialogTitle,
                 )
-                LazyColumn(
-                    modifier = Modifier.weight(1f, fill = false),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                LazyColumn(modifier = Modifier.weight(1f, fill = false)) {
                     item {
                         Text(
                             text = stringResource(CommonR.string.settings_about_servicesHeader).uppercase(),
+                            modifier = Modifier.padding(bottom = 10.dp),
                             style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
                             color = TheatreGlassColors.SecondaryText,
                         )
                     }
                     items(SettingsAcknowledgements.serviceCredits, key = { it.name }) { credit ->
                         Column(
-                            modifier = Modifier.fillMaxWidth().focusable(),
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).focusable(),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             Text(
@@ -509,13 +521,16 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
                     item {
                         Text(
                             text = stringResource(CommonR.string.settings_about_trademarkNotice),
-                            modifier = Modifier.focusable(),
+                            modifier = Modifier.padding(bottom = 10.dp).focusable(),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                             color = TheatreGlassColors.TertiaryText,
                         )
                     }
                     item {
-                        Column(modifier = Modifier.focusable(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(
+                            modifier = Modifier.padding(bottom = 10.dp).focusable(),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
                             Text(
                                 text = stringResource(CommonR.string.settings_about_openSourceHeader).uppercase(),
                                 style = MaterialTheme.typography.labelMedium.copy(letterSpacing = 1.sp),
@@ -533,11 +548,34 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
                             )
                         }
                     }
+                    items(licenseBlocks.size) { index ->
+                        val block = licenseBlocks[index]
+                        Text(
+                            text = block.text,
+                            modifier = Modifier
+                                .padding(top = if (block.startsLicense) 14.dp else 0.dp)
+                                .focusable(),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 14.sp,
+                                lineHeight = 18.sp,
+                                // Full first and last lines, so the blocks read as one text.
+                                lineHeightStyle = LineHeightStyle(
+                                    LineHeightStyle.Alignment.Center,
+                                    LineHeightStyle.Trim.None,
+                                ),
+                                textDirection = TextDirection.Ltr,
+                            ),
+                            color = Color.White,
+                        )
+                    }
                 }
                 SettingsActionRow(
                     label = stringResource(CommonR.string.common_done),
                     onClick = onDismiss,
                     focusRequester = closeFocus,
+                    // The row stops at 560 dp by itself, short of this dialog.
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

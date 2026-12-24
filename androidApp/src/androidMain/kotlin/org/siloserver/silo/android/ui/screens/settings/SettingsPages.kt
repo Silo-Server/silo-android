@@ -1095,18 +1095,21 @@ private fun SettingsSupportAboutHost(
 @Composable
 fun SettingsAcknowledgementsScreen(
     onBackClick: () -> Unit,
+    onOpenLicenses: () -> Unit,
 ) {
     SettingsAcknowledgementsHost(
         inPane = false,
         onBackClick = onBackClick,
+        onOpenLicenses = onOpenLicenses,
     )
 }
 
 @Composable
-internal fun SettingsAcknowledgementsPane() {
+internal fun SettingsAcknowledgementsPane(onOpenLicenses: () -> Unit) {
     SettingsAcknowledgementsHost(
         inPane = true,
         onBackClick = {},
+        onOpenLicenses = onOpenLicenses,
     )
 }
 
@@ -1114,6 +1117,7 @@ internal fun SettingsAcknowledgementsPane() {
 private fun SettingsAcknowledgementsHost(
     inPane: Boolean,
     onBackClick: () -> Unit,
+    onOpenLicenses: () -> Unit,
 ) {
     val uriHandler = LocalUriHandler.current
     val body: LazyListScope.() -> Unit = {
@@ -1143,6 +1147,10 @@ private fun SettingsAcknowledgementsHost(
                 title = stringResource(CommonR.string.settings_about_openSourceHeader),
                 footer = stringResource(CommonR.string.settings_about_openSourceFooter),
             ) {
+                SettingsNavigationRow(
+                    label = stringResource(CommonR.string.settings_about_openSourceLicenses),
+                    onClick = onOpenLicenses,
+                )
                 SettingsNavigationRow(
                     label = stringResource(CommonR.string.settings_about_sourceCode),
                     onClick = { uriHandler.openUri(SettingsAcknowledgements.SOURCE_CODE_URL) },
