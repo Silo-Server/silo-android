@@ -75,7 +75,7 @@ internal fun ItemDetailUiState.tvPlayback(
     }
     // Track ordinals describe the displayed file, even when Version is Auto.
     val pinned = page != null &&
-        (hasExplicitVersionSelection || hasExplicitAudioSelection || pickedSubtitleIndex != null)
+        (hasExplicitVersionSelection || hasExplicitAudioSelection || castSubtitleIndex != null)
     // Keep the displayed cut, but follow its resume point to the right part.
     val edition = shown?.let { normalizedEditionKey(it.editionKey) }
         ?: selectedEditionId.takeIf { page != null }
@@ -99,9 +99,7 @@ internal fun ItemDetailUiState.tvPlayback(
         fileId = start.fileId,
         pinsVersion = true.takeIf { pinned },
         audioTrackIndex = selectedAudioIndex.takeIf { sameFile && hasExplicitAudioSelection },
-        // Not a restored one: the TV would take it as a pick, ahead of a newer
-        // choice on the server, and nothing here pins the file it belongs to.
-        subtitleTrackIndex = pickedSubtitleIndex.takeIf { sameFile },
+        subtitleTrackIndex = castSubtitleIndex.takeIf { sameFile },
         startFromBeginning = play.fromBeginning,
         // A null override lets the receiver reuse progress from another cut.
         resumePosition = resume ?: 0.0,
