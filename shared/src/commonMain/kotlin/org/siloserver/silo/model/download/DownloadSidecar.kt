@@ -72,6 +72,9 @@ data class DownloadSidecar(
      *  used to send `If-Range` when resuming an interrupted transfer so a changed
      *  source file restarts cleanly instead of corrupting. Null/absent = none. */
     val resumeValidator: String? = null,
+    /** Why a `failed` download failed: a stable code the app words when it shows
+     *  it. Null for every other status and for failures saved before it existed. */
+    val failureCode: String? = null,
     /** Audio tracks of the downloaded file and the subtitle sidecars saved beside
      *  it, captured from the offline manifest when the download completed. Null
      *  for downloads completed before this existed (legacy offline playback). */

@@ -61,7 +61,6 @@ import org.siloserver.silo.android.push.PushMessageHandler
 import org.siloserver.silo.android.push.PushNotificationPresenter
 import org.siloserver.silo.android.ui.screens.browse.BrowseViewModel
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailViewModel
-import org.siloserver.silo.android.ui.screens.collections.LibraryCollectionsViewModel
 import org.siloserver.silo.viewmodel.CalendarViewModel
 import org.siloserver.silo.viewmodel.CollectionsViewModel
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailViewModel
@@ -421,6 +420,7 @@ val androidModule = module {
     single { OfflineMediaResolver(get(), get(), get()) }
     single { DownloadEnqueuer(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
     single { DownloadSubscriptionEvaluatorFactory(get(), get(), get()) }
+    single { org.siloserver.silo.common.downloads.DownloadWaitReasons.create(androidContext()) }
     // CoroutineWorker constructed by Koin's WorkerFactory — see
     // SiloApplication.onCreate `workManagerFactory()` call.
     worker {
@@ -560,7 +560,6 @@ val androidModule = module {
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
     // Box set id, then its library id.
     viewModel { params -> org.siloserver.silo.viewmodel.BoxSetViewModel(get(), params[0], params[1]) }
-    viewModel { params -> LibraryCollectionsViewModel(get(), params.get()) }
     viewModel { FavoritesViewModel(get(), get()) }
     viewModel { WatchlistViewModel(get(), get()) }
     // Sort/filter for one saved list; callers scope it to the Activity keyed
@@ -673,6 +672,9 @@ val androidModule = module {
             tokenManager = get(),
             profilesRefresher = get(),
         )
+    }
+    viewModel {
+        org.siloserver.silo.android.ui.screens.profiles.ProfileSwitcherViewModel(get(), registry = get(), profilesRefresher = get())
     }
     viewModel {
         val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()

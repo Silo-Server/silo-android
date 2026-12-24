@@ -649,6 +649,83 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     }
 
     @Test
+    fun retryGoesOnFromTheTitlePositionItFailedAt() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        fixture.manager.sequenced = true
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            fixture.lifecycle.adoptActiveSession(
+                StartParams(
+                    contentId = "movie",
+                    fileId = 1,
+                    capabilities = ClientCodecCapabilities(),
+                    clientPlaybackContext = ClientPlaybackContext(formFactor = "mobile", appVersion = "test"),
+                    audioTrackIndex = null,
+                    qualityPreference = null,
+                ),
+                PlaybackSessionResponse(
+                    sessionId = "session-1",
+                    userId = 1,
+                    profileId = PROFILE_ID,
+                    mediaFileId = 1,
+                    playMethod = PlayMethod.DIRECT,
+                    streamUrl = "https://example.invalid/stream/session-1",
+                ),
+            )
+            // The stream begins 40 minutes into the title and fails two minutes later.
+            val plan = executionPlan().copy(
+                timeline = org.siloserver.silo.model.playback.PlaybackTimeline(timelineOffsetSeconds = 2_400.0),
+            )
+            starter.complete(0, ready(starter.request(0), "session-1").copy(playbackPlan = plan))
+            viewModel.awaitState { it.sessionId == "session-1" && !it.isLoading }
+            val mount = viewModel.uiState.value.mediaMountGeneration
+            viewModel.onMediaMountApplied(mount)
+            viewModel.onFirstVideoFrameRendered(mount)
+            viewModel.onPositionChanged(120_000L, 4_800_000L)
+            viewModel.mutableUiState().update { it.copy(error = PlayerMessage.Raw("stopped"), playbackPlan = null) }
+            // The failed stream's own clock is no title position.
+            viewModel.onPositionChanged(121_000L, 4_800_000L)
+
+            viewModel.retry()
+            starter.awaitRequestCount(2)
+
+            assertEquals(2_520.0, fixture.manager.finalPositions["session-1"], "the stop saves the place")
+            assertEquals(2_520.0, starter.request(1).resumePositionOverride)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun retryWhileChromecastPlaysLeavesThePhonePaused() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            val viewModel = fixture.viewModel
+            viewModel.loadContent(contentId = "movie", preferredFileId = 1)
+            starter.awaitRequestCount(1)
+            // The screen opens with Chromecast already connected.
+            viewModel.castOwnsPlayback = true
+            viewModel.remotePause()
+            starter.complete(0, VideoPlaybackStartResult.Error(contentId = "movie", message = "failed"))
+            viewModel.awaitState { it.error != null }
+
+            viewModel.retry()
+            starter.awaitRequestCount(2)
+            starter.complete(1, ready(starter.request(1), "session-2"))
+            viewModel.awaitState { it.sessionId == "session-2" && !it.isLoading }
+            assertTrue(viewModel.uiState.value.isPaused, "the receiver plays, not the phone")
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
     fun failedSeekKeepsOnlyALivePendingGatewayMount() = runTest(dispatcher) {
         val starter = DeferredNonCooperativeStarter()
         val fixture = playerViewModel(starter, backgroundScope)
@@ -1819,6 +1896,8 @@ private class RecordingPlaybackSessionManager(
     var sequenced = false
     var progressResult: ApiResult<Unit> = ApiResult.Success(Unit)
     var stopResult: ApiResult<Unit> = ApiResult.Success(Unit)
+    /** The position each stop carried, by session. */
+    val finalPositions = mutableMapOf<String, Double?>()
     /** Holds every stop until completed, to model a slow stop request. */
     var stopGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     override fun isSequenced(sessionId: String): Boolean = sequenced
@@ -1848,6 +1927,7 @@ private class RecordingPlaybackSessionManager(
         synchronized(stopped) {
             stopped += sessionId
             stopActiveContexts += contextActive
+            finalPositions[sessionId] = finalPosition
         }
         stoppedSignal.update { it + sessionId }
         stopGate?.await()

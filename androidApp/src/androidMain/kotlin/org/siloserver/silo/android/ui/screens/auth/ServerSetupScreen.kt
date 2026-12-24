@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.auth
 
+import androidx.activity.compose.BackHandler
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -126,6 +127,7 @@ fun ServerSetupScreen(
         prefillUrl?.takeIf { it.isNotBlank() }?.let(viewModel::prefill)
     }
 
+    BackHandler(enabled = state.isActivating) {}
     // React to navigation events produced by the ViewModel.
     LaunchedEffect(state.navigateTo) {
         when (val dest = state.navigateTo) {

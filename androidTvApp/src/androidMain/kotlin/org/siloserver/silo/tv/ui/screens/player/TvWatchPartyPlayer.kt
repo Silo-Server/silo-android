@@ -65,6 +65,8 @@ data class TvRoomRefusal(
     val message: String,
     /** When set, the error screen shows this catalog string for [message]. */
     @androidx.annotation.StringRes val messageRes: Int? = null,
+    /** False when the server said that trying again cannot help. */
+    val retryable: Boolean = true,
 )
 
 /** The room playback-control port, mapped onto the TV player's ViewModel. */

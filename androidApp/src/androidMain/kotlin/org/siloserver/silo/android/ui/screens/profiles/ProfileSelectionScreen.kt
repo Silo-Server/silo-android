@@ -70,6 +70,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -78,6 +79,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -132,7 +134,7 @@ private val BottomGap = 20.dp
  * then Add: a sheet offering another profile, another account, or another
  * server. Change account reaches the other saved accounts.
  *
- * @param onNavigateToHome Called after a profile is selected.
+ * @param onNavigateToHome Called after a profile is selected, with that profile.
  * @param onNavigateToCreateProfile Called when "Add a profile" is chosen.
  * @param onNavigateToEditProfile Called when a profile is tapped in manage mode.
  * @param onChangeAccount "Change account" from the footer or the server chip.
@@ -143,7 +145,7 @@ private val BottomGap = 20.dp
  */
 @Composable
 fun ProfileSelectionScreen(
-    onNavigateToHome: () -> Unit,
+    onNavigateToHome: (chosen: Profile?) -> Unit,
     onNavigateToCreateProfile: () -> Unit,
     onNavigateToEditProfile: (profileId: String) -> Unit,
     onChangeAccount: () -> Unit,
@@ -153,6 +155,9 @@ fun ProfileSelectionScreen(
     /** The open account's sign-in expired: sign in to it again instead of choosing a profile. */
     onSignInAgain: () -> Unit = {},
     onPasswordChangeRequired: () -> Unit,
+    /** Manage was chosen in the profile menu's switcher: manage mode starts once, when the profiles load. */
+    startsManaging: Boolean = false,
+    onManagingStarted: () -> Unit = {},
     viewModel: ProfileSelectionViewModel = koinViewModel(),
     brandingLoader: ServerBrandingLoader = koinInject(),
     serverRegistry: ServerRegistry = koinInject(),
@@ -209,9 +214,16 @@ fun ProfileSelectionScreen(
     }
 
     LaunchedEffect(state.selectedProfileId) {
-        if (state.selectedProfileId != null) {
+        val selectedId = state.selectedProfileId
+        if (selectedId != null) {
             viewModel.onProfileSelectedConsumed()
-            onNavigateToHome()
+            onNavigateToHome(state.shownProfiles.firstOrNull { it.id == selectedId })
+        }
+    }
+    LaunchedEffect(startsManaging, state.canManageProfiles) {
+        if (startsManaging && state.canManageProfiles) {
+            onManagingStarted()
+            if (!state.isManageMode) viewModel.toggleManageMode()
         }
     }
     MarqueeErrorHaptic(state.pinErrorCount)
@@ -632,15 +644,19 @@ private fun TileRows(
 private fun nameSize(avatar: Float) = 15f * (1f + (avatar / 92f - 1f) * 0.35f)
 
 @Composable
-private fun ProfileTile(
+internal fun ProfileTile(
     profile: Profile,
     size: androidx.compose.ui.unit.Dp,
-    isLastUsed: Boolean,
-    isManageMode: Boolean,
     enabled: Boolean,
-    onPressChange: (Boolean) -> Unit,
     onTap: () -> Unit,
-    onDelete: () -> Unit,
+    isLastUsed: Boolean = false,
+    isManageMode: Boolean = false,
+    /** The open profile, ringed in the switcher. */
+    isCurrent: Boolean = false,
+    /** Room around the tile for the ring and badges, which a dimmed tile would otherwise cut off. */
+    margin: androidx.compose.ui.unit.Dp = 0.dp,
+    onPressChange: (Boolean) -> Unit = {},
+    onDelete: () -> Unit = {},
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -658,6 +674,7 @@ private fun ProfileTile(
             .alpha(if (enabled) 1f else 0.45f)
             .semantics(mergeDescendants = true) {
                 contentDescription = profile.name
+                if (isCurrent) selected = true
                 // The tile merges its children, so the delete badge is
                 // reached as an action rather than its own node.
                 if (isManageMode && !profile.isPrimary) {
@@ -669,10 +686,11 @@ private fun ProfileTile(
                     kidsProfile.takeIf { profile.isChild },
                     editing.takeIf { isManageMode },
                 ).joinToString(", ")
-            },
+            }
+            .padding(margin),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box {
+        Box(if (isCurrent) Modifier.drawBehind { drawCurrentRing() } else Modifier) {
             MarqueeProfileAvatar(profile, size = size, modifier = Modifier.alpha(if (isManageMode) 0.6f else 1f))
             if (isManageMode) {
                 Box(Modifier.size(size), contentAlignment = Alignment.Center) {
@@ -714,8 +732,14 @@ private fun ProfileTile(
     }
 }
 
+/** A ring that clears the avatar, so it reads as a selection and not as part of the picture. */
+private fun DrawScope.drawCurrentRing() {
+    val stroke = 2.dp.toPx()
+    drawCircle(MarqueeColors.Ink, radius = size.minDimension / 2f + 5.dp.toPx() - stroke / 2f, style = Stroke(stroke))
+}
+
 @Composable
-private fun AddProfileTile(
+internal fun AddProfileTile(
     size: androidx.compose.ui.unit.Dp,
     label: String,
     enabled: Boolean,

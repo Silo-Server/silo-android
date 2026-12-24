@@ -388,11 +388,13 @@ class TvVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.serverTerminal(v3Start.reason),
                     terminalReason = v3Start.reason,
                     messageRes = terminalUserMessageRes(v3Start),
+                    retryable = v3Start.retryable,
                 )
                 VideoSessionStartV3.ServerUpgradeRequired -> return failure(
                     request.contentId,
                     TvPlayerErrors.SERVER_UPGRADE_MEDIA3,
                     diagnosticsCode = PlaybackDiagnosticsCode.SERVER_UPGRADE_REQUIRED,
+                    retryable = false,
                 )
             }
             val resolved = readyV3.session
@@ -597,6 +599,7 @@ class TvVideoPlaybackStarter(
         terminalReason: String? = null,
         @StringRes messageRes: Int? = null,
         directUnavailable: Boolean = false,
+        retryable: Boolean = true,
     ): VideoPlaybackStartResult.Error {
         // Log the throwable here instead of stashing it on the (unread) result —
         // the message already carries the human-facing detail.
@@ -608,6 +611,7 @@ class TvVideoPlaybackStarter(
             terminalReason = terminalReason,
             messageRes = messageRes,
             directUnavailable = directUnavailable,
+            retryable = retryable,
         )
     }
 

@@ -27,8 +27,6 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -58,8 +56,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
-import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
+import org.siloserver.silo.android.downloads.rememberLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
@@ -420,7 +417,6 @@ fun ItemDetailScreen(
     val downloadCapability by viewModel.downloadCapability.collectAsState()
     val allowedVideoQualities = downloadCapability?.allowedQualities()
         ?: DownloadQuality.entries.toList()
-    var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingCancelDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingDownloadQualityAction by remember { mutableStateOf<((DownloadQuality) -> Unit)?>(null) }
     // Presets the currently-open picker should show (video → capability-gated;
@@ -432,29 +428,10 @@ fun ItemDetailScreen(
         mutableStateOf<org.siloserver.silo.model.download.DownloadSizeEstimate?>(null)
     }
     var showDownloadQualityPicker by remember { mutableStateOf(false) }
-    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        val action = pendingDownloadAction
-        pendingDownloadAction = null
-        if (granted) {
-            action?.invoke()
-        } else {
-            Toast.makeText(
-                context,
-                strings.getString(CommonR.string.detail_storagePermissionRequired),
-                Toast.LENGTH_LONG,
-            ).show()
-        }
-    }
+    val withDownloadPermission = rememberLegacyPublicDownloadPermission()
 
     fun runDownloadAction(requirePermission: Boolean = true, action: () -> Unit) {
-        if (!requirePermission || hasLegacyPublicDownloadPermission(context)) {
-            action()
-            return
-        }
-        pendingDownloadAction = action
-        legacyStoragePermissionLauncher.launch(LEGACY_PUBLIC_DOWNLOAD_PERMISSION)
+        if (requirePermission) withDownloadPermission(action) else action()
     }
 
     fun runDownloadQualityAction(

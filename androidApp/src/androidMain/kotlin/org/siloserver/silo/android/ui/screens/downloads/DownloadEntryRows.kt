@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.downloads
 
 import androidx.compose.ui.platform.LocalConfiguration
+import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.util.formatBytes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -17,12 +18,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,24 +33,28 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import org.siloserver.silo.common.downloads.DownloadStorageLimit
+import org.siloserver.silo.common.downloads.DownloadWaitReason
+import org.siloserver.silo.common.downloads.DownloadWaitReasons
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
+import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.ui.components.SpoilerImage
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.R as CommonR
@@ -59,6 +66,7 @@ import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.ebook.ebookFormatKey
 import org.siloserver.silo.model.ebook.isInAppReadableEbookFormat
 import org.siloserver.silo.common.i18n.currentNumberLocale
+import org.koin.compose.koinInject
 
 internal enum class DownloadRowAction {
     None,
@@ -184,6 +192,55 @@ internal fun LazyListScope.renderSection(
                 content()
             }
         }
+    }
+}
+
+/**
+ * Downloads that ended without a playable file, above the media sections so
+ * they aren't lost among finished ones. Each says why and can be started again
+ * or removed. They hold nothing to free, so select mode leaves them out.
+ */
+internal fun LazyListScope.renderNeedsAttention(
+    items: List<DownloadItem>,
+    retryingIds: Set<String>,
+    onRetry: (DownloadItem) -> Unit,
+    onDelete: (DownloadItem) -> Unit,
+) {
+    if (items.isEmpty()) return
+    item(key = "needs_attention_header", contentType = "download-section-header") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) { heading() }
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(CommonR.string.downloads_manager_sectionNeedsAttention).displayUppercase(),
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+            Text(
+                text = LocaleFormat.integer(items.size),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+            )
+        }
+    }
+    items(items, key = { "needs_attention_${it.id}" }, contentType = { "download-attention" }) { item ->
+        SingleRow(
+            item = item,
+            onItemClick = {},
+            onReadEbook = {},
+            onOpenExternalDownload = {},
+            onDeleteClick = { onDelete(item) },
+            onRetryClick = { onRetry(item) },
+            retrying = item.id in retryingIds,
+        )
     }
 }
 
@@ -343,6 +400,8 @@ private fun SingleRow(
     onReadEbook: () -> Unit,
     onOpenExternalDownload: () -> Unit,
     onDeleteClick: () -> Unit,
+    onRetryClick: (() -> Unit)? = null,
+    retrying: Boolean = false,
 ) {
     val ebookDetail = if (item.mediaType == DownloadMediaType.Ebook) {
         listOfNotNull(item.displayName, item.container?.uppercase()).joinToString(" · ")
@@ -398,18 +457,27 @@ private fun SingleRow(
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            // A reason needs the row's width, and a failed download has no size to show.
+            item.failure?.let { failure ->
+                Text(
+                    text = stringResource(failure.message),
+                    style = MaterialTheme.typography.labelSmall,
+                    // The scheme's error red is too dark to read at this size on the page.
+                    color = SiloAccent.Red,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            } ?: Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = formatBytes(item.fileSizeBytes, currentFormatLocale()),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                val waiting by DownloadStorageLimit.waiting.collectAsState()
-                val blocked = !item.isComplete && !item.isFailed && item.id in waiting
-                val isProblemStatus = blocked || item.status.isProblemStatus(item.isMissingLocal)
+                val waits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
+                val wait = waits[item.id]?.takeIf { downloadShowsWait(item, it) }
+                val isProblemStatus = wait == DownloadWaitReason.StorageLimit || item.status.isProblemStatus(item.isMissingLocal)
                 Text(
-                    text = if (blocked) stringResource(CommonR.string.downloads_device_storageFull) else downloadStatusLabel(
+                    text = wait?.let { downloadWaitLabel(stringResource(it.message), item.progress) } ?: downloadStatusLabel(
                         status = item.status,
                         progress = item.progress,
                         isMissingLocal = item.isMissingLocal,
@@ -456,7 +524,15 @@ private fun SingleRow(
                 }
             }
         }
-        IconButton(onClick = onDeleteClick) {
+        onRetryClick?.let { retry ->
+            IconButton(onClick = retry, enabled = !retrying) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = stringResource(CommonR.string.common_retry),
+                )
+            }
+        }
+        IconButton(onClick = onDeleteClick, enabled = !retrying) {
             Icon(
                 imageVector = Icons.Default.Delete,
                 contentDescription = stringResource(CommonR.string.downloads_entry_remove),
@@ -705,6 +781,20 @@ internal fun downloadStatusLabels(): DownloadStatusLabels {
         cancelled = resources.getString(CommonR.string.downloads_status_cancelled),
         needsAttention = resources.getString(CommonR.string.downloads_status_needsAttention),
     ) }
+}
+
+/**
+ * Whether [item]'s row names [reason]. While the server prepares its file, the server is what it waits for.
+ * The storage limit is only reached once the file is ready, so a row still at Preparing then is out of date.
+ */
+internal fun downloadShowsWait(item: DownloadItem, reason: DownloadWaitReason): Boolean =
+    !item.isComplete && !item.isFailed &&
+        (item.status != DownloadStatus.Preparing || reason == DownloadWaitReason.StorageLimit)
+
+/** "Waiting for Wi-Fi", with how far it got once it had started: "Waiting for Wi-Fi · 42%". */
+internal fun downloadWaitLabel(reason: String, progress: Float): String {
+    val percent = (progress.coerceIn(0f, 1f) * 100).toInt()
+    return if (percent > 0) "$reason · ${LocaleFormat.percent(percent)}" else reason
 }
 
 internal fun downloadStatusLabel(

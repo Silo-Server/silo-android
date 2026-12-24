@@ -308,7 +308,6 @@ fun MainScreen(
     val shuffleFeatureStore: org.siloserver.silo.model.feature.ShuffleFeatureStore = koinInject()
     val ratingSourcesStore: org.siloserver.silo.model.feature.RatingSourcesStore = koinInject()
     val signOutTeardown: org.siloserver.silo.android.auth.SignOutTeardown = koinInject()
-    val switchProfile = org.siloserver.silo.android.ui.navigation.LocalProfileSwitch.current
     val switchTab = org.siloserver.silo.android.ui.navigation.LocalTabSwitch.current
     val reachabilityState by reachabilityMonitor.state.collectAsState()
     val requestsEnabled by requestsFeatureStore.isEnabled.collectAsState()
@@ -458,18 +457,6 @@ fun MainScreen(
         }
     }
 
-    /**
-     * Profile-menu "Switch Profile": pushes pending settings while this
-     * profile is still active, then leaves the shell and drops the per-profile
-     * caches (see [org.siloserver.silo.android.auth.ProfileSwitchTeardown]).
-     * Runs in the navigation host's scope ([org.siloserver.silo.android.ui.navigation.LocalProfileSwitch]).
-     */
-    fun switchProfileFromMenu() = switchProfile()
-
-    /** Profile-menu "Change account": every saved server's accounts, over the shell so Back returns. */
-    fun changeAccountFromMenu() {
-        navController.navigate(Route.ChangeAccount().route) { launchSingleTop = true }
-    }
     val requestsMenuAction: (() -> Unit)? = if (requestsEnabled) {
         { navController.navigate(Route.Requests.route) }
     } else {
@@ -646,8 +633,6 @@ fun MainScreen(
                             onRequestsClick = requestsMenuAction,
                             onWatchPartyClick = watchPartyMenuAction,
                             onSettingsClick = { navController.navigate(Route.Settings.route) },
-                            onSwitchProfileClick = ::switchProfileFromMenu,
-                            onChangeAccountClick = ::changeAccountFromMenu,
                             onSignOutClick = ::signOutFromProfileMenu,
                         )
                     }
@@ -685,8 +670,6 @@ fun MainScreen(
                             onRequestsClick = requestsMenuAction,
                             onWatchPartyClick = watchPartyMenuAction,
                             onSettingsClick = { navController.navigate(Route.Settings.route) },
-                            onSwitchProfileClick = ::switchProfileFromMenu,
-                            onChangeAccountClick = ::changeAccountFromMenu,
                             onSignOutClick = ::signOutFromProfileMenu,
                         )
                     }
@@ -714,8 +697,6 @@ fun MainScreen(
                                     onRequestsClick = requestsMenuAction,
                                     onWatchPartyClick = watchPartyMenuAction,
                                     onSettingsClick = { navController.navigate(Route.Settings.route) },
-                                    onSwitchProfileClick = ::switchProfileFromMenu,
-                                    onChangeAccountClick = ::changeAccountFromMenu,
                                     onSignOutClick = ::signOutFromProfileMenu,
                                 )
                             },
@@ -775,8 +756,6 @@ fun MainScreen(
                     onRequestsClick = requestsMenuAction,
                     onWatchPartyClick = watchPartyMenuAction,
                     onSettingsClick = { navController.navigate(Route.Settings.route) },
-                    onSwitchProfileClick = ::switchProfileFromMenu,
-                    onChangeAccountClick = ::changeAccountFromMenu,
                     onSignOutClick = ::signOutFromProfileMenu,
                     sectionMenu = { if (forYou != null) ForYouSectionMenu(forYou) },
                     leadingContent = {

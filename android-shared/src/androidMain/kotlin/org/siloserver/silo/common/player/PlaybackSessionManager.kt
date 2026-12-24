@@ -2675,7 +2675,8 @@ open class PlaybackSessionManager(
                                     VideoSessionStartV3.Terminal(
                                         "replan_loop_detected",
                                         "The server returned a playback plan that already failed on this output route.",
-                                        false,
+                                        // The failed plans belong to this attempt: a new one starts without them.
+                                        retryable = true,
                                         messageRes = R.string.player_error_planAlreadyFailed,
                                     ),
                                 ),
@@ -2866,7 +2867,7 @@ open class PlaybackSessionManager(
                                 VideoSessionStartV3.Terminal(
                                     UNEXECUTABLE_ROUTE_REASON,
                                     UNEXECUTABLE_ROUTE_MESSAGE,
-                                    false,
+                                    retryable = true,
                                     messageRes = R.string.player_error_unexecutableRoute,
                                 ),
                             ),
@@ -4285,7 +4286,7 @@ open class PlaybackSessionManager(
                                 VideoSessionStartV3.Terminal(
                                     reason = "replan_loop_detected",
                                     message = "The server returned a seek-recovery route that already failed.",
-                                    retryable = false,
+                                    retryable = true,
                                     messageRes = R.string.player_error_seekRecoveryRouteFailed,
                                 ),
                             )

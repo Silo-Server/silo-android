@@ -44,6 +44,8 @@ class CatalogPositionPager(
     /** Pages that have arrived, by page number. A new map each time one arrives. */
     val pages: StateFlow<Map<Int, List<BrowseItem>>> = _pages.asStateFlow()
 
+    /** Every [update] so far; a page also gets the ones made while it was being read. */
+    private var updates = emptyList<(BrowseItem) -> BrowseItem>()
     private val reads = LinkedHashMap<Int, Job>()
     /** Pages whose last read failed; skipped until the retry. */
     private val failed = mutableSetOf<Int>()
@@ -98,6 +100,12 @@ class CatalogPositionPager(
             // A jump waiting on a seeded page rechecks now, not at its timeout.
             settled.update { it + 1 }
         }
+    }
+
+    /** Apply [change] to every title, in pages that have arrived and in ones still being read. */
+    fun update(change: (BrowseItem) -> BrowseItem) {
+        updates = updates + change
+        _pages.update { pages -> pages.mapValues { (_, items) -> items.map(change) } }
     }
 
     /** The grid now shows [positions]: read their pages, then the ones beside them. */
@@ -209,6 +217,7 @@ class CatalogPositionPager(
         // immediate dispatcher.
         lateinit var job: Job
         job = scope.launch(start = CoroutineStart.LAZY) {
+            val updatesBefore = updates.size
             val items = try {
                 read(page * PAGE_SIZE, PAGE_SIZE)
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -221,7 +230,8 @@ class CatalogPositionPager(
             reads.remove(page)
             if (items != null) {
                 consecutiveFailures = 0
-                _pages.update { it + (page to items) }
+                val current = updates.drop(updatesBefore).fold(items) { updated, change -> updated.map(change) }
+                _pages.update { it + (page to current) }
             } else {
                 consecutiveFailures++
                 failed += page

@@ -97,6 +97,26 @@ class SiloDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun migration17To18KeepsDownloadsAndLeavesOldFailuresWithoutAReason() {
+        val name = "migration-17-to-18"
+        migrationHelper.createDatabase(name, 17).use { database ->
+            database.execSQL(
+                "INSERT INTO downloads (serverId, accountId, profileId, mediaFileId, recordId, contentId, title, mediaType, status, kind, " +
+                    "fileSize, bytesSent, createdAt, updatedAtMs) VALUES ('s', 'a', 'p', 7, 'r7', 'movie', 'T', 'movie', 'failed', " +
+                    "'queued', 1, 1, '2026-10-01T00:00:00Z', 1)",
+            )
+        }
+        migrationHelper.runMigrationsAndValidate(name, 18, true).use { database ->
+            database.query("SELECT recordId, status, failureCode FROM downloads").use { cursor ->
+                assertEquals(true, cursor.moveToFirst())
+                assertEquals("r7", cursor.getString(0))
+                assertEquals("failed", cursor.getString(1))
+                assertEquals(true, cursor.isNull(2))
+            }
+        }
+    }
+
     @get:Rule
     val migrationHelper =
         MigrationTestHelper(
