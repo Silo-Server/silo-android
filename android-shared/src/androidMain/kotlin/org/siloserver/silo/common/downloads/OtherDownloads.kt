@@ -5,6 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.siloserver.silo.common.player.ActivePlaybackFile
+import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.repository.port.RevokedDownloadCleanupPort
 
@@ -27,6 +28,7 @@ class OtherDownloads(
     private val storage: DownloadStorage,
     private val registry: ServerRegistry,
     private val cleanup: RevokedDownloadCleanupPort,
+    private val identities: IdentityTransitionBarrier,
     private val activeProfileId: suspend () -> String?,
     private val playingFileId: () -> Int? = { ActivePlaybackFile.fileId.value },
 ) {
@@ -41,41 +43,60 @@ class OtherDownloads(
             .sortedByDescending { it.isOpenServer }
     }
 
-    /** Removes what [list] shows for [serverId]. A file that is playing, or that can't be deleted now, stays. */
-    suspend fun remove(serverId: String) = withContext(NonCancellable + Dispatchers.IO) {
-        // Before anything else: after a switch, the profile that asked would count as another one too.
-        val asker = openOwner() ?: return@withContext
+    /** Who confirmed a removal. */
+    class Asker internal constructor(internal val owner: Owner, internal val generation: Long)
+
+    /** Whoever has Silo open. Read it in the tap itself: a moment later it can be somebody else. */
+    fun asker(): Asker? {
+        val generation = identities.generation.value
+        val serverId = registry.activeServerId.value ?: return null
+        val profileId = registry.activeEntry.value?.profileId ?: return null
+        return Asker(Owner(serverId, registry.activeAccountId.value.orEmpty(), profileId), generation)
+    }
+
+    /**
+     * Removes what [list] shows [asker] for [serverId]. A file that is playing, or
+     * that can't be deleted now, stays. So does everything not yet removed when
+     * another profile, account or server opens.
+     */
+    suspend fun remove(serverId: String, asker: Asker) = withContext(NonCancellable + Dispatchers.IO) {
         for (row in metadataStore.listAllSidecarsWithScope()) {
-            if (row.serverId != serverId || asker.owns(row)) continue
-            // Nor may the profile switched to lose anything.
-            if (openOwner()?.owns(row) == false) removeRow(row)
+            if (row.serverId != serverId || asker.owner.owns(row)) continue
+            if (identities.generation.value != asker.generation) break
+            removeRow(row) { delete ->
+                // No switch can begin or finish while this runs.
+                identities.withCurrentGeneration(asker.generation) { openOwner() == asker.owner && delete() } == true
+            }
         }
     }
 
-    suspend fun hasAny(serverId: String, accountId: String, profileId: String): Boolean =
-        metadataStore.listSidecars(serverId, accountId, profileId).isNotEmpty()
+    suspend fun hasAny(serverId: String, accountId: String, profileId: String): Boolean {
+        val owner = Owner(serverId, accountId, profileId)
+        return metadataStore.listAllSidecarsWithScope().any { owner.owns(it) }
+    }
 
     /** Removes the downloads of a profile that no longer exists. */
     suspend fun removeProfile(serverId: String, accountId: String, profileId: String) = withContext(NonCancellable + Dispatchers.IO) {
-        metadataStore.listAllSidecarsWithScope()
-            .filter { it.serverId == serverId && it.accountId == accountId && it.profileId == profileId }
-            .forEach { removeRow(it) }
+        val owner = Owner(serverId, accountId, profileId)
+        metadataStore.listAllSidecarsWithScope().filter { owner.owns(it) }.forEach { row -> removeRow(row) { it() } }
     }
 
-    private suspend fun removeRow(row: ScopedDownloadSidecar) {
+    private suspend fun removeRow(row: ScopedDownloadSidecar, ifAllowed: suspend (delete: suspend () -> Boolean) -> Boolean) {
         val record = row.sidecar.record
         if (record.mediaFileId == playingFileId()) return
         try {
-            if (cleanup.removeLocalCopy(row.serverId, row.accountId, row.profileId, record.id, record.mediaFileId)) {
-                // The server keeps its entry, so its owner downloads this title again under the same id.
-                DownloadWorkerLifetime.forgetCancellation(record.id)
+            cleanup.removeLocalCopy(row.serverId, row.accountId, row.profileId, record.id, record.mediaFileId) { delete ->
+                // Stopping its transfer can take a while, and the file may be playing by now.
+                ifAllowed { record.mediaFileId != playingFileId() && delete() }
             }
         } catch (e: Exception) {
             Log.w(TAG, "could not remove download id=${record.id}", e)
         }
+        // Removed or kept, its owner can download this title again, under the same id.
+        DownloadWorkerLifetime.forgetCancellation(record.id)
     }
 
-    private class Owner(val serverId: String, val accountId: String, val profileId: String)
+    internal data class Owner(val serverId: String, val accountId: String, val profileId: String)
 
     /** Who has Silo open. While that isn't known, nothing is known to be somebody else's. */
     private suspend fun openOwner(): Owner? {

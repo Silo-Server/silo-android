@@ -222,7 +222,7 @@ val androidModule = module {
     }
     single {
         val profiles: org.siloserver.silo.repository.ProfileRepository = get()
-        org.siloserver.silo.common.downloads.OtherDownloads(get(), get(), get(), get(), profiles::getActiveProfileId)
+        org.siloserver.silo.common.downloads.OtherDownloads(get(), get(), get(), get(), get(), profiles::getActiveProfileId)
     }
     single<org.siloserver.silo.repository.DownloadSubscriptionRepository> {
         org.siloserver.silo.common.data.repository.RoomDownloadSubscriptionRepository(db = get())

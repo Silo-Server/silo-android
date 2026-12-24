@@ -45,10 +45,11 @@ class OtherDownloadDataViewModel(private val otherDownloads: OtherDownloads) : V
 
     fun remove(serverId: String) {
         if (serverId in _state.value.removing) return
+        val asker = otherDownloads.asker() ?: return
         _state.update { it.copy(removing = it.removing + serverId) }
         viewModelScope.launch {
             try {
-                otherDownloads.remove(serverId)
+                otherDownloads.remove(serverId, asker)
                 reload()
             } finally {
                 _state.update { it.copy(removing = it.removing - serverId) }
