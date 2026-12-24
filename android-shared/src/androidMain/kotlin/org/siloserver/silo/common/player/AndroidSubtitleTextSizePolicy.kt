@@ -57,3 +57,15 @@ internal fun applySubtitleTextSize(
         is AndroidSubtitleTextSize.FixedSp -> subtitleView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, size.sp)
     }
 }
+
+/** The size [applySubtitleTextSize] gives the text of [playerView], in pixels. */
+@UnstableApi
+internal fun subtitleTextSizePx(
+    playerView: PlayerView,
+    presentation: AndroidSubtitlePresentation,
+    preset: SubtitleFontSizePreset,
+): Float = when (val size = androidSubtitleTextSize(presentation, preset, playerView.width, playerView.rootView.height)) {
+    is AndroidSubtitleTextSize.FixedPx -> size.px
+    is AndroidSubtitleTextSize.FixedSp ->
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size.sp, playerView.resources.displayMetrics)
+}

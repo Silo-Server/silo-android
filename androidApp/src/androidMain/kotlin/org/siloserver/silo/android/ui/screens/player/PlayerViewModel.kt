@@ -181,6 +181,9 @@ import org.siloserver.silo.model.subtitles.SubtitleTranslateRequest
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.common.player.AutoPlayGuard
 import org.siloserver.silo.common.player.MountedSubtitleTrack
+import org.siloserver.silo.common.player.subtitle.ClockedCueTrack
+import org.siloserver.silo.common.player.subtitle.SecondarySubtitleLoader
+import org.siloserver.silo.common.player.subtitle.SecondarySubtitles
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.playback.audioTrackFingerprint
 import org.siloserver.silo.playback.encodeSubtitleIdentityPreference
@@ -523,6 +526,8 @@ class PlayerViewModel(
     /** The server's seek-bar previews. Optional for the same reason as the others. */
     trickplayManifests: org.siloserver.silo.playback.trickplay.TrickplayManifestSource? = null,
     private val remoteDevices: RemoteDevices? = null,
+    /** Reads the second subtitle track. Optional for the same reason as the others. */
+    secondarySubtitleLoader: SecondarySubtitleLoader? = null,
 ) : ViewModel() {
 
     // Last load request, replayed by the "Can't reach server" Retry / Try Anyway.
@@ -1217,13 +1222,15 @@ class PlayerViewModel(
         if (state.sessionId != sessionId) return
         when (change) {
             is org.siloserver.silo.common.player.VideoRouteReturn.Reopened -> {
-                val urls = change.session.subtitleUrls.orEmpty().associate { it.index to it.url }
+                val reopened = change.session.subtitleUrls.orEmpty().associateBy { it.index }
                 _uiState.update { current ->
                     current.copy(
                         playbackPlan = change.session.playbackPlan ?: current.playbackPlan,
                         streamUrl = change.plan.stream.url,
                         requestHeaders = change.plan.stream.effectiveRequestHeaders,
-                        subtitleTracks = current.subtitleTracks.map { track -> urls[track.index]?.let { track.copy(url = it) } ?: track },
+                        subtitleTracks = current.subtitleTracks.map { track ->
+                            reopened[track.index]?.let { track.copy(url = it.url, sidecarUrl = it.sidecarUrl) } ?: track
+                        },
                     )
                 }
                 // A screen on an error stays there; its URLs are current for a retry.
@@ -1810,6 +1817,42 @@ class PlayerViewModel(
     val liveSubtitleSummary: StateFlow<LiveSubtitleCoordinator.State> = liveSubtitles.state
         .map { it.withoutCues() }
         .stateIn(viewModelScope, SharingStarted.Eagerly, LiveSubtitleCoordinator.State())
+
+    private val secondarySubtitles = secondarySubtitleLoader?.let { loader ->
+        SecondarySubtitles(
+            scope = viewModelScope,
+            loader = loader,
+            playback = combine(_uiState, liveSubtitleSummary) { state, live ->
+                // What the player shows now, which the server may not have confirmed yet.
+                val mounted = state.localSubtitleMountIdentity
+                val shown = mounted?.let { resolveMobileSubtitleOrdinal(it, state.subtitleTracks) } ?: state.selectedSubtitleIndex
+                val liveOn = live.track != null
+                SecondarySubtitles.Playback(
+                    file = state.mediaFileId,
+                    rows = state.subtitleTracks,
+                    primaryOn = liveOn || (mounted ?: state.committedSubtitleIdentity) != SubtitleIdentity.Off,
+                    primary = state.subtitleTracks.getOrNull(shown).takeUnless { liveOn },
+                    primarySettled = mounted == null,
+                    cueRevisions = state.subtitleCueRevisions,
+                )
+            },
+            onLoadFailed = {
+                showVersionSwitchMessage(PlayerMessage.Res(CommonR.string.player_notice_subtitlesFailedContinuing))
+            },
+        )
+    }
+
+    val secondarySubtitleState: StateFlow<SecondarySubtitles.State> =
+        secondarySubtitles?.state ?: MutableStateFlow(SecondarySubtitles.State())
+
+    /** The second subtitle's lines, for the video's subtitle layer. */
+    val secondarySubtitleTrack: StateFlow<ClockedCueTrack?> =
+        secondarySubtitles?.shownTrack ?: MutableStateFlow(null)
+
+    /** Null turns the second subtitle off. */
+    fun selectSecondarySubtitle(row: PlayerSubtitleInfo?) {
+        if (row == null) secondarySubtitles?.clear() else secondarySubtitles?.select(row)
+    }
 
     private val _subtitleTools = MutableStateFlow(SubtitleToolsUiState())
     val subtitleTools: StateFlow<SubtitleToolsUiState> = _subtitleTools.asStateFlow()

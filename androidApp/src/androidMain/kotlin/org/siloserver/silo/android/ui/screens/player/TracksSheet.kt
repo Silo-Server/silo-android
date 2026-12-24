@@ -29,6 +29,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.player.subtitle.SecondarySubtitles
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.playback.SubtitleTimingActions
@@ -62,6 +63,9 @@ fun TracksSheet(
     tabletopPaneHeight: Dp? = null,
     /** The AI subtitle on screen while it is being made, in place of the selected one. */
     liveSubtitleLabel: String? = null,
+    secondarySubtitles: SecondarySubtitles.State = SecondarySubtitles.State(),
+    /** Null for off. */
+    onSelectSecondarySubtitle: (PlayerSubtitleInfo?) -> Unit = {},
 ) {
     if (picker == null) return
 
@@ -119,8 +123,15 @@ fun TracksSheet(
                         PlayerTrackRow(title = liveSubtitleLabel, selected = true, onClick = { controller.dismiss() })
                     }
                     val unsupportedFormat = stringResource(CommonR.string.subtitle_trackUnsupportedFormat)
-                    order.forEach { index ->
-                        val subtitle = subtitles[index]
+                    @Composable
+                    fun SubtitleRow(
+                        subtitle: PlayerSubtitleInfo,
+                        index: Int,
+                        selected: Boolean,
+                        enabled: Boolean,
+                        revealSelected: Boolean = true,
+                        onSelect: () -> Unit,
+                    ) {
                         // A track no route can show stays listed, disabled, so
                         // the rows keep their places and the viewer sees why.
                         val status = if (subtitle.unplayable) unsupportedFormat else subtitleStatus(subtitle)?.text()
@@ -130,10 +141,44 @@ fun TracksSheet(
                             chips = presentation.chips + presentation.formatAndSource,
                             detail = presentation.detail,
                             maxLines = Int.MAX_VALUE,
+                            selected = selected,
+                            enabled = enabled,
+                            revealSelected = revealSelected,
+                            onClick = { choose(onSelect) },
+                        )
+                    }
+                    order.forEach { index ->
+                        val subtitle = subtitles[index]
+                        SubtitleRow(
+                            subtitle = subtitle,
+                            index = index,
                             selected = index == selectedSubtitleIndex && liveSubtitleLabel == null,
                             enabled = !subtitle.unplayable,
-                            onClick = { choose { onSelectSubtitle(index) } },
+                            onSelect = { onSelectSubtitle(index) },
                         )
+                    }
+                    if (secondarySubtitles.choices.isNotEmpty()) {
+                        PlayerSectionHeader(stringResource(CommonR.string.player_tracks_secondarySubtitles))
+                        PlayerTrackRow(
+                            title = stringResource(CommonR.string.player_tracks_subtitlesOff),
+                            selected = secondarySubtitles.selected == null,
+                            revealSelected = false,
+                            onClick = { choose { onSelectSecondarySubtitle(null) } },
+                        )
+                        subtitleDisplayOrder(
+                            secondarySubtitles.choices.map(PlayerSubtitleInfo::orderTraits),
+                            preferredSubtitleLanguage,
+                            languageLocale,
+                        ).map(secondarySubtitles.choices::get).forEach { subtitle ->
+                            SubtitleRow(
+                                subtitle = subtitle,
+                                index = subtitles.indexOf(subtitle),
+                                selected = subtitle == secondarySubtitles.selected,
+                                enabled = subtitle != secondarySubtitles.primary,
+                                revealSelected = false,
+                                onSelect = { onSelectSecondarySubtitle(subtitle) },
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                 }

@@ -769,6 +769,7 @@ val androidTvModule = module {
             trickplayManifests = get(),
             identityTransitions = get(),
             serverRegistry = get(),
+            secondarySubtitleLoader = get<org.siloserver.silo.common.player.SiloPlayerFactory>().secondarySubtitleLoader,
         )
     }
 

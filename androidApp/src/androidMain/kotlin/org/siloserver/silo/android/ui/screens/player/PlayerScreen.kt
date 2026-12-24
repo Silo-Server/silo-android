@@ -2249,11 +2249,13 @@ fun PlayerScreen(
             // cues re-center in the picture that is still visible.
             var dockedMenuEdgePx by remember { mutableStateOf<Float?>(null) }
             var controlsReach by remember { mutableIntStateOf(0) }
+            var controlsTopReach by remember { mutableIntStateOf(0) }
             val latestDockedMenuEdgePx by rememberUpdatedState(dockedMenuEdgePx)
             val latestReach by rememberUpdatedState(controlsReach)
-            LaunchedEffect(playerViewRef, dockedMenuEdgePx, controlsReach) {
+            val latestTopReach by rememberUpdatedState(controlsTopReach)
+            LaunchedEffect(playerViewRef, dockedMenuEdgePx, controlsReach, controlsTopReach) {
                 playerViewRef?.subtitleView?.let {
-                    padSubtitlesClearOfControls(subtitleManager, it, dockedMenuEdgePx, controlsReach)
+                    padSubtitlesClearOfControls(subtitleManager, it, dockedMenuEdgePx, controlsReach, controlsTopReach)
                 }
             }
             // The subtitle manager resizes and moves the canvas on its own
@@ -2261,7 +2263,11 @@ fun PlayerScreen(
             DisposableEffect(playerViewRef) {
                 val subtitleView = playerViewRef?.subtitleView ?: return@DisposableEffect onDispose { }
                 val listener = android.view.View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                    view.post { padSubtitlesClearOfControls(subtitleManager, subtitleView, latestDockedMenuEdgePx, latestReach) }
+                    view.post {
+                        padSubtitlesClearOfControls(
+                            subtitleManager, subtitleView, latestDockedMenuEdgePx, latestReach, latestTopReach,
+                        )
+                    }
                 }
                 subtitleView.addOnLayoutChangeListener(listener)
                 onDispose { subtitleView.removeOnLayoutChangeListener(listener) }
@@ -2332,7 +2338,15 @@ fun PlayerScreen(
             LaunchedEffect(viewModel, subtitleManager) {
                 viewModel.liveSubtitleState.liveCueTracks().collect { subtitleManager.coveringTrack = it }
             }
-            DisposableEffect(subtitleManager) { onDispose { subtitleManager.coveringTrack = null } }
+            LaunchedEffect(viewModel, subtitleManager) {
+                viewModel.secondarySubtitleTrack.collect { subtitleManager.secondaryTrack = it }
+            }
+            DisposableEffect(subtitleManager) {
+                onDispose {
+                    subtitleManager.coveringTrack = null
+                    subtitleManager.secondaryTrack = null
+                }
+            }
 
             val activeTabletopPaneLayout = tabletopPaneLayout.takeIf {
                 useTabletopPlayerLayout
@@ -2498,7 +2512,10 @@ fun PlayerScreen(
                         },
                         touchesLocked = touchesLocked,
                         onLockTouches = { touchesLocked = true },
-                        onControlsReachChanged = { controlsReach = it },
+                        onControlsReachChanged = { top, bottom ->
+                            controlsTopReach = top
+                            controlsReach = bottom
+                        },
                         alwaysShowControls = activeTabletopPaneLayout != null,
                         tabletopMode = activeTabletopPaneLayout != null,
                         onNextUpVideoBoundsChanged = { nextUpVideoBounds = it },
@@ -2781,7 +2798,8 @@ private fun PlaybackExecutionPlan?.validatedPassthroughCodecs(): List<String> {
 
 /**
  * Keep cues in the visible picture beside a docked menu and above the timeline.
- * Both [dockedMenuEdgePx] and [controlsReach] are measured in root pixels.
+ * The second subtitle also keeps below the title row, which ends at [controlsTopReach].
+ * All of them are measured in root pixels.
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun padSubtitlesClearOfControls(
@@ -2789,6 +2807,7 @@ private fun padSubtitlesClearOfControls(
     subtitleView: androidx.media3.ui.SubtitleView,
     dockedMenuEdgePx: Float?,
     controlsReach: Int,
+    controlsTopReach: Int,
 ) {
     val location = IntArray(2)
     subtitleView.getLocationInWindow(location)
@@ -2796,12 +2815,10 @@ private fun padSubtitlesClearOfControls(
     val overlap = dockedMenuEdgePx
         ?.let { edge -> (viewRight - edge).toInt().coerceIn(0, subtitleView.width / 2) }
         ?: 0
-    if (subtitleView.paddingRight != overlap) {
-        subtitleView.setPadding(subtitleView.paddingLeft, subtitleView.paddingTop, overlap, subtitleView.paddingBottom)
-    }
     val belowCanvas = subtitleView.rootView.height - location[1] - subtitleView.height
     val lift = if (controlsReach == 0) 0 else (controlsReach - belowCanvas).coerceIn(0, subtitleView.height)
-    manager.liftTextCues(subtitleView, lift)
+    val covered = (controlsTopReach - location[1]).coerceIn(0, subtitleView.height)
+    manager.liftTextCues(subtitleView, lift, rightPx = overlap, topPx = covered)
 }
 
 @Composable
