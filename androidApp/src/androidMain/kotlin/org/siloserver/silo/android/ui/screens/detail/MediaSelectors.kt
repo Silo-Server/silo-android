@@ -9,7 +9,7 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
-import org.siloserver.silo.model.playback.matchesSignature
+import org.siloserver.silo.model.playback.matching
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -480,8 +480,8 @@ fun formatSubtitleValueLabel(
         }
         seriesSignature?.let { signature ->
             val candidates = org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates(tracks)
-            candidates.indexOfFirst { it.matchesSignature(signature) }
-                .takeIf { it >= 0 }
+            candidates.matching(signature)
+                ?.let(candidates::indexOf)
                 ?.let {
                     return resources.getString(
                         CommonR.string.detail_autoWithValue,
