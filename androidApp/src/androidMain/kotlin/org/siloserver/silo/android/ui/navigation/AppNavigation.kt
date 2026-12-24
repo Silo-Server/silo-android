@@ -2,7 +2,6 @@ package org.siloserver.silo.android.ui.navigation
 
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.whileRemoteAppVisible
-import org.siloserver.silo.common.remote.IncomingRemotePlayback
 import org.siloserver.silo.common.remote.RemotePlaybackStatus
 
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -870,7 +869,6 @@ fun AppNavigation(
     LaunchedEffect(remoteDevices, siloCastController) {
         remoteDevices.moves.collect(siloCastController::follow)
     }
-    IncomingRemotePlayback(remoteDevices)
 
     ProvideCardOverlays(store = overlayPrefsStore, sessionKey = overlaySessionKey) {
     ProvideCardPresentation(store = cardPresentationStore, sessionKey = overlaySessionKey) {
@@ -2655,6 +2653,10 @@ fun AppNavigation(
         // Above the player, which can close or open underneath it.
         org.siloserver.silo.android.ui.screens.cast.RoomsPickerHost(
             remoteDevices, siloCastController, immersive = currentRoute == Route.Player.ROUTE,
+        )
+
+        org.siloserver.silo.android.ui.screens.cast.RemotePlaybackPrompt(
+            remoteDevices, overVideo = currentRoute == Route.Player.ROUTE,
         )
 
         WatchPartySoloGuardDialog(externalSoloGuard)
