@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.stateIn
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import org.siloserver.silo.android.ui.screens.downloads.downloadItemDisplayStatus
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.model.catalog.withEpisodeDescription
@@ -381,12 +382,25 @@ class ItemDetailViewModel(
     private fun ItemDetailUiState.showsEpisodesOf(seasonNumber: Int): Boolean =
         selectedSeasonNumber == seasonNumber && !selectsUnavailableSeason()
 
-    /** The shared records, with a download that failed on this device marked
-     *  failed: the server still lists it as running. The screen reads this to
-     *  derive the Download control's state. */
+    /** The shared records, with what only this device knows of a download: that it
+     *  failed, or that the viewer paused it and how much of it is saved. The server
+     *  still lists both as running. The screen reads this to derive the Download
+     *  control's state. */
     val downloads: StateFlow<List<DownloadRecord>> =
-        combine(downloadsRepository.records, savedDownloads?.failedRecordIdChanges() ?: flowOf(emptyList())) { records, failed ->
-            records.map { if (it.id in failed) it.copy(status = DownloadStatus.Failed.wire) else it }
+        combine(
+            downloadsRepository.records,
+            savedDownloads?.failedRecordIdChanges() ?: flowOf(emptyList()),
+            savedDownloads?.pausedRecords() ?: flowOf(emptyList()),
+        ) { records, failed, paused ->
+            records.map { record ->
+                val pausedHere = paused.firstOrNull { it.id == record.id }
+                when {
+                    record.id in failed -> record.copy(status = DownloadStatus.Failed.wire)
+                    pausedHere != null && downloadItemDisplayStatus(DownloadStatus.Paused, record.statusEnum()) == DownloadStatus.Paused ->
+                        record.copy(status = pausedHere.status, bytesSent = pausedHere.bytesSent, fileSize = pausedHere.fileSize)
+                    else -> record
+                }
+            }
         }.stateIn(viewModelScope, SharingStarted.Eagerly, downloadsRepository.records.value)
 
     /** Server download capability (issue #20 §3). The screen reads this to gate
@@ -539,6 +553,21 @@ class ItemDetailViewModel(
         val current = downloads.value.firstOrNull { it.id == record.id } ?: return
         if (detailDownloadTapAction(current.statusEnum(), forceRedownloadMissingLocal = false) != DetailDownloadTapAction.Cancel) return
         deleteDownload(record)
+    }
+
+    /** Stops [record]'s transfer and keeps what it saved. */
+    fun pauseDownload(record: DownloadRecord) {
+        val scope = downloadEnqueuer.captureCancelScope()
+        viewModelScope.launch {
+            val result = downloadEnqueuer.pause(record.id, record.mediaFileId, scope)
+            if (result !is ApiResult.Success) reportDownloadStart(result)
+        }
+    }
+
+    /** Continues a paused download from what it saved. */
+    fun resumeDownload(record: DownloadRecord) {
+        val scope = downloadEnqueuer.captureCancelScope()
+        viewModelScope.launch { reportDownloadStart(downloadEnqueuer.resume(record.id, record.mediaFileId, scope)) }
     }
 
     /** Deletes a download in any state from this device. The title stays in the library. */

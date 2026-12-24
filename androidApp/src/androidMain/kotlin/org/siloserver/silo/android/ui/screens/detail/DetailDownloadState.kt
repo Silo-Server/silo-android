@@ -9,7 +9,7 @@ import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.statusEnum
 
 /** Where a title's download is, as the page's Download control shows it. */
-enum class DetailDownloadPhase { None, Preparing, Downloading, Downloaded, Failed }
+enum class DetailDownloadPhase { None, Preparing, Downloading, Paused, Downloaded, Failed }
 
 data class DetailDownloadState(
     val isDownloaded: Boolean = false,
@@ -114,7 +114,8 @@ private fun detailDownloadStateOf(record: DownloadRecord?, hasLocalMedia: Boolea
             status == DownloadStatus.Downloading ||
                 status == DownloadStatus.Queued ||
                 status == DownloadStatus.Preparing ||
-                status == DownloadStatus.Ready
+                status == DownloadStatus.Ready ||
+                status == DownloadStatus.Paused
         }
         ?.let { rec ->
             if (rec.fileSize > 0) {
@@ -134,6 +135,7 @@ private fun detailDownloadStateOf(record: DownloadRecord?, hasLocalMedia: Boolea
             isCompleted -> DetailDownloadPhase.Downloaded
             status == DownloadStatus.Failed -> DetailDownloadPhase.Failed
             status == DownloadStatus.Downloading -> DetailDownloadPhase.Downloading
+            status == DownloadStatus.Paused -> DetailDownloadPhase.Paused
             progress != null -> DetailDownloadPhase.Preparing
             else -> DetailDownloadPhase.None
         },
@@ -162,11 +164,13 @@ internal fun detailDownloadTapAction(
     forceRedownloadMissingLocal: Boolean,
 ): DetailDownloadTapAction = when (status) {
     // Preparing/Ready are in-flight (server building or ready-to-fetch), so a
-    // tap cancels like Queued/Downloading rather than starting a duplicate.
+    // tap cancels like Queued/Downloading rather than starting a duplicate. So
+    // does one on a paused download, which holds part of the file.
     DownloadStatus.Preparing,
     DownloadStatus.Ready,
     DownloadStatus.Queued,
     DownloadStatus.Downloading,
+    DownloadStatus.Paused,
     -> DetailDownloadTapAction.Cancel
     DownloadStatus.Completed -> {
         if (forceRedownloadMissingLocal) {

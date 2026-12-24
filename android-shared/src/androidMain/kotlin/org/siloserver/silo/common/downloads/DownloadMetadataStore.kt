@@ -3,12 +3,16 @@ package org.siloserver.silo.common.downloads
 import androidx.room.withTransaction
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.data.db.dao.CompletedDownloadRow
 import org.siloserver.silo.common.data.db.dao.DownloadArtworkRow
 import org.siloserver.silo.common.data.db.entity.DownloadEntity
 import org.siloserver.silo.model.catalog.LeafItemUserData
+import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadSidecar
+import org.siloserver.silo.model.download.DownloadStatus
+import org.siloserver.silo.model.download.statusEnum
 
 /**
  * Room-backed download metadata (Track B) — replaces the on-disk `.record.json`
@@ -107,6 +111,19 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
         return downloadDao.getAll(serverId, accountId, profileId).map { it.toSidecar() }
     }
 
+    /** Whether [episode] fits under the storage limit of the series monitor that started it. One without a monitor always does. */
+    suspend fun fitsSeriesLimit(serverId: String, accountId: String, profileId: String, episode: DownloadSidecar): Boolean {
+        val monitor = db.seriesMonitorDao().all(serverId, accountId, profileId)
+            .firstOrNull { it.id == episode.record.batchId && it.active && !it.stopPending } ?: return true
+        if (monitor.maxStorageBytes <= 0 || episode.record.fileSize <= 0) return true
+        val heldBack = DownloadStorageLimit.waitingForSeries.value
+        val others = listSidecars(serverId, accountId, profileId).filter {
+            it.seriesContentId == monitor.seriesId && it.record.id != episode.record.id && it.record.id !in heldBack &&
+                it.record.statusEnum() != DownloadStatus.Failed && it.record.statusEnum() != DownloadStatus.Cancelled
+        }
+        return others.sumOf { it.record.fileSize } + episode.record.fileSize <= monitor.maxStorageBytes
+    }
+
     suspend fun listAllSidecars(): List<DownloadSidecar> =
         downloadDao.getAllAcrossScopes().map { it.toSidecar() }
 
@@ -173,6 +190,10 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
      */
     fun failedRecordIdChanges(): Flow<List<String>> =
         downloadDao.observeFailedRecordIds().distinctUntilChanged()
+
+    /** The downloads the viewer paused, with how much of each is saved. The server isn't told either. */
+    fun pausedRecords(): Flow<List<DownloadRecord>> =
+        downloadDao.observePaused().map { rows -> rows.map { it.toSidecar().record } }.distinctUntilChanged()
 }
 
 /** One download with the slot it is stored under. */

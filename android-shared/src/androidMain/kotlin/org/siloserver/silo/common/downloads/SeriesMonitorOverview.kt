@@ -169,8 +169,9 @@ class SeriesMonitorOverview(
 /** What this saved episode is doing, or null once it has ended (or the viewer has to act). */
 internal fun SeriesDownloadRow.activity(live: DownloadRecord?, wait: DownloadWaitReason?): SeriesMonitorActivity? {
     val saved = DownloadStatus.fromWire(status)
-    // As in the Downloads tab: this device decides when its own copy is finished or failed.
-    val current = if (saved == DownloadStatus.Completed || saved == DownloadStatus.Failed) saved else live?.let { DownloadStatus.fromWire(it.status) } ?: saved
+    // As in the Downloads tab: this device decides when its own copy is finished, failed or paused.
+    val current = if (saved == DownloadStatus.Completed || saved == DownloadStatus.Failed || saved == DownloadStatus.Paused) saved
+        else live?.let { DownloadStatus.fromWire(it.status) } ?: saved
     val phase = when (current) {
         DownloadStatus.Preparing -> Phase.Preparing
         DownloadStatus.Downloading, DownloadStatus.Ready, DownloadStatus.Queued -> when (wait) {
@@ -184,7 +185,7 @@ internal fun SeriesDownloadRow.activity(live: DownloadRecord?, wait: DownloadWai
                 Phase.Queued
             }
         }
-        DownloadStatus.Completed, DownloadStatus.Failed, DownloadStatus.Cancelled, DownloadStatus.Unknown -> return null
+        DownloadStatus.Completed, DownloadStatus.Failed, DownloadStatus.Cancelled, DownloadStatus.Paused, DownloadStatus.Unknown -> return null
     }
     return SeriesMonitorActivity(seasonNumber, episodeNumber, phase)
 }

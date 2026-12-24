@@ -9,6 +9,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -43,6 +44,9 @@ import org.siloserver.silo.common.R as CommonR
 /** What the page can do with a download that exists. Cancel and Delete ask first. */
 class DetailDownloadActions(
     val onCancel: () -> Unit,
+    /** Null while its series' storage limit holds the download back. */
+    val onPause: (() -> Unit)?,
+    val onResume: () -> Unit,
     val onDelete: () -> Unit,
     val onRetry: () -> Unit,
     /** Retry opens the quality picker instead of repeating the download as it was. */
@@ -81,7 +85,7 @@ internal fun DownloadButton(
     }
 }
 
-/** What a download's state offers: Cancel while it runs, Delete once it is saved, Retry and Remove after it fails. */
+/** What a download's state offers: Pause or Resume and Cancel while it runs, Delete once it is saved, Retry and Remove after it fails. */
 @Composable
 internal fun DownloadMenuItems(phase: DetailDownloadPhase, actions: DetailDownloadActions, dismiss: () -> Unit) {
     @Composable
@@ -95,8 +99,11 @@ internal fun DownloadMenuItems(phase: DetailDownloadPhase, actions: DetailDownlo
     )
     when (phase) {
         DetailDownloadPhase.None -> Unit
-        DetailDownloadPhase.Preparing, DetailDownloadPhase.Downloading ->
+        DetailDownloadPhase.Preparing, DetailDownloadPhase.Downloading, DetailDownloadPhase.Paused -> {
+            if (phase == DetailDownloadPhase.Downloading) actions.onPause?.let { Item(CommonR.string.downloads_action_pause, onClick = it) }
+            if (phase == DetailDownloadPhase.Paused) Item(CommonR.string.downloads_action_resume, onClick = actions.onResume)
             Item(CommonR.string.audiobook_detail_cancelDownload, destructive = true, onClick = actions.onCancel)
+        }
         DetailDownloadPhase.Downloaded ->
             Item(CommonR.string.downloads_action_delete, destructive = true, onClick = actions.onDelete)
         DetailDownloadPhase.Failed -> {
@@ -124,6 +131,7 @@ internal fun DownloadCircleButton(
             DetailDownloadPhase.None -> CommonR.string.detail_download
             DetailDownloadPhase.Preparing -> CommonR.string.downloads_action_preparingLabel
             DetailDownloadPhase.Downloading -> CommonR.string.downloads_status_downloading
+            DetailDownloadPhase.Paused -> CommonR.string.downloads_action_pausedLabel
             DetailDownloadPhase.Downloaded -> CommonR.string.detail_downloaded
             DetailDownloadPhase.Failed -> CommonR.string.downloads_action_failedLabel
         },
@@ -138,7 +146,7 @@ internal fun DownloadCircleButton(
             .clickable(enabled = clickable, onClick = onClick)
             .semantics {
                 contentDescription = label
-                if (phase == DetailDownloadPhase.Downloading) stateDescription = progressValue
+                if (phase == DetailDownloadPhase.Downloading || phase == DetailDownloadPhase.Paused) stateDescription = progressValue
             },
         contentAlignment = Alignment.Center,
     ) {
@@ -161,6 +169,10 @@ internal fun DownloadCircleButton(
                     modifier = Modifier.clearAndSetSemantics {},
                 )
             }
+            DetailDownloadPhase.Paused -> {
+                ProgressRing(state.progress ?: 0f, color = Color.White.copy(alpha = 0.55f))
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+            }
             DetailDownloadPhase.Downloaded ->
                 Icon(Icons.Filled.Check, contentDescription = null, tint = SiloAccent.Mint, modifier = Modifier.size(22.dp))
             DetailDownloadPhase.Failed ->
@@ -170,10 +182,10 @@ internal fun DownloadCircleButton(
 }
 
 @Composable
-private fun ProgressRing(progress: Float) = CircularProgressIndicator(
+private fun ProgressRing(progress: Float, color: Color = Color.White) = CircularProgressIndicator(
     progress = { progress },
     modifier = Modifier.size(30.dp),
-    color = Color.White,
+    color = color,
     trackColor = Color.White.copy(alpha = 0.2f),
     strokeWidth = 2.dp,
 )
@@ -185,6 +197,7 @@ internal val DetailDownloadPhase.caption: Int
         DetailDownloadPhase.None -> CommonR.string.detail_download
         DetailDownloadPhase.Preparing -> CommonR.string.downloads_caption_preparing
         DetailDownloadPhase.Downloading -> CommonR.string.downloads_status_downloading
+        DetailDownloadPhase.Paused -> CommonR.string.downloads_activeRow_paused
         DetailDownloadPhase.Downloaded -> CommonR.string.detail_downloaded
         DetailDownloadPhase.Failed -> CommonR.string.downloads_status_failed
     }
@@ -192,7 +205,7 @@ internal val DetailDownloadPhase.caption: Int
 internal val DetailDownloadPhase.captionColor: Color
     get() = when (this) {
         DetailDownloadPhase.None -> Color.White.copy(alpha = 0.60f)
-        DetailDownloadPhase.Preparing, DetailDownloadPhase.Downloading -> Color.White.copy(alpha = 0.92f)
+        DetailDownloadPhase.Preparing, DetailDownloadPhase.Downloading, DetailDownloadPhase.Paused -> Color.White.copy(alpha = 0.92f)
         DetailDownloadPhase.Downloaded -> SiloAccent.Mint
         DetailDownloadPhase.Failed -> SiloAccent.Amber
     }

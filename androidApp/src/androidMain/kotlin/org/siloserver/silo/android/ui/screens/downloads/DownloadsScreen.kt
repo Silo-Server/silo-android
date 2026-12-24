@@ -230,7 +230,7 @@ fun DownloadsScreen(
 
                     renderNeedsAttention(
                         items = state.needsAttention,
-                        retryingIds = state.retryingIds,
+                        busyIds = state.busyIds,
                         onRetry = { item -> withDownloadPermission { viewModel.retryDownload(item) } },
                         onDelete = { item -> viewModel.removeDownload(item.id) },
                     )
@@ -276,6 +276,11 @@ fun DownloadsScreen(
                             onDeleteEntry = { entry -> pendingDelete = PendingDelete(entry.items()) },
                             onDeleteSection = { sec -> pendingDelete = PendingDelete(sec.entries.flatMap { it.items() }) },
                             bytesPerSecond = viewModel::bytesPerSecond,
+                            transfers = DownloadTransferActions(
+                                busyIds = state.busyIds,
+                                onPause = viewModel::pauseDownload,
+                                onResume = { item -> withDownloadPermission { viewModel.resumeDownload(item) } },
+                            ),
                             selecting = isSelecting,
                             selectedIds = selectedEntryIds,
                             onToggleSelect = { entry ->

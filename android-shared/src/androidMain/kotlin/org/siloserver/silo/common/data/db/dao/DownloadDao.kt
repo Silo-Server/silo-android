@@ -124,6 +124,10 @@ interface DownloadDao {
     @Query("SELECT recordId FROM downloads WHERE status = 'failed' ORDER BY recordId")
     fun observeFailedRecordIds(): Flow<List<String>>
 
+    /** The downloads the viewer paused, across scopes; re-queried on every downloads write. */
+    @Query("SELECT * FROM downloads WHERE status = 'paused' ORDER BY recordId")
+    fun observePaused(): Flow<List<DownloadEntity>>
+
     /** What one profile has finished downloading, with the item each file plays; re-queried on every downloads write. */
     @Query(
         "SELECT contentId, mediaFileId FROM downloads " +
