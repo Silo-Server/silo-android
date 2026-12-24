@@ -1292,7 +1292,7 @@ private fun TvAppearanceSettingsPane(
                     label = stringResource(CommonR.string.settings_homeSections_title),
                     value = stringResource(CommonR.string.settings_appearance_customizeRows),
                     onClick = { showHomeSectionsEditor = true },
-                    caption = stringResource(CommonR.string.settings_homeSections_profileDescription),
+                    caption = stringResource(CommonR.string.home_customize_settingsDescription),
                     focusRequester = firstFocusRequester,
                 )
             }

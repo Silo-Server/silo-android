@@ -23,8 +23,12 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.VerticalAlignBottom
+import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.runtime.Composable
@@ -76,8 +80,11 @@ import org.siloserver.silo.common.ui.rememberViewerAccessKey
 import org.siloserver.silo.common.ui.settings.description
 import org.siloserver.silo.common.ui.settings.label
 import org.siloserver.silo.common.ui.settings.rememberSectionLibraries
+import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.network.IdentityTransitionBarrier
+import org.siloserver.silo.tv.ui.components.TvDialogOption
+import org.siloserver.silo.tv.ui.components.TvOptionDialog
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
@@ -185,8 +192,14 @@ private fun SectionPagesDialog(
                             }
                         }
                     }
-                    key(editor) {
-                        SectionPanel(editor, selected?.name ?: home, closing, failedPage?.let { it != editor } == true, ::close)
+                    // One child of this row, or an open options menu would push the panel aside.
+                    Box(Modifier.fillMaxSize()) {
+                        key(editor) {
+                            SectionPanel(
+                                editor, selected?.name ?: home, selected?.let(::listOf) ?: libraries,
+                                closing, failedPage?.let { it != editor } == true, ::close,
+                            )
+                        }
                     }
                 }
             }
@@ -222,6 +235,8 @@ private fun SectionPageButton(label: String, active: Boolean, modifier: Modifier
 private fun SectionPanel(
     editor: SectionPageEditor,
     pageTitle: String,
+    /** The libraries whose collections this page can show. */
+    libraries: List<UserLibrary>,
     closing: Boolean,
     otherPageFailed: Boolean,
     close: () -> Unit,
@@ -236,13 +251,56 @@ private fun SectionPanel(
             row.id to HomeSectionRowFocusRequesters(
                 moveUp = FocusRequester(),
                 moveDown = FocusRequester(),
+                options = FocusRequester(),
             )
         }
     }
+    var focusedMoveControl by remember { mutableStateOf<Pair<String, Int>?>(null) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    val doneFocus = remember { FocusRequester() }
+    var doneFocused by remember { mutableStateOf(false) }
+    /** For when the control that had focus is gone or switched off. */
+    fun focusDone() {
+        scope.launch {
+            requestFocusUntilObserved(
+                maxAttempts = TvFrameRelocationMaxAttempts,
+                awaitAttempt = { withFrameNanos { } },
+                requestFocus = doneFocus::requestFocus,
+                isFocused = { doneFocused },
+            )
+        }
+    }
+    var addingRow by remember { mutableStateOf(false) }
+    var confirmingReset by remember { mutableStateOf(false) }
+    var optionsFor by remember { mutableStateOf<String?>(null) }
+    /** The row whose options button takes focus once the list shows the change made there. */
+    var focusOptionsOf by remember { mutableStateOf<String?>(null) }
+    val headerItems = (if (state.separateNextUp != null) 1 else 0) + state.switches.size
+    LaunchedEffect(focusOptionsOf, rowFocusRequesters) {
+        val id = focusOptionsOf ?: return@LaunchedEffect
+        val requester = rowFocusRequesters[id]?.options ?: return@LaunchedEffect
+        listState.scrollToItem(headerItems + rows.indexOfFirst { it.id == id })
+        requestFocusUntilObserved(
+            maxAttempts = TvFrameRelocationMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = requester::requestFocus,
+            isFocused = { focusedMoveControl == (id to OPTIONS_CONTROL) },
+        )
+        focusOptionsOf = null
+    }
+    fun moveToEnd(row: ProfileSectionSetting, top: Boolean) {
+        val index = rows.indexOfFirst { it.id == row.id }
+        editor.move(row.id, if (top) -index else rows.lastIndex - index)
+        focusOptionsOf = row.id
+    }
+    fun delete(row: ProfileSectionSetting) {
+        val index = rows.indexOfFirst { it.id == row.id }
+        val neighbour = rows.getOrNull(index + 1) ?: rows.getOrNull(index - 1)
+        editor.deleteRow(row.id)
+        if (neighbour != null) focusOptionsOf = neighbour.id else focusDone()
+    }
     var isEditing by remember { mutableStateOf(false) }
-    var focusedMoveControl by remember { mutableStateOf<Pair<String, Int>?>(null) }
     fun move(row: ProfileSectionSetting, offset: Int) {
         val index = rows.indexOfFirst { it.id == row.id }
         val target = index + offset
@@ -269,6 +327,61 @@ private fun SectionPanel(
         }
     }
 
+    val canEdit = !closing && !state.isLoading && !state.isResetting && state.loadError == null
+    val optionsIndex = rows.indexOfFirst { it.id == optionsFor }
+    val optionsRowGone = optionsFor != null && optionsIndex < 0
+    LaunchedEffect(optionsRowGone) {
+        if (!optionsRowGone) return@LaunchedEffect
+        optionsFor = null
+        focusDone()
+    }
+    rows.getOrNull(optionsIndex)?.let { row ->
+        fun choice(key: String, title: String, icon: ImageVector, enabled: Boolean, act: () -> Unit) =
+            TvDialogOption(key, title, enabled = enabled && canEdit, icon = icon) {
+                optionsFor = null
+                act()
+            }
+        TvOptionDialog(
+            title = sectionTitle(row),
+            options = listOfNotNull(
+                choice("top", stringResource(CommonR.string.home_customize_moveToTop), Icons.Filled.VerticalAlignTop, optionsIndex > 0) {
+                    moveToEnd(row, top = true)
+                },
+                choice("bottom", stringResource(CommonR.string.home_customize_moveToBottom), Icons.Filled.VerticalAlignBottom, optionsIndex < rows.lastIndex) {
+                    moveToEnd(row, top = false)
+                },
+                choice("delete", stringResource(CommonR.string.home_customize_deleteRow), Icons.Filled.Delete, enabled = true) { delete(row) }
+                    .takeIf { row.isCustom },
+            ),
+            onDismiss = { optionsFor = null },
+        )
+    }
+    if (addingRow) {
+        TvAddRowPicker(
+            pageName = pageTitle,
+            rows = state.rows,
+            libraries = libraries,
+            error = state.saveError,
+            // The rows as they are now: a second press can come before the check mark is drawn.
+            onAdd = { row -> if (canEdit && editor.state.value.rows.none { !it.hidden && row.matches(it) }) editor.addRow(row) },
+            onDismiss = { addingRow = false },
+        )
+    }
+    if (confirmingReset) {
+        TvSettingsConfirmDialog(
+            title = stringResource(CommonR.string.home_customize_resetConfirmTitle),
+            message = stringResource(CommonR.string.home_customize_resetConfirmBody),
+            confirmLabel = stringResource(CommonR.string.home_customize_resetConfirmAction),
+            onConfirm = {
+                confirmingReset = false
+                editor.resetToServerDefault()
+                // Reset is switched off until the page has loaded again.
+                focusDone()
+            },
+            onDismiss = { confirmingReset = false },
+        )
+    }
+
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         HomeSectionsCard {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
@@ -287,11 +400,21 @@ private fun SectionPanel(
                     )
                 }
                 HomeSectionsControlButton(
+                    label = stringResource(CommonR.string.home_customize_addRow),
+                    onClick = { addingRow = true },
+                    enabled = canEdit,
+                )
+                HomeSectionsControlButton(
                     label = stringResource(if (isEditing) CommonR.string.settings_homeSections_doneEditing else CommonR.string.settings_homeSections_edit),
                     onClick = { isEditing = !isEditing },
                     enabled = rows.size >= 2,
                 )
-                HomeSectionsControlButton(label = stringResource(CommonR.string.common_done), onClick = close)
+                HomeSectionsControlButton(
+                    label = stringResource(CommonR.string.common_done),
+                    onClick = close,
+                    focusRequester = doneFocus,
+                    onFocusChanged = { doneFocused = it },
+                )
             }
         }
         when {
@@ -300,9 +423,12 @@ private fun SectionPanel(
                 HomeSectionsMessage(state.loadError!!.text())
                 HomeSectionsControlButton(label = stringResource(CommonR.string.common_retry), onClick = { editor.load() })
             }
-            rows.isEmpty() -> HomeSectionsMessage(stringResource(
-                if (isHome) CommonR.string.settings_homeSections_empty else CommonR.string.library_noRecommendations
-            ))
+            rows.isEmpty() -> {
+                HomeSectionsMessage(stringResource(
+                    if (isHome) CommonR.string.settings_homeSections_empty else CommonR.string.library_noRecommendations
+                ))
+                ResetLayoutCard(canEdit) { confirmingReset = true }
+            }
             else -> {
                 LazyColumn(
                     state = listState,
@@ -360,8 +486,10 @@ private fun SectionPanel(
                             onToggleVisibility = {
                                 if (!closing) editor.setHidden(section.id, hidden = visible)
                             },
+                            onOptions = { optionsFor = section.id },
                         )
                     }
+                    item { ResetLayoutCard(canEdit) { confirmingReset = true } }
                 }
             }
         }
@@ -398,6 +526,7 @@ private fun LazyListState.keepMovedRowInView(index: Int) {
 private data class HomeSectionRowFocusRequesters(
     val moveUp: FocusRequester,
     val moveDown: FocusRequester,
+    val options: FocusRequester,
 )
 
 @Composable
@@ -465,6 +594,7 @@ private fun HomeSectionEditorRow(
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onToggleVisibility: () -> Unit,
+    onOptions: () -> Unit,
 ) {
     val title = sectionTitle(section)
     HomeSectionsCard {
@@ -481,17 +611,27 @@ private fun HomeSectionEditorRow(
                     .alpha(if (visible) 1f else 0.42f),
                 verticalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 14.sp,
-                        lineHeight = 17.sp,
-                    ),
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = title,
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 17.sp,
+                        ),
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (section.isCustom) {
+                        Text(
+                            stringResource(CommonR.string.home_customize_badgeYours),
+                            Modifier.background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(50)).padding(horizontal = 7.dp, vertical = 1.dp),
+                            fontSize = 12.sp, lineHeight = 15.sp, color = Color.White,
+                        )
+                    }
+                }
                 if (!visible && isHome) {
                     Text(
                         text = stringResource(CommonR.string.home_editor_rowHidden),
@@ -531,13 +671,44 @@ private fun HomeSectionEditorRow(
                 onClick = onToggleVisibility,
                 compact = true,
             )
+            HomeSectionsControlButton(
+                icon = Icons.Filled.MoreVert,
+                contentDescription = "$title, ${stringResource(CommonR.string.detail_moreOptions)}",
+                onClick = onOptions,
+                compact = true,
+                focusRequester = focusRequesters.options,
+                onFocusChanged = { onMoveFocusChanged(OPTIONS_CONTROL, it) },
+            )
+        }
+    }
+}
+
+/** Beside -1 and 1, the row's move buttons. */
+private const val OPTIONS_CONTROL = 0
+
+@Composable
+private fun ResetLayoutCard(enabled: Boolean, onReset: () -> Unit) {
+    HomeSectionsCard {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                stringResource(CommonR.string.home_customize_resetFooter),
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // On the right, or Left from the last rows would stop here before the list of pages.
+            HomeSectionsControlButton(label = stringResource(CommonR.string.home_customize_resetToDefault), onClick = onReset, enabled = enabled)
         }
     }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun HomeSectionsControlButton(
+internal fun HomeSectionsControlButton(
     onClick: () -> Unit,
     label: String? = null,
     icon: ImageVector? = null,
