@@ -32,6 +32,7 @@ data class SectionItem(
     val studios: List<String> = emptyList(),
     val networks: List<String> = emptyList(),
     @SerialName("show_status") val showStatus: String? = null,
+    @SerialName("last_air_date") val lastAirDate: String? = null,
     @SerialName("overlay_summary") val overlaySummary: OverlaySummary? = null,
     val overview: String? = null,
     @SerialName("item_source") val itemSource: String? = null,

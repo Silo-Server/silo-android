@@ -185,9 +185,8 @@ fun SearchResults(
                 posterThumbhash = item.posterThumbhash,
                 detailBackdropUrl = seriesBackdrop?.url ?: item.backdropUrl,
                 detailBackdropThumbhash = if (seriesBackdrop != null) seriesBackdrop.thumbhash else item.backdropThumbhash,
-                year = item.year,
-                subtitle = caption.line,
-                subtitleMaxLines = 1,
+                subtitle = caption.episode ?: caption.years,
+                subtitleMaxLines = if (caption.episode != null) 1 else Int.MAX_VALUE,
                 type = item.type,
                 userState = userState,
                 onClick = {

@@ -76,6 +76,7 @@ import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrol
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.Person
+import org.siloserver.silo.model.catalog.cardYears
 import org.siloserver.silo.model.catalog.personInitials
 import org.siloserver.silo.model.catalog.personMetadataBadges
 import org.siloserver.silo.model.catalog.personWorksCountLabel
@@ -266,7 +267,7 @@ private fun PersonDetailContent(
                     posterThumbhash = item.posterThumbhash,
                     detailBackdropUrl = item.backdropUrl,
                     detailBackdropThumbhash = item.backdropThumbhash,
-                    year = item.year.takeIf { it > 0 },
+                    subtitle = item.cardYears()?.text(),
                     type = item.type,
                     userState = userState,
                     onClick = {

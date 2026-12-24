@@ -50,6 +50,7 @@ import org.siloserver.silo.overlays.OverlayData
 import org.siloserver.silo.common.ui.components.WatchProgressBar
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.EpisodeLabel
+import org.siloserver.silo.model.catalog.cardYears
 import org.siloserver.silo.model.section.episodeCardLabel
 import org.siloserver.silo.common.i18n.text
 
@@ -264,16 +265,17 @@ internal fun episodeCaption(
     }
 }
 
-/** A grid card's title, and the line under it when that isn't the year. */
-internal class CardCaption(val title: String, val line: String?)
+/** A grid card's title and years, and the episode line that takes their place. */
+internal class CardCaption(val title: String, val episode: String?, val years: String?)
 
 /** An episode leads with its series, then "S01E02 \u2022 Title", as in a Home row. */
 @Composable
 internal fun BrowseItem.cardCaption(): CardCaption {
-    val label = episodeCardLabel() ?: return CardCaption(title, line = null)
+    val label = episodeCardLabel() ?: return CardCaption(title, episode = null, years = cardYears()?.text())
     return CardCaption(
         title = label.seriesTitle,
-        line = episodeCaption(seasonNumber, episodeNumber, label.episodeTitle, episodeLabels, airDate),
+        episode = episodeCaption(seasonNumber, episodeNumber, label.episodeTitle, episodeLabels, airDate),
+        years = null,
     )
 }
 

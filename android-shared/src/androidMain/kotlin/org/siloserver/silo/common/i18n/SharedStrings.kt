@@ -46,6 +46,8 @@ internal val SharedString.resId: Int
         SharedString.PinWrong -> R.string.pin_wrong
         SharedString.PinIncorrect -> R.string.pin_error_incorrect
         SharedString.PinNetworkError -> R.string.pin_error_network
+        SharedString.CardYearRange -> R.string.shell_card_yearRange
+        SharedString.CardYearsToPresent -> R.string.shell_card_yearsToPresent
         SharedString.HomeLoadFailed -> R.string.home_error_loadFailed
         SharedString.HomeSignedOut -> R.string.home_error_signedOut
         SharedString.HomeEditorLoadFailed -> R.string.home_editor_loadFailed

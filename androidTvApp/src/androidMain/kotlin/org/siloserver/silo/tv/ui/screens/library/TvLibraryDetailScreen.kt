@@ -826,7 +826,6 @@ private fun LibraryGrid(
                         captionMaxLines = 1,
                         posterUrl = item.posterUrl,
                         posterThumbhash = item.posterThumbhash,
-                        year = item.year.takeIf { it > 0 },
                         userState = userState,
                         mediaType = item.type,
                         width = TvCardWidth,

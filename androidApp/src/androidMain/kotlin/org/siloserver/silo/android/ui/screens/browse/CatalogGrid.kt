@@ -315,9 +315,8 @@ private fun CatalogGridCard(
         title = caption.title,
         posterUrl = item.posterUrl,
         posterThumbhash = item.posterThumbhash,
-        year = item.year,
-        subtitle = caption.line ?: cardSubtitle?.invoke(item),
-        subtitleMaxLines = if (caption.line != null) 1 else Int.MAX_VALUE,
+        subtitle = caption.episode ?: cardSubtitle?.invoke(item) ?: caption.years,
+        subtitleMaxLines = if (caption.episode != null) 1 else Int.MAX_VALUE,
         type = item.type,
         userState = userState,
         onClick = {

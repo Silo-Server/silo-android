@@ -50,6 +50,10 @@ enum class SharedString(val key: String) {
     PinIncorrect("pin.error.incorrect"),
     PinNetworkError("pin.error.network"),
 
+    // Card captions.
+    CardYearRange("shell.card.yearRange"),
+    CardYearsToPresent("shell.card.yearsToPresent"),
+
     // Load errors.
     HomeLoadFailed("home.error.loadFailed"),
     HomeSignedOut("home.error.signedOut"),
