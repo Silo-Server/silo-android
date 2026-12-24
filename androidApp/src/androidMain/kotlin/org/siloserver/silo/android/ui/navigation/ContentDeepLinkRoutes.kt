@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.navigation
 
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.common.search.SearchLink
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets
  * - `silo://downloads`          → the Downloads tab
  * - `silo://item/<contentId>`   → item detail
  * - `silo://play/<contentId>`   → the player (immediate playback)
+ * - `silo://search?q=<term>`    → Search with the term filled in
  *
  * Auth gating is inherited from the pendingExternalRoute mechanism: a link
  * opened before sign-in stays queued until the authenticated graph shows.
@@ -39,6 +41,7 @@ internal fun contentDeepLinkRouteOrNull(rawUri: String?): String? {
 
     return when (uri.host?.lowercase()) {
         "downloads" -> Route.Downloads.route
+        "search" -> Route.Search(query = uri.queryParameter("q")?.trim()?.take(SearchLink.MAX_TERM_LENGTH)).route
         "item" -> contentId.takeIf { it.isNotBlank() }?.let { Route.ItemDetail(it).route }
         "play" -> contentId.takeIf { it.isNotBlank() }?.let {
             Route.Player(

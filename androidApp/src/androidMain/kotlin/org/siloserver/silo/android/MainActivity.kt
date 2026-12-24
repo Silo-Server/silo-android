@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.lifecycleScope
+import org.siloserver.silo.common.search.SearchLink
 import org.siloserver.silo.common.diagnostics.DiagnosticsLifecycleLogger
 import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
 import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
@@ -445,7 +446,10 @@ class MainActivity : ComponentActivity() {
             accountId = intent?.getStringExtra(PushNotificationPresenter.EXTRA_ACCOUNT_ID),
         )
         val notificationRoute = notification?.first
-        val contentRoute = contentDeepLinkRouteOrNull(intent?.dataString)
+        // A search the system or an assistant sends is a silo://search link too.
+        val contentRoute = contentDeepLinkRouteOrNull(
+            intent?.let(SearchLink::fromIntent)?.toString() ?: intent?.dataString,
+        )
         val inviteRoute = inviteClaimRouteOrNull(intent?.dataString)
         // A Watch Party invitation (silo://watch-party). Ignored while Watch
         // Party is turned off (D1). The join token stays in memory in

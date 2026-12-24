@@ -670,7 +670,10 @@ fun AppNavigation(
         }
     }
 
+    val remoteDevices: RemoteDevices = koinInject()
     fun navigateExternalRoute(route: String) {
+        // The rooms picker lies above every screen and would hide the results.
+        if (route.startsWith("search")) remoteDevices.closePicker()
         // An external link to a TAB (silo://downloads) must switch tabs,
         // not push a second copy of that tab. A duplicate tab entry also
         // makes the tab anchor ambiguous: popUpTo(route) resolves to the
@@ -722,9 +725,15 @@ fun AppNavigation(
                     currentContentId = navController.currentBackStackEntry?.displayedDetailContentId(),
                     targetRoute = route,
                 )
+            // A new search takes the place of the one on screen.
+            val replaceCurrentSearch = route.startsWith("search") &&
+                navController.currentBackStackEntry?.destination?.route == Route.Search.ROUTE
             navController.navigate(route) {
                 if (replaceCurrentPlayer) {
                     popUpTo(Route.Player.ROUTE) { inclusive = true }
+                }
+                if (replaceCurrentSearch) {
+                    popUpTo(Route.Search.ROUTE) { inclusive = true }
                 }
                 // Decided from the finite external-route producer set,
                 // not punctuation. A route's spelling does not say
@@ -956,9 +965,14 @@ fun AppNavigation(
                 )
             },
             navigate = { route ->
-                // D5: solo playback from a link asks to leave a party first.
-                if (route.startsWith("player/") && !route.contains("roomId=")) {
-                    externalSoloGuard.run { navigateExternalRoute(route) }
+                // D5: solo playback from a link asks to leave a party first. So
+                // does a search over the party's player, which it closes.
+                val playsAlone = route.startsWith("player/") && !route.contains("roomId=")
+                val top = navController.currentBackStackEntry
+                val partyPlayerOnTop = top?.destination?.route == Route.Player.ROUTE &&
+                    top.arguments?.getString("roomId") != null
+                if (playsAlone || (partyPlayerOnTop && route.startsWith("search"))) {
+                    externalSoloGuard.run(plays = playsAlone) { navigateExternalRoute(route) }
                 } else {
                     navigateExternalRoute(route)
                 }
@@ -1002,7 +1016,6 @@ fun AppNavigation(
         value = tokenManager.getProfileId()
     }
 
-    val remoteDevices: RemoteDevices = koinInject()
     val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(remoteDevices, remoteLifecycle) {
         remoteLifecycle.whileRemoteAppVisible(remoteDevices.unfinished) { canReceive ->
@@ -1946,6 +1959,11 @@ fun AppNavigation(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("query") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { backStackEntry ->
             val searchViewModel = koinViewModel<SearchViewModel>()
@@ -1970,6 +1988,7 @@ fun AppNavigation(
                 initialMediaType = MobileSearchMediaType.fromRouteValue(
                     backStackEntry.arguments?.getString("mediaType"),
                 ),
+                initialQuery = backStackEntry.arguments?.getString("query"),
             )
         }
 

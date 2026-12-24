@@ -227,7 +227,7 @@ private fun SiloDialogButton(action: SiloDialogAction, focusRequester: FocusRequ
 @Composable
 fun SiloConfirmDialog(
     title: String,
-    body: String,
+    body: String?,
     confirmLabel: String,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,

@@ -39,6 +39,7 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsLifecycleLogger
 import org.siloserver.silo.common.i18n.AppLanguageStore
 import org.siloserver.silo.common.i18n.AppLocales
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
+import org.siloserver.silo.common.search.SearchLink
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.common.settings.ServerDrivenConfigRefresher
 import org.siloserver.silo.common.settings.TitleArtStore
@@ -76,6 +77,7 @@ import org.siloserver.silo.common.ui.marquee.SignInHandoff
 import org.siloserver.silo.common.profiles.ProfileAwayTracker
 import org.siloserver.silo.tv.ui.navigation.TvAppNavigation
 import org.siloserver.silo.tv.ui.navigation.TvRoute
+import org.siloserver.silo.tv.ui.navigation.tvLinkAtCreation
 import org.siloserver.silo.tv.ui.screens.player.TvPlayerRemoteKeyBridge
 import org.siloserver.silo.tv.ui.theme.SiloTvTheme
 import kotlinx.coroutines.CancellationException
@@ -100,7 +102,7 @@ class MainTvActivity : ComponentActivity() {
 
     // Shared flow with [TvAppNavigation]. We publish the launching Uri here so
     // the navigation Composable can consume it once the auth chain has landed
-    // the user on Main — see [handleIntent] and the collector in TvAppNavigation.
+    // the user on Main — see [queueLink] and the collector in TvAppNavigation.
     private val pendingDeepLink: MutableStateFlow<Uri?> by inject(named("pendingDeepLink"))
 
     companion object {
@@ -120,6 +122,9 @@ class MainTvActivity : ComponentActivity() {
         /** Shared with [TvAppNavigation]'s consumer so intake and consumption
          * of a deep link line up in one logcat filter. */
         const val DEEP_LINK_TAG = "SiloDeepLink"
+
+        /** Saved-state key for a search link that Search has not taken yet. */
+        private const val STATE_WAITING_SEARCH = "org.siloserver.silo.WAITING_SEARCH"
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -142,7 +147,13 @@ class MainTvActivity : ComponentActivity() {
 
         // Capture the launching intent's Uri (if any) before Compose starts so
         // the navigation collector observes it as soon as it subscribes.
-        handleIntent(intent)
+        queueLink(
+            tvLinkAtCreation(
+                intentLink = linkIn(intent),
+                recreated = savedInstanceState != null,
+                waitingSearch = savedInstanceState?.getString(STATE_WAITING_SEARCH),
+            ),
+        )
 
         // Recents and a warm return to Silo show a snapshot of its last screen.
         // When Profile Selection asks, that is the previous viewer's profile,
@@ -330,13 +341,19 @@ class MainTvActivity : ComponentActivity() {
 
     /**
      * Warm-launch deep links arrive here while the Activity is already alive
-     * (singleTop / singleTask). Forward to [handleIntent] and update the
+     * (singleTop / singleTask). Forward to [queueLink] and update the
      * Activity's stored intent so [getIntent] reflects the latest payload.
      */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIntent(intent)
+        queueLink(linkIn(intent))
         setIntent(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val waitingSearch = pendingDeepLink.value?.takeIf { SearchLink.term(it) != null }
+        outState.putString(STATE_WAITING_SEARCH, waitingSearch?.toString())
     }
 
     @SuppressLint("RestrictedApi")
@@ -365,15 +382,16 @@ class MainTvActivity : ComponentActivity() {
         return super.dispatchKeyEvent(translatedEvent)
     }
 
+    /** Null at a cold launch without an intent, and for an intent without a link. */
+    private fun linkIn(intent: Intent?): Uri? = intent?.let { SearchLink.fromIntent(it) ?: it.data }
+
     /**
      * Pushes a Silo deep-link Uri into the shared [pendingDeepLink] flow for
      * [TvAppNavigation] to consume. Non-Silo schemes (and intents without data)
      * are ignored so unrelated launch intents don't clobber a queued URI.
-     * Nullable parameter to accommodate the cold-launch call site where the
-     * Activity's intent may be null.
      */
-    private fun handleIntent(intent: Intent?) {
-        val data = intent?.data ?: return
+    private fun queueLink(data: Uri?) {
+        if (data == null) return
         // `silo` is the only scheme the manifest registers; anything else is
         // an unrelated launch intent and must not clobber a queued URI.
         if (data.scheme == "silo") {

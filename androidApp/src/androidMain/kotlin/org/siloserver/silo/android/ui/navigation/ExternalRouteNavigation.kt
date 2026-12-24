@@ -81,6 +81,15 @@ sealed interface ExternalRouteScope {
     }
 }
 
+/**
+ * The same server and account, whichever profile is open there. Opening one
+ * starts a new identity generation, so that goes too.
+ */
+private fun ExternalRouteScope.forAnyProfile(): ExternalRouteScope = when (this) {
+    ExternalRouteScope.Unscoped -> this
+    is ExternalRouteScope.Identity -> copy(profileId = null, identityGeneration = null)
+}
+
 /** A single external-navigation delivery, distinct even when its route repeats. */
 class ExternalRouteRequest internal constructor(
     val generation: Long,
@@ -139,11 +148,17 @@ internal fun isSameItemDetail(
     return targetContentId == currentContentId
 }
 
+/**
+ * Whether [targetRoute] takes the place of the player on top. Another title
+ * does, and so does a search: a player left under Search doesn't start again
+ * on Back.
+ */
 internal fun shouldReplaceCurrentPlayer(
     currentDestinationRoute: String?,
     targetRoute: String,
 ): Boolean =
-    currentDestinationRoute == Route.Player.ROUTE && targetRoute.startsWith("player/")
+    currentDestinationRoute == Route.Player.ROUTE &&
+        (targetRoute.startsWith("player/") || targetRoute.startsWith("search"))
 
 /**
  * Whether an external tab switch may remove the player without also removing
@@ -157,18 +172,19 @@ internal fun shouldPopPlayerBeforeExternalTab(currentDestinationRoute: String?):
  * Whether AndroidX may reuse the current destination node for [targetRoute].
  *
  * External requests currently produce only Inbox, item detail, player,
- * pairing, invitation, the Watch Party hub, and the Downloads tab (handled
- * before this function). Inbox has no arguments. Item detail is reusable only
- * for the same decoded content id. A player target is replaced explicitly when
- * a player is on top. Pairing, invitation, and Watch Party hub routes carry
- * one-shot arguments, so each delivery must retain its own entry.
+ * Search, pairing, invitation, the Watch Party hub, and the Downloads tab
+ * (handled before this function). Inbox has no arguments. Item detail is
+ * reusable only for the same decoded content id. A player or Search target is
+ * replaced explicitly when one is on top. Search, pairing, invitation, and
+ * Watch Party hub routes carry one-shot arguments, so each delivery must
+ * retain its own entry.
  */
 internal fun shouldLaunchExternalRouteSingleTop(
     currentDestinationRoute: String?,
     currentContentId: String?,
     targetRoute: String,
 ): Boolean =
-    shouldReplaceCurrentPlayer(currentDestinationRoute, targetRoute) ||
+    (currentDestinationRoute == Route.Player.ROUTE && targetRoute.startsWith("player/")) ||
         isSameItemDetail(currentDestinationRoute, currentContentId, targetRoute) ||
         (currentDestinationRoute == Route.Inbox.route && targetRoute == Route.Inbox.route)
 
@@ -309,10 +325,16 @@ internal suspend fun consumeExternalRouteOnce(
     val route = request.route.takeIf { it.isNotBlank() } ?: return
     val isPreAuthenticationTarget = route.startsWith("invite_claim")
 
+    var waited = false
     currentDestinationRoutes.first { currentRoute ->
-        isPreAuthenticationTarget || currentRoute !in preAuthenticationDestinationRoutes
+        val ready = isPreAuthenticationTarget || currentRoute !in preAuthenticationDestinationRoutes
+        if (!ready) waited = true
+        ready
     }
-    val scopeStillValid = isStillValidForScope(request.scope)
+    // A search names no title and no person, so one that waited for sign-in or
+    // Who's Watching goes to the first profile opened there.
+    val scope = if (waited && route.startsWith("search")) request.scope.forAnyProfile() else request.scope
+    val scopeStillValid = isStillValidForScope(scope)
     if (scopeStillValid && !isAlreadyAtRoute(route)) {
         navigate(route)
     }

@@ -230,6 +230,18 @@ class SearchViewModel(
         viewModelScope.launch { performSearch(trimmed, reset = true) }
     }
 
+    private var initialQuerySearched = false
+
+    /**
+     * Searches the query the screen was opened with, once: a return from a
+     * result keeps whatever the user has searched since.
+     */
+    fun searchInitialQuery(query: String?) {
+        if (initialQuerySearched || query.isNullOrBlank()) return
+        initialQuerySearched = true
+        onVoiceQuery(query)
+    }
+
     /**
      * Re-runs the current query after a failure.
      */

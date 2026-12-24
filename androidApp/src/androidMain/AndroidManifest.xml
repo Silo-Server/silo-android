@@ -66,6 +66,19 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- "Search <term> on Silo" from an assistant, or the system's own search:
+                 opens Search with the term (SearchLink). -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEARCH" />
+                <action android:name="com.google.android.gms.actions.SEARCH_ACTION" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.app.searchable"
+                android:resource="@xml/searchable" />
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
@@ -78,6 +91,7 @@
                 <data android:host="item" />
                 <data android:host="play" />
                 <data android:host="downloads" />
+                <data android:host="search" />
                 <!-- Watch Party invitation: silo://watch-party?server=…&token=… -->
                 <data android:host="watch-party" />
                 <!-- A Roku's pairing link: silo://cast?v=2&host=…&port=…&id=… -->

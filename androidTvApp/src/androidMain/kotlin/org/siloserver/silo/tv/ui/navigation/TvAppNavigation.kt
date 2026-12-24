@@ -120,6 +120,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.player.playbackDisplayId
+import org.siloserver.silo.common.search.SearchLink
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.qualifier.named
 
@@ -488,7 +489,7 @@ private fun NavHostController.navigateToTvItemDetail(
 // unauthenticated/mid-auth launch, consumed once auth completes and lands on
 // Main); any other route means the session is authenticated and the link is
 // consumed immediately (see the deep-link collector in [TvAppNavigation]).
-private val preMainAuthRoutes: Set<String> = setOf(
+internal val preMainAuthRoutes: Set<String> = setOf(
     TvRoute.ServerSetup.route,
     TvRoute.Setup.route,
     TvRoute.Signup.route,
@@ -715,6 +716,9 @@ fun TvAppNavigation(
         }
     }
 
+    // Search links wait for more than other links do, so they have their own way.
+    val incomingSearch = rememberTvIncomingSearch(navController)
+
     // Watch Next launcher deep links. [MainTvActivity] publishes the launching
     // (or warm-launch) URI into the shared flow; we consume it here once and
     // route to ItemDetail / Player. For unauthenticated launches the URI just
@@ -738,7 +742,7 @@ fun TvAppNavigation(
             // Re-runs a held link once a chosen profile ends the away interval.
             profileLaunchPreferences.state,
         ) { uri, entry, _ -> uri to entry }.collect { (uri, entry) ->
-            if (uri == null) return@collect
+            if (uri == null || SearchLink.term(uri) != null) return@collect
             if (uri != attemptUri) {
                 attemptUri = uri
                 attempts = 0
@@ -1483,6 +1487,8 @@ fun TvAppNavigation(
             val returnToManageServers =
                 mainEntry.savedStateHandle.get<Boolean>(RETURN_TO_MANAGE_SERVERS_KEY) == true
             TvMainShell(
+                searchRequest = incomingSearch.term,
+                onSearchRequestConsumed = incomingSearch::finish,
                 returnToManageServers = returnToManageServers,
                 onManageServersReturnFocusConsumed = {
                     mainEntry.savedStateHandle.remove<Boolean>(RETURN_TO_MANAGE_SERVERS_KEY)
@@ -2051,6 +2057,7 @@ fun TvAppNavigation(
                 shuffleId = backStack.arguments?.getString(TvRoute.Player.ARG_SHUFFLE_ID),
                 castLaunchId = castLaunchId,
                 onStaleCastLaunch = leaveStaleCastLaunch,
+                closeRequested = incomingSearch.closesPlayer(backStack.id),
                 onExit = { navController.leave(backStack) },
                 // Up Next On Deck pick: replace this player with the pick's.
                 // No resume override: the On Deck snapshot dates from when
@@ -2380,6 +2387,7 @@ fun TvAppNavigation(
             onDisconnect = siloCastReceiver::disconnectRemoteControl,
         )
     }
+    TvLeavePartyToSearchDialog(incomingSearch)
     diagnosticsState.prompt
         ?.takeIf {
             tvShouldShowDiagnosticsPrompt(
