@@ -10,6 +10,13 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import java.io.IOException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
+import kotlinx.coroutines.delay
 import org.siloserver.silo.android.MainActivity
 import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.android.ui.screens.notifications.requestApprovedTitle
@@ -22,6 +29,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.model.notifications.NotificationRow
 import org.siloserver.silo.model.notifications.NotificationType
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.currentAccountOn
@@ -47,9 +55,10 @@ class PushNotificationPresenter internal constructor(
         fallbackTitle: String? = null,
         fallbackBody: String? = null,
     ) {
-        // Fetch before the permission check: on a direct-lookup miss the fallback
-        // refreshes the inbox, which keeps the in-app badge current even for a
-        // profile that has denied POST_NOTIFICATIONS.
+        // A push that names its issuer is read only for this notification's text.
+        // The older lookup runs even when POST_NOTIFICATIONS is denied: on a miss
+        // it refreshes the inbox, which keeps the in-app badge current.
+        if (issuer != null && !canPostNotifications()) return
         val (row, attribution) = if (issuer != null) fetchForIssuer(deliveryId, issuer) else fetchForActiveScope(deliveryId)
         if (!canPostNotifications()) return
         ensureChannel()
@@ -129,9 +138,10 @@ class PushNotificationPresenter internal constructor(
      * fetched at all), it posts generic and non-navigable.
      */
     private suspend fun fetchForIssuer(deliveryId: String, issuer: PushIssuer): FetchedNotification {
+        val deadline = TimeSource.Monotonic.markNow() + PUSH_WORK_BUDGET_MS.milliseconds
         val (target, row) = withinPushBudget {
             val target = targets.resolve(issuer) ?: return@withinPushBudget null
-            val row = (notificationsRepository.get(deliveryId, target.owner.scope) as? ApiResult.Success)?.data
+            val row = (getWithRetries(deliveryId, target.owner.scope, deadline) as? ApiResult.Success)?.data
             row?.takeIf { it.profileId == target.profileId }?.let { target to it }
         } ?: return FetchedNotification(row = null, attribution = null)
         // Signed out of that server (or into another account there) during the
@@ -147,6 +157,28 @@ class PushNotificationPresenter internal constructor(
                 accountId = target.accountId,
             ),
         )
+    }
+
+    /**
+     * Tries again after a failure that may pass, such as a radio still waking
+     * or a busy server, and waits longer when the server asks for it. A wait
+     * that would run past [deadline] ends it at once, so the generic
+     * notification is not held back for nothing.
+     */
+    private suspend fun getWithRetries(
+        deliveryId: String,
+        scope: AuthScopeSnapshot,
+        deadline: TimeMark,
+    ): ApiResult<NotificationRow> {
+        for (backoff in LOOKUP_RETRY_WAITS) {
+            val result = notificationsRepository.get(deliveryId, scope)
+            if (!result.mayPassOnRetry()) return result
+            val asked = (result as? ApiResult.Error)?.retryAfterSeconds?.seconds ?: Duration.ZERO
+            val wait = maxOf(backoff, asked)
+            if ((deadline - wait).hasPassedNow()) return result
+            delay(wait)
+        }
+        return notificationsRepository.get(deliveryId, scope)
     }
 
     /** A push from a server or relay that predates naming its issuer: read as the active identity. */
@@ -329,6 +361,18 @@ class PushNotificationPresenter internal constructor(
         /** The saved account on that server; absent on notifications from before accounts. */
         const val EXTRA_ACCOUNT_ID = "silo_notification_account_id"
     }
+}
+
+/** The same waits as iPhone: up to four tries, 3.5 seconds of waiting in all. */
+private val LOOKUP_RETRY_WAITS = listOf(500.milliseconds, 1.seconds, 2.seconds)
+
+/** 520-524 are Cloudflare's answers while it can't reach the server behind it. */
+private val RETRYABLE_STATUSES = setOf(408, 429, 500, 502, 503, 504) + (520..524)
+
+private fun ApiResult<*>.mayPassOnRetry(): Boolean = when (this) {
+    is ApiResult.Success -> false
+    is ApiResult.Error -> code in RETRYABLE_STATUSES
+    is ApiResult.NetworkError -> exception is IOException
 }
 
 private data class FetchedNotification(
