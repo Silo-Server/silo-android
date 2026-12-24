@@ -324,9 +324,9 @@ class DownloadsRepository(
      * at deleted files. Calls DELETE up to twice — the second call is what
      * actually removes a previously-active record.
      */
-    suspend fun delete(id: String): ApiResult<Unit> {
+    suspend fun delete(id: String, expectedAuthority: org.siloserver.silo.network.DurableLoginAuthority? = null): ApiResult<Unit> {
         // First DELETE: may only cancel if record was active.
-        val authority = authorities?.snapshotDurableLoginAuthority()
+        val authority = expectedAuthority ?: authorities?.snapshotDurableLoginAuthority()
         if (!current(authority)) return changed()
         val first = api.delete(id, authority?.scope)
         if (first is ApiResult.Error && first.code == 404) {
@@ -406,10 +406,13 @@ class DownloadsRepository(
      * Used by [org.siloserver.silo.network.api.DownloadsApi.create] and by the
      * Android-side `DownloadWorker` to publish progress (`bytesSent`,
      * `status` transitions) without an extra `GET /downloads` roundtrip.
+     * [replacing] names an entry for the same file that [record] takes the place
+     * of, so [recordForFile] can't find both.
      */
-    fun upsertLocal(record: DownloadRecord) {
+    fun upsertLocal(record: DownloadRecord, replacing: String? = null) {
         if (record.id in pendingDelete) return
-        _records.update { list ->
+        _records.update { all ->
+            val list = all.filterNot { it.id == replacing && it.id != record.id }
             val replaced = list.map { if (it.id == record.id) record else it }
             if (replaced.any { it.id == record.id }) replaced else replaced + record
         }
@@ -444,6 +447,8 @@ class DownloadsRepository(
     private companion object {
         const val REVOKED_STATUS = "revoked"
     }
+
+    fun record(id: String): DownloadRecord? = _records.value.firstOrNull { it.id == id }
 
     /** Lookup helper for callers (item detail) that key off `FileVersion.fileId`. */
     fun recordForFile(fileId: Int): DownloadRecord? =

@@ -23,6 +23,7 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.DownloadsRepository
 import org.siloserver.silo.repository.ProfileRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -404,13 +405,15 @@ class DownloadEnqueuer(
     /**
      * Common tail: persists the sidecar and kicks off the
      * [DownloadWorker]. Pulls (serverId, accountId, profileId, wifiOnly) here once so
-     * each entry point doesn't repeat the lookup.
+     * each entry point doesn't repeat the lookup. [restartOf] is the saved
+     * download that this one starts again.
      */
     private suspend fun finalizeAndEnqueue(
         record: org.siloserver.silo.model.download.DownloadRecord,
         sidecar: DownloadSidecar,
         displayTitle: String,
         authority: org.siloserver.silo.network.DurableLoginAuthority?,
+        restartOf: DownloadSidecar? = null,
     ) {
         check(authorities == null || authority == authorities.snapshotDurableLoginAuthority()) { "The download owner changed" }
         val serverId = serverRegistry.activeServerId.value ?: DEFAULT_SERVER_ID
@@ -421,14 +424,7 @@ class DownloadEnqueuer(
         val wifiOnly = playerSettingsStore.downloadsWifiOnlyFlow.first()
         val deviceId = devices?.current()?.id
         check(authority == null || !deviceId.isNullOrBlank()) { "The download device is unavailable" }
-        // The Room metadata row is what makes the download visible in the
-        // Downloads tab (it's the source of truth there). A write failure would
-        // create an invisible download — log loudly. (Recovery: the worker
-        // re-asserts the row on status transitions; full create-if-missing is a
-        // tracked follow-up.)
-        suspend fun persistAndEnqueue() {
-        metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
-        DownloadWorker.enqueue(
+        fun enqueue() = DownloadWorker.enqueue(
             context = context,
             downloadId = record.id,
             fileId = record.mediaFileId,
@@ -445,12 +441,37 @@ class DownloadEnqueuer(
             origin = authority?.scope?.serverUrl,
             revision = record.revision,
         )
+        // The Room metadata row is what makes the download visible in the
+        // Downloads tab (it's the source of truth there). A write failure would
+        // create an invisible download — log loudly. (Recovery: the worker
+        // re-asserts the row on status transitions; full create-if-missing is a
+        // tracked follow-up.)
+        suspend fun persistAndEnqueue() {
+            if (restartOf == null) {
+                repository.upsertLocal(record)
+                metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
+                enqueue()
+                return
+            }
+            check(metadataStore.readSidecar(serverId, accountId, profileId, record.mediaFileId)?.record?.id == restartOf.record.id) {
+                "The saved download changed"
+            }
+            // Bytes the new entry can't continue would still count against the storage limit.
+            if (sidecar.localUri == null) withContext(Dispatchers.IO) { storage.delete(serverId, accountId, profileId, record.mediaFileId) }
+            val notQueued = record.withWorkerStatus(restartOf.record.status)
+            metadataStore.writeSidecar(serverId, accountId, profileId, sidecar.copy(record = notQueued, failureCode = restartOf.failureCode))
+            repository.upsertLocal(notQueued, replacing = restartOf.record.id)
+            enqueue().awaitCommit()
+            // The job writes the row under this same lock, so only after this.
+            metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
+            repository.upsertLocal(record)
         }
-        if (authority == null) persistAndEnqueue()
-        else check(transitions?.withCurrentGeneration(authority.scope.identityGeneration) {
-            persistAndEnqueue(); true
-        } == true) { "The download owner changed" }
+        checkNotNull(whileOwner(authority) { persistAndEnqueue() }) { "The download owner changed" }
     }
+
+    /** The title a download's notification shows, from what was saved with it. */
+    private fun DownloadSidecar.notificationTitle(): String =
+        if (mediaType == DownloadMediaType.TvShow.wire) listOfNotNull(title, subtitle).joinToString(" ") else title
 
     private suspend fun buildInitialSidecar(
         record: org.siloserver.silo.model.download.DownloadRecord,
@@ -509,6 +530,102 @@ class DownloadEnqueuer(
 
     private fun ItemDetail.versionFor(fileId: Int): FileVersion? =
         versions.firstOrNull { it.fileId == fileId }
+
+    /**
+     * Starts the saved download of [fileId] again: the same title, file and
+     * quality. The server is asked first, because it may have given up on the
+     * entry: `create` hands back one that is still good and replaces a failed
+     * one. The partial is continued when the entry still names the same bytes,
+     * and deleted otherwise. Until the new job is saved, the row says why it
+     * failed, so a process that ends in between leaves Retry in place.
+     */
+    suspend fun retry(recordId: String, fileId: Int, scope: CancelScope): ApiResult<Unit> {
+        val authority = authorities?.snapshotDurableLoginAuthority()
+        if (authorities != null && authority == null) return clientError(0, "identity_changed", R.string.downloads_error_needsLogin, "Downloads need a saved login.")
+        // The profile can change between the tap and this request. The new one must
+        // not start, or take over, a download saved for the one that tapped.
+        if (authority != null && !downloadBelongsToScope(scope.serverId, scope.accountId, scope.profileId, authority)) {
+            return clientError(0, "identity_changed", R.string.downloads_error_ownerChanged, "The download owner changed.")
+        }
+        val slot = metadataStore.readSidecar(scope.serverId, scope.accountId, scope.profileId, fileId)
+            ?.takeIf { it.record.id == recordId }
+            ?: return ApiResult.Success(Unit)
+        val saved = if (slot.record.statusEnum().hasEnded()) slot else {
+            // Only the server has reported this failure, and it forgets it below.
+            val failed = slot.copy(
+                record = slot.record.withWorkerStatus(DownloadStatus.Failed.wire),
+                failureCode = DownloadFailure.ServerFailed.code,
+            )
+            val stored = whileOwner(authority) {
+                metadataStore.updateSidecarIf(
+                    scope.serverId, scope.accountId, scope.profileId, fileId,
+                    matches = { it == slot }, update = { failed },
+                )
+            }
+            if (stored != true) return retryNotStarted()
+            failed
+        }
+        if (saved.record.statusEnum() == DownloadStatus.Completed) {
+            // It can be readable again since the row was drawn: the storage came
+            // back, or this Android version was just given access to it.
+            val readable = withContext(Dispatchers.IO) { storage.exists(scope.serverId, scope.accountId, scope.profileId, fileId) }
+            if (readable) return ApiResult.Success(Unit)
+            // The file is gone from this device. The server's copy of a prepared
+            // file may be gone too, so take a new entry, as the title page does.
+            val removed = repository.delete(recordId, expectedAuthority = authority)
+            if (removed !is ApiResult.Success) return removed
+        }
+        val seriesId = saved.seriesContentId?.takeIf { saved.mediaType == DownloadMediaType.TvShow.wire }
+        val record = when (val r = repository.create(
+            downloadRequest(
+                contentId = seriesId ?: saved.record.contentId,
+                episodeId = saved.record.contentId.takeIf { seriesId != null },
+                fileId = fileId,
+                downloadQualityOverride = DownloadQuality.fromWire(saved.record.quality),
+            ),
+            expectedAuthority = authority,
+        )) {
+            is ApiResult.Success -> r.data
+            is ApiResult.Error -> { Log.w(TAG, "retry: server error ${r.code} ${r.message}"); return r }
+            is ApiResult.NetworkError -> { Log.w(TAG, "retry: network error", r.exception); return r }
+        }
+        val continues = record.id == saved.record.id && record.revision == saved.record.revision
+        // The server may still say `downloading` from the attempt that failed.
+        val restarted = if (record.statusEnum() == DownloadStatus.Preparing) record
+            else record.withWorkerStatus(DownloadStatus.Ready.wire, bytesSent = if (continues) saved.record.bytesSent else 0)
+        return try {
+            // The old job can still be waiting to ask again about an entry the server
+            // gave up on, and the new one would be dropped behind it.
+            if (hasLiveWork(recordId)) DownloadWorker.stopForRestart(context, recordId)
+            finalizeAndEnqueue(
+                restarted,
+                saved.copy(
+                    record = restarted,
+                    localUri = saved.localUri.takeIf { continues },
+                    resumeValidator = saved.resumeValidator.takeIf { continues },
+                    failureCode = null,
+                    updatedAtMs = System.currentTimeMillis(),
+                ),
+                saved.notificationTitle(),
+                authority,
+                restartOf = saved,
+            )
+            ApiResult.Success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // The old job didn't stop in time, or the profile changed while it did.
+            Log.w(TAG, "retry: not started", e)
+            retryNotStarted()
+        }
+    }
+
+    private fun retryNotStarted(): ApiResult<Unit> =
+        clientError(0, "retry_not_started", R.string.detail_error_downloadStart, "The download could not be started again.")
+
+    /** Runs [block] unless someone other than [authority] is using the app by now; null then. */
+    private suspend fun <T : Any> whileOwner(authority: org.siloserver.silo.network.DurableLoginAuthority?, block: suspend () -> T): T? =
+        if (authority == null) block() else transitions?.withCurrentGeneration(authority.scope.identityGeneration) { block() }
 
     /** Cancel a queued / in-flight download by record id (worker-tag).
      *  Callers that own the local metadata (Downloads tab) clean the sidecar up
