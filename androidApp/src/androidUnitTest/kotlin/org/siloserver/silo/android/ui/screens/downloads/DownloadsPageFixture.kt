@@ -98,7 +98,7 @@ internal class DownloadsPageFixture(
         runBlocking { metadata.readSidecar(SERVER, ACCOUNT, PROFILE, download.record.mediaFileId) } != null
 
     private val client = HttpClient(offline())
-    private val servers = idle<ServerRegistry>(
+    val servers = idle<ServerRegistry>(
         "getActiveServerId" to MutableStateFlow(SERVER),
         "getActiveAccountId" to MutableStateFlow(ACCOUNT),
         "getActiveEntry" to MutableStateFlow(null),

@@ -4,6 +4,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import org.siloserver.silo.android.ui.screens.player.MobilePlayerRouteIntent
 import org.siloserver.silo.android.ui.screens.player.MobilePlayerRouteTarget
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
@@ -139,12 +140,6 @@ internal fun isSameItemDetail(
     return targetContentId == currentContentId
 }
 
-internal fun shouldReplaceCurrentPlayer(
-    currentDestinationRoute: String?,
-    targetRoute: String,
-): Boolean =
-    currentDestinationRoute == Route.Player.ROUTE && targetRoute.startsWith("player/")
-
 /**
  * Whether an external tab switch may remove the player without also removing
  * newer history above it. An inclusive route pop removes the target and every
@@ -159,8 +154,8 @@ internal fun shouldPopPlayerBeforeExternalTab(currentDestinationRoute: String?):
  * External requests currently produce only Inbox, item detail, player,
  * pairing, invitation, the Watch Party hub, and the Downloads tab (handled
  * before this function). Inbox has no arguments. Item detail is reusable only
- * for the same decoded content id. A player target is replaced explicitly when
- * a player is on top. Pairing, invitation, and Watch Party hub routes carry
+ * for the same decoded content id. A player opens in its own window and never
+ * gets here. Pairing, invitation, and Watch Party hub routes carry
  * one-shot arguments, so each delivery must retain its own entry.
  */
 internal fun shouldLaunchExternalRouteSingleTop(
@@ -168,8 +163,7 @@ internal fun shouldLaunchExternalRouteSingleTop(
     currentContentId: String?,
     targetRoute: String,
 ): Boolean =
-    shouldReplaceCurrentPlayer(currentDestinationRoute, targetRoute) ||
-        isSameItemDetail(currentDestinationRoute, currentContentId, targetRoute) ||
+    isSameItemDetail(currentDestinationRoute, currentContentId, targetRoute) ||
         (currentDestinationRoute == Route.Inbox.route && targetRoute == Route.Inbox.route)
 
 /** Parses the canonical in-app player route carried by an external request. */
@@ -215,6 +209,7 @@ internal fun playerRouteIntentOrNull(route: String): MobilePlayerRouteIntent? {
         audioTrackIndex = audioTrackIndex,
         subtitleTrackIndex = subtitleTrackIndex,
         resumePositionSeconds = resumePositionSeconds,
+        source = PlaySource.fromWire(query["playSource"]),
         fileIsExplicit = "fileId" in query,
         qualityIsExplicit = VideoPlayerRouteArgs.QUALITY in query,
         audioTrackIsExplicit = "audioTrackIndex" in query,
@@ -231,6 +226,8 @@ internal fun playerRouteIntentOrNull(route: String): MobilePlayerRouteIntent? {
 internal fun MobilePlayerRouteIntent.matches(target: MobilePlayerRouteTarget): Boolean =
     contentId == target.contentId &&
         resumePositionSeconds == target.resumePositionSeconds &&
+        // A page that didn't ask has no say in it: what plays goes on.
+        (source == null || source == target.source) &&
         optionalTargetMatches(
             requestedIsExplicit = fileIsExplicit,
             requestedValue = fileId,
@@ -255,6 +252,37 @@ internal fun MobilePlayerRouteIntent.matches(target: MobilePlayerRouteTarget): B
             currentIsExplicit = target.intent.subtitleTrackIsExplicit,
             liveValue = target.subtitleTrackIndex,
         )
+
+/**
+ * Whether opening [route] should carry on with [target], the title already
+ * playing. Where a page offers to resume from is older than where the video is
+ * now, so it doesn't count. Starting over is a command: it carries on only
+ * with a video that is itself just starting over, as after a double tap.
+ */
+internal fun continuesPlaying(route: String, target: MobilePlayerRouteTarget): Boolean {
+    val requested = playerRouteIntentOrNull(route) ?: return false
+    if (requested.resumePositionSeconds == 0.0) {
+        return (target.positionSeconds ?: 0.0) < JUST_STARTED_SECONDS && requested.matches(target)
+    }
+    return requested.copy(resumePositionSeconds = target.resumePositionSeconds).matches(target)
+}
+
+private const val JUST_STARTED_SECONDS = 3.0
+
+/**
+ * [route] as it opens over [playing] when it can't carry on with it, such as
+ * Resume with another audio track. For the same title it resumes where the
+ * video is now, not at the older place the page read. Starting over stays so.
+ */
+internal fun resumingFrom(playing: MobilePlayerRouteTarget, route: String): String {
+    val requested = playerRouteIntentOrNull(route) ?: return route
+    val offered = requested.resumePositionSeconds ?: return route
+    val now = playing.positionSeconds ?: return route
+    if (requested.contentId != playing.contentId || offered <= 0.0) return route
+    fun argument(seconds: Double) =
+        "${VideoPlayerRouteArgs.RESUME_POSITION}=${VideoPlayerRouteArgs.encodeResumePosition(seconds)}"
+    return route.replace(argument(offered), argument(now))
+}
 
 private fun <T> optionalTargetMatches(
     requestedIsExplicit: Boolean,
@@ -298,7 +326,6 @@ private val preAuthenticationDestinationRoutes = setOf(
 internal suspend fun consumeExternalRouteOnce(
     pendingExternalRoute: ExternalRouteRequest?,
     currentDestinationRoutes: Flow<String?>,
-    isAlreadyAtRoute: (String) -> Boolean = { false },
     /**
      * Whether the request's [ExternalRouteScope] still matches the live
      * identity. Evaluated AFTER the wait, not before it.
@@ -315,7 +342,7 @@ internal suspend fun consumeExternalRouteOnce(
         isPreAuthenticationTarget || currentRoute !in preAuthenticationDestinationRoutes
     }
     val scopeStillValid = isStillValidForScope(request.scope)
-    if (scopeStillValid && !isAlreadyAtRoute(route)) {
+    if (scopeStillValid) {
         navigate(route)
     }
     // Consumed either way: a request whose identity no longer matches must not

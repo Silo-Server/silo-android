@@ -2,7 +2,6 @@ package org.siloserver.silo.android.ui.navigation
 
 import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.remote.whileRemoteAppVisible
-import org.siloserver.silo.common.remote.RemotePlaybackStatus
 
 import android.app.Activity
 import androidx.compose.animation.AnimatedContentTransitionScope
@@ -27,12 +26,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -40,7 +37,6 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
@@ -56,14 +52,13 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.android.auth.ActiveProfileReset
 import org.siloserver.silo.android.auth.openAccountForPairing
 import org.siloserver.silo.android.profiles.ProfileLaunchAction
-import org.siloserver.silo.android.profiles.profileLaunchAction
-import org.siloserver.silo.common.downloads.DownloadStorage
+import org.siloserver.silo.android.profiles.ProfileReturnDecision
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.common.network.ServerReachabilityStatus
 import org.siloserver.silo.common.ui.marquee.SignInHandoff
+import org.siloserver.silo.common.player.findActivity
 import org.siloserver.silo.common.profiles.ProfileAwayTracker
 import org.siloserver.silo.common.profiles.ProfileLaunchPreferences
-import org.siloserver.silo.common.profiles.profileSelectionPrompt
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
 import org.siloserver.silo.android.cast.GOOGLE_CAST_LEGACY_SEEK_INTERVALS
@@ -161,10 +156,6 @@ import org.siloserver.silo.android.ui.screens.personal.FavoritesScreen
 import org.siloserver.silo.android.ui.screens.personal.HistoryScreen
 import org.siloserver.silo.android.ui.screens.personal.PersonalListsScreen
 import org.siloserver.silo.android.ui.screens.personal.WatchlistScreen
-import org.siloserver.silo.android.ui.screens.player.MobilePlayerRouteTarget
-import org.siloserver.silo.android.ui.screens.player.PlaySource
-import org.siloserver.silo.android.ui.screens.player.PlayerScreen
-import org.siloserver.silo.android.ui.screens.player.PlayerViewModel
 import org.siloserver.silo.android.ui.screens.profiles.CreateProfileScreen
 import org.siloserver.silo.android.ui.screens.profiles.EditProfileScreen
 import org.siloserver.silo.android.ui.screens.profiles.ProfileSelectionScreen
@@ -208,7 +199,6 @@ import org.siloserver.silo.common.settings.ProvideAdvisoryAge
 import org.siloserver.silo.common.settings.ProvideTitleArt
 import org.siloserver.silo.common.settings.TitleArtStore
 import org.siloserver.silo.common.overlays.ProvideCardOverlays
-import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
 import org.siloserver.silo.common.settings.CardPresentationStore
 import org.siloserver.silo.common.settings.OverlayPrefsStore
 import org.siloserver.silo.network.TokenManager
@@ -366,21 +356,6 @@ private fun navigableStartRoute(startRoute: String): String =
 private fun NavBackStackEntry.showsServerRecovery(route: String): Boolean =
     destination.route == Route.ServerRecovery.ROUTE && Route.ServerRecovery.of(arguments).route == route
 
-internal class PlayerTargetProviderRegistration(
-    val backStackEntryId: String,
-    val target: () -> MobilePlayerRouteTarget?,
-)
-
-internal fun currentPlayerTargetOrNull(
-    currentBackStackEntryId: String?,
-    registration: PlayerTargetProviderRegistration?,
-): MobilePlayerRouteTarget? {
-    if (currentBackStackEntryId == null || registration?.backStackEntryId != currentBackStackEntryId) {
-        return null
-    }
-    return registration.target()
-}
-
 /** First-run routes, drawn transparent over the shared [MarqueeBackdrop]. */
 private val MarqueeRoutes = setOf(
     Route.ServerSetup.route,
@@ -462,6 +437,7 @@ fun AppNavigation(
     // cancelled with that destination's own scope.
     val navScope = rememberCoroutineScope()
     val profileSwitching by profileSwitchTeardown.switching.collectAsState()
+    val soloPlayer: SoloPlayer = koinInject()
     // Every way to the open account's picker (Settings' Switch Profile, the
     // switcher's Manage profiles, a profile just created) runs here, so leaving
     // a tab while settings are pushed cannot cancel the switch; the teardown
@@ -470,7 +446,10 @@ fun AppNavigation(
     // the app, as when the picker is the first screen.
     fun openPicker(startsManaging: Boolean) {
         navScope.launch {
-            profileSwitchTeardown.switchProfile(endPlayback = { audiobookSession.stop()?.join() }) {
+            profileSwitchTeardown.switchProfile(endPlayback = {
+                audiobookSession.stop()?.join()
+                soloPlayer.end()
+            }) {
                 navController.navigate(Route.ProfileSelection.route) {
                     popUpTo(0) { inclusive = true }
                 }
@@ -498,8 +477,12 @@ fun AppNavigation(
     }
     val diagnosticsViewModel = koinViewModel<DiagnosticsViewModel>()
     val diagnosticsState by diagnosticsViewModel.state.collectAsState()
-    var activePlayerTargetProvider by remember {
-        mutableStateOf<PlayerTargetProviderRegistration?>(null)
+    val context = LocalContext.current
+    // The route in front of the viewer: solo video that fills the screen covers the app's own.
+    val shownRoute = remember(navController, soloPlayer) {
+        kotlinx.coroutines.flow.combine(navController.currentBackStackEntryFlow, soloPlayer.window) { entry, window ->
+            if (window == SoloPlayerWindow.FullScreen) Route.Player.ROUTE else entry.destination.route
+        }
     }
     val watchTogetherRepository: WatchTogetherRepository = koinInject()
     val watchPartyHandoff: WatchPartyHandoff = koinInject()
@@ -606,8 +589,8 @@ fun AppNavigation(
         // prompt deferred behind it does not wait for the next navigation.
         kotlinx.coroutines.flow.combine(
             profileVerificationRecovery.promptChecks,
-            navController.currentBackStackEntryFlow,
-        ) { prompt, entry -> prompt to entry.destination.route }
+            shownRoute,
+        ) { prompt, route -> prompt to route }
             .collect { (prompt, route) ->
                 if (prompt == null) return@collect
                 when (
@@ -771,24 +754,20 @@ fun AppNavigation(
     val profileLaunchPreferences: ProfileLaunchPreferences = koinInject()
     val activeProfileReset: ActiveProfileReset = koinInject()
     val profileRepository: org.siloserver.silo.repository.ProfileRepository = koinInject()
-    val downloadStorage: DownloadStorage = koinInject()
+    val profileReturn: ProfileReturnDecision = koinInject()
     val reachabilityMonitor: ServerReachabilityMonitor = koinInject()
 
-    /** The open profile has downloads here, and its server can't be used: a launch opens on them then. */
-    suspend fun hasDownloadsWithoutServer(): Boolean {
-        val server = serverRegistry.activeEntry.value
-        val profileId = tokenManager.getProfileId()
-        return withContext(Dispatchers.IO) {
-            hasLocalDownloadsForScope(downloadStorage, server?.id, server?.accountId, profileId) &&
-                !reachabilityMonitor.retryNow().canUseServer
-        }
+    // This window lifts the cover itself, once its own screens are safe to show.
+    DisposableEffect(profileReturn) {
+        profileReturn.appWindows++
+        onDispose { profileReturn.appWindows-- }
     }
-
     LaunchedEffect(profileAwayTracker) {
         kotlinx.coroutines.flow.combine(
             profileAwayTracker.selectionRequired,
+            profileReturn.decision,
             navController.currentBackStackEntryFlow,
-        ) { required, entry -> required to entry.destination.route }.collect { (required, route) ->
+        ) { required, action, entry -> Triple(required, action, entry.destination.route) }.collect { (required, action, route) ->
             if (!required) return@collect
             // The server can't open the picker either. The interval stays
             // recorded, and the launch route it goes on to asks.
@@ -824,18 +803,7 @@ fun AppNavigation(
                 profileAwayTracker.onSelectionHandled()
                 return@collect
             }
-            val offlineWithDownloads = hasDownloadsWithoutServer()
-            // Re-check after the wait, as silo-apple's return policy does.
-            val action = profileLaunchAction(
-                // With one account saved, one tile with no PIN never asks
-                // (multi-account spec §4.2).
-                prompt = profileSelectionPrompt(
-                    selectionRequired = profileLaunchPreferences.requiresSelectionAfterBackground(),
-                    savedAccounts = serverRegistry.accounts.value.size,
-                    onlyProfileNeedsNoChoice = serverRegistry.hasSingleOpenTile(),
-                ),
-                startsOfflineOnDownloads = offlineWithDownloads,
-            )
+            if (action == null) return@collect
             if (action != ProfileLaunchAction.AskWhoIsWatching && action != ProfileLaunchAction.AskWhichAccount) {
                 if (action == ProfileLaunchAction.KeepProfileOffline) {
                     navController.closeProfileManagement(profileRepository.householdManagement)
@@ -874,8 +842,8 @@ fun AppNavigation(
     LaunchedEffect(reachabilityMonitor) {
         kotlinx.coroutines.flow.combine(
             reachabilityMonitor.state.map { it.status == ServerReachabilityStatus.Reachable }.distinctUntilChanged(),
-            navController.currentBackStackEntryFlow,
-        ) { reachable, entry -> reachable to entry.destination.route }.collect { (reachable, route) ->
+            shownRoute,
+        ) { reachable, route -> reachable to route }.collect { (reachable, route) ->
             if (!reachable || route == null || route in ProfilePromptDeferredRoutes || route in ProfileFreeRoutes) {
                 return@collect
             }
@@ -890,6 +858,15 @@ fun AppNavigation(
             }
             profileAwayTracker.requestSelection()
         }
+    }
+
+    // A party player still open under the link gives up the playback engine first.
+    suspend fun openExternalVideo(route: String, askedBy: String) {
+        if (navController.currentBackStackEntry?.destination?.route == Route.Player.ROUTE) {
+            navController.popBackStack(Route.Player.ROUTE, inclusive = true)
+            withTimeoutOrNull(PARTY_PLAYER_CLOSE_MS) { navController.awaitPlayerGone() }
+        }
+        soloPlayer.open(context, route, askedBy = askedBy)
     }
 
     fun navigateExternalRoute(route: String) {
@@ -929,11 +906,6 @@ fun AppNavigation(
             // The switch brings back the pages left open in the tab; a link names the tab itself.
             navController.popBackStack(route, inclusive = false)
         } else {
-            val replaceCurrentPlayer = shouldReplaceCurrentPlayer(
-                currentDestinationRoute = navController.currentBackStackEntry
-                    ?.destination?.route,
-                targetRoute = route,
-            )
             // Single-top only when the arguments agree it really is the
             // same screen. AndroidX matches the destination NODE, so an
             // external link to item B while item A's detail is showing
@@ -947,9 +919,6 @@ fun AppNavigation(
                     targetRoute = route,
                 )
             navController.navigate(route) {
-                if (replaceCurrentPlayer) {
-                    popUpTo(Route.Player.ROUTE) { inclusive = true }
-                }
                 // Decided from the finite external-route producer set,
                 // not punctuation. A route's spelling does not say
                 // whether its arguments identify a distinct request.
@@ -1062,7 +1031,10 @@ fun AppNavigation(
             switcherOpenOver = null
             var timedOut = false
             // Asking who is watching, on a return from the background, wins over a choice made before it.
-            val opened = profileSwitchTeardown.openProfile(endPlayback = { audiobookSession.stop()?.join() }) {
+            val opened = profileSwitchTeardown.openProfile(endPlayback = {
+                audiobookSession.stop()?.join()
+                soloPlayer.end()
+            }) {
                 if (profileAwayTracker.selectionRequired.value) return@openProfile false
                 // An upload in the open profile's name can hold its identity for minutes.
                 val result = withTimeoutOrNull(ProfileOpeningCover.LIMIT_MS) {
@@ -1231,19 +1203,12 @@ fun AppNavigation(
             ) { entry, selectionRequired, switching -> entry.destination.route to (selectionRequired || switching) }
                 .filter { (_, waits) -> !waits }
                 .map { (route, _) -> route },
-            isAlreadyAtRoute = { route ->
-                navController.isDisplayingExactPlayerRoute(
-                    route = route,
-                    currentPlayerTarget = currentPlayerTargetOrNull(
-                        currentBackStackEntryId = navController.currentBackStackEntry?.id,
-                        registration = activePlayerTargetProvider,
-                    ),
-                )
-            },
             navigate = { route ->
                 // D5: solo playback from a link asks to leave a party first.
                 if (route.startsWith("player/") && !route.contains("roomId=")) {
-                    externalSoloGuard.run { navigateExternalRoute(route) }
+                    // The question and the closing party can outlast a profile switch.
+                    val askedBy = soloPlayer.viewer()
+                    externalSoloGuard.run { navScope.launch { openExternalVideo(route, askedBy) } }
                 } else {
                     navigateExternalRoute(route)
                 }
@@ -1276,8 +1241,8 @@ fun AppNavigation(
     // hydration off the authenticated identity instead of a one-shot at app
     // start, where the user is still on Login and the settings calls 401.
     val currentEntry by navController.currentBackStackEntryAsState()
-    LaunchedEffect(currentEntry?.destination?.route) {
-        DiagnosticsLifecycleLogger.route(currentEntry?.destination?.route)
+    LaunchedEffect(shownRoute) {
+        shownRoute.distinctUntilChanged().collect(DiagnosticsLifecycleLogger::route)
     }
     val metadata: ManagementViewModel = koinViewModel()
     val overlaySessionKey by produceState<String?>(
@@ -1288,13 +1253,15 @@ fun AppNavigation(
     }
 
     val remoteDevices: RemoteDevices = koinInject()
-    val remoteLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(remoteDevices, remoteLifecycle) {
-        remoteLifecycle.whileRemoteAppVisible(remoteDevices.unfinished) { canReceive ->
+    // Both windows: solo video over the app keeps this device in its group.
+    val presence: org.siloserver.silo.android.SiloPresence = koinInject()
+    LaunchedEffect(remoteDevices, presence) {
+        presence.lifecycle.whileRemoteAppVisible(remoteDevices.unfinished) { canReceive ->
             remoteDevices.foreground(
                 tv = false,
                 canOpen = {
-                    canReceive() && !switcherBusy && profileCover.profile == null && navController.currentDestination?.route?.let {
+                    canReceive() && soloPlayer.isFree &&
+                        !switcherBusy && profileCover.profile == null && navController.currentDestination?.route?.let {
                         it !in ProfileFreeRoutes &&
                             it != Route.Player.ROUTE && it != Route.AudiobookPlayer.ROUTE &&
                             it != Route.WatchPartyLobby.ROUTE && it != Route.WatchPartyHub.ROUTE
@@ -1302,7 +1269,8 @@ fun AppNavigation(
                     } == true && watchTogetherRepository.roomSnapshot.value == null
                 },
                 open = { start ->
-                    navController.navigate(
+                    soloPlayer.open(
+                        context,
                         Route.Player(
                             contentId = start.contentId,
                             fileId = start.fileId,
@@ -1311,8 +1279,8 @@ fun AppNavigation(
                             audioTrackIndex = start.audio,
                             subtitleTrackIndex = start.subtitle,
                         ).route,
+                        remoteCommand = start.commandId,
                     )
-                    navController.currentBackStackEntry?.savedStateHandle?.set("remote_command", start.commandId)
                 },
             )
         }
@@ -1350,6 +1318,7 @@ fun AppNavigation(
         LocalGlassBackdrop provides glassBackdrop,
         LocalDownloadedContentIds provides rememberDownloadedContentIds(),
     ) {
+    val soloWindow by soloPlayer.window.collectAsState()
     // Menus open in their own window over this one, and their glass samples it.
     // It is only captured while a menu is open.
     Box(
@@ -1373,6 +1342,13 @@ fun AppNavigation(
         MarqueeBackdrop()
     }
     val detailPull = rememberDetailPullNavigation(navController)
+    val appActivity = androidx.activity.compose.LocalActivity.current
+    // Back on the first page can finish this window, and Android then removes
+    // the small video that came from it. Leave as Home does, so it plays on.
+    // Composed before the NavHost, so every page's own Back comes first.
+    BackHandler(enabled = soloWindow == SoloPlayerWindow.PictureInPicture) {
+        appActivity?.moveTaskToBack(true)
+    }
     NavHost(
         navController = navController,
         startDestination = startDestination,
@@ -1521,7 +1497,7 @@ fun AppNavigation(
             ServerRecoveryScreen(
                 problem = Route.ServerRecovery.of(backStackEntry.arguments).problem,
                 // A profile closed for Who's Watching has none until it is chosen again.
-                opensOffline = { !tokenManager.getAccessToken().isNullOrBlank() && hasDownloadsWithoutServer() },
+                opensOffline = { !tokenManager.getAccessToken().isNullOrBlank() && profileReturn.hasDownloadsWithoutServer() },
                 onContinue = {
                     navScope.launch {
                         navController.navigate(navigableStartRoute(resolveLaunchRoute())) {
@@ -2458,7 +2434,8 @@ fun AppNavigation(
                 // library-scoped item read 404s for those. Open them, and
                 // shuffle picks, unscoped, like the web client.
                 onShuffleStarted = { shuffle ->
-                    navController.navigate(
+                    soloPlayer.open(
+                        context,
                         org.siloserver.silo.android.ui.screens.shuffle.shufflePlayerRoute(shuffle),
                     )
                 },
@@ -2531,7 +2508,8 @@ fun AppNavigation(
                     if (launchedRemotely) {
                         navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
                     } else {
-                        navController.navigate(
+                        soloPlayer.open(
+                            context,
                             Route.Player(
                                 libraryId = libraryId,
                                 contentId = contentId,
@@ -2653,7 +2631,8 @@ fun AppNavigation(
                     if (launchedRemotely) {
                         navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
                     } else {
-                        navController.navigate(
+                        soloPlayer.open(
+                            context,
                             Route.Player(
                                 libraryId = libraryId,
                                 contentId = contentId,
@@ -2695,7 +2674,8 @@ fun AppNavigation(
                 },
                 allowSeriesRedirect = fallbackEpisodeId == null,
                 onShuffleStarted = { shuffle ->
-                    navController.navigate(
+                    soloPlayer.open(
+                        context,
                         org.siloserver.silo.android.ui.screens.shuffle.shufflePlayerRoute(shuffle, libraryId),
                     )
                 },
@@ -2821,6 +2801,7 @@ fun AppNavigation(
                 },
             ),
         ) { entry ->
+            if (!soloPlayer.closed()) return@composable
             // Opening the book that is already playing shows its session;
             // anything else starts a new one (see AudiobookPlaybackRequest).
             // The entry id keeps a recreated activity on the same session.
@@ -2885,108 +2866,20 @@ fun AppNavigation(
             )
         }
 
-        // ---- Player (fullscreen) ----
-        composable(
-            route = Route.Player.ROUTE,
-            arguments = listOf(
-                navArgument("libraryId") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("contentId") { type = NavType.StringType },
-                navArgument("fileId") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("quality") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("audioTrackIndex") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("subtitleTrackIndex") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("resumePosition") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("roomId") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("shuffleId") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("versionChosen") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-                navArgument("playSource") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
-                },
-            ),
-        ) { backStackEntry ->
-            val commandId = backStackEntry.savedStateHandle.get<String>("remote_command")
-            val remoteStart = remember(backStackEntry.id) { commandId?.let(remoteDevices::pendingStart) }
-            if (commandId != null && remoteStart == null) {
-                LaunchedEffect(backStackEntry.id) {
-                    if (navController.currentBackStackEntry?.id == backStackEntry.id) navController.popBackStack()
+        // ---- Watch Party player ----
+        // Solo video plays in its own window (SoloPlayer).
+        playerDestination(
+            // With nothing behind the player popBackStack can't land anywhere
+            // and leaves a blank NavHost, so finish cleanly instead.
+            onClose = { if (!navController.popBackStack()) context.findActivity()?.finish() },
+            onOpenPartyHub = { openPartyHub(replacing = Route.Player.ROUTE) },
+            onOpenPartyLobby = { roomId ->
+                navController.navigate(Route.WatchPartyLobby(roomId).route) {
+                    popUpTo(Route.Player.ROUTE) { inclusive = true }
                 }
-                return@composable
-            }
-            val playerViewModel = koinViewModel<PlayerViewModel>()
-            DisposableEffect(backStackEntry.id, playerViewModel) {
-                val registration = PlayerTargetProviderRegistration(
-                    backStackEntryId = backStackEntry.id,
-                    target = playerViewModel::currentExternalRouteTarget,
-                )
-                activePlayerTargetProvider = registration
-                onDispose {
-                    if (activePlayerTargetProvider === registration) {
-                        activePlayerTargetProvider = null
-                    }
-                }
-            }
-            // Nothing can sample the video, so menus over it stay opaque.
-            CompositionLocalProvider(LocalGlassBackdrop provides null) {
-            PlayerScreen(
-                remotePlayback = remoteStart,
-                libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull(),
-                contentId = backStackEntry.arguments?.getString("contentId") ?: "",
-                initialFileId = backStackEntry.arguments?.getString("fileId")?.toIntOrNull(),
-                initialVersionChosen = backStackEntry.arguments?.getString("versionChosen") == "true",
-                source = PlaySource.fromWire(backStackEntry.arguments?.getString("playSource")),
-                initialQuality = VideoPlayerRouteArgs.normalizeQuality(
-                    backStackEntry.arguments?.getString("quality"),
-                ),
-                initialAudioTrackIndex = backStackEntry.arguments?.getString("audioTrackIndex")?.toIntOrNull(),
-                initialSubtitleTrackIndex = backStackEntry.arguments?.getString("subtitleTrackIndex")?.toIntOrNull(),
-                resumePositionOverride = VideoPlayerRouteArgs.parseResumePosition(
-                    backStackEntry.arguments?.getString("resumePosition"),
-                ),
-                roomId = backStackEntry.arguments?.getString("roomId"),
-                shuffleId = backStackEntry.arguments?.getString("shuffleId"),
-                navController = navController,
-                viewModel = playerViewModel,
-            )
-            }
-        }
+            },
+            ready = { soloPlayer.closed() },
+        )
 
         // ---- Personal data ----
         composable(Route.Favorites.route) {
@@ -3131,21 +3024,11 @@ fun AppNavigation(
             )
         }
 
-        // Below the player's top bar, and above its centered controls.
-        RemotePlaybackStatus(
-            remoteDevices,
-            tv = false,
-            Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(top = 72.dp, start = 16.dp, end = 16.dp),
-        )
-
-        // Above the player, which can close or open underneath it.
-        org.siloserver.silo.android.ui.screens.cast.RoomsPickerHost(
-            remoteDevices, siloCastController, immersive = currentRoute == Route.Player.ROUTE,
-        )
-
-        org.siloserver.silo.android.ui.screens.cast.RemotePlaybackPrompt(
-            remoteDevices, overVideo = currentRoute == Route.Player.ROUTE,
-        )
+        // The video player's window shows these itself while it is in front.
+        val frontWindow by presence.front.collectAsState()
+        if (frontWindow == org.siloserver.silo.android.SiloWindow.App) {
+            RemoteOverlays(remoteDevices, siloCastController, overVideo = currentRoute == Route.Player.ROUTE)
+        }
 
         WatchPartySoloGuardDialog(externalSoloGuard)
 
@@ -3163,6 +3046,17 @@ fun AppNavigation(
         // audiobook first (iOS closes its players at the same boundaries).
         LaunchedEffect(currentRoute) {
             if (currentRoute in AudiobookSessionEndingRoutes) audiobookSession.stop()
+        }
+        // Solo video is the other way round: it ends the audiobook as its
+        // window opens, and closes at those same screens and at Change Account.
+        LaunchedEffect(soloPlayer) {
+            soloPlayer.window.collect { if (it != SoloPlayerWindow.None) audiobookSession.stop() }
+        }
+        LaunchedEffect(navController, soloPlayer) {
+            navController.currentBackStackEntryFlow.collect {
+                val route = it.destination.route
+                if (route in AudiobookSessionEndingRoutes || route == Route.ChangeAccount.ROUTE) soloPlayer.close()
+            }
         }
 
         // Nearby-TV offer, app-wide once signed in (iOS parity). Not over the
@@ -3187,7 +3081,8 @@ fun AppNavigation(
             Route.SiloCastRemote.route,
         )
         org.siloserver.silo.android.ui.screens.pairing.CompanionPairingHost(
-            enabled = currentRoute != null && currentRoute !in companionHiddenRoutes,
+            enabled = currentRoute != null && currentRoute !in companionHiddenRoutes &&
+                soloWindow != SoloPlayerWindow.FullScreen,
         )
         org.siloserver.silo.android.ui.screens.profiles.HouseholdReverifyHost()
 
@@ -3274,29 +3169,11 @@ fun AppNavigation(
     }
 }
 
+/** Longest a link's video waits for a party player's closing fade. */
+private const val PARTY_PLAYER_CLOSE_MS = 1_000L
+
 /** Route placeholder for a party player; the room, not the route, decides what plays. */
 private const val PARTY_PLAYER_PLACEHOLDER_ID = "watch-party"
-
-/**
- * Exact player redelivery is idempotent. Navigating the same concrete route
- * with launchSingleTop replaces the top entry and tears down active playback;
- * a different content/file/quality/track route must still navigate normally.
- */
-private fun NavHostController.isDisplayingExactPlayerRoute(
-    route: String,
-    currentPlayerTarget: MobilePlayerRouteTarget?,
-): Boolean {
-    val entry = currentBackStackEntry ?: return false
-    if (entry.destination.route != Route.Player.ROUTE) return false
-    val arguments = entry.arguments ?: return false
-    // A normal silo://play link is a solo-playback request. Never swallow it
-    // merely because a Watch Party room currently happens to play the same
-    // content/file.
-    if (!arguments.getString("roomId").isNullOrBlank()) return false
-    if (arguments.getString("libraryId") != null) return false
-    val requestedTarget = playerRouteIntentOrNull(route) ?: return false
-    return currentPlayerTarget?.let(requestedTarget::matches) == true
-}
 
 private val NavBackStackEntry.newServerSignIn: NewServerSignIn? get() = savedStateHandle[NewServerKey]
 

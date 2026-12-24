@@ -458,6 +458,24 @@ class DownloadsViewModel(
     /** Downloads whose file plays more than the episode they are listed as, as far as the server was asked. */
     @Volatile private var severalEpisodeIds: Set<String> = emptySet()
 
+    /**
+     * Records whose sidecar is mid-deletion.
+     *
+     * The in-memory maps are dropped before the durable tombstone (so the row
+     * disappears at once), but the Room sidecar is only removed after a
+     * file/MediaStore delete. The tombstone's own emission wakes the records
+     * collector, which reloads sidecars wholesale — resurrecting the row as a
+     * red "file missing" entry until some later emission. Reloads subtract
+     * these ids so a delete in flight cannot be undone by a concurrent reload.
+     */
+    private var removingRecordIds: Set<String> = emptySet()
+
+    /** Record ids of the last [publishSections] call, guarded by its lock. */
+    private var publishedRecordIds: Set<String> = emptySet()
+
+    /** Completed records whose sidecar still disagreed after a reload. */
+    private var completionReloadIds: Set<String> = emptySet()
+
     init {
         playerSettingsStore.keepWatchedDownloadsFlow.onEach { keepWatched ->
             _uiState.update { it.copy(keepWatchedDownloads = keepWatched) }
@@ -621,15 +639,20 @@ class DownloadsViewModel(
             val sent = before.orEmpty() - now
             waiting = now
             when {
-                before == null -> viewModelScope.launch {
-                    publishLocalUserState()
-                    refreshWatchState()
-                }
+                before == null -> refreshLocalUserState()
                 (now - before).isNotEmpty() -> publishLocalUserState()
                 // The server has these plays now, so only a read from after that says they were finished.
                 metadataByRecordId.values.any { it.watchedItemId in sent && it.episodeUserData?.played != true } ->
                     viewModelScope.launch { refreshWatchState(force = true) }
             }
+        }
+    }
+
+    /** What was watched while the page was away, or in the small window beside it. */
+    fun refreshLocalUserState() {
+        viewModelScope.launch {
+            publishLocalUserState()
+            refreshWatchState()
         }
     }
 
@@ -1013,18 +1036,6 @@ class DownloadsViewModel(
     }
 
     /** One filesystem walk loads both lookup maps. Call on Dispatchers.IO. */
-    /**
-     * Records whose sidecar is mid-deletion.
-     *
-     * The in-memory maps are dropped before the durable tombstone (so the row
-     * disappears at once), but the Room sidecar is only removed after a
-     * file/MediaStore delete. The tombstone's own emission wakes the records
-     * collector, which reloads sidecars wholesale — resurrecting the row as a
-     * red "file missing" entry until some later emission. Reloads subtract
-     * these ids so a delete in flight cannot be undone by a concurrent reload.
-     */
-    private var removingRecordIds: Set<String> = emptySet()
-
     /** Reads [owner]'s rows. Keeps what is there when someone else has become active by then. */
     private suspend fun reloadSidecarMetadata(owner: ActiveOwner? = null) {
         val reading = owner ?: activeOwner()
@@ -1051,12 +1062,6 @@ class DownloadsViewModel(
             saved = SavedDownloads(active, byRecordId, userData)
         }
     }
-
-    /** Record ids of the last [publishSections] call, guarded by its lock. */
-    private var publishedRecordIds: Set<String> = emptySet()
-
-    /** Completed records whose sidecar still disagreed after a reload. */
-    private var completionReloadIds: Set<String> = emptySet()
 
     private fun sidecarMissesCompletion(record: DownloadRecord): Boolean =
         record.statusEnum() == DownloadStatus.Completed && record.id !in completionReloadIds &&

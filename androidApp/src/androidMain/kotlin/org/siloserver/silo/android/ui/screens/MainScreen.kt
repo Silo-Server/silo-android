@@ -69,6 +69,7 @@ import org.siloserver.silo.android.ui.navigation.SiloBottomNavBar
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.navigation.Route
+import org.siloserver.silo.android.ui.navigation.SoloPlayer
 import org.siloserver.silo.android.ui.navigation.routeAfterSignOut
 import org.siloserver.silo.android.ui.navigation.Tab
 import org.siloserver.silo.android.ui.navigation.tabForRoute
@@ -135,6 +136,7 @@ fun MainScreen(
     currentTab: Tab,
 ) {
     val context = LocalContext.current
+    val soloPlayer: SoloPlayer = koinInject()
     val headerViewModel = koinViewModel<MainHeaderViewModel>()
     val headerState by headerViewModel.uiState.collectAsState()
     val siloCastController: SiloCastController = koinInject()
@@ -158,7 +160,8 @@ fun MainScreen(
         if (launchedRemotely) {
             navController.navigate(Route.SiloCastRemote.route) { launchSingleTop = true }
         } else {
-            navController.navigate(
+            soloPlayer.open(
+                context,
                 Route.Player(
                     contentId = contentId,
                     fileId = fileId,
@@ -641,7 +644,8 @@ fun MainScreen(
                     }
                     Tab.Libraries -> CompositionLocalProvider(LocalManagement provides null) {
                         val shuffleLauncher = org.siloserver.silo.android.ui.screens.shuffle.rememberShuffleLauncher { shuffle ->
-                            navController.navigate(
+                            soloPlayer.open(
+                                context,
                                 org.siloserver.silo.android.ui.screens.shuffle.shufflePlayerRoute(
                                     shuffle,
                                     libraryId = shuffle.scope.id.toIntOrNull(),
@@ -729,7 +733,8 @@ fun MainScreen(
                                     } else {
                                         // Downloads are explicitly local/offline;
                                         // bypass playVideo's active-cast redirect.
-                                        navController.navigate(
+                                        soloPlayer.open(
+                                            context,
                                             Route.Player(
                                                 contentId = item.contentId,
                                                 fileId = item.fileId,

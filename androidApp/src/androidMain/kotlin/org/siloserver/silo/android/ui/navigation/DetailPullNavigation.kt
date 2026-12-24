@@ -173,9 +173,15 @@ private fun BindDetailFeed(feed: ScrollableState) {
 }
 
 /** Predictive Back pauses the entry even when the viewer stays on the page.
- * Do not reload or clear track choices on that pause/resume pair. */
+ * Do not reload or clear track choices on that pause/resume pair.
+ * [onSmallVideoEnded] is the return from a video the page stayed in front of. */
 @Composable
-internal fun DetailLifecycleEffect(onResume: () -> Unit, onPause: () -> Unit = {}) {
+internal fun DetailLifecycleEffect(
+    onResume: () -> Unit,
+    onPause: () -> Unit = {},
+    onSmallVideoEnded: () -> Unit = onResume,
+) {
+    SmallVideoEndedEffect(onSmallVideoEnded)
     val owner = LocalLifecycleOwner.current
     val page = LocalDetailPage.current
     val resume by rememberUpdatedState(onResume)

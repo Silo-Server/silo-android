@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.android.di
 
+import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.metadata.ManagementViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -653,6 +654,7 @@ val androidModule = module {
             unregisterPush = { serverId, accountId -> get<AndroidPushRegistrar>().unregisterDevice(serverId, accountId) },
             restorePush = { get<AndroidPushRegistrar>().restoreRegistration(it) },
             advisoryAgeStore = get(),
+            endPlayback = { get<org.siloserver.silo.android.ui.navigation.SoloPlayer>().end() },
         )
     }
     single {
@@ -688,6 +690,16 @@ val androidModule = module {
                     ),
                 )
         }
+    }
+    single { org.siloserver.silo.android.SiloPresence(get(), get()) }
+    single { org.siloserver.silo.android.ui.navigation.SoloPlayer(get(), get(), get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()::awaitPlayerExit) }
+    single {
+        org.siloserver.silo.android.profiles.ProfileReturnDecision(
+            get(), get(), get(), get(), get(), get(),
+            scope = kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate,
+            ),
+        )
     }
     single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
@@ -749,13 +761,12 @@ val androidModule = module {
         org.siloserver.silo.android.ui.screens.profiles.ProfileSwitcherViewModel(get(), registry = get(), profilesRefresher = get())
     }
     viewModel {
-        val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()
         org.siloserver.silo.android.ui.screens.servers.ChangeAccountViewModel(
             registry = get(),
             authRepository = get(),
             tokenManager = get(),
             profilesRefresher = get(),
-            flushPendingSettings = { signOut.flushPendingSettings() },
+            flushPendingSettings = beforeAccountSwitch(),
             clearProfileCaches = profileCacheReset(),
         )
     }
@@ -772,7 +783,7 @@ val androidModule = module {
             restorePush = { get<AndroidPushRegistrar>().restoreRegistration(it) },
             signOutAccount = { serverId, accountId -> signOut.signOutAccount(serverId, accountId) },
             downloadSummary = { serverId, accountId -> downloads.downloadSummary(serverId, accountId) },
-            flushPendingSettings = { signOut.flushPendingSettings() },
+            flushPendingSettings = beforeAccountSwitch(),
             clearProfileCaches = profileCacheReset(),
         )
     }
@@ -936,6 +947,21 @@ private suspend fun accountNameOn(
         } else {
             null
         }
+}
+
+/**
+ * What another account waits for before it becomes active: solo video ends and
+ * pending settings are pushed, both while the account they belong to is open.
+ */
+private fun org.koin.core.scope.Scope.beforeAccountSwitch(): suspend () -> Unit {
+    val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()
+    val soloPlayer = get<org.siloserver.silo.android.ui.navigation.SoloPlayer>()
+    return {
+        kotlinx.coroutines.coroutineScope {
+            launch { soloPlayer.end() }
+            signOut.flushPendingSettings()
+        }
+    }
 }
 
 /**
