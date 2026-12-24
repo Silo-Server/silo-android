@@ -819,7 +819,6 @@ fun AppNavigation(
     // profile closes, because closing it resets its cards, and before the
     // switcher does, so the screen below doesn't show in between.
     fun openChosenProfile(choice: ProfileChoice) {
-        val awaySince = profileLaunchPreferences.state.value.backgroundedAtMs
         navScope.launch {
             profileCover.show(choice.profile)
             switcherOpenOver = null
@@ -837,9 +836,9 @@ fun AppNavigation(
             when {
                 profileAwayTracker.selectionRequired.value -> profileCover.hide()
                 opened -> {
-                    // A chosen profile ends the away interval, as on the picker, but
-                    // not one that began when Silo was left during the switch.
-                    if (profileLaunchPreferences.state.value.backgroundedAtMs == awaySince) profileLaunchPreferences.clearBackgroundedAt()
+                    // A chosen profile ends the away interval, as on the picker. If Silo
+                    // was left during the switch, the return still has to ask.
+                    if (siloCastLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) profileLaunchPreferences.clearBackgroundedAt()
                     openHome(choice.profile)
                 }
                 else -> {
