@@ -44,6 +44,7 @@ import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
@@ -89,6 +90,8 @@ fun SeriesDetailContent(
     selectedAudioIndex: Int?,
     selectedSubtitleIndex: Int?,
     preferredSubtitleLanguage: String?,
+    /** The profile whose subtitle preferences Auto falls back to; null until known. */
+    activeProfile: Profile?,
     onVersionSelected: (Int?) -> Unit,
     onEditionSelected: (String) -> Unit,
     onAudioSelected: (Int?) -> Unit,
@@ -273,9 +276,7 @@ fun SeriesDetailContent(
                                 resources,
                                 subtitleTracks,
                                 selectedSubtitleIndex,
-                                seriesSignature = loadedSelectedEpisodeDetail.effectiveSubtitleTrackSignature,
-                                seriesOff = loadedSelectedEpisodeDetail.effectiveSubtitleTrackSignature == null &&
-                                    loadedSelectedEpisodeDetail.effectiveSubtitleMode.equals("off", ignoreCase = true),
+                                subtitleAutoContext(loadedSelectedEpisodeDetail, selectedVersion, selectedAudioIndex, activeProfile),
                             ),
                             tracks = subtitleTracks,
                             selectedIndex = selectedSubtitleIndex,

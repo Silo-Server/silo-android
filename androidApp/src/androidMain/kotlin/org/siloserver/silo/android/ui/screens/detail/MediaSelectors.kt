@@ -9,7 +9,6 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
-import org.siloserver.silo.model.playback.matching
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -59,8 +58,14 @@ import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.catalog.PlaybackVariant
 import org.siloserver.silo.model.catalog.SubtitleTrack
+import org.siloserver.silo.model.playback.AutoSubtitleContext
+import org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates
+import org.siloserver.silo.model.playback.combinedSubtitleSelectionIndexes
 import org.siloserver.silo.model.playback.isHearingImpaired
 import org.siloserver.silo.model.playback.isUnplayableSubtitle
+import org.siloserver.silo.model.playback.resolveAutoSubtitle
+import org.siloserver.silo.model.playback.selectedCandidate
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
@@ -71,6 +76,7 @@ import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.trackLanguageEnglishName
 import org.siloserver.silo.playback.autoVersion
 import org.siloserver.silo.playback.hasResumePoint
+import org.siloserver.silo.playback.orNullIfBlank
 import org.siloserver.silo.playback.selectDetailPlaybackVersion
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 
@@ -340,7 +346,7 @@ fun SubtitleSelectorRow(
     val menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
         SiloMenuItem(
             label = stringResource(CommonR.string.detail_auto),
-            detail = stringResource(CommonR.string.detail_picker_fileDefaultTrack),
+            detail = stringResource(CommonR.string.detail_autoSubtitles),
             checked = selectedIndex == null,
             onClick = {
                 close()
@@ -467,44 +473,53 @@ fun formatAudioValueLabel(
 }
 
 /**
- * Selector value for the Subtitles row.
- *
- * [selectedIndex] null = Auto. The player's real subtitle resolver
- * (preferred-language / audio-match / forced / SDH rules in
- * `resolveMobileAutoSubtitleSelection`) decides the concrete track at playback,
- * and it needs profile prefs + the selected audio track that the detail page
- * doesn't have — so a multi-track Auto stays a bare "Auto" (previewing a
- * fabricated track could contradict what actually plays). When Auto can only
- * land on one track (a lone track), we DO know the result, so we show it in the
- * tvOS-style "Auto - <track>" form for consistency with the Video/Audio rows
- * (Jim 2026-07-09). -1 = Off.
+ * What Auto subtitles resolve from for [detail], read as
+ * `MobileVideoPlaybackStarter` reads it when playback starts: the server's
+ * effective choice for the item, a remembered series choice included, then
+ * [profile]'s own preferences. Null while the profile is needed and unknown, or
+ * while the audio language is: with no pick and no answer from the server, such
+ * as right after Audio goes back to Auto, playback uses settings not read here.
+ */
+internal fun subtitleAutoContext(
+    detail: ItemDetail,
+    version: FileVersion?,
+    selectedAudioIndex: Int?,
+    profile: Profile?,
+): AutoSubtitleContext? {
+    val language = detail.effectiveSubtitleLanguage.orNullIfBlank()
+    val mode = detail.effectiveSubtitleMode.orNullIfBlank()
+    val showForced = detail.effectiveShowForcedSubtitles
+    if (profile == null && (language == null || mode == null || showForced == null)) return null
+    val audioTracks = version?.audioTracks.orEmpty()
+    val audio = (selectedAudioIndex ?: version?.effectiveAudioTrackIndex)?.let(audioTracks::getOrNull)
+    if (audio == null && audioTracks.distinctBy { it.language }.size > 1) return null
+    return AutoSubtitleContext(
+        preferredLanguage = language ?: profile?.subtitleLanguage.orNullIfBlank(),
+        mode = mode ?: profile?.subtitleMode.orNullIfBlank(),
+        showForced = showForced ?: profile?.showForcedSubtitles ?: true,
+        audioLanguage = (audio ?: audioTracks.firstOrNull())?.language,
+        trackSignature = detail.effectiveSubtitleTrackSignature,
+    )
+}
+
+/**
+ * Selector value for the Subtitles row. [selectedIndex] is a place in
+ * [tracks], -1 for Off, or null for Auto, which names what the player's own
+ * resolver ([resolveAutoSubtitle]) picks: "Auto - English" or "Auto - Off".
+ * Without [autoContext] the pick is unknown, so it stays a bare "Auto".
  */
 fun formatSubtitleValueLabel(
     resources: Resources,
     tracks: List<SubtitleTrack>,
     selectedIndex: Int?,
-    seriesSignature: org.siloserver.silo.model.playback.SubtitleTrackSignature? = null,
-    seriesOff: Boolean = false,
+    autoContext: AutoSubtitleContext?,
 ): String {
     if (selectedIndex == null) {
-        // A remembered series choice is what Auto plays, so it can be named:
-        // the track its signature finds in this file, or Off.
-        if (seriesOff) {
-            return resources.getString(CommonR.string.detail_autoWithValue, resources.getString(CommonR.string.detail_off))
-        }
-        seriesSignature?.let { signature ->
-            val candidates = org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates(tracks)
-            candidates.matching(signature)
-                ?.let(candidates::indexOf)
-                ?.let {
-                    return resources.getString(
-                        CommonR.string.detail_autoWithValue,
-                        formatSubtitleLabel(resources, tracks[it]),
-                    )
-                }
-        }
-        val single = tracks.singleOrNull() ?: return resources.getString(CommonR.string.detail_auto)
-        return resources.getString(CommonR.string.detail_autoWithValue, formatSubtitleLabel(resources, single))
+        autoContext ?: return resources.getString(CommonR.string.detail_auto)
+        val picked = resolveAutoSubtitle(catalogAutoSubtitleCandidates(tracks), autoContext).selectedCandidate()
+        val track = picked?.let { tracks[combinedSubtitleSelectionIndexes(tracks).indexOf(it.selectionIndex)] }
+        // A null track is labelled "Off".
+        return resources.getString(CommonR.string.detail_autoWithValue, formatSubtitleLabel(resources, track))
     }
     if (selectedIndex == -1) return resources.getString(CommonR.string.detail_off)
     // A stale explicit index (the track list shrank under the selection) still

@@ -1,4 +1,4 @@
-package org.siloserver.silo.android.ui.screens.collections
+package org.siloserver.silo.common.collections
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -12,7 +12,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.CollectionRepository
 
 /** One opening of the picker. Serialize edits so a reconciliation read cannot overwrite a later tap. */
-internal class AddToCollectionState(
+class AddToCollectionState(
     private val repository: CollectionRepository,
     private val contentId: String,
     private val onMembershipChanged: (String) -> Unit = {},
