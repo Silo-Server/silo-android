@@ -733,9 +733,13 @@ class DownloadsViewModel(
         }
     }
 
-    /** Remove several records: a selection, or everything under an entry or section. */
-    fun removeDownloadIds(ids: List<String>) {
-        viewModelScope.launch { removeRecords(ids) }
+    /**
+     * Remove several records: a selection, or everything under an entry or section.
+     * Those in [unlessFinished] were not finished when the user was asked, and stay
+     * if they have finished since, even when the page does not show it yet.
+     */
+    fun removeDownloadIds(ids: List<String>, unlessFinished: Set<String> = emptySet()) {
+        viewModelScope.launch { removeRecords(ids, unlessFinished) }
     }
 
     fun removeAllDownloads() {
@@ -751,17 +755,40 @@ class DownloadsViewModel(
         }
     }
 
-    private suspend fun removeRecords(ids: List<String>) {
+    /** Whether the download's own row says it finished, and its file is there. */
+    private suspend fun hasFinished(id: String, fileId: Int, scope: DownloadScope): Boolean {
+        val (serverId, accountId, profileId) = scope
+        val saved = metadataStore.readSidecar(serverId, accountId, profileId, fileId)?.record
+        return saved?.id == id && saved.statusEnum() == DownloadStatus.Completed &&
+            withContext(Dispatchers.IO) { storage.locateLocalMedia(serverId, accountId, profileId, fileId) != null }
+    }
+
+    private suspend fun removeRecords(ids: List<String>, unlessFinished: Set<String> = emptySet()) {
         if (ids.isEmpty()) return
         ++sectionsGeneration
         val activeScope = activeDownloadScope()
 
         var firstError: DownloadsText? = null
+        var keptFinished = false
         for (id in ids) {
             val record = repository.records.value.firstOrNull { it.id == id }
             val sidecar = metadataByRecordId[id]
             val fileId = record?.mediaFileId ?: sidecar?.record?.mediaFileId
-            val (serverId, accountId, profileId) = fileId?.let { scopeByFileId[it] } ?: activeScope
+            val scope = fileId?.let { scopeByFileId[it] } ?: activeScope
+            val (serverId, accountId, profileId) = scope
+            if (id in unlessFinished && fileId != null) {
+                // Look before stopping the worker, which may still be saving subtitles
+                // for a finished file, and again after, when it can no longer finish.
+                val finished = hasFinished(id, fileId, scope) || run {
+                    downloadEnqueuer.cancelTransfer(id)
+                    hasFinished(id, fileId, scope)
+                }
+                if (finished) {
+                    Log.i(TAG, "remove($id): finished since the user was asked, kept")
+                    keptFinished = true
+                    continue
+                }
+            }
             Log.i(TAG, "remove($id): record=${record?.status ?: "(missing)"} fileId=$fileId")
 
             // Local-first, offline-safe delete. A download delete only removes the
@@ -813,6 +840,8 @@ class DownloadsViewModel(
                 }
             }
         }
+        // A kept download has a newer row than the one the page last read.
+        if (keptFinished) reloadSidecarMetadata()
         val (serverId, accountId, profileId) = activeDownloadScope()
         // repository.delete() filters an already-filtered list, so the records
         // StateFlow conflates it and the collector never re-emits — rebuild the tree

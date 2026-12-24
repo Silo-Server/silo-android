@@ -635,6 +635,9 @@ class DownloadEnqueuer(
         DownloadWorker.cancelAndAwait(context, downloadId)
     }
 
+    /** Stops the transfer and waits for it, but leaves a finished download's queued report to the server. */
+    suspend fun cancelTransfer(downloadId: String) = DownloadWorker.cancelTransferAndAwait(context, downloadId)
+
     data class CancelScope(
         val serverId: String,
         val profileId: String,

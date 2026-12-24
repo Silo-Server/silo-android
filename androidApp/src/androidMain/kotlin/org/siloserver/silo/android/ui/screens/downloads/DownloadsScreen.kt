@@ -78,6 +78,7 @@ import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
+import org.siloserver.silo.model.download.DownloadStatus
 import org.koin.compose.viewmodel.koinViewModel
 
 /**
@@ -323,7 +324,10 @@ fun DownloadsScreen(
                     val now = current[asked.id]
                     now != null && (asked.isComplete || !now.isComplete)
                 }
-                viewModel.removeDownloadIds(deletable.map { it.id })
+                viewModel.removeDownloadIds(
+                    ids = deletable.map { it.id },
+                    unlessFinished = deletable.filter { it.status != DownloadStatus.Completed }.mapTo(mutableSetOf()) { it.id },
+                )
                 pendingDelete = null
                 if (pending.endsSelection) exitSelectMode()
             },
