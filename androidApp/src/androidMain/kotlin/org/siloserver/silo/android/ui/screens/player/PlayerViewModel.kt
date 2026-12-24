@@ -2520,6 +2520,8 @@ class PlayerViewModel(
             return
         }
         val versions = watchDetail?.versions?.takeIf { it.isNotEmpty() }
+            // The versions the start chose from. A subtitle pick is a position in one of their lists.
+            ?: playbackState.versions.takeIf { it.isNotEmpty() }
             ?: playbackState.fileId
                 ?.let { fileId ->
                     listOf(
