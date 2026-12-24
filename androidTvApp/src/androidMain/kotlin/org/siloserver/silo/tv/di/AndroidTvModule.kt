@@ -36,6 +36,8 @@ import org.siloserver.silo.common.di.AUDIOBOOK_PLAYBACK_SESSION_LIFECYCLE_QUALIF
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.cast.SiloCastNsdAdvertiser
 import org.siloserver.silo.common.player.video.VideoPlaybackSessionCoordinator
+import org.siloserver.silo.common.network.isOnOverlay
+import org.siloserver.silo.common.network.isOverlayConnection
 import org.siloserver.silo.common.player.video.VideoPlaybackStarter
 import org.siloserver.silo.tv.cast.TvSiloCastReceiver
 import org.siloserver.silo.tv.cast.SiloCastNowPlayingMetadataResolver
@@ -413,14 +415,26 @@ val androidTvModule = module {
             cleartextConsent = get<CleartextConsentStore>(),
         )
     }
-    // Silo servers on the local network, for server setup. One per screen visit.
+    // Silo servers nearby, for server setup. One per screen visit.
     single { org.siloserver.silo.common.discovery.LanServerProbe() }
+    single {
+        val connectivity = androidContext().getSystemService(android.net.ConnectivityManager::class.java)
+        org.siloserver.silo.common.network.SecureOriginResolver(overOverlay = { socket -> connectivity.isOverlayConnection(socket) })
+    }
     factory {
         val probe = get<org.siloserver.silo.common.discovery.LanServerProbe>()
-        org.siloserver.silo.common.discovery.LanServerDiscovery(
-            browser = org.siloserver.silo.common.discovery.NsdLanServiceBrowser(androidContext()),
-            probeIdentity = probe::identity,
-            fetchName = probe::name,
+        org.siloserver.silo.common.discovery.ServerDiscovery(
+            local = org.siloserver.silo.common.discovery.LanServerDiscovery(
+                browser = org.siloserver.silo.common.discovery.NsdLanServiceBrowser(androidContext()),
+                probeIdentity = probe::identity,
+                fetchName = probe::name,
+            ),
+            overlay = org.siloserver.silo.common.discovery.OverlayServerDiscovery(
+                resolve = get<org.siloserver.silo.common.network.SecureOriginResolver>()::overlayServer,
+                fetchName = probe::name,
+                onOverlay = androidContext().getSystemService(android.net.ConnectivityManager::class.java)::isOnOverlay,
+                networkChanges = org.siloserver.silo.common.discovery.defaultNetworkChanges(androidContext()),
+            ),
         )
     }
     // The advertised state comes from the screen that starts it: server setup
@@ -475,7 +489,12 @@ val androidTvModule = module {
     // Auth ViewModels
     viewModel {
         val tokens = get<org.siloserver.silo.network.TokenManager>()
-        TvServerSetupViewModel(get(), get(), hasSession = { !tokens.getAccessToken().isNullOrBlank() })
+        TvServerSetupViewModel(
+            get(),
+            get(),
+            hasSession = { !tokens.getAccessToken().isNullOrBlank() },
+            secureOrigin = get<org.siloserver.silo.common.network.SecureOriginResolver>()::secureOrigin,
+        )
     }
     viewModel { org.siloserver.silo.tv.ui.screens.auth.TvSetupViewModel(get()) }
     viewModel { org.siloserver.silo.tv.ui.screens.auth.TvSignupViewModel(get()) }

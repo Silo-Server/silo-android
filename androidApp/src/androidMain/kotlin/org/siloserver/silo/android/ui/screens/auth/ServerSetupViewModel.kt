@@ -7,6 +7,7 @@ import org.siloserver.silo.common.discovery.DiscoveredServer
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.network.CleartextConsentStore
+import org.siloserver.silo.common.network.SecureOriginResolver
 import org.siloserver.silo.common.network.ServerSetupScheme
 import org.siloserver.silo.common.network.ServerSetupValidationException
 import org.siloserver.silo.common.network.buildServerSetupCandidateUrls
@@ -77,6 +78,8 @@ class ServerSetupViewModel(
     },
     /** Whether the now-active server already has a signed-in session, as when a saved server is picked from Recent. */
     private val hasSession: suspend () -> Boolean = { false },
+    /** The HTTPS address a plain-HTTP one redirects to, if any ([SecureOriginResolver.secureOrigin]). */
+    private val secureOrigin: suspend (String) -> String? = { null },
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ServerSetupUiState())
@@ -167,7 +170,9 @@ class ServerSetupViewModel(
             }
 
             var lastError: String? = null
-            for (candidate in candidates) {
+            val remaining = ArrayDeque(candidates)
+            while (remaining.isNotEmpty()) {
+                val candidate = remaining.removeFirst()
                 // One contract probe per established connection: a v1-only
                 // server is reported as update-server, never retried on v1,
                 // and Silo's Jellyfin compatibility listener tells the viewer
@@ -188,6 +193,15 @@ class ServerSetupViewModel(
                 val contract = CONTRACT_PROVEN_BY_V2_RESPONSE
                 when (val setupResult = getSetupStatus(candidate)) {
                     is ApiResult.Success -> {
+                        // Reads follow a proxy's redirect to HTTPS, but sign-in
+                        // stops at it: the address the redirect leads to is the
+                        // one to save, so what comes next is asked there.
+                        val secure = secureOrigin(candidate)
+                        if (secure != null) {
+                            remaining.clear()
+                            remaining += secure
+                            continue
+                        }
                         if (setupResult.data.needsSetup) {
                             handleSuccessfulConnection(candidate, ServerSetupDestination.Setup, contract)
                             return@launch

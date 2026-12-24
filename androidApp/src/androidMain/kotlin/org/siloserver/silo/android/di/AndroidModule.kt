@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.android.di
 
+import android.net.ConnectivityManager
 import org.siloserver.silo.android.ui.metadata.ManagementViewModel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -21,6 +22,12 @@ import org.siloserver.silo.common.pairing.CompanionDeviceLoginApprover
 import org.siloserver.silo.common.pairing.CompanionPairingCoordinator
 import org.siloserver.silo.common.discovery.LanServerDiscovery
 import org.siloserver.silo.common.discovery.LanServerProbe
+import org.siloserver.silo.common.discovery.OverlayServerDiscovery
+import org.siloserver.silo.common.discovery.ServerDiscovery
+import org.siloserver.silo.common.discovery.defaultNetworkChanges
+import org.siloserver.silo.common.network.SecureOriginResolver
+import org.siloserver.silo.common.network.isOnOverlay
+import org.siloserver.silo.common.network.isOverlayConnection
 import org.siloserver.silo.common.discovery.NsdLanServiceBrowser
 import org.siloserver.silo.common.pairing.CompanionPairingNsdBrowser
 import org.siloserver.silo.common.pairing.CompanionPairingServerStore
@@ -262,14 +269,26 @@ val androidModule = module {
     }
     single { SiloCastNsdBrowser(androidContext()) }
     single { CompanionPairingNsdBrowser(androidContext()) }
-    // Silo servers on the local network, for server setup. One per screen visit.
+    // Silo servers nearby, for server setup. One per screen visit.
     single { LanServerProbe() }
+    single {
+        val connectivity = androidContext().getSystemService(ConnectivityManager::class.java)
+        SecureOriginResolver(overOverlay = connectivity::isOverlayConnection)
+    }
     factory {
         val probe = get<LanServerProbe>()
-        LanServerDiscovery(
-            browser = NsdLanServiceBrowser(androidContext()),
-            probeIdentity = probe::identity,
-            fetchName = probe::name,
+        ServerDiscovery(
+            local = LanServerDiscovery(
+                browser = NsdLanServiceBrowser(androidContext()),
+                probeIdentity = probe::identity,
+                fetchName = probe::name,
+            ),
+            overlay = OverlayServerDiscovery(
+                resolve = get<SecureOriginResolver>()::overlayServer,
+                fetchName = probe::name,
+                onOverlay = androidContext().getSystemService(ConnectivityManager::class.java)::isOnOverlay,
+                networkChanges = defaultNetworkChanges(androidContext()),
+            ),
         )
     }
     // Saved servers with their accounts; each account approves with its own credentials.
@@ -646,7 +665,12 @@ val androidModule = module {
     viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }
     viewModel {
         val tokens = get<org.siloserver.silo.network.TokenManager>()
-        ServerSetupViewModel(get(), get(), hasSession = { !tokens.getAccessToken().isNullOrBlank() })
+        ServerSetupViewModel(
+            get(),
+            get(),
+            hasSession = { !tokens.getAccessToken().isNullOrBlank() },
+            secureOrigin = get<SecureOriginResolver>()::secureOrigin,
+        )
     }
     viewModel {
         val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()

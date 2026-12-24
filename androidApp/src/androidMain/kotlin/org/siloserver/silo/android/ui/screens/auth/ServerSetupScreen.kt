@@ -79,7 +79,8 @@ import org.siloserver.silo.common.network.ServerSetupScheme
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.discovery.DiscoveredServer
-import org.siloserver.silo.common.discovery.LanServerDiscovery
+import org.siloserver.silo.common.discovery.ServerDiscovery
+import org.siloserver.silo.common.discovery.fittingIn
 import org.siloserver.silo.common.ui.marquee.MarqueeColors
 import org.siloserver.silo.common.ui.marquee.MarqueeScene
 import org.siloserver.silo.common.ui.marquee.MarqueeScrimStyle
@@ -109,7 +110,7 @@ fun ServerSetupScreen(
     viewModel: ServerSetupViewModel = koinViewModel(),
     serverRegistry: ServerRegistry = koinInject(),
     brandingCache: ServerBrandingCache = koinInject(),
-    discovery: LanServerDiscovery = koinInject(),
+    discovery: ServerDiscovery = koinInject(),
 ) {
     val state by viewModel.uiState.collectAsState()
     // Browse only while the screen is on: it stops in the background.
@@ -117,7 +118,7 @@ fun ServerSetupScreen(
         discovery.start()
         onStopOrDispose { discovery.stop() }
     }
-    val found by discovery.servers.collectAsState()
+    val found by discovery.servers.collectAsState(emptyList())
     val entries by serverRegistry.entries.collectAsState()
     val recents = remember(entries) { entries.sortedByDescending { it.lastUsedAtEpochMs }.take(3) }
     var fieldFocused by remember { mutableStateOf(false) }
@@ -225,7 +226,7 @@ fun ServerSetupScreen(
                     modifier = Modifier.padding(top = 22.dp, start = 2.dp, bottom = 10.dp),
                 )
                 FoundServers(
-                    servers = found.take(4),
+                    servers = found.fittingIn(4),
                     connectingUrl = state.connectingServerUrl.takeIf { state.isLoading },
                     enabled = !state.isLoading,
                     onPick = viewModel::connectTo,
@@ -429,7 +430,7 @@ private fun RecentServers(
     }
 }
 
-/** Servers [LanServerDiscovery] found, in the Recent list's rows. */
+/** Servers [ServerDiscovery] found, in the Recent list's rows. */
 @Composable
 private fun FoundServers(
     servers: List<DiscoveredServer>,
@@ -444,7 +445,7 @@ private fun FoundServers(
                 name = server.name,
                 markName = server.name,
                 markUrl = null,
-                detail = server.detail,
+                detail = server.detail.text(),
                 enabled = enabled,
                 isConnecting = server.url == connectingUrl,
                 onClick = { onPick(server) },
