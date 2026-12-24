@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -433,6 +434,7 @@ fun TvCalendarScreen(
             val controls: @Composable ((CalendarControlFocusZone) -> Unit) -> Unit = { onControlFocused ->
                 CalendarControls(
                     selectedFilter = state.filter,
+                    currentFilter = { viewModel.uiState.value.filter },
                     weekDates = state.weekDates,
                     today = state.today,
                     selectedDay = state.selectedDay,
@@ -537,6 +539,8 @@ fun TvCalendarScreen(
 @Composable
 private fun CalendarControls(
     selectedFilter: String,
+    /** The chosen filter as of now, which [selectedFilter] follows a composition later. */
+    currentFilter: () -> String,
     weekDates: List<String>,
     today: String,
     selectedDay: String,
@@ -570,6 +574,7 @@ private fun CalendarControls(
     ) {
         CalendarControlRow(
             selectedFilter = selectedFilter,
+            currentFilter = currentFilter,
             onSelectFilter = onSelectFilter,
             firstSegmentFocusRequester = firstSegmentFocusRequester,
             segmentFocusRequesters = segmentFocusRequesters,
@@ -597,6 +602,7 @@ private fun CalendarControls(
 @Composable
 private fun CalendarControlRow(
     selectedFilter: String,
+    currentFilter: () -> String,
     onSelectFilter: (String) -> Unit,
     firstSegmentFocusRequester: FocusRequester,
     segmentFocusRequesters: Map<String, FocusRequester>,
@@ -611,6 +617,7 @@ private fun CalendarControlRow(
     ) {
         FilterBar(
             selected = selectedFilter,
+            currentFilter = currentFilter,
             onSelect = onSelectFilter,
             firstSegmentFocusRequester = firstSegmentFocusRequester,
             segmentFocusRequesters = segmentFocusRequesters,
@@ -630,6 +637,7 @@ private fun CalendarControlRow(
 @Composable
 private fun FilterBar(
     selected: String,
+    currentFilter: () -> String,
     onSelect: (String) -> Unit,
     firstSegmentFocusRequester: FocusRequester,
     segmentFocusRequesters: Map<String, FocusRequester>,
@@ -642,6 +650,9 @@ private fun FilterBar(
     )
     Row(
         modifier = Modifier
+            // Entering the bar always lands on the chosen filter, not on
+            // Following, the first control a newly opened page finds.
+            .focusProperties { onEnter = { segmentFocusRequesters[currentFilter()]?.requestFocus() } }
             .focusGroup()
             .clip(RoundedCornerShape(100.dp))
             .background(Color.White.copy(alpha = 0.06f))
