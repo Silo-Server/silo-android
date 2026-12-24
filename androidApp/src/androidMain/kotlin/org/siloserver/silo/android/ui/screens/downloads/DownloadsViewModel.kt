@@ -1104,15 +1104,24 @@ class DownloadsViewModel(
         val marks = userItemStatePort.localContentStates(ids)
         val positions = userItemStatePort.localPlaybackProgressForContent(ids)
         val finishedHere = userItemStatePort.finishedPlaysWaiting().first()
-        val changedSinceRead = sidecars.groupBy({ it.userDataReadAtMs }, { it.watchedItemId }).flatMapTo(mutableSetOf()) { (readAtMs, read) ->
-            readAtMs?.let { userItemStatePort.contentIdsWithPendingOrNewerUserState(read, it) }.orEmpty()
+        val readTogether = sidecars.groupBy({ it.userDataReadAtMs }, { it.watchedItemId })
+        suspend fun changedSinceRead(allowanceMs: Long) = readTogether.flatMapTo(mutableSetOf()) { (readAtMs, read) ->
+            readAtMs?.let { userItemStatePort.contentIdsWithPendingOrNewerUserState(read, it - allowanceMs) }.orEmpty()
         }
+        val changedSinceRead = changedSinceRead(allowanceMs = 0)
+        val changedAroundRead = changedSinceRead(allowanceMs = WATCH_SETTLE_MS)
         return sidecars.associate { sidecar ->
             val id = sidecar.watchedItemId
             val readAtMs = sidecar.userDataReadAtMs
-            // A place the server took since the read is no longer queued, but is still newer than what was read.
-            val place = positions[id] ?: if (readAtMs == null || id in changedSinceRead) {
-                userItemStatePort.localPositionForContent(id)?.takeIf { it.sampledAtMs >= (readAtMs ?: sidecar.updatedAtMs) }
+            // A place the server took since the read is no longer queued, but is still newer than what was read. The read
+            // can also miss one from just before it, unless it says the title was finished, which leaves no place.
+            val newerFromMs = when {
+                readAtMs == null -> sidecar.updatedAtMs
+                sidecar.episodeUserData?.played == true -> readAtMs
+                else -> readAtMs - WATCH_SETTLE_MS
+            }
+            val place = positions[id] ?: if (readAtMs == null || id in changedAroundRead) {
+                userItemStatePort.localPositionForContent(id)?.takeIf { it.sampledAtMs >= newerFromMs }
             } else {
                 null
             }
@@ -1121,7 +1130,7 @@ class DownloadsViewModel(
                 remote = sidecar.episodeUserData.takeIf { readAtMs != null },
                 localState = marks[id]?.takeIf { it.markStands(readAtMs) },
                 progress = place,
-                localOverridesRemote = id in changedSinceRead,
+                localOverridesRemote = id in changedSinceRead || place != null,
                 finishedHere = id in finishedHere,
             )
         }
