@@ -517,6 +517,8 @@ class PlayerViewModel(
         /** The failure's message to the server; never the action's reason, and never shown. */
         private const val DIRECT_PATH_FAILURE_NOTICE = "The media path stopped responding."
         val SERVER_UNREACHABLE_MESSAGE = PlayerMessage.Res(CommonR.string.player_error_serverUnreachable)
+        /** Play Downloaded was chosen and that file is no longer on this device. */
+        val DOWNLOAD_REMOVED_MESSAGE = PlayerMessage.Res(CommonR.string.downloads_offlineDetail_removed)
         // Error screens say what happened in plain words; the request URL and
         // the library's exception text go to the log only.
         private val DAMAGED_VIDEO = PlayerMessage.Res(CommonR.string.player_error_damagedVideo)
@@ -2071,6 +2073,31 @@ class PlayerViewModel(
 
     private var browseLibraryId: Int? = null
 
+    /**
+     * The viewer's answer to "play the download or stream". It is about that title
+     * only: a stream holds for its retries and version changes, a download for its
+     * retries. The next title plays its own download again.
+     */
+    private data class SourceChoice(val source: PlaySource, val contentId: String, val fileId: Int?) {
+        fun covers(contentId: String, fileId: Int?): Boolean =
+            contentId == this.contentId && (source == PlaySource.Stream || fileId == this.fileId)
+    }
+
+    private var sourceChoice: SourceChoice? = null
+
+    /** Called before the load it is about. [fileId] is the saved file for [PlaySource.Download]. */
+    fun choosePlaySource(source: PlaySource, contentId: String, fileId: Int?) {
+        sourceChoice = SourceChoice(source, contentId, fileId)
+    }
+
+    /** The chosen download is gone, and the viewer asked to stream the title instead. */
+    fun streamRemovedDownload() {
+        val args = lastLoadArgs ?: return
+        if (_uiState.value.error != DOWNLOAD_REMOVED_MESSAGE) return
+        choosePlaySource(PlaySource.Stream, args.contentId, args.preferredFileId)
+        replayLoad(args, force = false, playIntent = true)
+    }
+
     fun loadContent(
         contentId: String,
         preferredFileId: Int? = null,
@@ -2142,6 +2169,9 @@ class PlayerViewModel(
         // before the new load resets the UI state and the run.
         submitDownloadRunPosition()
         browseLibraryId = libraryId
+        sourceChoice = sourceChoice?.takeIf { it.covers(contentId, preferredFileId) }
+        // A Watch Party always streams the room's file, whatever was chosen before it.
+        val chosenSource = sourceChoice?.source.takeIf { room == null }
         aiPlaybackGeneration++
         val streamsOnly = streams || remoteDevices?.state?.value?.isGroupedOn(_uiState.value.contentId) == true
         val normalizedPreferredQuality = VideoPlayerRouteArgs.normalizeQuality(preferredQuality)
@@ -2179,13 +2209,14 @@ class PlayerViewModel(
             preferredFileId = preferredFileId,
             preferredQuality = loadQuality,
         )
+        // A renewal of a pinned start stays pinned, also when retried.
+        val pinsVersion = versionChosen || recoveryStartParams?.allowAlternateVersions == false
         // Remember the exact request so a "Can't reach server" Retry / Try Anyway
         // can replay it faithfully (this screen has no other retry entry point).
         lastLoadArgs = LoadArgs(
             contentId = contentId,
             preferredFileId = preferredFileId,
-            // A renewal of a pinned start stays pinned when retried.
-            versionChosen = versionChosen || recoveryStartParams?.allowAlternateVersions == false,
+            versionChosen = pinsVersion,
             preferredQuality = effectivePreferredQuality,
             initialAudioTrackIndex = initialAudioTrackIndex,
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
@@ -2258,9 +2289,15 @@ class PlayerViewModel(
                 // Title + duration are best-effort — we attempt the watch
                 // detail fetch but tolerate failure. A Watch Party always
                 // streams the room's file, so it never plays a download.
-                val localPlaybackStarted = room == null && !streamsOnly && tryLocalPlayback(
+                // While the server is known to be down, any saved copy beats
+                // an error, whatever the viewer picked before it went. A 404
+                // renewal has just heard from the server, so it is not down.
+                val serverDown = recoveryStartParams == null && !serverReachabilityMonitor.state.value.canUseServer
+                val triesDownload = room == null && !streamsOnly && (serverDown || chosenSource != PlaySource.Stream)
+                val localPlaybackStarted = triesDownload && tryLocalPlayback(
                     contentId = contentId,
                     preferredFileId = preferredFileId,
+                    allowOtherFile = chosenSource != PlaySource.Download && (serverDown || !pinsVersion),
                     resumePositionOverride = resumePositionOverride,
                     loadOwner = loadOwner,
                     preservePaused = preservePaused,
@@ -2269,6 +2306,14 @@ class PlayerViewModel(
                 if (!ownsLoad(loadOwner)) return@launch
                 if (localPlaybackStarted) {
                     startIntroAutoSkipObserver(offerIntro = false)
+                    return@launch
+                }
+                // The viewer asked for the saved copy. Without it, only they may
+                // start a stream, which can cost them mobile data.
+                if (chosenSource == PlaySource.Download) {
+                    loadOwners.runIfOwned(loadOwner) {
+                        _uiState.update { it.copy(isLoading = false, error = DOWNLOAD_REMOVED_MESSAGE) }
+                    }
                     return@launch
                 }
 
@@ -2424,7 +2469,12 @@ class PlayerViewModel(
         replayLoad(args, force = true)
     }
 
-    private fun replayLoad(args: LoadArgs, force: Boolean, preservePaused: Boolean? = null) {
+    private fun replayLoad(
+        args: LoadArgs,
+        force: Boolean,
+        preservePaused: Boolean? = null,
+        playIntent: Boolean = false,
+    ) {
         loadContent(
             contentId = args.contentId,
             preferredFileId = args.preferredFileId,
@@ -2440,6 +2490,7 @@ class PlayerViewModel(
             room = args.room?.let(::roomRetryContext),
             remote = args.remote,
             streams = args.streams,
+            playIntent = playIntent,
         )
     }
 
@@ -8135,6 +8186,8 @@ class PlayerViewModel(
     private suspend fun tryLocalPlayback(
         contentId: String,
         preferredFileId: Int?,
+        /** False when the viewer picked [preferredFileId]: a saved copy of another version is not it. */
+        allowOtherFile: Boolean,
         resumePositionOverride: Double?,
         loadOwner: MobilePlayerLoadOwner,
         preservePaused: Boolean? = null,
@@ -8154,6 +8207,7 @@ class PlayerViewModel(
                 profileId = profileId,
                 contentId = contentId,
                 requestedFileId = preferredFileId,
+                allowFallback = allowOtherFile,
             )
         }
         if (!ownsLoad(loadOwner)) return false

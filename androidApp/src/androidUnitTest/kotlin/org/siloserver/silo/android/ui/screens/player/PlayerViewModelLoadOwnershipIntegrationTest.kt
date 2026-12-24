@@ -150,6 +150,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
     // that `runTest` drains while the test body is suspended.
     private val dispatcher = StandardTestDispatcher()
     private lateinit var db: SiloDatabase
+    private val downloads by lazy { DownloadStorage(tmp.newFolder()) }
 
     @BeforeTest
     fun setUp() {
@@ -392,6 +393,32 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
             viewModel.loadContent(contentId = "other", preferredFileId = 2)
             starter.awaitRequestCount(3)
             assertNull(starter.request(2).preferredQualityOverride)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun playDownloadedNeitherStreamsNorPlaysAnotherFileWhenTheCopyIsGone() = runTest(dispatcher) {
+        val starter = DeferredNonCooperativeStarter()
+        val fixture = playerViewModel(starter, backgroundScope, serverReachable = true)
+        val store = ViewModelStore().also { it.put("player", fixture.viewModel) }
+        try {
+            // File 1 was removed after the viewer was asked; another version is still saved.
+            saveDownload("movie", fileId = 2)
+            val viewModel = fixture.viewModel
+            viewModel.choosePlaySource(PlaySource.Download, "movie", 1)
+            viewModel.loadContent("movie", preferredFileId = 1, playIntent = true)
+
+            viewModel.awaitState { !it.isLoading }
+            assertEquals(PlayerViewModel.DOWNLOAD_REMOVED_MESSAGE, viewModel.uiState.value.error)
+            assertNull(viewModel.uiState.value.streamUrl)
+            assertEquals(0, starter.startedRequestCount)
+
+            viewModel.streamRemovedDownload()
+            starter.awaitRequestCount(1)
+            assertEquals(1, starter.request(0).preferredFileId)
+            assertTrue(starter.request(0).sendsPlayIntent())
         } finally {
             store.clear()
         }
@@ -952,6 +979,23 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
         }
     }
 
+    /** A finished download of [contentId], as the player finds it on this device. */
+    private suspend fun saveDownload(contentId: String, fileId: Int) {
+        val target = downloads.prepareWrite(SERVER_ID, "", PROFILE_ID, fileId, fileName = "$fileId.mkv")
+        target.openOutputStream().use { it.write(ByteArray(10)) }
+        downloads.completeWrite(target.uriString)
+        DownloadMetadataStore(db).writeSidecar(
+            SERVER_ID, "", PROFILE_ID,
+            DownloadSidecar(
+                record = DownloadRecord(
+                    id = "download-$fileId", contentId = contentId, mediaFileId = fileId, fileSize = 10, bytesSent = 10,
+                    kind = "queued", status = "completed", createdAt = "2026-06-09T00:00:00Z",
+                ),
+                title = contentId, fileName = "$fileId.mkv", container = "mkv", updatedAtMs = 1L,
+            ),
+        )
+    }
+
     private fun playerViewModel(
         starter: DeferredNonCooperativeStarter,
         scope: CoroutineScope,
@@ -988,7 +1032,7 @@ class PlayerViewModelLoadOwnershipIntegrationTest {
                 capabilityDetector = capabilityDetector,
                 offlineMediaResolver = OfflineMediaResolver(
                     DownloadMetadataStore(db),
-                    DownloadStorage(tmp.newFolder()).also { if (downloaded != null) it.keep(downloaded) },
+                    downloads.also { if (downloaded != null) it.keep(downloaded) },
                     LegacyDownloadImporter(tmp.newFolder(), db),
                 ),
                 serverRegistry = FakeServerRegistry(),

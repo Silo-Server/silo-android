@@ -284,6 +284,8 @@ fun PlayerScreen(
     libraryId: Int? = null,
     initialFileId: Int? = null,
     initialVersionChosen: Boolean = false,
+    /** The viewer's choice between the copy saved on this device and the stream; null when not asked. */
+    source: PlaySource? = null,
     initialQuality: String? = null,
     initialAudioTrackIndex: Int? = null,
     initialSubtitleTrackIndex: Int? = null,
@@ -1068,6 +1070,7 @@ fun PlayerScreen(
         if (inRoom) return@LaunchedEffect
         if (!viewModel.claimInitialRouteLoad()) return@LaunchedEffect
         viewModel.attachShuffle(shuffleId)
+        source?.let { viewModel.choosePlaySource(it, contentId, initialFileId) }
         remotePlayback?.let { viewModel.continueUnattended(it.autoAdvances) }
         viewModel.loadContent(
             libraryId = libraryId,
@@ -2062,6 +2065,12 @@ fun PlayerScreen(
                         }
                         OutlinedButton(onClick = { viewModel.playIgnoringServerReachability() }) {
                             Text(stringResource(CommonR.string.player_tryAnyway))
+                        }
+                    }
+                    // The chosen download is gone: streaming starts only on the viewer's word.
+                    if (uiState.error == PlayerViewModel.DOWNLOAD_REMOVED_MESSAGE) {
+                        Button(onClick = { viewModel.streamRemovedDownload() }) {
+                            Text(stringResource(CommonR.string.detail_offlineChoice_stream))
                         }
                     }
                     // Silo rule 5: a Direct-only device that cannot play offers the one-tap switch.
