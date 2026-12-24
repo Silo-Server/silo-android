@@ -59,6 +59,9 @@ class DescriptionTranslationController(
     /** What [stop] ended although the viewer had asked for it. */
     private var interrupted: Run? = null
 
+    /** Counts [stop] calls, so [takeInterrupted] notices one made while it waits. */
+    private var stops = 0
+
     /**
      * Asks for the translation and reads until it lands. A job that outlasts
      * the 45 seconds of status counts as failed, but this keeps reading
@@ -169,6 +172,7 @@ class DescriptionTranslationController(
      * may start again. One the viewer asked for is kept for [takeInterrupted].
      */
     fun stop() {
+        stops++
         val run = current ?: return
         current = null
         releaseAutoFire(run)
@@ -184,8 +188,12 @@ class DescriptionTranslationController(
      */
     suspend fun takeInterrupted(contentId: String, targetLanguage: String?): Boolean {
         val run = interrupted ?: return false
+        val stopsBefore = stops
+        val ownerIsCurrent = repository.isCurrent(run.owner)
+        // Left again during that check, or a newer call took over: start nothing now.
+        if (stops != stopsBefore || interrupted !== run) return false
         interrupted = null
-        return run.contentId == contentId && run.targetLanguage == targetLanguage && repository.isCurrent(run.owner)
+        return run.contentId == contentId && run.targetLanguage == targetLanguage && ownerIsCurrent
     }
 
     /** Whether a running translation keeps this one from starting: any but the same item's into another language. */
