@@ -73,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
@@ -103,6 +104,8 @@ import org.siloserver.silo.android.ui.components.LocalTabHeaderCollapse
 import org.siloserver.silo.android.ui.components.slidesAwayWith
 import org.siloserver.silo.android.ui.components.tabHeaderTravelPx
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
+import org.siloserver.silo.android.ui.screens.home.SeriesWarmTarget
+import org.siloserver.silo.android.ui.screens.home.startSeriesWarmup
 import org.siloserver.silo.common.calendar.localDisplayAirTime
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.currentFormatLocale
@@ -112,7 +115,9 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.calendar.calendarBadgeLabel
 import org.siloserver.silo.model.calendar.CalendarFilter
 import org.siloserver.silo.model.calendar.CalendarItem
+import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.viewmodel.CalendarViewModel
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import java.time.LocalDate
 import java.util.Locale
@@ -149,7 +154,7 @@ private val CardVerticalPadding = 12.dp
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalendarScreen(
-    onItemClick: (String) -> Unit,
+    onItemClick: (CalendarItem) -> Unit,
     headerActions: @Composable (glass: HazeState, pageAction: @Composable () -> Unit) -> Unit = { _, _ -> },
     viewModel: CalendarViewModel = koinViewModel(),
 ) {
@@ -160,6 +165,22 @@ fun CalendarScreen(
     val bottomNavPageMovedItself = LocalBottomNavPageMovedItself.current
     val density = LocalDensity.current
     val locale = currentFormatLocale()
+
+    val catalogRepository: CatalogRepository = koinInject()
+    val tapWarmupScope = rememberCoroutineScope()
+    val openItem: (CalendarItem) -> Unit = { item ->
+        // A series page opened on an episode reads its saved lists first, and a
+        // list saved before the episode was added lacks it. Start the live reads
+        // now, as Home does, so the page joins them.
+        val seriesId = item.seriesId?.takeIf { it.isNotBlank() }
+        if (item.isEpisode && seriesId != null && item.seasonNumber != null) {
+            tapWarmupScope.startSeriesWarmup(
+                catalogRepository,
+                SeriesWarmTarget(seriesId, item.seasonNumber, item.contentId),
+            )
+        }
+        onItemClick(item)
+    }
 
     val glass = rememberHazeState()
     val headerHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
@@ -265,7 +286,7 @@ fun CalendarScreen(
                             DayShelf(
                                 heading = sectionHeading(date, today = state.today, locale = locale),
                                 items = state.itemsFor(date),
-                                onItemClick = onItemClick,
+                                onItemClick = openItem,
                             )
                         }
                     }
@@ -621,7 +642,7 @@ private fun DayCell(
 private fun DayShelf(
     heading: String,
     items: List<CalendarItem>,
-    onItemClick: (String) -> Unit,
+    onItemClick: (CalendarItem) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -666,7 +687,7 @@ private fun DayShelf(
                 contentPadding = PaddingValues(horizontal = SafePadding),
             ) {
                 items(items, key = { it.contentId }) { item ->
-                    CalendarEventCard(item = item, onClick = { onItemClick(item.detailContentId) })
+                    CalendarEventCard(item = item, onClick = { onItemClick(item) })
                 }
             }
             }

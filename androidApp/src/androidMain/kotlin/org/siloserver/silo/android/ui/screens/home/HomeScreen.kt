@@ -103,7 +103,7 @@ import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.common.i18n.text
 
-private data class SeriesWarmTarget(
+internal data class SeriesWarmTarget(
     val seriesId: String,
     val seasonNumber: Int?,
     val episodeContentId: String,
@@ -534,9 +534,9 @@ private fun rememberHomeRowActions(profileId: String?): (ResolvedSection, () -> 
  * Starts [target]'s live reads ahead of navigation, so its series page joins
  * them instead of reading an older cached copy. Each read registers before
  * its first suspension unless another request holds the repository's lock,
- * and the repository keeps it running after Home leaves composition.
+ * and the repository keeps it running after the caller leaves composition.
  */
-private fun CoroutineScope.startSeriesWarmup(catalogRepository: CatalogRepository, target: SeriesWarmTarget) {
+internal fun CoroutineScope.startSeriesWarmup(catalogRepository: CatalogRepository, target: SeriesWarmTarget) {
     launch(start = CoroutineStart.UNDISPATCHED) { catalogRepository.warmItemDetail(target.seriesId) }
     launch(start = CoroutineStart.UNDISPATCHED) { catalogRepository.warmSeasons(target.seriesId) }
     target.seasonNumber?.let { seasonNumber ->

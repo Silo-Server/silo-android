@@ -4,6 +4,7 @@ import android.net.Uri
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.model.calendar.CalendarItem
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.section.LibraryCollection
 import org.siloserver.silo.model.section.SectionCollectionCard
@@ -472,6 +473,20 @@ internal fun sectionBrowseDetailRoute(item: BrowseItem, libraryId: Int?): String
         ).route
     } else {
         Route.ItemDetail(item.contentId, libraryId = libraryId).route
+    }
+}
+
+/** A calendar episode opens its series at that season and episode; anything else opens itself. */
+internal fun calendarDetailRoute(item: CalendarItem): String {
+    val seriesId = item.seriesId?.takeIf { it.isNotBlank() }
+    return if (item.isEpisode && seriesId != null && item.seasonNumber != null) {
+        Route.ItemDetail(
+            contentId = seriesId,
+            seasonNumber = item.seasonNumber,
+            episodeContentId = item.contentId,
+        ).route
+    } else {
+        Route.ItemDetail(item.contentId).route
     }
 }
 

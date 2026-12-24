@@ -79,6 +79,7 @@ import org.siloserver.silo.android.ui.navigation.sectionCollectionCardRoute
 import org.siloserver.silo.android.ui.navigation.scopedLocalDownloadBytes
 import org.siloserver.silo.android.ui.navigation.shouldShowDownloadsTab
 import org.siloserver.silo.android.ui.navigation.visibleMobileTabs
+import org.siloserver.silo.android.ui.navigation.calendarDetailRoute
 import org.siloserver.silo.android.ui.navigation.continueWatchingDetailRoute
 import org.siloserver.silo.android.ui.screens.calendar.CalendarScreen
 import org.siloserver.silo.android.ui.screens.home.HomeScreen
@@ -702,9 +703,7 @@ fun MainScreen(
                     Tab.Calendar -> {
                         // Calendar draws its own header, whose title scrolls with the page.
                         CalendarScreen(
-                            onItemClick = { contentId ->
-                                navController.navigate(Route.ItemDetail(contentId).route)
-                            },
+                            onItemClick = { item -> navController.navigate(calendarDetailRoute(item)) },
                             headerActions = { glass, pageAction ->
                                 TabTopBarActions(
                                     glass = glass,
