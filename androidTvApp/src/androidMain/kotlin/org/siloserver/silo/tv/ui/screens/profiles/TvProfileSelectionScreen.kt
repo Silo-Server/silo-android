@@ -104,6 +104,7 @@ private const val ProfileGridColumns = 6
 private val ProfileAvatarSize = 110.dp
 private val ProfileColumnWidth = 128.dp
 private val ProfileColumnGap = 14.dp
+private val PickerVerticalPadding = 30.dp
 
 /** Focus key of the Add tile; profile tiles use their profile ID. */
 private const val AddTileKey = "add"
@@ -224,9 +225,11 @@ fun TvProfileSelectionScreen(
         // A one-profile household opening straight after sign-in: nothing to
         // pick, and nothing hidden left for the remote to press.
         state.openingOnlyProfile -> MarqueeScrim(MarqueeScrimStyle.Ambient)
-        state.error != null && state.profiles.isEmpty() -> TvErrorScreen(
+        state.error != null && state.profiles.isEmpty() -> PickerError(
             message = state.error!!.text(),
             onRetry = viewModel::loadProfiles,
+            onChangeAccount = viewModel::onChangeAccount,
+            onSignOut = { showSignOutDialog = true },
         )
         else -> {
             Box(
@@ -240,7 +243,7 @@ fun TvProfileSelectionScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(vertical = 30.dp),
+                        .padding(vertical = PickerVerticalPadding),
                 ) {
                     val multipleRows = state.profiles.size + 1 > ProfileGridColumns
                     if (!multipleRows) Spacer(Modifier.weight(1f))
@@ -336,10 +339,9 @@ fun TvProfileSelectionScreen(
                         )
                     }
                     if (multipleRows) Spacer(Modifier.height(12.dp)) else Spacer(Modifier.weight(1f))
-                    // Full width, so Down from any avatar column finds the row.
-                    Row(
-                        modifier = Modifier.fillMaxWidth().focusGroup(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                    PickerFooter(
+                        onChangeAccount = viewModel::onChangeAccount,
+                        onSignOut = { showSignOutDialog = true },
                     ) {
                         if (state.canManageProfiles) {
                             TvMarqueeButton(
@@ -350,21 +352,6 @@ fun TvProfileSelectionScreen(
                                 icon = if (state.isManageMode) null else Icons.Outlined.ManageAccounts,
                             )
                         }
-                        // Where "Change server" was: other accounts and servers.
-                        TvMarqueeButton(
-                            text = stringResource(CommonR.string.profiles_changeAccount),
-                            onClick = viewModel::onChangeAccount,
-                            kind = TvMarqueeButtonKind.Glass,
-                            compact = true,
-                            icon = Icons.Outlined.SwitchAccount,
-                        )
-                        TvMarqueeButton(
-                            text = stringResource(CommonR.string.common_signOut),
-                            onClick = { showSignOutDialog = true },
-                            kind = TvMarqueeButtonKind.Glass,
-                            compact = true,
-                            icon = Icons.AutoMirrored.Outlined.Logout,
-                        )
                     }
                 }
             }
@@ -470,6 +457,76 @@ fun TvProfileSelectionScreen(
             ),
             onDismiss = { viewModel.dismissDelete() },
             initialFocusKey = "cancel",
+        )
+    }
+}
+
+/**
+ * No profiles could be loaded. A server that is down, or an account whose
+ * password must be reset elsewhere, can stay this way, so the ways to another
+ * account stay too. Focus starts on Change account, as on Apple TV.
+ */
+@Composable
+private fun PickerError(
+    message: String,
+    onRetry: () -> Unit,
+    onChangeAccount: () -> Unit,
+    onSignOut: () -> Unit,
+) {
+    val changeAccountFocus = remember { FocusRequester() }
+    var footerFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        requestFocusUntilObserved(
+            maxAttempts = TvFrameRelocationMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = { changeAccountFocus.requestFocus() },
+            isFocused = { footerFocused },
+        )
+    }
+    Column(modifier = Modifier.fillMaxSize().padding(bottom = PickerVerticalPadding)) {
+        TvErrorScreen(message = message, onRetry = onRetry, modifier = Modifier.weight(1f))
+        PickerFooter(
+            onChangeAccount = onChangeAccount,
+            onSignOut = onSignOut,
+            modifier = Modifier.onFocusChanged { footerFocused = it.hasFocus },
+            changeAccountFocus = changeAccountFocus,
+        )
+    }
+}
+
+/**
+ * Change account and Sign out, under the profiles or the error that replaces
+ * them. Full width, so Down from any avatar column finds the row.
+ */
+@Composable
+private fun PickerFooter(
+    onChangeAccount: () -> Unit,
+    onSignOut: () -> Unit,
+    modifier: Modifier = Modifier,
+    changeAccountFocus: FocusRequester? = null,
+    /** Shown first. */
+    manage: @Composable () -> Unit = {},
+) {
+    Row(
+        modifier = modifier.fillMaxWidth().focusGroup(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+    ) {
+        manage()
+        // Where "Change server" was: other accounts and servers.
+        TvMarqueeButton(
+            text = stringResource(CommonR.string.profiles_changeAccount),
+            onClick = onChangeAccount,
+            kind = TvMarqueeButtonKind.Glass,
+            compact = true,
+            icon = Icons.Outlined.SwitchAccount,
+            focusRequester = changeAccountFocus,
+        )
+        TvMarqueeButton(
+            text = stringResource(CommonR.string.common_signOut),
+            onClick = onSignOut,
+            kind = TvMarqueeButtonKind.Glass,
+            compact = true,
+            icon = Icons.AutoMirrored.Outlined.Logout,
         )
     }
 }
