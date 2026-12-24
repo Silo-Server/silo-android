@@ -56,4 +56,32 @@ class HomeSectionOverridesTest {
 
         assertEquals(listOf(SectionOverride(id = "new", sectionId = "continue", hidden = true)), built)
     }
+
+    @Test
+    fun unpinningACollectionLeavesEveryOtherSavedRowAlone() {
+        val pinned = JsonObject(mapOf("library_collection_id" to JsonPrimitive("c1")))
+        // The server shows the personal collection of a row that names both kinds, so this isn't c1's row.
+        val personal = JsonObject(pinned + ("user_collection_id" to JsonPrimitive("u1")))
+        fun collectionRow(id: String, config: JsonObject, isCustom: Boolean) =
+            row(id, isCustom = isCustom).copy(sectionType = "collection", config = config)
+        fun added(id: String, config: JsonObject) =
+            SectionOverride(id = id, isUserAdded = true, userSectionType = "collection", userConfig = config)
+
+        assertEquals(
+            CollectionPinChange(
+                listOf(renamed, custom, added("ov-personal", personal), SectionOverride(id = "new", sectionId = "films", hidden = true)),
+                listOf("ov-pin", "films"),
+            ),
+            collectionPinChange(
+                PinnableCollection("c1", isUserCollection = false), "Films", pinned = false,
+                rows = listOf(
+                    row("recent"), row("ov-custom", isCustom = true),
+                    collectionRow("ov-personal", personal, isCustom = true), collectionRow("ov-pin", pinned, isCustom = true),
+                    collectionRow("films", pinned, isCustom = false),
+                ),
+                saved = listOf(renamed, custom, added("ov-personal", personal), added("ov-pin", pinned)),
+                newId = { "new" }, scopedReplace = false,
+            ),
+        )
+    }
 }

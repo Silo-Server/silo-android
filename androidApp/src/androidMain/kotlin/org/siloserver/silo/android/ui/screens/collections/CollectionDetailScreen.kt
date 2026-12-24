@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.collections
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,6 +48,8 @@ import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import org.siloserver.silo.android.ui.navigation.rememberDetailGridState
 import org.siloserver.silo.android.ui.screens.personal.MediaGridItem
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
+import org.siloserver.silo.repository.PinnableCollection
+import org.siloserver.silo.viewmodel.CollectionPlacementArgs
 import org.siloserver.silo.common.R as CommonR
 
 @Composable
@@ -88,6 +91,12 @@ fun CollectionDetailScreen(
     LaunchedEffect(shouldLoadMore, state.items.size) {
         if (shouldLoadMore) viewModel.loadMore()
     }
+
+    val placement = CollectionPlacementArgs(
+        collection = PinnableCollection(collectionId, viewModel.isUserCollection),
+        libraryId = viewModel.libraryId,
+        offersSharing = true,
+    )
 
     Scaffold(
         topBar = {
@@ -137,12 +146,14 @@ fun CollectionDetailScreen(
                 )
             }
             state.items.isEmpty() && !state.isLoading -> {
-                EmptyStateView(
-                    title = stringResource(CommonR.string.collections_emptyItemsTitle),
-                    subtitle = stringResource(CommonR.string.collections_emptyItemsBody),
-                    icon = Icons.Outlined.CollectionsBookmark,
-                    modifier = Modifier.padding(padding),
-                )
+                Column(Modifier.padding(padding)) {
+                    CollectionPlacementControls(placement, state.title, Modifier.padding(16.dp))
+                    EmptyStateView(
+                        title = stringResource(CommonR.string.collections_emptyItemsTitle),
+                        subtitle = stringResource(CommonR.string.collections_emptyItemsBody),
+                        icon = Icons.Outlined.CollectionsBookmark,
+                    )
+                }
             }
             else -> {
                 CompositionLocalProvider(LocalCollectionCardPicker provides { pickerItem = it }) {
@@ -155,6 +166,9 @@ fun CollectionDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridHorizontalSpacing),
                             verticalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridVerticalSpacing),
                         ) {
+                            item(key = "placement", span = { GridItemSpan(maxLineSpan) }) {
+                                CollectionPlacementControls(placement, state.title)
+                            }
                             items(
                                 items = state.items,
                                 key = { it.contentId },

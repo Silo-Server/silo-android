@@ -262,7 +262,7 @@ fun TvShufflePill(onClick: () -> Unit, modifier: Modifier = Modifier) {
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun BrowseControlPill(
+internal fun BrowseControlPill(
     onClick: () -> Unit,
     active: Boolean = false,
     modifier: Modifier = Modifier,

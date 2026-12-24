@@ -1,5 +1,8 @@
 package org.siloserver.silo.repository
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.model.section.SectionOverride
 
@@ -99,4 +102,95 @@ internal fun SectionOverride.rowKey(): String? = when {
     sectionId.isNotBlank() -> "admin:$sectionId"
     id.isNotBlank() -> "custom:$id"
     else -> null
+}
+
+private const val USER_COLLECTION_KEY = "user_collection_id"
+private const val LIBRARY_COLLECTION_KEY = "library_collection_id"
+
+/** A collection that Home or a library page can show as a row of its titles. */
+data class PinnableCollection(val id: String, val isUserCollection: Boolean) {
+    internal val configKey = if (isUserCollection) USER_COLLECTION_KEY else LIBRARY_COLLECTION_KEY
+}
+
+private val CollectionRowTypes = setOf("collection", "user_collection", "library_collection")
+
+/** This row shows the titles of [collection], whether or not the row is hidden. */
+internal fun ProfileSectionSetting.isRowOf(collection: PinnableCollection): Boolean {
+    if (sectionType.lowercase() !in CollectionRowTypes) return false
+    fun id(key: String) = (config?.get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    // A row that names both shows the personal one, as the server decides it.
+    val userId = id(USER_COLLECTION_KEY)
+    return if (collection.isUserCollection) userId == collection.id
+    else userId == null && id(LIBRARY_COLLECTION_KEY) == collection.id
+}
+
+internal fun List<ProfileSectionSetting>.show(collection: PinnableCollection): Boolean =
+    any { !it.hidden && it.isRowOf(collection) }
+
+/** The overrides a page needs, and the rows they decide ([listedIds]) for a scoped save. */
+internal data class CollectionPinChange(val overrides: List<SectionOverride>, val listedIds: List<String>)
+
+/**
+ * What to save so a page does, or does not, show a row of [collection]. Null
+ * when it is already so. A row the profile hid comes back where it was;
+ * otherwise a new one goes to the bottom of the page. Taking it away removes a
+ * row the profile added and hides one the administrator added.
+ */
+internal fun collectionPinChange(
+    collection: PinnableCollection,
+    title: String,
+    pinned: Boolean,
+    rows: List<ProfileSectionSetting>,
+    saved: List<SectionOverride>,
+    newId: () -> String,
+    scopedReplace: Boolean,
+): CollectionPinChange? {
+    if (rows.show(collection) == pinned) return null
+    val matching = rows.filter { it.isRowOf(collection) }
+    if (pinned) {
+        val hidden = matching.firstOrNull()
+        if (hidden != null) {
+            val shown = rows.map { if (it.id == hidden.id) it.copy(hidden = false) else it }
+            return CollectionPinChange(
+                buildHomeSectionOverrides(shown, saved, setOf(hidden.id), reorder = false, newId, scopedReplace),
+                listOf(hidden.id),
+            )
+        }
+        val added = SectionOverride(
+            id = newId(),
+            // Positions can be sparse, so the row count could land above other rows.
+            position = (rows.maxOfOrNull { it.position } ?: -1) + 1,
+            itemLimit = COLLECTION_ROW_TITLES,
+            isUserAdded = true,
+            userSectionType = "collection",
+            userTitle = title.takeCodePoints(ROW_TITLE_LIMIT),
+            userConfig = JsonObject(mapOf(collection.configKey to JsonPrimitive(collection.id))),
+        )
+        return CollectionPinChange(if (scopedReplace) listOf(added) else saved + added, listOf(added.id))
+    }
+    val (added, byAdmin) = matching.filterNot { it.hidden }.partition { it.isCustom }
+    val addedIds = added.mapTo(mutableSetOf()) { it.id }
+    val adminIds = byAdmin.mapTo(mutableSetOf()) { it.id }
+    val kept = rows.filterNot { it.isCustom && it.id in addedIds }
+        .map { if (!it.isCustom && it.id in adminIds) it.copy(hidden = true) else it }
+    return CollectionPinChange(
+        buildHomeSectionOverrides(
+            kept, saved.filterNot { it.sectionId.isBlank() && it.id in addedIds }, adminIds, reorder = false, newId, scopedReplace,
+        ),
+        (addedIds + adminIds).toList(),
+    )
+}
+
+private const val COLLECTION_ROW_TITLES = 20
+
+/** The server refuses a longer row title, though a collection's name can be any length. */
+private const val ROW_TITLE_LIMIT = 200
+
+private fun String.takeCodePoints(count: Int): String {
+    var end = 0
+    repeat(count) {
+        if (end >= length) return this
+        end += if (this[end].isHighSurrogate() && getOrNull(end + 1)?.isLowSurrogate() == true) 2 else 1
+    }
+    return take(end)
 }
