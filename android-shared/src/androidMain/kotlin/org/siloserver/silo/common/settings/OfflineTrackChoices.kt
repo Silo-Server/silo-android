@@ -63,14 +63,20 @@ class OfflineTrackChoices(
         val save: suspend (String, T, AuthScopeSnapshot) -> ApiResult<Unit>,
         /** Takes back a streaming pick that has not been sent. */
         val withdrawStreaming: (AuthScopeSnapshot, String) -> Unit,
+        /** Whether a streaming pick has not been sent yet, or is on its way. */
+        val streamingWaits: suspend (String) -> Boolean,
     )
 
-    private val subtitle = Kind("subtitle", SeriesSubtitleChoice.serializer(), api::subtitle, api::saveSubtitle) { owner, key ->
-        streamingChoices()?.withdrawSubtitle(owner, key)
-    }
-    private val audio = Kind("audio", SeriesAudioChoice.serializer(), api::audio, api::saveAudio) { owner, key ->
-        streamingChoices()?.withdrawAudio(owner, key)
-    }
+    private val subtitle = Kind(
+        "subtitle", SeriesSubtitleChoice.serializer(), api::subtitle, api::saveSubtitle,
+        withdrawStreaming = { owner, key -> streamingChoices()?.withdrawSubtitle(owner, key) },
+        streamingWaits = { key -> streamingChoices()?.pendingSubtitle(key) != null },
+    )
+    private val audio = Kind(
+        "audio", SeriesAudioChoice.serializer(), api::audio, api::saveAudio,
+        withdrawStreaming = { owner, key -> streamingChoices()?.withdrawAudio(owner, key) },
+        streamingWaits = { key -> streamingChoices()?.pendingAudio(key) != null },
+    )
 
     /** Guards each read-change-write of [store]; never held across a request. */
     private val stored = Any()
@@ -171,9 +177,20 @@ class OfflineTrackChoices(
             val row = read.saved()
             if (!pick.replaces(row, read.serverTimeMs, readAtMs = now())) {
                 SiloLog.i(CATEGORY, TAG, "${kind.name} pick dropped: a newer choice was made elsewhere")
-                change(kind, key) { if (it.pick == pick) OfflineTrackChoice(seen = row) else it.copy(seen = row) }
+                change(kind, key) {
+                    when (it.pick) {
+                        pick -> OfflineTrackChoice(seen = row)
+                        // Gone: a streaming pick landed during the read, and what it stored is newer.
+                        null -> it
+                        else -> it.copy(seen = row)
+                    }
+                }
                 continue
             }
+            // A streaming pick made since this one is later: one still on its way
+            // goes first, and one that landed during the read took this one's place.
+            if (kind.streamingWaits(key.seriesKey)) continue
+            if (synchronized(stored) { store.load(kind.name, key, kind.serializer).pick } != pick) continue
             when (val result = attempt { kind.save(key.seriesKey, pick.choice, owner) }) {
                 is ApiResult.Success -> {
                     // Read back for the row's time: a pick made meanwhile must
@@ -181,7 +198,9 @@ class OfflineTrackChoices(
                     val saved = (attempt { kind.read(key.seriesKey, owner) } as? ApiResult.Success)?.data?.saved()
                         ?: SavedTrackChoice(pick.choice)
                     change(kind, key) {
-                        val newer = it.pick?.takeIf { waitingPick -> waitingPick != pick }
+                        // Gone, as above.
+                        val waitingPick = it.pick ?: return@change it
+                        val newer = waitingPick.takeIf { waitingPick != pick }
                         OfflineTrackChoice(seen = saved, pick = newer?.copy(overUpdatedAtMs = saved.updatedAtMs))
                     }
                 }

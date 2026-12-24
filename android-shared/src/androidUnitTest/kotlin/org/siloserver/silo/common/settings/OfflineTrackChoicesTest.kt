@@ -30,6 +30,9 @@ class OfflineTrackChoicesTest {
         var clock = 0L
         val audio = HashMap<String, Pair<SeriesAudioChoice, Long>>()
 
+        /** Runs once, after the next audio read has its answer and before the caller gets it. */
+        var duringRead: (suspend () -> Unit)? = null
+
         private fun <T> answer(value: () -> T): ApiResult<T> =
             if (online) ApiResult.Success(value()) else ApiResult.NetworkError(Exception("offline"))
 
@@ -39,7 +42,7 @@ class OfflineTrackChoicesTest {
         override suspend fun audio(seriesKey: String, owner: AuthScopeSnapshot) = answer {
             val row = audio["${owner.profileId}/$seriesKey"]
             TrackPreferenceRead(row?.first, row?.second?.let { Instant.ofEpochMilli(it).toString() }, clock)
-        }
+        }.also { duringRead.also { duringRead = null }?.invoke() }
 
         override suspend fun saveSubtitle(seriesKey: String, choice: SeriesSubtitleChoice, owner: AuthScopeSnapshot) = answer { }
 
@@ -131,5 +134,21 @@ class OfflineTrackChoicesTest {
         online.emit(Unit)
         streaming.flushNow()
         assertEquals(spanish, server.audio["main/show"]?.first)
+    }
+
+    @Test
+    fun aStreamingPickThatLandsWhileAnOlderDownloadPickIsBeingSentStays() = runTest {
+        val choices = choices()
+        server.online = false
+        choices.pick(owner(), "show", spanish)
+
+        server.online = true
+        server.duringRead = {
+            server.saveAudio("show", japanese, owner())
+            choices.landedAudio(owner(), "show", japanese)
+        }
+        online.emit(Unit)
+        assertEquals(japanese, server.audio["main/show"]?.first)
+        assertEquals(japanese, choices.choices(owner(), "show").audio)
     }
 }
