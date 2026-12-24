@@ -61,7 +61,6 @@ import org.siloserver.silo.android.push.PushMessageHandler
 import org.siloserver.silo.android.push.PushNotificationPresenter
 import org.siloserver.silo.android.ui.screens.browse.BrowseViewModel
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailViewModel
-import org.siloserver.silo.android.ui.screens.collections.LibraryCollectionsViewModel
 import org.siloserver.silo.viewmodel.CalendarViewModel
 import org.siloserver.silo.viewmodel.CollectionsViewModel
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailViewModel
@@ -560,7 +559,6 @@ val androidModule = module {
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
     // Box set id, then its library id.
     viewModel { params -> org.siloserver.silo.viewmodel.BoxSetViewModel(get(), params[0], params[1]) }
-    viewModel { params -> LibraryCollectionsViewModel(get(), params.get()) }
     viewModel { FavoritesViewModel(get(), get()) }
     viewModel { WatchlistViewModel(get(), get()) }
     // Sort/filter for one saved list; callers scope it to the Activity keyed

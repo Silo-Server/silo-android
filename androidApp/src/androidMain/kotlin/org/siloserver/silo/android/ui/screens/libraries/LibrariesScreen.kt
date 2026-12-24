@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -76,6 +77,9 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -238,7 +242,7 @@ data class LibrariesUiState(
     val browseSort: CatalogSortField = DefaultLibraryBrowseSort,
     val catalogError: UiText? = null,
     val isLoadingCollections: Boolean = false,
-    val collections: List<LibraryCollection> = emptyList(),
+    val collectionSections: List<LibraryCollectionSection> = emptyList(),
     val collectionsError: UiText? = null,
     val librariesError: UiText? = null,
     /** The selected library's exact size under its Movies/Series scope; null until read, or when the server can't count it. */
@@ -631,7 +635,7 @@ class LibrariesViewModel(
             it.copy(
                 sections = emptyList(),
                 catalogItems = emptyList(),
-                collections = emptyList(),
+                collectionSections = emptyList(),
                 availableFilters = null,
                 isLoadingSections = false,
                 isLoadingCatalog = false,
@@ -760,7 +764,7 @@ class LibrariesViewModel(
                 availableFilters = null,
                 preserveFilters = libraryId?.let { id -> browsePrefs?.preserveEnabled(id, mediaScope) } ?: true,
                 catalogError = null,
-                collections = emptyList(),
+                collectionSections = emptyList(),
                 collectionsError = null,
                 isLoadingCollections = false,
             )
@@ -1249,7 +1253,7 @@ class LibrariesViewModel(
         // Already shown, or already on its way (the early load the header
         // starts when a library opens).
         val current = _uiState.value
-        if (!force && collectionsLoadedLibraryId == libraryId && (current.collections.isNotEmpty() || current.isLoadingCollections)) {
+        if (!force && collectionsLoadedLibraryId == libraryId && (current.collectionSections.isNotEmpty() || current.isLoadingCollections)) {
             return
         }
         readCollections(libraryId, quiet = false)
@@ -1267,30 +1271,31 @@ class LibrariesViewModel(
                     it.copy(
                         isLoadingCollections = true,
                         collectionsError = null,
-                        collections = emptyList(),
+                        collectionSections = emptyList(),
                     )
                 } else {
                     it
                 }
             }
-            val result = sectionRepository.getLibraryCollections(libraryId)
+            val result = sectionRepository.getLibraryCollectionsGrouped(libraryId)
             if (quiet && result !is ApiResult.Success) return@launch
             when (result) {
                 is ApiResult.Success -> {
                     if (!isCollectionsRequestCurrent(requestGeneration, libraryId)) return@launch
                     changesRead[LibrariesSubtab.Collections] = covers
-                    browsePrefs?.rememberHasCollections(libraryId, result.data.isNotEmpty())
+                    val sections = result.data.toSections()
+                    browsePrefs?.rememberHasCollections(libraryId, sections.isNotEmpty())
                     _uiState.update {
                         if (isCollectionsRequestCurrent(requestGeneration, libraryId, it)) {
                             it.copy(
                                 isLoadingCollections = false,
-                                collections = result.data,
+                                collectionSections = sections,
                                 collectionsError = null,
                                 // The menu gains the section as soon as there
                                 // is something in it; losing it waits for the
                                 // library's next opening, so a section never
                                 // vanishes from under a finger.
-                                hasCollections = it.hasCollections || result.data.isNotEmpty(),
+                                hasCollections = it.hasCollections || sections.isNotEmpty(),
                             )
                         } else {
                             it
@@ -1478,7 +1483,7 @@ fun LibrariesScreen(
         }
         onDispose {}
     }
-    DisposableEffect(state.collections) {
+    DisposableEffect(state.collectionSections) {
         if (collectionsGridState.firstVisibleItemIndex == 0 && collectionsGridState.firstVisibleItemScrollOffset == 0) {
             collectionsGridState.requestScrollToItem(0)
         }
@@ -1998,20 +2003,20 @@ private fun CollectionsTabContent(
     onRetry: () -> Unit,
 ) {
     when {
-        state.isLoadingCollections && state.collections.isEmpty() -> {
+        state.isLoadingCollections && state.collectionSections.isEmpty() -> {
             PosterGridSkeleton(
                 progress = rememberShimmerProgress(),
                 modifier = Modifier.fillMaxSize().padding(top = topInset),
             )
         }
-        state.collectionsError != null && state.collections.isEmpty() -> {
+        state.collectionsError != null && state.collectionSections.isEmpty() -> {
             ErrorView(
                 message = state.collectionsError?.text() ?: stringResource(CommonR.string.collections_error_loadCollections),
                 onRetry = onRetry,
                 modifier = Modifier.fillMaxSize().padding(top = topInset),
             )
         }
-        state.collections.isEmpty() -> {
+        state.collectionSections.isEmpty() -> {
             EmptyStateView(
                 title = stringResource(CommonR.string.library_noCollections),
                 subtitle = stringResource(CommonR.string.library_noCollectionsBody),
@@ -2040,16 +2045,45 @@ private fun CollectionsTabContent(
                     bottom = 24.dp + LocalBottomChromeInset.current,
                 ),
             ) {
-                items(
-                    items = state.collections,
-                    key = { it.id },
-                    contentType = { "library-collection" },
-                ) { collection ->
-                    CollectionPosterCard(
-                        collection = collection,
-                        showItemCount = state.mediaScope == null,
-                        onClick = { onCollectionClick(collection) },
-                    )
+                state.collectionSections.forEachIndexed { index, section ->
+                    if (section.name.isNotEmpty()) {
+                        item(
+                            key = "heading:$index",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "library-collection-heading",
+                        ) {
+                            Text(
+                                text = section.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier
+                                    .padding(top = if (index == 0) 0.dp else 8.dp)
+                                    .semantics { heading() },
+                            )
+                        }
+                    } else if (index > 0) {
+                        // Without a row of their own, ungrouped collections would read as part of the group above.
+                        item(
+                            key = "gap:$index",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "library-collection-gap",
+                        ) {
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                    items(
+                        items = section.collections,
+                        key = { "$index:${it.id}" },
+                        contentType = { "library-collection" },
+                    ) { collection ->
+                        CollectionPosterCard(
+                            collection = collection,
+                            showItemCount = state.mediaScope == null,
+                            onClick = { onCollectionClick(collection) },
+                        )
+                    }
                 }
             }
             }
