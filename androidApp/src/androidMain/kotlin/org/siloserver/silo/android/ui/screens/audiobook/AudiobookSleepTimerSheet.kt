@@ -23,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.common.player.SleepTimerChoice
@@ -56,42 +57,49 @@ fun AudiobookSleepTimerSheet(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
-            if (minutesLeft != null) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = pluralStringResource(CommonR.plurals.audiobook_sleepTimer_remaining, minutesLeft, minutesLeft),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-
-            val items = listOf(
-                pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 15, 15) to SleepTimerChoice.Minutes(15),
-                pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 30, 30) to SleepTimerChoice.Minutes(30),
-                pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 60, 60) to SleepTimerChoice.Minutes(60),
-                stringResource(CommonR.string.audiobook_sleepTimer_off) to SleepTimerChoice.Off,
+            SleepTimerChoices(
+                currentChoice = currentChoice,
+                minutesLeft = minutesLeft,
+                onChoiceSelected = { onChoiceSelected(it); onDismiss() },
             )
-
-            items.forEach { (label, choice) ->
-                ChoiceRow(
-                    label = label,
-                    selected = choiceEquals(currentChoice, choice),
-                    onClick = {
-                        onChoiceSelected(choice)
-                        onDismiss()
-                    },
-                )
-            }
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
 }
 
-private fun choiceEquals(a: SleepTimerChoice, b: SleepTimerChoice): Boolean = when {
-    a is SleepTimerChoice.Off && b is SleepTimerChoice.Off -> true
-    a is SleepTimerChoice.Minutes && b is SleepTimerChoice.Minutes -> a.minutes == b.minutes
-    else -> false
+/** The running timer and the choices, for the sheet and the wide player's inspector. */
+@Composable
+internal fun SleepTimerChoices(
+    currentChoice: SleepTimerChoice,
+    minutesLeft: Int?,
+    onChoiceSelected: (SleepTimerChoice) -> Unit,
+) {
+    Column {
+        if (minutesLeft != null) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = pluralStringResource(CommonR.plurals.audiobook_sleepTimer_remaining, minutesLeft, minutesLeft),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+
+        val items = listOf(
+            pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 15, 15) to SleepTimerChoice.Minutes(15),
+            pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 30, 30) to SleepTimerChoice.Minutes(30),
+            pluralStringResource(CommonR.plurals.player_sleepTimer_minutes, 60, 60) to SleepTimerChoice.Minutes(60),
+            stringResource(CommonR.string.audiobook_sleepTimer_off) to SleepTimerChoice.Off,
+        )
+
+        items.forEach { (label, choice) ->
+            ChoiceRow(
+                label = label,
+                selected = choice == currentChoice,
+                onClick = { onChoiceSelected(choice) },
+            )
+        }
+    }
 }
 
 @Composable
@@ -106,7 +114,7 @@ private fun ChoiceRow(
             .clip(RoundedCornerShape(12.dp))
             .background(
                 if (selected) MaterialTheme.colorScheme.primaryContainer
-                else MaterialTheme.colorScheme.surface,
+                else Color.Transparent,
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 14.dp),

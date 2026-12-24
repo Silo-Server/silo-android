@@ -17,6 +17,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -57,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -106,6 +109,7 @@ import org.koin.compose.viewmodel.koinViewModel
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.text.style.TextOverflow
 import org.siloserver.silo.common.player.errorText
 import org.siloserver.silo.common.player.skipIntervalErrorText
 
@@ -486,6 +490,7 @@ fun TvAudiobookPlayerScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = palette.accent.copy(alpha = 0.9f),
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Spacer(Modifier.height(metrics.progressTopGapDp.dp))
@@ -525,7 +530,15 @@ fun TvAudiobookPlayerScreen(
                             )
                             Spacer(Modifier.height(metrics.utilityTopGapDp.dp))
                             TvAudiobookSecondaryControls(
-                                modifier = Modifier.focusProperties { up = playPauseFocus },
+                                modifier = Modifier.focusProperties {
+                                    this.onExit = {
+                                        when (requestedFocusDirection) {
+                                            FocusDirection.Up -> playPauseFocus.requestFocus()
+                                            // After a wrapped line, the nearest button is in the row above.
+                                            FocusDirection.Right -> cancelFocusChange()
+                                        }
+                                    }
+                                },
                                 focusSuppressed = playerFocusSuppressed,
                                 speedLabel = tvAudiobookSpeedLabel(state.playbackSpeed),
                                 sleepLabel = tvAudiobookSleepLabel(
@@ -871,10 +884,11 @@ private fun TvAudiobookSecondaryControls(
     buttonHeight: Dp = 58.dp,
     buttonSpacing: Dp = 16.dp,
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
+    // Wraps, as a long speed or translated labels can need more width than the row has.
+    FlowRow(
+        modifier = modifier.fillMaxWidth().focusGroup(),
         horizontalArrangement = Arrangement.spacedBy(buttonSpacing),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(buttonSpacing),
     ) {
         TvAudiobookPillButton(
             label = speedLabel,
@@ -942,7 +956,7 @@ private fun TvAudiobookAboutPanel(
             // Generous cap: a description fits the full-height panel; TV
             // can't D-pad-scroll an inner text box.
             maxLines = 30,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(16.dp))
         TvAudiobookOverlayRow(

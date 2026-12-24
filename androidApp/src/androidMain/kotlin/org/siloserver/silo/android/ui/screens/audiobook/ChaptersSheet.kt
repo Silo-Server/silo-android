@@ -51,18 +51,7 @@ fun ChaptersSheet(
     /** Tints the current chapter, as Apple's sheet uses the cover accent. */
     accent: Color = Color.Unspecified,
 ) {
-    val currentTint = if (accent.isSpecified) accent else MaterialTheme.colorScheme.primary
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val listState = rememberLazyListState()
-
-    // Auto-scroll to the current chapter once on open; keep it near the top
-    // (offset by a couple rows) so context above is visible.
-    LaunchedEffect(Unit) {
-        val target = (currentChapterIndex - 2).coerceAtLeast(0)
-        if (currentChapterIndex in chapters.indices) {
-            listState.scrollToItem(target)
-        }
-    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -76,64 +65,95 @@ fun ChaptersSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(modifier = Modifier.height(12.dp))
-            LazyColumn(
-                state = listState,
+            ChapterList(
+                chapters = chapters,
+                currentChapterIndex = currentChapterIndex,
+                onJumpTo = { onJumpTo(it); onDismiss() },
+                accent = accent,
                 modifier = Modifier.heightIn(max = 480.dp),
-            ) {
-                itemsIndexed(chapters, key = { _, c -> c.index }) { idx, chapter ->
-                    val isCurrent = idx == currentChapterIndex
-                    // iOS chapterRow: HStack(spacing: 14), a 24pt leading slot
-                    // holding either the accent waveform (current) or the
-                    // monospaced chapter number, then the title, then the start
-                    // time. Rows are plain (no fill) and use accent text for the
-                    // current chapter.
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                onJumpTo(chapter)
-                                onDismiss()
-                            }
-                            .padding(vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (isCurrent) {
-                            Icon(
-                                imageVector = Icons.Filled.GraphicEq,
-                                contentDescription = stringResource(CommonR.string.player_chapters_nowPlaying),
-                                tint = currentTint,
-                                modifier = Modifier.width(24.dp).height(16.dp),
-                            )
-                        } else {
-                            Text(
-                                text = "${idx + 1}", // i18n-ignore
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(24.dp),
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Text(
-                            text = audiobookChapterLabel(idx, chapter.title).text(),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isCurrent) currentTint
-                            else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = formatClockTime(chapter.startSeconds),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            )
             Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+/**
+ * The chapters, with the current one marked. It opens on the current chapter,
+ * and with [follow] stays with it as the book plays on.
+ */
+@Composable
+internal fun ChapterList(
+    chapters: List<VersionChapter>,
+    currentChapterIndex: Int,
+    onJumpTo: (VersionChapter) -> Unit,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    follow: Boolean = false,
+) {
+    val currentTint = if (accent.isSpecified) accent else MaterialTheme.colorScheme.primary
+    val listState = rememberLazyListState()
+
+    // Keep the current chapter near the top (offset by a couple rows) so
+    // context above is visible.
+    LaunchedEffect(if (follow) currentChapterIndex else Unit) {
+        val target = (currentChapterIndex - 2).coerceAtLeast(0)
+        if (currentChapterIndex in chapters.indices) {
+            listState.scrollToItem(target)
+        }
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = modifier,
+    ) {
+        itemsIndexed(chapters, key = { _, c -> c.index }) { idx, chapter ->
+            val isCurrent = idx == currentChapterIndex
+            // iOS chapterRow: HStack(spacing: 14), a 24pt leading slot
+            // holding either the accent waveform (current) or the
+            // monospaced chapter number, then the title, then the start
+            // time. Rows are plain (no fill) and use accent text for the
+            // current chapter.
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onJumpTo(chapter) }
+                    .padding(vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isCurrent) {
+                    Icon(
+                        imageVector = Icons.Filled.GraphicEq,
+                        contentDescription = stringResource(CommonR.string.player_chapters_nowPlaying),
+                        tint = currentTint,
+                        modifier = Modifier.width(24.dp).height(16.dp),
+                    )
+                } else {
+                    Text(
+                        text = "${idx + 1}", // i18n-ignore
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(24.dp),
+                    )
+                }
+                Spacer(modifier = Modifier.width(14.dp))
+                Text(
+                    text = audiobookChapterLabel(idx, chapter.title).text(),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (isCurrent) currentTint
+                    else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = formatClockTime(chapter.startSeconds),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
     }
 }
