@@ -2194,7 +2194,8 @@ class MobileStartupMetadataOwnerTest {
                     if (stage == "adoption") tokens.metadataOwner = original!!.copy(credentialEpoch = 2)
                 },
             )
-            assertTrue(starter.start(VideoPlaybackStartRequest(contentId = "starter", preferredFileId = 41, roomId = null, resumePositionOverride = null)) is VideoPlaybackStartResult.Error)
+            val failed = starter.start(VideoPlaybackStartRequest(contentId = "starter", preferredFileId = 41, roomId = null, resumePositionOverride = null)) as VideoPlaybackStartResult.Error
+            assertTrue(MobilePlayerStartErrors.concernsViewer(failed.message), failed.message)
             assertEquals(if (stage == "missing") 0 else 1, reads)
             assertEquals(if (stage in listOf("missing", "metadata")) 0 else 1, allocations)
             assertEquals(if (stage == "adoption") 1 else 0, adoptions)
