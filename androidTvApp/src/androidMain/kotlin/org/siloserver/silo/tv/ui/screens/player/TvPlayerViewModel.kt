@@ -1245,6 +1245,9 @@ class TvPlayerViewModel(
     internal val mountedTransportNonce: StateFlow<Long?> = _mountedTransportNonce
     private var seekRecoveryRollbackInvalidated = false
     private var pendingNativeSeekAfterMount: Double? = null
+
+    /** A load is preparing a stream to replace the one still playing, and hasn't published it. */
+    private var replacementLoading = false
     private var transportMountSequence = 0L
 
     /**
@@ -3340,6 +3343,7 @@ class TvPlayerViewModel(
         hasRenderedFirstFrame = false
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
+        replacementLoading = preserveCurrentPlaybackOnFailure
         introAutoSkipController.reset()
         segmentSkipController.reset()
         beginBufferingQualityLoad()
@@ -3652,6 +3656,7 @@ class TvPlayerViewModel(
                                     roomPreparedRevision = requestRoom.selectionRevision
                                     roomPlaying = false
                                 }
+                                replacementLoading = false
                                 _uiState.update {
                                     it.copy(
                                 isLoading = false,
@@ -3692,7 +3697,7 @@ class TvPlayerViewModel(
                                 videoQualityPreference = sessionQualityPreference(),
                                 mediaFileId = result.mediaFileId,
                                 startPosition = result.startPositionSeconds,
-                                position = result.sourceStartPositionSeconds,
+                                position = pendingNativeSeekAfterMount ?: result.sourceStartPositionSeconds,
                                 duration = result.durationSeconds ?: 0.0,
                                 serverDuration = result.durationSeconds ?: 0.0,
                                 isPaused = tvPausedWhenReady(
@@ -3901,6 +3906,12 @@ class TvPlayerViewModel(
     private fun failReplacementLoad(message: String, @StringRes messageRes: Int? = null) {
         _uiState.update { failTvReplacementLoad(it, message, messageRes) }
         bufferingPicks.refused(lastVersionPick)
+        if (!replacementLoading) return
+        // The old stream plays on: it reports its position again, and a skip
+        // held for the replacement happens on it.
+        replacementLoading = false
+        transportMountGate.reset()
+        runHeldSeek()
     }
 
     private fun startIntroAutoSkipObserver() {
@@ -5329,6 +5340,20 @@ class TvPlayerViewModel(
         // A room moves its members itself once a new stream is mounted.
         if (roomId == null) subtitleTransactions.moveTo(targetSourceSec)
         val state = _uiState.value
+        if (replacementLoading && contentLoadJob?.isActive == true) {
+            // The session on screen is about to be replaced, so nothing can be
+            // asked of it. The seek runs on the replacement, or on the old
+            // stream when there is none.
+            pendingNativeSeekAfterMount = targetSourceSec
+            Log.i(
+                TAG,
+                "seek_commit seek_id=$activeSeekId action=hold_for_replacement " +
+                    "target_source_seconds=$targetSourceSec",
+            )
+            DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.QueuedUntilMount)
+            _uiState.update { it.copy(isBuffering = true) }
+            return
+        }
         if (transportMountGate.suppressPositionReports &&
             (state.sessionId == null || state.playbackPlan == null)
         ) {
@@ -8627,6 +8652,22 @@ class TvPlayerViewModel(
             // A Watch Party never restarts its session for a local setting;
             // the choice applies from the next start.
             if (roomId != null) return@launch
+            // A TV with no HDR output gets the same picture either way.
+            val hdrOutput = capabilityDetector.detect(
+                forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first(),
+            ).hdr
+            if (!hdrOutput) return@launch
+            // A version being picked starts or is refused first. Restarting the
+            // playing one now would drop the pick.
+            while (true) {
+                val load = contentLoadJob?.takeIf { it.isActive } ?: break
+                _outputSwitchInFlight.value = setting
+                try {
+                    load.join()
+                } finally {
+                    _outputSwitchInFlight.value = null
+                }
+            }
             val state = _uiState.value
             if (state.streamUrl == null) return@launch
             val fileId = state.selectedFileId ?: state.mediaFileId
@@ -8634,11 +8675,6 @@ class TvPlayerViewModel(
                 ?: state.playbackPlan?.claims?.video?.let(planAffected)
                 ?: false
             if (!currentIsAffected) return@launch
-            // A TV with no HDR output gets the same picture either way.
-            val hdrOutput = capabilityDetector.detect(
-                forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first(),
-            ).hdr
-            if (!hdrOutput) return@launch
             Log.i(TAG, "output_toggle setting=$setting value=$value restart_in_place file_id=$fileId")
             // "In flight" until the replacement session is adopted AND has
             // frames moving — adoption is quick (~1s) but the viewer's wait is
