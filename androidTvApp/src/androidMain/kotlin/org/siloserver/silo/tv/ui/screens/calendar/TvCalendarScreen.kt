@@ -207,6 +207,11 @@ fun TvCalendarScreen(
     var shelfFocusDay by remember { mutableStateOf<String?>(null) }
     var shelfFocusRequest by remember { mutableIntStateOf(0) }
     var shelfFocusItemIndex by remember { mutableIntStateOf(0) }
+    val retireShelfFocusRequest: () -> Unit = {
+        shelfFocusDay = null
+        shelfFocusRequest = 0
+        shelfFocusItemIndex = 0
+    }
 
     // Where the viewer was when they opened something. The day is the section
     // and the item's own contentId is its identity — NOT detailContentId, which
@@ -312,6 +317,7 @@ fun TvCalendarScreen(
             // its empty or error state.
             returnTarget = null
             returnPending = false
+            retireShelfFocusRequest()
             // Release the claim, exactly as the timeout path does. Waking the
             // shell effect is no use if it then finds the token already
             // applied and stands down again, which in the retained case leaves
@@ -358,7 +364,10 @@ fun TvCalendarScreen(
             onInitialContentFocus()
         } else {
             // Give entry back. Releasing the claim re-arms the shell effect,
-            // which returnPending has just re-keyed.
+            // which returnPending has just re-keyed. The shelf's request ends
+            // here too, or that day would replay it when it next composes and
+            // take focus from the filter.
+            retireShelfFocusRequest()
             lastAppliedFocusRequest = -1
         }
     }
@@ -539,11 +548,7 @@ fun TvCalendarScreen(
                 shelfFocusDay = shelfFocusDay,
                 shelfFocusRequest = shelfFocusRequest,
                 shelfFocusItemIndex = shelfFocusItemIndex,
-                onShelfFocusConsumed = {
-                    shelfFocusDay = null
-                    shelfFocusRequest = 0
-                    shelfFocusItemIndex = 0
-                },
+                onShelfFocusConsumed = retireShelfFocusRequest,
                 isRestoringCard = { returnPending },
                 onItemFocused = { date, item, index, focused ->
                     if (focused) {
@@ -1262,6 +1267,7 @@ private fun CalendarList(
                 items = state.itemsFor(date),
                 focusRequest = if (date == shelfFocusDay) shelfFocusRequest else 0,
                 focusItemIndex = if (date == shelfFocusDay) shelfFocusItemIndex else 0,
+                isRestoringCard = isRestoringCard,
                 onFocusApplied = onShelfFocusConsumed,
                 onItemFocusChanged = { item, itemIndex, focused ->
                     onItemFocused(date, item, itemIndex, focused)
@@ -1302,6 +1308,8 @@ private fun DayShelf(
      * left behind when a return is being restored.
      */
     focusItemIndex: Int = 0,
+    /** Whether the token names one card. A day selection takes whichever is first. */
+    isRestoringCard: () -> Boolean,
     onFocusApplied: () -> Unit = {},
     onItemFocusChanged: (item: CalendarItem, index: Int, focused: Boolean) -> Unit,
     onItemClicked: (item: CalendarItem, index: Int) -> Unit = { _, _ -> },
@@ -1338,16 +1346,16 @@ private fun DayShelf(
             // focused and nothing left to retry it — so it now fires only on
             // observed acquisition. By the card, not the shelf: on the way back
             // from a title, Android can park focus on another card of this shelf
-            // first. A reload can also take the card away or shift it. The ask
-            // ends there, and the screen asks again for where the card went.
+            // first. A reload can also take the card away or shift it. A return
+            // ends there, and the screen asks again for where the card went. A
+            // day selection goes on with the card that is first now.
+            val targetStands = { targetItemId == requestedItemId || !isRestoringCard() }
             val landed = requestFocusUntilObserved(
                 maxAttempts = TvContentInitialFocusMaxAttempts,
                 awaitAttempt = { withFrameNanos { } },
                 requestFocus = targetCardFocusRequester::requestFocus,
-                isFocused = { targetItemId == requestedItemId && focusedItemId == requestedItemId },
-                targetState = {
-                    if (targetItemId == requestedItemId) TvFocusTargetState.Ready else TvFocusTargetState.Disposed
-                },
+                isFocused = { targetStands() && focusedItemId != null && focusedItemId == targetItemId },
+                targetState = { if (targetStands()) TvFocusTargetState.Ready else TvFocusTargetState.Disposed },
             )
             if (landed == TvObservedFocusResult.Focused) onFocusApplied()
         }
