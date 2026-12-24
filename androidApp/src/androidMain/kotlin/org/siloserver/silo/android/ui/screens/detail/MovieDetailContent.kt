@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,9 +53,6 @@ import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.trailerRailEntries
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
 import org.siloserver.silo.model.settings.EpisodeSpoilers
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.platform.LocalDensity
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 
 /**
@@ -167,22 +165,62 @@ fun MovieDetailContent(
     // iOS below-fold section spacing is 36 (hero→first section 32). Use 36
     // uniformly — the closest single-value match to the iOS column rhythm.
     val feedState = rememberDetailListState()
-    // Feed the pinned header. Only the first item (the hero) matters: it is
-    // taller than the fade range, so once it has scrolled away the header is
-    // already fully settled.
-    val detailScroll = LocalDetailScrollState.current
-    if (detailScroll != null) {
-        val density = LocalDensity.current
-        LaunchedEffect(feedState, detailScroll, density) {
-            snapshotFlow {
-                if (feedState.firstVisibleItemIndex > 0) {
-                    HeaderSettledDp
-                } else {
-                    with(density) { feedState.firstVisibleItemScrollOffset.toDp().value }
+    ReportDetailScroll(feedState)
+    val playbackSelector: @Composable () -> Unit = {
+        if (hasTrackSelectors) {
+            PlaybackSelectorCard {
+                EditionVersionSelectorRows(
+                    detail = detail,
+                    selectedVersionIndex = selectedVersionIndex,
+                    isAutoVersion = isAutoVersion,
+                    preferredQuality = preferredQuality,
+                    onVersionSelected = onVersionSelected,
+                    onEditionSelected = onEditionSelected,
+                )
+                if (audioTracks.isNotEmpty()) {
+                    PlaybackSelectorDivider()
+                    AudioSelectorRow(
+                        value = formatAudioValueLabel(
+                            resources,
+                            audioTracks,
+                            selectedAudioIndex,
+                            selectedVersion?.effectiveAudioTrackIndex,
+                        ),
+                        pillValue = formatAudioPillValue(
+                            resources,
+                            audioTracks,
+                            selectedAudioIndex,
+                            selectedVersion?.effectiveAudioTrackIndex,
+                        ),
+                        tracks = audioTracks,
+                        selectedIndex = selectedAudioIndex,
+                        onSelect = onAudioSelected,
+                    )
                 }
-            }.collect { detailScroll.update(it) }
+                if (subtitleTracks.isNotEmpty()) {
+                    PlaybackSelectorDivider()
+                    SubtitleSelectorRow(
+                        value = formatSubtitleValueLabel(
+                            resources,
+                            subtitleTracks,
+                            selectedSubtitleIndex,
+                            subtitleAutoContext(detail, selectedVersion, selectedAudioIndex, activeProfile),
+                        ),
+                        tracks = subtitleTracks,
+                        selectedIndex = selectedSubtitleIndex,
+                        preferredLanguage = preferredSubtitleLanguage,
+                        onSelect = onSubtitleSelected,
+                    )
+                }
+            }
         }
     }
+    val primaryLabel = playLabel ?: computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null)
+    val onPlay = rememberPlayTap(detail.contentId, onPlayClick, onPlayFromBeginning, resumeStoppedAtLabel)
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    // An episode's own page keeps the poster-led layout.
+    val isLandscape = detail.type == "movie" && usesLandscapeDetail(maxWidth, maxHeight)
+    if (isLandscape) PinnedPlay(label = primaryLabel, onPlay = onPlay)
     DetailPageSurface(
         backdropUrl = detail.backdropUrl,
         backdropThumbhash = detail.backdropThumbhash,
@@ -191,8 +229,7 @@ fun MovieDetailContent(
     DeferImagePresentationWhileScrolling(feedState) {
     LazyColumn(
         state = feedState,
-        modifier = modifier
-            .fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(36.dp),
     ) {
         item(contentType = "detail-hero") {
@@ -207,57 +244,13 @@ fun MovieDetailContent(
                 overviewText = if (hidesEpisodeOverview) null else detail.overview,
                 // No "Translate description" under a hidden description.
                 translation = if (hidesEpisodeOverview) null else translation,
-                belowOverview = {
-                    // PR #212 places the grouped playback card after overview,
-                    // credits, and translation—not inside the action stack.
-                    if (hasTrackSelectors) {
-                        PlaybackSelectorCard {
-                            EditionVersionSelectorRows(
-                                detail = detail,
-                                selectedVersionIndex = selectedVersionIndex,
-                                isAutoVersion = isAutoVersion,
-                                preferredQuality = preferredQuality,
-                                onVersionSelected = onVersionSelected,
-                                onEditionSelected = onEditionSelected,
-                            )
-                            if (audioTracks.isNotEmpty()) {
-                                PlaybackSelectorDivider()
-                                AudioSelectorRow(
-                                    value = formatAudioValueLabel(
-                                        resources,
-                                        audioTracks,
-                                        selectedAudioIndex,
-                                        selectedVersion?.effectiveAudioTrackIndex,
-                                    ),
-                                    tracks = audioTracks,
-                                    selectedIndex = selectedAudioIndex,
-                                    onSelect = onAudioSelected,
-                                )
-                            }
-                            if (subtitleTracks.isNotEmpty()) {
-                                PlaybackSelectorDivider()
-                                SubtitleSelectorRow(
-                                    value = formatSubtitleValueLabel(
-                                        resources,
-                                        subtitleTracks,
-                                        selectedSubtitleIndex,
-                                        subtitleAutoContext(detail, selectedVersion, selectedAudioIndex, activeProfile),
-                                    ),
-                                    tracks = subtitleTracks,
-                                    selectedIndex = selectedSubtitleIndex,
-                                    preferredLanguage = preferredSubtitleLanguage,
-                                    onSelect = onSubtitleSelected,
-                                )
-                            }
-                        }
-                    }
-                },
+                belowOverview = playbackSelector.takeUnless { isLandscape },
+                landscapePageHeight = maxHeight.takeIf { isLandscape },
             ) {
                 HeroActionStack(
-                    primaryLabel = playLabel ?: computePlayLabel(resources, detail, resumes = onPlayFromBeginning != null),
-                    onPlay = onPlayClick,
-                    onPlayFromBeginning = onPlayFromBeginning,
-                    resumeStoppedAtLabel = resumeStoppedAtLabel,
+                    primaryLabel = primaryLabel,
+                    onPlay = onPlay,
+                    besidePlay = playbackSelector.takeIf { isLandscape },
                     primaryProgress = primaryProgress,
                     isFavorite = isFavorite,
                     isInWatchlist = isInWatchlist,
@@ -428,6 +421,7 @@ fun MovieDetailContent(
         item(contentType = "detail-spacer") {
             Spacer(modifier = Modifier.height(40.dp))
         }
+    }
     }
     }
     }

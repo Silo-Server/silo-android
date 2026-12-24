@@ -1,10 +1,16 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
 /**
@@ -32,6 +38,15 @@ class DetailScrollState {
     var parallaxDp by mutableFloatStateOf(0f)
         private set
 
+    /**
+     * Whether a landscape page's Play has gone under the top bar, which then
+     * shows [pinnedPlay]. [LandscapePlayRow] measures it while it is on the page.
+     */
+    var isPlayScrolledPast by mutableStateOf(false)
+
+    /** Play for the top bar, from a page that has one ([PinnedPlay]). */
+    internal var pinnedPlay by mutableStateOf<PinnedPlayButton?>(null)
+
     fun update(rawDp: Float) {
         val forParallax = rawDp.coerceIn(0f, ParallaxRangeDp)
         if (forParallax == 0f || kotlin.math.abs(forParallax - parallaxDp) >= 0.5f) parallaxDp = forParallax
@@ -44,6 +59,30 @@ class DetailScrollState {
 }
 
 val LocalDetailScrollState = compositionLocalOf<DetailScrollState?> { null }
+
+/**
+ * Feeds the pinned header from a movie or series page. Only the first item
+ * (the hero) matters: it is taller than the fade range, so once it has
+ * scrolled away the header is already fully settled.
+ */
+@Composable
+internal fun ReportDetailScroll(feedState: LazyListState) {
+    val scroll = LocalDetailScrollState.current ?: return
+    val density = LocalDensity.current
+    LaunchedEffect(feedState, scroll, density) {
+        snapshotFlow {
+            feedState.firstVisibleItemScrollOffset.takeIf { feedState.firstVisibleItemIndex == 0 }
+        }.collect { heroOffset ->
+            if (heroOffset != null) {
+                scroll.update(with(density) { heroOffset.toDp().value })
+            } else {
+                scroll.update(HeaderSettledDp)
+                // The hero can leave before it measures this, as in a fling.
+                scroll.isPlayScrolledPast = true
+            }
+        }
+    }
+}
 
 /** Below this the header is fully clear. */
 const val HeaderIdleDp = 150f
