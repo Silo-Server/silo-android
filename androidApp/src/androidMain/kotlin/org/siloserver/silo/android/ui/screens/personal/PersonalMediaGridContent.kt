@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.siloserver.silo.android.ui.components.DownloadedMark
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.PosterGridSkeleton
@@ -402,6 +403,17 @@ fun MediaGridItem(
                 prefs = overlayState.prefs,
                 watchStatus = CardWatchStatus.of(userState),
             )
+            DownloadedMark(item.contentId)
+
+            // In the artwork box: an open menu adds an empty child, which the spaced Column would add a gap for.
+            MediaCardContextMenu(
+                menu = menu,
+                actions = actions,
+                isPlayed = userState.played,
+                isFavorite = userState.isFavorite,
+                isNotInterested = userState.notInterested,
+                isInWatchlist = userState.inWatchlist,
+            )
         }
 
         androidx.compose.material3.Text(
@@ -425,14 +437,5 @@ fun MediaGridItem(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-
-        MediaCardContextMenu(
-            menu = menu,
-            actions = actions,
-            isPlayed = userState.played,
-            isFavorite = userState.isFavorite,
-            isNotInterested = userState.notInterested,
-            isInWatchlist = userState.inWatchlist,
-        )
     }
 }

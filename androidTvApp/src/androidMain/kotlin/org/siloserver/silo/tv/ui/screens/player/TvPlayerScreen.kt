@@ -11,7 +11,8 @@ import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.isCueing
-
+import org.siloserver.silo.player.trackLanguageDisplayName
+import org.siloserver.silo.common.player.PlaybackStatsContext
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
@@ -104,6 +105,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -166,6 +169,7 @@ import org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy
 import org.siloserver.silo.common.player.DecodedAudioRemountEffect
 import org.siloserver.silo.common.player.TrackSelectionSettle
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
+import org.siloserver.silo.common.player.reportsOwnPlayWhenReady
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackPreflightListener
 import org.siloserver.silo.common.player.PlayerErrorMountAttribution
@@ -2128,7 +2132,29 @@ fun TvPlayerScreen(
                         ) controller.playWhenReady = committed
                         return
                     }
-                    val party = watchParty ?: return
+                    val party = watchParty
+                    if (party == null) {
+                        // Play must act on what the player is really doing with
+                        // this screen's stream. A screen being replaced stops
+                        // its own, and that says nothing about this one.
+                        // A group plays on when this device loses its sound:
+                        // the remote engine keeps that, and it is no pause.
+                        val lostSoundInGroup = !provenance.shouldReconcile &&
+                            devices.state.value.isGroupedOn(viewModel.uiState.value.contentId)
+                        if (provenance.isOutside && !lostSoundInGroup && !exitRequested && reportsOwnPlayWhenReady(
+                                player = activePlayerHolder.player.value,
+                                playWhenReady = playWhenReady,
+                                hasMounted = mountedTransportNonce != null,
+                                activeMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                            )
+                        ) {
+                            viewModel.onOutsidePlayPause(
+                                paused = !playWhenReady,
+                                byViewer = provenance.shouldReconcile,
+                            )
+                        }
+                        return
+                    }
                     // Audio focus loss and a noisy route are local holds:
                     // nothing is sent to the room.
                     if (!playWhenReady &&
@@ -2215,8 +2241,9 @@ fun TvPlayerScreen(
                     // A deliberate exit also stops the controller, which can
                     // report STATE_ENDED before navigation completes; ignore
                     // that teardown signal so the Up-Next surface does not
-                    // briefly flash over the leaving player.
-                    if (playbackState == Player.STATE_ENDED && !exitRequested) {
+                    // briefly flash over the leaving player. Play on a player
+                    // with nothing queued also ends at once.
+                    if (playbackState == Player.STATE_ENDED && !exitRequested && controller.mediaItemCount > 0) {
                         viewModel.onApproachingEnd(videoEnded = true, servicePlayer = sessionPlayer)
                     }
                 }
@@ -2727,13 +2754,19 @@ fun TvPlayerScreen(
     ) {
         when {
             state.error != null -> TvPlayerErrorScreen(
+                player = sessionPlayer,
+                ownMountInstanceId = videoBackend?.activeMountInstanceId,
                 message = tvPlayerErrorText(state.error!!, state.errorRes),
                 // Server-unreachable: Retry re-probes then reloads, and Try Anyway
-                // bypasses the gate (issue #33). Other errors keep the plain retry.
-                onRetry = {
-                    if (state.serverUnreachable) viewModel.retryServerReachability()
-                    else viewModel.retry()
+                // bypasses the gate (issue #33). Other errors keep the plain retry,
+                // unless trying again cannot help.
+                onRetry = when {
+                    state.serverUnreachable -> viewModel::retryServerReachability
+                    state.error == state.finalError || state.error == TvPlayerErrors.DAMAGED_VIDEO -> null
+                    else -> viewModel::retry
                 },
+                onGoBack = leavePlayerOnTv,
+                onOpenPartyPanel = if (watchParty != null) ({ showPartyPanel = true }) else null,
                 // Silo rule 5: the Direct-unavailable stop offers the one-tap switch beside Retry.
                 secondaryActionLabel = when {
                     state.serverUnreachable -> stringResource(CommonR.string.player_tryAnyway)
@@ -2937,6 +2970,19 @@ fun TvPlayerScreen(
                             speedControlsVisible = watchParty == null && !inGroup,
                             subtitlePresentation = subtitlePresentation,
                             stats = state.stats,
+                            statsContext = PlaybackStatsContext(
+                                container = state.container,
+                                audioLanguage = trackLanguageDisplayName(
+                                    state.playingAudioLanguage(),
+                                    LocaleFormat.interfaceLocale(),
+                                ),
+                                isPlaying = state.isPlaying,
+                                isPaused = state.isPaused,
+                                hasEnded = state.nextUpVideoEnded,
+                                bufferedAheadSeconds = mediaController?.let {
+                                    (it.bufferedPosition - it.currentPosition).coerceAtLeast(0L) / 1000.0
+                                },
+                            ),
                             playbackPlan = state.playbackPlan,
                             desiredAudioOrdinal = state.desiredAudioOrdinal,
                             desiredAudioConfirmed = state.desiredAudioConfirmed,
@@ -4919,7 +4965,7 @@ private fun TvPlayerOverlays(
             }
         }
 
-        // Remote-control "display_message" toast (top-center), shown a few
+        // Remote command notice or player message (top-center), shown a few
         // seconds regardless of controls visibility.
         if (!isInPictureInPictureMode) remoteMessage?.let { message ->
             Box(
@@ -4929,18 +4975,37 @@ private fun TvPlayerOverlays(
                     .zIndex(10f),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                Box(
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
+                        .widthIn(max = 640.dp)
                         .background(
                             color = Color.Black.copy(alpha = 0.82f),
                             shape = RoundedCornerShape(12.dp),
                         )
                         .padding(horizontal = 24.dp, vertical = 14.dp),
                 ) {
+                    message.notice?.let { notice ->
+                        Text(
+                            text = notice.title.text(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    // The server lets a message run to 2,048 characters.
                     Text(
-                        text = message.textRes?.let { stringResource(it) } ?: tvPlayerMessageText(message.text),
+                        text = message.notice?.text?.text()
+                            ?: message.textRes?.let { stringResource(it) }
+                            ?: tvPlayerMessageText(message.text),
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -5189,4 +5254,11 @@ private fun liftSubtitlesClearOfControls(
         0
     }
     subtitleManager.liftTextCues(subtitleView, liftPx)
+}
+
+/** The playing audio track's language: the title's own track, which a transcode's stream may not name. */
+private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
+    val file = fileVersions.firstOrNull { it.fileId == (selectedFileId ?: mediaFileId) }
+    val ordinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex ?: 0
+    return file?.audioTracks?.getOrNull(ordinal)?.language ?: audioTracks.firstOrNull { it.isSelected }?.language
 }

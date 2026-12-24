@@ -15,6 +15,7 @@ import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.ProfileSectionsV2Api
 import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.network.map
+import org.siloserver.silo.util.wallClockMillis
 
 /**
  * A confirmed change also applies to the last good Home while a refresh is unavailable.
@@ -54,7 +55,7 @@ class HomeLayoutChanges(private val cache: HomeCachePort = NoOpHomeCachePort) {
             val cached = cache.getCachedHomeV2(owner) ?: return
             val arranged = change.arrange(cached.sections)
             if (arranged != cached.sections && artwork == cache.artworkFingerprint()) {
-                cache.cacheHomeV2(arranged, owner, artwork)
+                cache.cacheHomeV2(arranged, owner, artwork, cached.cachedAtMs)
             }
         }
     }
@@ -66,7 +67,7 @@ class HomeLayoutChanges(private val cache: HomeCachePort = NoOpHomeCachePort) {
             _revision.update { it + 1 }
             cache.clearHomeV2(owner)
             // Startup fills an absent Home, maybe from a read that began before the reset.
-            cache.cacheHomeV2(emptyList(), owner)
+            cache.cacheHomeV2(emptyList(), owner, readAtMs = wallClockMillis())
         }
     }
 
@@ -111,6 +112,9 @@ class ProfileHomeLayoutRepository(
         else locksGuard.withLock { libraryLocks.getOrPut(libraryId) { Mutex() } }
 
     internal fun nextUpChanged() = changes.changed()
+
+    /** Home shows rows the saved layout no longer has that way. */
+    internal fun homeOutdated() = changes.changed()
 
     suspend fun hasHiddenRows(owner: AuthScopeSnapshot): Boolean =
         api.settings(owner).getOrNull()?.any { it.hidden } == true

@@ -1511,6 +1511,8 @@ class SiloCastController(
                         serverName = if (isPicked) server.displayName else null,
                         profileId = profileId,
                         profileName = if (isPicked) profileNameProvider(profileId) else null,
+                        userId = serverRegistry.activeAccount.value
+                            ?.takeIf { it.localAccountId == scope.accountId }?.serverUserId,
                         // Metadata warms alongside the connection. Never delay the offer for it.
                         title = if (isPicked) _state.value.launch?.takeIf { it.id == launchId }?.title else null,
                         serverIdentity = server.deploymentIdentity,

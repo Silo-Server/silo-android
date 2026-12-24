@@ -21,6 +21,8 @@ import org.siloserver.silo.model.playback.selectedCandidate
 import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
+import org.siloserver.silo.player.orderTraits
+import org.siloserver.silo.player.subtitleDisplayOrder
 import org.siloserver.silo.tv.ui.navigation.TvSubtitleLaunchSelection
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 import org.siloserver.silo.player.isSubtitleReleaseName
@@ -529,7 +531,12 @@ object TvPlaybackFormatting {
         // `index` values are different spaces; sending either selects the
         // wrong track on files with external subtitles.
         val combined = combinedSubtitleSelectionIndexes(tracks)
-        return orderedSubtitleCatalogOrdinals(tracks, preferredLanguage).map { ordinal ->
+        val order = subtitleDisplayOrder(
+            tracks.map(SubtitleTrack::orderTraits),
+            preferredLanguage,
+            LocaleFormat.interfaceLocale(),
+        )
+        return order.map { ordinal ->
             val track = tracks[ordinal]
             TvSubtitleOption(
                 selectionIndex = combined[ordinal],
@@ -540,78 +547,6 @@ object TvPlaybackFormatting {
                 unplayable = track.isUnplayableSubtitle(),
             )
         }
-    }
-
-    /**
-     * Display-only ordering shared with tvOS: preferred language first, then
-     * language groups alphabetically; within a language prefer text formats,
-     * then full-dialogue, forced, and SDH variants. Original catalog ordinals
-     * travel with every row so combined-space selection identity is unchanged.
-     */
-    internal fun orderedSubtitleCatalogOrdinals(
-        tracks: List<SubtitleTrack>,
-        preferredLanguage: String?,
-    ): List<Int> {
-        if (tracks.size < 2) return tracks.indices.toList()
-        val preferredKey = canonicalSubtitleLanguageKey(preferredLanguage)
-        val namedKeys = tracks
-            .mapNotNull { canonicalSubtitleLanguageKey(it.language) }
-            .distinct()
-            .sortedWith(Comparator<String> { a, b ->
-                when {
-                    a == preferredKey && b != preferredKey -> -1
-                    b == preferredKey && a != preferredKey -> 1
-                    else -> {
-                        val byName = languageDisplayName(a).orEmpty().compareTo(
-                            languageDisplayName(b).orEmpty(),
-                            ignoreCase = true,
-                        )
-                        if (byName != 0) byName else a.compareTo(b)
-                    }
-                }
-            })
-        val groupRanks = namedKeys.withIndex().associate { it.value to it.index }
-        val unknownGroupRank = namedKeys.size
-        return tracks.indices.sortedWith(
-            compareBy<Int> {
-                canonicalSubtitleLanguageKey(tracks[it].language)
-                    ?.let(groupRanks::get) ?: unknownGroupRank
-            }.thenBy { subtitleFormatRank(tracks[it].codec) }
-                .thenBy {
-                    when {
-                        tracks[it].isHearingImpaired() -> 2
-                        tracks[it].forced -> 1
-                        else -> 0
-                    }
-                }
-                .thenBy { if (tracks[it].isDefault) 0 else 1 }
-                .thenBy { it },
-        )
-    }
-
-    private fun subtitleFormatRank(codec: String?): Int {
-        val value = codec?.lowercase(Locale.US)?.takeIf { it.isNotBlank() } ?: return 7
-        return when {
-            value == "srt" || value.contains("subrip") -> 0
-            value.contains("ass") -> 1
-            value.contains("ssa") -> 2
-            value == "vtt" || value.contains("webvtt") -> 3
-            value.contains("mov_text") || value.contains("movtext") || value.contains("tx3g") -> 4
-            value.contains("pgs") || value.contains("hdmv") -> 5
-            value.contains("dvd") || value.contains("vobsub") || value.contains("dvb") -> 6
-            else -> 7
-        }
-    }
-
-    private fun canonicalSubtitleLanguageKey(value: String?): String? {
-        val primary = value
-            ?.trim()
-            ?.lowercase(Locale.US)
-            ?.replace('_', '-')
-            ?.substringBefore('-')
-            ?.takeIf { it.isNotBlank() && it != "und" }
-            ?: return null
-        return languageCodeAliases[primary] ?: primary
     }
 
     /**

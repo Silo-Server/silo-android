@@ -1,5 +1,7 @@
 package org.siloserver.silo.playback
 
+import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.network.PlaybackCommandNames
 import org.siloserver.silo.network.PlaybackRealtimeEvent
 import kotlinx.serialization.json.JsonPrimitive
@@ -8,14 +10,11 @@ import kotlinx.serialization.json.intOrNull
 
 private const val ISSUED_BY_ADMIN = "admin"
 
-/**
- * Shown when an administrator ends the session: a terminate command, or the
- * server's 410 `playback_session_ended`. Apple and web use the same text.
- */
-const val ADMIN_ENDED_PLAYBACK_NOTICE = "An administrator ended this playback session."
+private val PlaybackRealtimeEvent.Command.isFromAdmin: Boolean
+    get() = issuedBy?.trim().equals(ISSUED_BY_ADMIN, ignoreCase = true)
 
-/** Shown when an administrator stops playback. Apple uses the same text. */
-const val ADMIN_STOPPED_PLAYBACK_NOTICE = "An administrator stopped this playback session."
+/** What the player tells the viewer about a remote command: [title] above [text], for [seconds]. */
+data class RemoteCommandNotice(val title: UiText, val text: UiText, val seconds: Int)
 
 /** A resolved player action for a remote command. [Reject] → result status "rejected". */
 sealed interface PlaybackAction {
@@ -23,9 +22,9 @@ sealed interface PlaybackAction {
     data object Unpause : PlaybackAction
     data object TogglePlayPause : PlaybackAction
     data class SeekTo(val positionSeconds: Double) : PlaybackAction
-    data class ShowMessage(val message: String) : PlaybackAction
+    data class ShowMessage(val notice: RemoteCommandNotice) : PlaybackAction
     /** [notice] tells the viewer why playback ended; set only when an administrator stopped it. */
-    data class Stop(val notice: String? = null) : PlaybackAction
+    data class Stop(val notice: UiText? = null) : PlaybackAction
     /** Re-select the audio track at this UI-list index (== the server's audio_track_index). */
     data class SetAudioTrack(val index: Int) : PlaybackAction
     /** Re-select the subtitle track at this index; -1 disables subtitles. */
@@ -60,8 +59,9 @@ fun decidePlaybackAction(command: PlaybackRealtimeEvent.Command): PlaybackAction
             ?.takeIf { !it.isString }
             ?.doubleOrNull
             ?.takeIf { it.isFinite() }
-    fun string(key: String): String? =
-        (command.payload[key] as? JsonPrimitive)?.let { if (it.isString) it.content else null }
+    fun text(key: String): UiText? =
+        (command.payload[key] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }
+            ?.let { UiText.Raw(it.content) }
     // Integer tokens only: a quoted number is NOT a valid index.
     fun int(key: String): Int? =
         (command.payload[key] as? JsonPrimitive)
@@ -69,12 +69,8 @@ fun decidePlaybackAction(command: PlaybackRealtimeEvent.Command): PlaybackAction
             ?.intOrNull
     // Only an administrator's stop explains itself, preferring the admin's own
     // message when the command carries one (as Apple and web do).
-    fun adminNotice(default: String): String? =
-        if (command.issuedBy?.trim()?.equals(ISSUED_BY_ADMIN, ignoreCase = true) == true) {
-            string("message")?.takeIf(String::isNotBlank) ?: default
-        } else {
-            null
-        }
+    fun adminNotice(default: SharedString): UiText? =
+        if (command.isFromAdmin) text("message") ?: UiText.Key(default) else null
 
     return when (command.name) {
         PlaybackCommandNames.Pause -> PlaybackAction.Pause
@@ -84,10 +80,19 @@ fun decidePlaybackAction(command: PlaybackRealtimeEvent.Command): PlaybackAction
             // R3: the issuer may send any of these spellings.
             (double("position_seconds") ?: double("position") ?: double("seconds"))
                 ?.let { PlaybackAction.SeekTo(it) } ?: PlaybackAction.Reject
-        PlaybackCommandNames.DisplayMessage ->
-            string("message")?.let { PlaybackAction.ShowMessage(it) } ?: PlaybackAction.Reject
-        PlaybackCommandNames.Stop -> PlaybackAction.Stop(adminNotice(ADMIN_STOPPED_PLAYBACK_NOTICE))
-        PlaybackCommandNames.Terminate -> PlaybackAction.Stop(adminNotice(ADMIN_ENDED_PLAYBACK_NOTICE))
+        PlaybackCommandNames.DisplayMessage -> {
+            val defaultTitle =
+                if (command.isFromAdmin) SharedString.PlayerAdminMessageTitle else SharedString.PlayerServerMessageTitle
+            PlaybackAction.ShowMessage(
+                RemoteCommandNotice(
+                    title = text("title") ?: UiText.Key(defaultTitle),
+                    text = text("message") ?: UiText.Key(SharedString.PlayerServerMessage),
+                    seconds = if (command.isFromAdmin) 10 else 8,
+                ),
+            )
+        }
+        PlaybackCommandNames.Stop -> PlaybackAction.Stop(adminNotice(SharedString.PlayerAdminStopped))
+        PlaybackCommandNames.Terminate -> PlaybackAction.Stop(adminNotice(SharedString.PlayerAdminEnded))
         PlaybackCommandNames.SetAudioTrack ->
             // The server's convention for "set audio by index" elsewhere is
             // `audio_track_index`; accept a bare `index` alias too.
@@ -103,5 +108,33 @@ fun decidePlaybackAction(command: PlaybackRealtimeEvent.Command): PlaybackAction
         // Everything we don't advertise (incl. set_volume, play_media) is
         // rejected rather than silently no-op'd.
         else -> PlaybackAction.Reject
+    }
+}
+
+/**
+ * Tells the viewer that an administrator paused, resumed or moved their
+ * playback; null for anyone else's command, such as their own remote. [paused]
+ * is the player's state once [action] was applied, which names a toggle.
+ */
+fun adminTransportNotice(
+    command: PlaybackRealtimeEvent.Command,
+    action: PlaybackAction,
+    paused: Boolean,
+): RemoteCommandNotice? {
+    if (!command.isFromAdmin) return null
+    fun notice(title: SharedString, text: SharedString, seconds: Int) =
+        RemoteCommandNotice(UiText.Key(title), UiText.Key(text), seconds)
+    val leftPaused = when (action) {
+        PlaybackAction.Pause -> true
+        PlaybackAction.Unpause -> false
+        PlaybackAction.TogglePlayPause -> paused
+        is PlaybackAction.SeekTo ->
+            return notice(SharedString.PlayerAdminSeekedTitle, SharedString.PlayerAdminSeeked, seconds = 5)
+        else -> return null
+    }
+    return if (leftPaused) {
+        notice(SharedString.PlayerAdminPausedTitle, SharedString.PlayerAdminPaused, seconds = 6)
+    } else {
+        notice(SharedString.PlayerAdminResumedTitle, SharedString.PlayerAdminResumed, seconds = 6)
     }
 }

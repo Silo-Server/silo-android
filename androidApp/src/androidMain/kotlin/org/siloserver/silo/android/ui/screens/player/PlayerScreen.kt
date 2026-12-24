@@ -88,6 +88,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
+import org.siloserver.silo.common.player.reportsOwnPlayWhenReady
 import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
 import org.siloserver.silo.android.cast.GOOGLE_CAST_LEGACY_SEEK_INTERVALS
 import androidx.media3.common.VideoSize
@@ -103,6 +104,7 @@ import org.siloserver.silo.common.player.ActivePlayerHolder
 import org.siloserver.silo.common.player.streamMayTakeLocalRoute
 import org.siloserver.silo.common.player.AudioCapabilityManager
 import org.siloserver.silo.common.player.SiloPlaybackService
+import org.siloserver.silo.common.player.clearFailedSessionStream
 import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.DisplayHdrProbe
 import org.siloserver.silo.common.player.playbackDisplayId
@@ -178,8 +180,10 @@ import org.siloserver.silo.android.cast.SiloCastButton
 import org.siloserver.silo.android.cast.SiloCastOverlay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToInt
 import org.koin.compose.koinInject
@@ -284,6 +288,8 @@ fun PlayerScreen(
     libraryId: Int? = null,
     initialFileId: Int? = null,
     initialVersionChosen: Boolean = false,
+    /** The viewer's choice between the copy saved on this device and the stream; null when not asked. */
+    source: PlaySource? = null,
     initialQuality: String? = null,
     initialAudioTrackIndex: Int? = null,
     initialSubtitleTrackIndex: Int? = null,
@@ -911,6 +917,14 @@ fun PlayerScreen(
         }
     }
 
+    // A failed skip or reload leaves the last stream on the player, sound and
+    // all. Collected, because composition stops while the phone is locked.
+    LaunchedEffect(sessionPlayer, videoBackend) {
+        viewModel.uiState.map { it.error != null }.distinctUntilChanged().collect { failed ->
+            if (failed) clearFailedSessionStream(sessionPlayer, videoBackend?.activeMountInstanceId)
+        }
+    }
+
     // While a cast session is live, opening ANY item routes it to the receiver:
     // once the local player knows its file id, stage a cast session for it
     // (idempotent — castState.fileId flips to the staged file, ending the loop).
@@ -931,6 +945,7 @@ fun PlayerScreen(
     // locally (the dongle is now the surface). On disconnect, resume where the
     // remote left off (Fix 6: getLastPosition).
     LaunchedEffect(castState.isConnected) {
+        viewModel.castOwnsPlayback = castState.isConnected
         if (castState.isConnected && !wasCasting) {
             wasCasting = true
             viewModel.remotePause()
@@ -1068,6 +1083,7 @@ fun PlayerScreen(
         if (inRoom) return@LaunchedEffect
         if (!viewModel.claimInitialRouteLoad()) return@LaunchedEffect
         viewModel.attachShuffle(shuffleId)
+        source?.let { viewModel.choosePlaySource(it, contentId, initialFileId) }
         remotePlayback?.let { viewModel.continueUnattended(it.autoAdvances) }
         viewModel.loadContent(
             libraryId = libraryId,
@@ -1081,6 +1097,7 @@ fun PlayerScreen(
             routeResumePositionSeconds = resumePositionOverride,
             suppressResumeRewind = remotePlayback != null,
             remoteAttempt = remotePlayback?.attempt,
+            subtitlePicked = remotePlayback?.subtitlePicked != false,
             preservePaused = remotePlayback?.paused,
             playIntent = true,
         )
@@ -1474,7 +1491,29 @@ fun PlayerScreen(
                         ) controller.playWhenReady = committed
                         return
                     }
-                    val party = watchParty ?: return
+                    val party = watchParty
+                    if (party == null) {
+                        // Play must act on what the player is really doing with
+                        // this screen's stream. A screen being replaced stops
+                        // its own, and that says nothing about this one.
+                        // A group plays on when this device loses its sound:
+                        // the remote engine keeps that, and it is no pause.
+                        val lostSoundInGroup = !provenance.shouldReconcile &&
+                            devices.state.value.isGroupedOn(viewModel.uiState.value.contentId)
+                        if (provenance.isOutside && !lostSoundInGroup && !exitRequested && reportsOwnPlayWhenReady(
+                                player = activePlayerHolder.player.value,
+                                playWhenReady = playWhenReady,
+                                hasMounted = viewModel.mountedSubtitleMount.value != null,
+                                activeMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                            )
+                        ) {
+                            viewModel.onOutsidePlayPause(
+                                paused = !playWhenReady,
+                                byViewer = provenance.shouldReconcile,
+                            )
+                        }
+                        return
+                    }
                     // Audio focus loss and a noisy route pause this device
                     // only. The room hears nothing until the viewer resumes.
                     if (!playWhenReady &&
@@ -1536,7 +1575,8 @@ fun PlayerScreen(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     viewModel.onBufferingChanged(playbackState == Player.STATE_BUFFERING)
                     if (watchParty != null) sampleRoomEngine(controller)
-                    if (playbackState == Player.STATE_ENDED) {
+                    // Play on a player with nothing queued also ends at once.
+                    if (playbackState == Player.STATE_ENDED && controller.mediaItemCount > 0) {
                         clearTouchLock()
                         viewModel.onPlayingChanged(false)
                         // F2 fallback: surface (or upgrade) the Up Next card if
@@ -2040,38 +2080,38 @@ fun PlayerScreen(
                 PlayerLoadingSpinner(modifier = Modifier.align(Alignment.Center))
             }
         } else if (uiState.error != null) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.padding(32.dp),
-                ) {
-                    Text(
-                        text = uiState.error?.text() ?: stringResource(CommonR.string.player_error_unknown),
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyLarge,
+            val error = uiState.error
+            PlayerErrorView(
+                message = error?.text() ?: stringResource(CommonR.string.player_error_unknown),
+                actions = when {
+                    // A fresh probe and reload, or an attempt that skips the probe.
+                    uiState.serverUnreachable -> listOf(
+                        PlayerErrorAction(stringResource(CommonR.string.common_retry), viewModel::retryServerReachability),
+                        PlayerErrorAction(
+                            stringResource(CommonR.string.player_tryAnyway),
+                            viewModel::playIgnoringServerReachability,
+                        ),
                     )
-                    // Server-unreachable gets Retry (fresh probe + reload) plus a
-                    // Try Anyway escape hatch; generic errors keep the bare message.
-                    if (uiState.serverUnreachable) {
-                        Button(onClick = { viewModel.retryServerReachability() }) {
-                            Text(stringResource(CommonR.string.common_retry))
-                        }
-                        OutlinedButton(onClick = { viewModel.playIgnoringServerReachability() }) {
-                            Text(stringResource(CommonR.string.player_tryAnyway))
-                        }
-                    }
+                    // The chosen download is gone: streaming starts only on the viewer's word.
+                    error == PlayerViewModel.DOWNLOAD_REMOVED_MESSAGE -> listOf(
+                        PlayerErrorAction(
+                            stringResource(CommonR.string.detail_offlineChoice_stream),
+                            viewModel::streamRemovedDownload,
+                        ),
+                    )
                     // Silo rule 5: a Direct-only device that cannot play offers the one-tap switch.
-                    if (uiState.error is PlayerMessage.DirectUnavailable) {
-                        Button(onClick = { viewModel.switchToAutomatic() }) {
-                            Text(stringResource(CommonR.string.player_error_switchToAutomatic))
-                        }
-                    }
-                }
-            }
+                    error is PlayerMessage.DirectUnavailable -> listOf(
+                        PlayerErrorAction(
+                            stringResource(CommonR.string.player_error_switchToAutomatic),
+                            viewModel::switchToAutomatic,
+                        ),
+                    )
+                    error == uiState.finalError || error == PlayerViewModel.DAMAGED_VIDEO -> emptyList()
+                    else -> listOf(PlayerErrorAction(stringResource(CommonR.string.common_retry), viewModel::retry))
+                },
+                onGoBack = { exitPlayer() },
+                onOpenPartyPanel = if (inRoom) ({ partyPanelVisible = true }) else null,
+            )
         } else {
             val controller = mediaController
             val videoGravity by viewModel.videoGravity.collectAsState()

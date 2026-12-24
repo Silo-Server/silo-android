@@ -50,6 +50,8 @@ class RemotePlaybackIdentityManager(
         val serverIdentity: String? = null,
         val profileId: String,
         val profileName: String?,
+        /** The server's user ID for the phone's account, when it sent one. */
+        val userId: String? = null,
         val controllerDeviceId: String,
         val controllerDeviceName: String?,
         val expiresAtEpochMs: Long,
@@ -67,6 +69,8 @@ class RemotePlaybackIdentityManager(
         val active = activeIdentity ?: return false
         return AndroidServerRegistry.serverIdsMatch(active.serverId, offer.serverId) &&
             active.profileId == offer.profileId &&
+            // The phone may have changed account since; both can have the same profile ID.
+            RemotePlaybackOwnIdentityPolicy.canBeSameAccount(active.userId, offer.userId) &&
             active.controllerDeviceId == controllerDeviceId
     }
 
@@ -195,6 +199,7 @@ class RemotePlaybackIdentityManager(
                                 serverIdentity = offer.serverIdentity?.trim()?.takeIf { it.isNotEmpty() },
                                 profileId = profileId,
                                 profileName = offer.profileName,
+                                userId = offer.userId,
                                 controllerDeviceId = controllerDeviceId,
                                 controllerDeviceName = controllerDeviceName,
                                 expiresAtEpochMs = expiresAtMs,

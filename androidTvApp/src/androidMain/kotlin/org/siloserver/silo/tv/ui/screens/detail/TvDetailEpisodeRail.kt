@@ -601,16 +601,6 @@ private fun TvDetailEpisodeCard(
             ),
         verticalArrangement = Arrangement.spacedBy(if (usesSeriesGeometry) SeriesStillToCaption else 9.dp),
     ) {
-        TvMediaCardContextMenu(
-            expanded = menuExpanded,
-            onDismiss = { menuExpanded = false },
-            actions = actions,
-            isPlayed = episode.userData?.played == true,
-            isFavorite = isFavorite,
-            isInWatchlist = false,
-            isNotInterested = null,
-        )
-
         // Still
         Box(
             modifier = Modifier
@@ -633,6 +623,17 @@ private fun TvDetailEpisodeCard(
                     },
                 ),
         ) {
+            // In the still box: an open menu adds an empty child, which the spaced Column would add a gap for.
+            TvMediaCardContextMenu(
+                expanded = menuExpanded,
+                onDismiss = { menuExpanded = false },
+                actions = actions,
+                isPlayed = episode.userData?.played == true,
+                isFavorite = isFavorite,
+                isInWatchlist = false,
+                isNotInterested = null,
+            )
+
             SpoilerImage(
                 url = episode.stillUrl,
                 thumbhash = episode.stillThumbhash,

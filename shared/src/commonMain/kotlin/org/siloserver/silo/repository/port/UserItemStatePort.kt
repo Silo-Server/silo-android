@@ -58,10 +58,10 @@ interface UserItemStatePort {
     suspend fun resolve(handle: OutboxHandle, outcome: WriteOutcome)
 
     /**
-     * Records a local position only (the audiobook player's whole-book resume
-     * snapshot, read back by [localPositionForContent]). Nothing is queued for
-     * the server and it never overrides the server's answer on cards or detail.
-     * No-op on the default port.
+     * Records a local position only: an audiobook download opened offline whose
+     * file isn't known to be the whole book. Nothing is queued for the server
+     * and it never overrides the server's answer on cards or detail. Read back
+     * by [localPositionForContent]. No-op on the default port.
      */
     suspend fun recordPosition(
         contentId: String,
@@ -72,9 +72,10 @@ interface UserItemStatePort {
     }
 
     /**
-     * Records a downloaded (local-file) playback position and queues it for the
-     * server with its event time, only while the captured playback identity is
-     * still current. Streaming never calls this: its session reports progress.
+     * Records a position the server doesn't get from a playback session, and
+     * queues it with its event time, only while the captured playback identity
+     * is still current: downloaded (local-file) playback, and every audiobook,
+     * whose whole-book place no session reports. Streamed video never calls this.
      * [eventTimeMs] is when the sample was taken (default: now). Samples from one
      * playback run, identified by [runStartedAtMs], coalesce to the latest; each
      * run's last sample is sent, so a finished offline watch reaches the server
@@ -105,13 +106,19 @@ interface UserItemStatePort {
     suspend fun localPosition(contentId: String, fileId: Int, includeSent: Boolean = false): Double? = null
 
     /**
-     * The newest locally-recorded position across all files of a content item.
-     * For content-level resume (e.g. audiobooks) where the playing file id isn't
-     * known yet at resume time. Without [includeSent], positions the server has
-     * (or may have) are left out, so online the server's answer stands over
-     * them. No-op (null) on the default port.
+     * The newest locally-recorded position across all files of a content item,
+     * with when it was taken and whether the server acknowledged it. For
+     * content-level resume (audiobooks), where the playing file id isn't known
+     * yet and a place the server holds may be newer. No-op (null) on the
+     * default port.
      */
-    suspend fun localPositionForContent(contentId: String, includeSent: Boolean = false): Double? = null
+    suspend fun localPositionForContent(contentId: String): LocalPlaybackProgress? = null
+
+    /**
+     * The book's detail showed [place], or a newer one: from then on a missing
+     * one means it was cleared. A new sample starts over.
+     */
+    suspend fun markSeenOnServer(contentId: String, place: LocalPlaybackProgress) {}
 
     /**
      * The download playback position for a content item that is still waiting to
@@ -243,12 +250,15 @@ interface UserItemStatePort {
  * [watchedPending] is true while the server has not acknowledged the local
  * [watched] value yet (an unresolved watched op is still in the outbox). The
  * projection row outlives the acknowledgement, so a [watched] value alone does
- * not say whether the server's episode counts already reflect it.
+ * not say whether the server's episode counts already reflect it, or whether
+ * the title was played somewhere since. [watchedAtMs] is when it was marked, to
+ * compare with when the server was read.
  */
 data class LocalContentState(
     val watched: Boolean?,
     val favorite: Boolean?,
     val watchedPending: Boolean = false,
+    val watchedAtMs: Long? = null,
 )
 
 /** Local per-file track choices; null fields mean "no local override". */
@@ -262,6 +272,15 @@ data class LocalPlaybackProgress(
     val fileId: Int,
     val positionSeconds: Double,
     val durationSeconds: Double?,
+    /** When the position was taken, by this device's clock. */
+    val sampledAtMs: Long = 0L,
+    /**
+     * The server accepted this very sample, which doesn't mean it kept it.
+     * This and [seenOnServer] are set only by [UserItemStatePort.localPositionForContent].
+     */
+    val acknowledged: Boolean = false,
+    /** [UserItemStatePort.markSeenOnServer] was called for it since. */
+    val seenOnServer: Boolean = false,
 )
 
 /**

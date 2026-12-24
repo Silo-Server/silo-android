@@ -20,6 +20,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -179,7 +180,10 @@ class DownloadWorker(
             val captured = authorities.snapshotDurableLoginAuthority() ?: return@withContext Result.retry()
             if (!downloadWorkMatchesOwner(inputData.getString(KEY_LOGIN_ID), inputData.getString(KEY_ORIGIN),
                 inputData.getString(KEY_DEVICE_ID), serverId, profileId, captured, devices?.current()?.id,
-                accountId = inputData.getString(KEY_ACCOUNT_ID))) return@withContext Result.failure()
+                accountId = inputData.getString(KEY_ACCOUNT_ID))) {
+                val settled = failForItsOwner(downloadId, serverId, profileId, fileId, captured)
+                return@withContext if (settled) Result.failure() else Result.retry()
+            }
             transferAuthority = captured
         }
         if (gate.blocked() != null) return@withContext Result.retry()
@@ -261,7 +265,9 @@ class DownloadWorker(
                         checkNotNull(row.revision)
                     }
                     is ApiResult.NetworkError -> return@withContext Result.retry()
-                    is ApiResult.Error -> return@withContext if (downloadStatusReportOutcome(result) == DownloadStatusReportOutcome.RetryLater) Result.retry() else Result.failure()
+                    is ApiResult.Error -> return@withContext endOrRetry(
+                        downloadEntryState(result), downloadId, serverId, profileId, fileId, activeUri,
+                    )
                 }
             var transferStartedAtMs = 0L
             // Resume state (survives process death + WorkManager retries): the partial's
@@ -309,11 +315,8 @@ class DownloadWorker(
                 }
                 // The v2 file route answers one bare `conflict` problem for every
                 // non-active state: still preparing, cancelled, failed, revoked,
-                // or an artifact that is not ready yet. The body carries no code
-                // that separates them, so a 409 is always treated as "not ready
-                // yet": keep the partial and use the bounded preparing retry. A
-                // row that is truly gone hits the retry cap and fails then; the
-                // registry refresh removes it from the UI long before that.
+                // or an artifact that is not ready yet. The handler below asks
+                // the registry which of them it is.
                 if (response.status == HttpStatusCode.Conflict) throw DownloadPreparingException()
                 downloadHttpStatusFailure(response.status)?.let { throw it }
 
@@ -323,6 +326,9 @@ class DownloadWorker(
                     rangeInfo != null && rangeInfo.start == resumeFrom
 
                 if (response.status == HttpStatusCode.PartialContent && !resuming) throw IOException("unusable partial download response")
+                // A file sent from its start replaces the partial, whose bytes must not
+                // take the room it needs under the storage limit.
+                if (!resuming && resumeFrom > 0) ownedWrite { storage.deleteUri(resumeUri!!) }
                 val size = if (resuming) rangeInfo!!.total else response.headers["Content-Length"]?.toLongOrNull()
                 checkSpace(size ?: -1L, if (resuming) resumeFrom else 0L, if (size == null) 1 else 0)
                 DownloadStorageLimit.markWaiting(downloadId, false)
@@ -345,7 +351,7 @@ class DownloadWorker(
                         catalogFileName = fileName,
                         contentDisposition = response.headers["Content-Disposition"],
                     )
-                    val fresh = ownedWrite { storage.prepareWrite(serverId, accountId, profileId, fileId, resolvedFileName, container, mediaType) }
+                    val fresh = ownedWrite { savingFile { storage.prepareWrite(serverId, accountId, profileId, fileId, resolvedFileName, container, mediaType) } }
                     activeUri = fresh.uriString
                     total = response.headers["Content-Length"]?.toLongOrNull() ?: -1L
                     written = 0L
@@ -387,7 +393,7 @@ class DownloadWorker(
                                 // Push progress into the shared repo so any
                                 // currently-foregrounded UI re-renders without
                                 // a round-trip GET /downloads.
-                                if (uiPushAllowed(serverId, profileId)) repository.recordForFile(fileId)?.let { existing ->
+                                if (uiPushAllowed(serverId, profileId)) repository.record(downloadId)?.let { existing ->
                                     repository.upsertLocal(
                                         existing.copy(
                                             bytesSent = written,
@@ -420,7 +426,7 @@ class DownloadWorker(
             // The enqueuer wrote title + poster; only status, size, final URI
             // and the (now moot) resume validator change here.
             ownedWrite {
-                val finalUri = storage.completeWrite(pendingUri)
+                val finalUri = savingFile { storage.completeWrite(pendingUri) }
                 writeSidecarStatus(
                     serverId, profileId, fileId,
                     status = org.siloserver.silo.model.download.DownloadStatus.Completed.wire,
@@ -441,8 +447,8 @@ class DownloadWorker(
             // Only while the cached row still describes the bytes just fetched: a
             // refresh may already hold a replacement revision, which stays as-is.
             if (uiPushAllowed(serverId, profileId)) {
-                repository.recordForFile(fileId)
-                    ?.takeIf { it.id == downloadId && (it.revision == null || it.revision == revision) }
+                repository.record(downloadId)
+                    ?.takeIf { it.revision == null || it.revision == revision }
                     ?.let { existing ->
                         repository.upsertLocal(
                             existing.withWorkerStatus(DownloadStatus.Completed.wire, bytesSent = finalBytes, fileSize = finalBytes)
@@ -460,8 +466,7 @@ class DownloadWorker(
             DownloadStorageLimit.markWaiting(downloadId, true)
             Result.retry()
         } catch (e: DownloadOwnerChanged) {
-            // Preserve the original owner's partial; a new login cannot resume it.
-            Result.failure()
+            throw e // Caught below, with those the handlers here throw.
         } catch (e: CancellationException) {
             // Worker stopped — user cancel (notification action /
             // DownloadEnqueuer.cancel → cancelAllWorkByTag) or a
@@ -491,27 +496,17 @@ class DownloadWorker(
             }
             throw e
         } catch (e: DownloadPreparingException) {
-            // Server is still building the remux/transcode artifact. No bytes
-            // reached disk (we never got past the range GET), so there is
-            // nothing to clean up and the sidecar stays as-is. Bound the wait:
-            // a genuinely stuck prepare eventually fails instead of retrying
-            // forever. The server keeps any finished artifact, so a manual retry
-            // after this cap finds it `ready` and downloads instantly.
-            if (runAttemptCount >= MAX_PREPARE_ATTEMPTS) {
-                Log.w(TAG, "doWork prepare gave up id=$downloadId after $runAttemptCount attempts")
-                DiagnosticsDownloadLogger.error("download preparation failed")
-                failPermanently(e, downloadId, serverId, profileId, fileId, activeUri)
-            } else {
-                Log.i(TAG, "doWork preparing id=$downloadId attempt=$runAttemptCount → retry (awaiting ready)")
-                DiagnosticsDownloadLogger.event("download waiting for preparation")
-                Result.retry()
-            }
+            // No bytes reached disk (we never got past the range GET), so there
+            // is nothing to clean up and the sidecar stays as-is while the server
+            // builds the remux/transcode artifact.
+            awaitPreparation(downloadId, serverId, profileId, fileId, activeUri)
         } catch (e: IOException) {
             if (isDiskFullError(e)) {
                 // Disk full — retrying can never succeed while the partial
                 // itself squats on the remaining space. Fail permanently so
                 // the bytes are released and the user sees the failure.
-                failPermanently(e, downloadId, serverId, profileId, fileId, activeUri)
+                Log.e(TAG, "doWork fatal id=$downloadId", e)
+                failPermanently(DownloadFailure.of(e), downloadId, serverId, profileId, fileId, activeUri)
             } else {
                 // Transient — let WorkManager retry. KEEP the partial bytes + the
                 // persisted localUri/validator so the retry RESUMES via HTTP Range
@@ -521,15 +516,20 @@ class DownloadWorker(
                 Result.retry()
             }
         } catch (e: Throwable) {
-            if (authorities != null && transferAuthority != authorities.snapshotDurableLoginAuthority()) return@withContext Result.failure()
+            if (authorities != null && transferAuthority != authorities.snapshotDurableLoginAuthority()) throw DownloadOwnerChanged()
             if (downloadAuthFailureIsRetriable(e)) {
                 Log.i(TAG, "doWork auth unavailable id=$downloadId")
                 DiagnosticsDownloadLogger.event("download auth unavailable")
                 Result.retry()
             } else {
-                failPermanently(e, downloadId, serverId, profileId, fileId, activeUri)
+                Log.e(TAG, "doWork fatal id=$downloadId", e)
+                failPermanently(failureReason(e, downloadId, fileId), downloadId, serverId, profileId, fileId, activeUri)
             }
         }
+        } catch (_: DownloadOwnerChanged) {
+            // Someone else is using the app now. The partial stays, and the next
+            // attempt either continues for the same owner or fails the row for them.
+            Result.retry()
         } finally {
             budget.close()
             lifetimeLease.close()
@@ -620,23 +620,108 @@ class DownloadWorker(
         }
     }
 
-    /** Permanent failure — clean up local file and let the user retry manually. */
+    /**
+     * What to do about a file the server isn't serving yet. An entry it gave up
+     * on (its preparation failed, or an administrator cancelled it) ends here
+     * instead of being asked for until the cap.
+     */
+    private suspend fun awaitPreparation(downloadId: String, serverId: String, profileId: String, fileId: Int, activeUri: String?): Result {
+        val state = downloadEntryState(repository.resolveTransferRecord(downloadId, fileId, transferAuthority))
+        if (state == DownloadEntryState.Pending && runAttemptCount >= MAX_PREPARE_ATTEMPTS) {
+            // Bound the wait for an entry that never resolves. The server keeps any
+            // finished artifact, so a retry after this cap finds it `ready` and
+            // downloads at once.
+            Log.w(TAG, "doWork prepare gave up id=$downloadId after $runAttemptCount attempts")
+            DiagnosticsDownloadLogger.error("download preparation failed")
+            return failPermanently(DownloadFailure.ServerFailed, downloadId, serverId, profileId, fileId, activeUri)
+        }
+        Log.i(TAG, "doWork preparing id=$downloadId attempt=$runAttemptCount state=$state")
+        if (state == DownloadEntryState.Pending) DiagnosticsDownloadLogger.event("download waiting for preparation")
+        return endOrRetry(state, downloadId, serverId, profileId, fileId, activeUri)
+    }
+
+    private suspend fun endOrRetry(
+        state: DownloadEntryState,
+        downloadId: String,
+        serverId: String,
+        profileId: String,
+        fileId: Int,
+        activeUri: String?,
+    ): Result = when (state) {
+        DownloadEntryState.Pending -> Result.retry()
+        DownloadEntryState.Revoked -> Result.failure()
+        is DownloadEntryState.Ended -> failPermanently(state.failure, downloadId, serverId, profileId, fileId, activeUri)
+    }
+
+    /** Why [e] ended the transfer. A file is also missing when its preparation was cancelled, which only the registry says. */
+    private suspend fun failureReason(e: Throwable, downloadId: String, fileId: Int): DownloadFailure {
+        val failure = DownloadFailure.of(e)
+        if (failure != DownloadFailure.NotFound) return failure
+        val state = downloadEntryState(repository.resolveTransferRecord(downloadId, fileId, transferAuthority))
+        return (state as? DownloadEntryState.Ended)?.failure ?: failure
+    }
+
+    /**
+     * Ends a job whose owner is not the one using the app ([current]): someone
+     * switched the profile or the account, or the owner signed in again. This
+     * transfer can't send the owner's credentials, and nothing else starts it, so
+     * the row it was queued for fails and offers them Retry. Its partial stays for
+     * that Retry. False when the user changed again meanwhile: look again later.
+     */
+    private suspend fun failForItsOwner(
+        downloadId: String,
+        serverId: String,
+        profileId: String,
+        fileId: Int,
+        current: DurableLoginAuthority,
+    ): Boolean {
+        val signedInAgain = downloadBelongsToScope(serverId, accountId, profileId, current)
+        val failure = if (signedInAgain) DownloadFailure.Unauthorized else DownloadFailure.Generic
+        val jobRevision = inputData.getInt(KEY_REVISION, 0)
+        Log.w(TAG, "doWork owner left id=$downloadId signedInAgain=$signedInAgain")
+        val markFailed: suspend () -> Boolean = {
+            metadataStore.updateSidecarIf(
+                serverId, accountId, profileId, fileId,
+                matches = {
+                    it.record.id == downloadId && !it.record.statusEnum().hasEnded() &&
+                        (jobRevision == 0 || it.record.revision == null || it.record.revision == jobRevision)
+                },
+            ) {
+                it.copy(
+                    record = it.record.withWorkerStatus(DownloadStatus.Failed.wire),
+                    failureCode = failure.code,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            }
+            true
+        }
+        return try {
+            if (transitions == null) markFailed()
+            else transitions.withCurrentGeneration(current.scope.identityGeneration) { markFailed() } ?: false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "could not fail the row id=$downloadId", e)
+            false
+        }
+    }
+
+    /** Permanent failure — clean up the local file, save why, and let the user retry. */
     private suspend fun failPermanently(
-        e: Throwable,
+        failure: DownloadFailure,
         downloadId: String,
         serverId: String,
         profileId: String,
         fileId: Int,
         activeUri: String?,
     ): Result {
-        Log.e(TAG, "doWork fatal id=$downloadId", e)
         DiagnosticsDownloadLogger.error("download failed")
         // Delete by scope+fileId so a partial from any attempt is cleaned up
         // even if this attempt failed before activeUri was assigned.
         runCatching { ownedWrite { storage.delete(serverId, accountId, profileId, fileId); true } }
         runCatching { DownloadStatusWorker.cancel(appContext, downloadId) }
         // Best-effort: publish failed state into the repo + sidecar.
-        val record = if (uiPushAllowed(serverId, profileId)) repository.recordForFile(fileId) else null
+        val record = if (uiPushAllowed(serverId, profileId)) repository.record(downloadId) else null
         if (record != null) {
             repository.upsertLocal(
                 record.withWorkerStatus(
@@ -652,6 +737,7 @@ class DownloadWorker(
             bytesSent = 0,
             fileSize = 0,
             localUri = activeUri,
+            failure = failure,
         )
         return Result.failure()
     }
@@ -673,8 +759,14 @@ class DownloadWorker(
         fileName: String? = null,
         // null = keep existing; "" = clear (download finished/failed); else set.
         resumeValidator: String? = null,
+        failure: DownloadFailure? = null,
     ) {
-        ownedWrite { writeSidecarStatus(serverId, profileId, fileId, status, bytesSent, fileSize, localUri, fileName, resumeValidator); true }
+        ownedWrite {
+            writeSidecarStatus(
+                serverId, profileId, fileId, status, bytesSent, fileSize, localUri, fileName, resumeValidator, failure = failure,
+            )
+            true
+        }
     }
 
     /** The sidecar write itself; callers wrap it in [ownedWrite]. */
@@ -689,6 +781,7 @@ class DownloadWorker(
         fileName: String? = null,
         resumeValidator: String? = null,
         revision: Int? = null,
+        failure: DownloadFailure? = null,
     ) {
         val existing = metadataStore.readSidecar(serverId, accountId, profileId, fileId) ?: return
         metadataStore.writeSidecar(
@@ -706,6 +799,8 @@ class DownloadWorker(
                     resumeValidator.isBlank() -> null
                     else -> resumeValidator
                 },
+                // Any other status is a new attempt, which clears the old reason.
+                failureCode = failure?.code,
                 updatedAtMs = System.currentTimeMillis(),
             ),
         )
@@ -776,6 +871,7 @@ class DownloadWorker(
         const val KEY_BYTES_WRITTEN = "bytes"
         const val KEY_TOTAL_BYTES = "total"
 
+        private const val TAG_PREFIX = "download_"
         private const val BUFFER_BYTES = 64 * 1024
 
         /** Idle (socket) timeout for the streaming download. The total-request
@@ -784,17 +880,21 @@ class DownloadWorker(
 
         /**
          * Max WorkManager attempts to spend waiting on a `preparing` artifact
-         * (409 from the file route) before failing. With [PREPARE_BACKOFF_SECONDS]
-         * linear backoff this is roughly `MAX_PREPARE_ATTEMPTS × backoff` of
-         * polling (~15 min at the defaults) — enough for a typical transcode,
-         * bounded so a stuck prepare doesn't retry forever.
+         * (409 from the file route) before failing. WorkManager's linear backoff
+         * grows by [PREPARE_BACKOFF_SECONDS] with each attempt, so this is close
+         * to four hours in all, bounded so a stuck prepare doesn't retry forever.
          */
         private const val MAX_PREPARE_ATTEMPTS = 30
         private const val PREPARE_BACKOFF_SECONDS = 30L
 
         private val deviceBudget = DownloadBudget()
 
-        fun tagFor(downloadId: String): String = "download_$downloadId"
+        fun tagFor(downloadId: String): String = "$TAG_PREFIX$downloadId"
+
+        /** The download a transfer job's [tag] names, or null for any other tag. */
+        internal fun downloadIdFromTag(tag: String): String? =
+            tag.takeIf { it.startsWith(TAG_PREFIX) }?.removePrefix(TAG_PREFIX)
+
         private fun notificationIdFor(downloadId: String): Int =
             // Stable per download, avoids collisions across concurrent workers.
             ("dl_$downloadId").hashCode() and 0x7FFFFFFF
@@ -822,7 +922,7 @@ class DownloadWorker(
             loginId: String? = null,
             origin: String? = null,
             revision: Int? = null,
-        ) {
+        ): Operation {
             val data = workDataOf(
                 KEY_REVISION to (revision ?: 0),
                 KEY_DEVICE_ID to deviceId,
@@ -859,7 +959,7 @@ class DownloadWorker(
                 .addTag(tagFor(downloadId))
                 .build()
             Log.i(TAG, "enqueue id=$downloadId fileId=$fileId wifiOnly=$wifiOnly")
-            WorkManager.getInstance(context)
+            return WorkManager.getInstance(context)
                 .enqueueUniqueWork(tagFor(downloadId), ExistingWorkPolicy.KEEP, request)
         }
 
@@ -868,6 +968,16 @@ class DownloadWorker(
             DownloadWorkerLifetime.beginCancellation(downloadId)
             WorkManager.getInstance(context).cancelAllWorkByTag(tagFor(downloadId))
             DownloadStatusWorker.cancel(context, downloadId)
+        }
+
+        /**
+         * Stops the job of a download that is about to start again and waits for
+         * its cleanup. Unlike [cancel], it leaves the id usable: a cancelled id is
+         * refused for the rest of the process ([DownloadWorkerLifetime]).
+         */
+        suspend fun stopForRestart(context: Context, downloadId: String) {
+            WorkManager.getInstance(context).cancelUniqueWork(tagFor(downloadId)).awaitCommit()
+            DownloadWorkerLifetime.awaitIdle(downloadId)
         }
 
         /**
@@ -897,8 +1007,13 @@ class DownloadWorker(
             DownloadWorkerLifetime.awaitIdle(downloadId)
         }
 
-        private const val CANCEL_ACK_TIMEOUT_SECONDS = 30L
+        internal const val CANCEL_ACK_TIMEOUT_SECONDS = 30L
     }
+}
+
+/** Waits until WorkManager has saved this change. Throws when it couldn't. */
+internal suspend fun Operation.awaitCommit() {
+    withContext(Dispatchers.IO) { result.get(DownloadWorker.CANCEL_ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS) }
 }
 
 /**
@@ -948,7 +1063,7 @@ internal fun downloadHttpStatusFailure(status: HttpStatusCode): Throwable? = whe
     // instead of deleting the partial and marking the download Failed.
     status.value == 401 || status.value == 408 || status.value == 429 ->
         IOException("HTTP ${status.value} while downloading")
-    else -> IllegalStateException("HTTP ${status.value} while downloading")
+    else -> DownloadRefusedException(status.value)
 }
 
 /**
@@ -1057,5 +1172,10 @@ internal fun downloadWorkMatchesOwner(loginId: String?, origin: String?, deviceI
         origin == authority.scope.serverUrl && serverId == authority.scope.serverId && profileId == authority.scope.profileId &&
         // Work queued before accounts existed names none; its login id still pins the owner.
         (accountId == null || accountId == authority.scope.accountId.orEmpty())
+
+/** True when the download is filed under the server, account and profile [authority] is signed in to. */
+internal fun downloadBelongsToScope(serverId: String, accountId: String, profileId: String, authority: DurableLoginAuthority): Boolean =
+    serverId == authority.scope.serverId && profileId == authority.scope.profileId &&
+        accountId == authority.scope.accountId.orEmpty()
 
 private class StorageLimitReached : Exception()

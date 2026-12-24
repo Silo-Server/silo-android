@@ -1,5 +1,7 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.player.playMethodLabel
+import androidx.compose.ui.platform.LocalResources
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.editionLabel
 import android.graphics.Rect
@@ -15,6 +17,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -52,6 +56,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -309,11 +315,11 @@ fun PlayerOverlay(
             Toast.makeText(context, strings.getString(mobileVideoGravityLabel(nextGravity)), Toast.LENGTH_SHORT).show()
         }
     }
-    // Remote "display_message" from the control socket — show transiently.
+    // A notice about a remote command from the control socket, shown for a while.
     val remoteMessage by viewModel.remoteMessage.collectAsState()
     LaunchedEffect(remoteMessage?.id) {
-        if (remoteMessage != null) {
-            kotlinx.coroutines.delay(5_000)
+        remoteMessage?.let { message ->
+            kotlinx.coroutines.delay(message.notice.seconds * 1_000L)
             viewModel.clearRemoteMessage()
         }
     }
@@ -485,7 +491,7 @@ fun PlayerOverlay(
             )
         }
 
-        // Remote-control "display_message" toast (top-center), shown for a few
+        // Remote command notice (top-center), shown for a few
         // seconds regardless of controls visibility. zIndex above the controls
         // layer + WT badge so it's never obscured.
         remoteMessage?.let { message ->
@@ -497,15 +503,33 @@ fun PlayerOverlay(
                     .zIndex(10f),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                Text(
-                    text = message.text,
-                    style = PlayerType.RowTitle,
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .widthIn(max = 420.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(PlayerChrome.Smoke)
                         .border(1.dp, PlayerChrome.PanelStroke, RoundedCornerShape(16.dp))
                         .padding(horizontal = 20.dp, vertical = 12.dp),
-                )
+                ) {
+                    Text(
+                        text = message.notice.title.text(),
+                        style = PlayerType.HudTitle,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    // The server lets a message run to 2,048 characters.
+                    Text(
+                        text = message.notice.text.text(),
+                        style = PlayerType.RowTitle,
+                        textAlign = TextAlign.Center,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
 
@@ -927,6 +951,7 @@ fun PlayerOverlay(
                 sleepTimerVisible = true
             },
             stats = state.stats,
+            playMethod = playMethodLabel(state.playbackPlan, state.playsLocalFile, LocalResources.current),
             onOpenPlaybackStats = {
                 settingsSheetVisible = false
                 statsSheetVisible = true
@@ -945,7 +970,7 @@ fun PlayerOverlay(
 
         PlaybackStatsSheet(
             isVisible = statsSheetVisible,
-            stats = state.stats,
+            sections = if (statsSheetVisible) state.statsSections(if (speedEnabled) playbackSpeed else 1.0) else emptyList(),
             onDismiss = { statsSheetVisible = false },
             onBack = {
                 statsSheetVisible = false

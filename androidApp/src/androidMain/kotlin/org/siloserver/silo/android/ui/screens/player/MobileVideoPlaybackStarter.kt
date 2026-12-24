@@ -244,7 +244,7 @@ internal class MobileVideoPlaybackStarter(
                 }
                 is ApiResult.Error -> return failure(
                     request.contentId,
-                    MobilePlayerStartErrors.LOAD_FAILED_PREFIX + r.message,
+                    MobilePlayerStartErrors.failed(MobilePlayerStartErrors.LOAD_FAILED_PREFIX, r),
                     diagnosticsCode = PlaybackDiagnosticsCode.CATALOG,
                 )
                 is ApiResult.NetworkError -> return failure(
@@ -392,9 +392,18 @@ internal class MobileVideoPlaybackStarter(
                 dolbyVision = dolbyVision,
                 capabilities = capabilities,
             )
+            // A renewal repeats the exact start, and another screen names the
+            // server's own number; anything else names the pick by its position
+            // in this version's list.
+            val renewal = request.recoveryStartParams
+            val explicitSubtitleIndex = when {
+                renewal != null -> renewal.subtitleTrackIndex
+                request.namesServerSubtitle -> request.subtitleTrackIndex
+                else -> request.subtitleTrackIndex?.let { version.subtitleTracks.orEmpty().serverSubtitleIndex(it) }
+            }
             val initialTracks = resolveMobileInitialTrackSelection(
                 explicitAudioTrackIndex = request.audioTrackIndex,
-                explicitSubtitleTrackIndex = request.subtitleTrackIndex ?: restoredSeriesSubtitleIndex,
+                explicitSubtitleTrackIndex = explicitSubtitleIndex ?: restoredSeriesSubtitleIndex,
                 audioTracks = version.audioTracks.orEmpty(),
                 subtitleTracks = version.subtitleTracks.orEmpty(),
                 persisted = persistedTrackSelection,
@@ -485,7 +494,7 @@ internal class MobileVideoPlaybackStarter(
                     request.contentId,
                     // direct_unavailable keeps the English it was answered with for the logs;
                     // the screen shows the Direct-unavailable stop.
-                    if (r.isDirectUnavailable()) r.message else MobilePlayerStartErrors.START_FAILED_PREFIX + r.message,
+                    if (r.isDirectUnavailable()) r.message else MobilePlayerStartErrors.failed(MobilePlayerStartErrors.START_FAILED_PREFIX, r),
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
                     directUnavailable = r.isDirectUnavailable(),
                 )
@@ -510,11 +519,13 @@ internal class MobileVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.serverTerminal(v3Start.reason),
                     terminalReason = v3Start.reason,
                     messageRes = terminalUserMessageRes(v3Start),
+                    retryable = v3Start.retryable,
                 )
                 VideoSessionStartV3.ServerUpgradeRequired -> return failure(
                     request.contentId,
                     MobilePlayerStartErrors.SERVER_UPGRADE_MEDIA3,
                     diagnosticsCode = PlaybackDiagnosticsCode.SERVER_UPGRADE_REQUIRED,
+                    retryable = false,
                 )
             }
             val session = readyV3.session
@@ -715,6 +726,7 @@ internal class MobileVideoPlaybackStarter(
         terminalReason: String? = null,
         @androidx.annotation.StringRes messageRes: Int? = null,
         directUnavailable: Boolean = false,
+        retryable: Boolean = true,
     ): VideoPlaybackStartResult.Error {
         // Log the throwable here instead of stashing it on the (unread) result —
         // the message already carries the human-facing detail.
@@ -726,6 +738,7 @@ internal class MobileVideoPlaybackStarter(
             terminalReason = terminalReason,
             messageRes = messageRes,
             directUnavailable = directUnavailable,
+            retryable = retryable,
         )
     }
 
@@ -791,6 +804,15 @@ internal object MobilePlayerStartErrors {
         START_FAILED_PREFIX to CommonR.string.player_error_startFailed,
         UNEXPECTED_PREFIX to CommonR.string.player_error_unexpected,
     )
+
+    /** What [error] says behind [prefix], with the code first when the viewer changed during the request. */
+    fun failed(prefix: String, error: ApiResult.Error): String =
+        (if (error.error == "identity_changed") IDENTITY_CHANGED else "") + prefix + error.message
+
+    /** The start failed over who is watching, or a newer start replaced it: no other file would do better. */
+    fun concernsViewer(text: String): Boolean =
+        text.startsWith(IDENTITY_UNAVAILABLE) || text.startsWith(IDENTITY_CHANGED) ||
+            text in setOf(METADATA_NEEDS_PROFILE, NO_PROFILE, NOT_AUTHENTICATED, SUPERSEDED)
 
     fun message(text: String): PlayerMessage {
         val code = listOf(IDENTITY_UNAVAILABLE, IDENTITY_CHANGED).firstOrNull(text::startsWith)

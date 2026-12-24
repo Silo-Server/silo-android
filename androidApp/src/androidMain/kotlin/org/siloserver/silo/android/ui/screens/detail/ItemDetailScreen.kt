@@ -20,14 +20,14 @@ import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.model.catalog.parentPoster
 import org.siloserver.silo.android.ui.navigation.DetailLifecycleEffect
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -47,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
@@ -54,12 +55,14 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
-import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
-import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import org.siloserver.silo.android.downloads.rememberLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
 import org.siloserver.silo.android.ui.screens.downloads.openDownloadTargetInExternalApp
+import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartySoloGuardDialog
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartyDetailActions
 import org.siloserver.silo.android.ui.screens.watchparty.rememberWatchPartySoloGuard
@@ -71,6 +74,7 @@ import org.siloserver.silo.android.ui.util.playbackResumePosition
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadOpenTarget
 import org.siloserver.silo.common.downloads.DownloadStorage
+import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.playback.detailPlaybackFileId
@@ -86,6 +90,8 @@ import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.network.ServerRegistry
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.koin.compose.koinInject
 import org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider
@@ -106,6 +112,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import org.siloserver.silo.android.cast.engagedStatus
 import org.siloserver.silo.android.ui.components.SiloMenuHeader
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import org.siloserver.silo.common.audiobook.AudiobookText
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeRange
@@ -163,8 +170,11 @@ fun ItemDetailScreen(
     openingArtworkUrl: String? = null,
     openingArtworkThumbhash: String? = null,
     onBackClick: () -> Unit,
-    /** Content, file, whether the viewer picked that file's version, audio, subtitle, resume position. */
-    onPlayClick: (String, Int?, Boolean, Int?, Int?, Double?) -> Unit,
+    /**
+     * Content, file, whether the viewer picked that file's version, audio, subtitle, resume
+     * position, and the viewer's choice between the saved copy and the stream when asked.
+     */
+    onPlayClick: (String, Int?, Boolean, Int?, Int?, Double?, PlaySource?) -> Unit,
     /** A title picked from the "More like this" rail. */
     onSimilarItemClick: (String) -> Unit,
     onEpisodeDetailClick: (String) -> Unit,
@@ -233,6 +243,11 @@ fun ItemDetailScreen(
     var tvAction by remember(state.detail?.contentId, generation, accessRevision) {
         mutableStateOf<DetailTvAction?>(null)
     }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    // A lookup that a tap started may only play for the viewer and access it began with, on screen.
+    fun mayStillPlay() = identities.generation.value == generation &&
+        accessSignals.revision.value == accessRevision &&
+        lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
     val remoteStatus = siloCastState.engagedStatus()
 
     @Composable
@@ -249,6 +264,14 @@ fun ItemDetailScreen(
     // D5: while this device is in a Watch Party, detail Play, extras, and
     // audiobook play ask to leave the party first (the player is shared).
     val soloGuard = rememberWatchPartySoloGuard()
+    val reachability: ServerReachabilityMonitor = koinInject()
+    val findDownload = rememberDownloadLookup()
+    val playScope = rememberCoroutineScope()
+    var downloadLookup by remember { mutableStateOf<Job?>(null) }
+    // Dropped, like tvAction, when the title, viewer or access policy changes.
+    var downloadedPlayChoice by remember(state.detail?.contentId, generation, accessRevision) {
+        mutableStateOf<DownloadedPlayChoice?>(null)
+    }
     fun guardedPlay(
         contentId: String,
         fileId: Int?,
@@ -269,7 +292,36 @@ fun ItemDetailScreen(
                 tvAction = DetailTvAction.Play(contentId, fromBeginning, castAtTap.connectedTarget?.deviceId)
             } else {
                 tvAction = null
-                onPlayClick(contentId, fileId, versionChosen, audio, subtitle, if (fromBeginning) 0.0 else resume)
+                val start = if (fromBeginning) 0.0 else resume
+                fun play(source: PlaySource? = null) =
+                    onPlayClick(contentId, fileId, versionChosen, audio, subtitle, start, source)
+                // A connected TV can't read this device's download, and with the
+                // server down the saved copy is the only choice.
+                if (castAtTap.connectedTarget != null || !reachability.state.value.canUseServer) {
+                    play()
+                } else if (downloadLookup?.isActive != true) {
+                    downloadLookup = playScope.launch {
+                        val download = findDownload(contentId, fileId)
+                        if (!mayStillPlay()) return@launch
+                        if (download == null) {
+                            play()
+                        } else {
+                            downloadedPlayChoice = DownloadedPlayChoice(
+                                download = download,
+                                onPlayDownload = {
+                                    // The saved file, which need not be the version on the page.
+                                    val sameFile = fileId == null || fileId == download.fileId
+                                    onPlayClick(
+                                        contentId, download.fileId, false,
+                                        audio.takeIf { sameFile }, subtitle.takeIf { sameFile }, start,
+                                        PlaySource.Download,
+                                    )
+                                },
+                                onStream = { play(PlaySource.Stream) },
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -302,7 +354,6 @@ fun ItemDetailScreen(
     // availability, versions, and quality limits follow the new policy; a
     // title the viewer can no longer see shows the unavailable state.
     OnViewerAccessChanged(accessSignals, viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
-    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DetailLifecycleEffect(onResume = viewModel::onRouteResumed, onPause = viewModel::onRoutePaused)
 
     // iOS parity haptic: success/error sensory feedback when a download
@@ -342,16 +393,18 @@ fun ItemDetailScreen(
         playerSettingsStore.networkPreferredQualityFlow(playbackNetwork.updates)
     }.collectAsState(initial = null)
     LaunchedEffect(preferredQuality) { viewModel.onPreferredQualityChanged(preferredQuality) }
+    // The subtitle preferences the Subtitles row previews Auto from. A page
+    // opened from a link has no header that already loaded the profile.
+    val activeProfileStore: ActiveProfileStore = koinInject()
+    val activeProfile by activeProfileStore.activeProfile.collectAsState()
+    LaunchedEffect(activeProfileStore) { activeProfileStore.refresh() }
     (tvAction as? DetailTvAction.Play)?.let { play ->
         val catalog: CatalogRepository = koinInject()
         LaunchedEffect(play) {
             val request = catalog.detailTvLaunch(play, state, libraryId, preferredQuality)
             if (tvAction != play) return@LaunchedEffect
             tvAction = null
-            if (identities.generation.value != generation ||
-                accessSignals.revision.value != accessRevision ||
-                !lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
-            ) return@LaunchedEffect
+            if (!mayStillPlay()) return@LaunchedEffect
             when {
                 request == null -> {
                     Toast.makeText(context, CommonR.string.player_error_playbackUnavailable, Toast.LENGTH_LONG).show()
@@ -370,7 +423,6 @@ fun ItemDetailScreen(
     val downloadCapability by viewModel.downloadCapability.collectAsState()
     val allowedVideoQualities = downloadCapability?.allowedQualities()
         ?: DownloadQuality.entries.toList()
-    var pendingDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingCancelDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingDownloadQualityAction by remember { mutableStateOf<((DownloadQuality) -> Unit)?>(null) }
     // Presets the currently-open picker should show (video → capability-gated;
@@ -382,29 +434,10 @@ fun ItemDetailScreen(
         mutableStateOf<org.siloserver.silo.model.download.DownloadSizeEstimate?>(null)
     }
     var showDownloadQualityPicker by remember { mutableStateOf(false) }
-    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        val action = pendingDownloadAction
-        pendingDownloadAction = null
-        if (granted) {
-            action?.invoke()
-        } else {
-            Toast.makeText(
-                context,
-                strings.getString(CommonR.string.detail_storagePermissionRequired),
-                Toast.LENGTH_LONG,
-            ).show()
-        }
-    }
+    val withDownloadPermission = rememberLegacyPublicDownloadPermission()
 
     fun runDownloadAction(requirePermission: Boolean = true, action: () -> Unit) {
-        if (!requirePermission || hasLegacyPublicDownloadPermission(context)) {
-            action()
-            return
-        }
-        pendingDownloadAction = action
-        legacyStoragePermissionLauncher.launch(LEGACY_PUBLIC_DOWNLOAD_PERMISSION)
+        if (requirePermission) withDownloadPermission(action) else action()
     }
 
     fun runDownloadQualityAction(
@@ -533,12 +566,15 @@ fun ItemDetailScreen(
                 val translationEligible = metadataAiStatus.onView != MetadataAiOnView.Off &&
                     detail.pendingTranslationLanguage != null
                 // `auto` on-view mode fires once per (content, language); the
-                // controller latches so recompositions can't re-queue jobs.
+                // controller latches so recompositions can't re-queue jobs. Leaving
+                // the page stops a translation, so coming back asks again.
                 LaunchedEffect(detail.contentId, detail.pendingTranslationLanguage, metadataAiStatus.onView) {
                     if (metadataAiStatus.onView == MetadataAiOnView.Auto &&
                         detail.pendingTranslationLanguage != null
                     ) {
-                        viewModel.translateDescription(auto = true)
+                        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                            viewModel.translateDescription(auto = true)
+                        }
                     }
                 }
                 // The series page lists the selected season's episodes inline;
@@ -554,7 +590,9 @@ fun ItemDetailScreen(
                     metadataAiStatus.onView,
                 ) {
                     if (metadataAiStatus.onView == MetadataAiOnView.Auto && pendingEpisodeLanguage != null) {
-                        viewModel.translateShownSeasonEpisodes()
+                        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                            viewModel.translateShownSeasonEpisodes()
+                        }
                     }
                 }
                 val translationSlot: (@Composable () -> Unit)? = if (translationEligible &&
@@ -828,7 +866,7 @@ fun ItemDetailScreen(
                         val selectedEpisodeFileId = detailPlaybackFileId(
                             displayed = selectedEpisodeDisplayed,
                             pinned = state.hasExplicitVersionSelection,
-                            tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = selectedEpisode?.userData?.lastFileId,
                         )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
@@ -850,6 +888,33 @@ fun ItemDetailScreen(
                             seriesResume
                         }
                         val seriesTv = siloCastState.playing((selectedEpisode ?: nextEpisode)?.contentId)
+                        // An episode enters a party with the edition chosen for it on this page.
+                        val episodePartyAction: (EpisodeListItem) -> DetailPartyAction? = { episode ->
+                            partyActions.actionFor(
+                                WatchPartyItem(
+                                    contentId = episode.contentId,
+                                    contentType = "episode",
+                                    // The party item is sent to the server and shown to
+                                    // every member, so its fallback text stays English data.
+                                    title = episode.title?.takeIf { it.isNotBlank() }
+                                        ?: "Episode ${episode.episodeNumber}",
+                                    subtitle = "${detail.title} · " + EpisodeLabel.englishText(
+                                        episode.seasonNumber, episode.episodeNumber, detail.episodeLabels, episode.airDate,
+                                        EpisodeCodeStyle.Dotted,
+                                    ),
+                                    posterUrl = detail.posterUrl,
+                                    fileId = selectedEpisodeVersion?.fileId
+                                        ?.takeIf { episode.contentId == selectedEpisode?.contentId },
+                                    libraryId = libraryId,
+                                    // The series poster stands in for the episode.
+                                    spoilers = WatchPartySpoilers(
+                                        unwatchedEpisode = EpisodeSpoilers.isUnwatched(episode.userData),
+                                        posterIsEpisodeStill = false,
+                                        backdropIsEpisodeStill = false,
+                                    ),
+                                ),
+                            )
+                        }
                         SeriesDetailContent(
                             trailerFetch = state.trailerFetch,
                             onFindTrailers = viewModel::findTrailers,
@@ -882,6 +947,8 @@ fun ItemDetailScreen(
                             preferredQuality = preferredQuality,
                             selectedAudioIndex = state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                             selectedSubtitleIndex = state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
+                            preferredSubtitleLanguage = state.preferredSubtitleLanguage,
+                            activeProfile = selectedEpisodeDetail?.let { state.autoSubtitleProfile(it, activeProfile) },
                             onVersionSelected = { index ->
                                 if (index == null) viewModel.selectAutoVersion() else viewModel.selectVersion(index)
                             },
@@ -908,7 +975,7 @@ fun ItemDetailScreen(
                                         selectedEpisodeFileId,
                                         state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                         state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
-                                        state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
+                                        state.pickedSubtitleIndex,
                                         if (episodeMatchesEdition) selectedEpisodeResume else 0.0,
                                     )
                                 } ?: nextEpisode?.let {
@@ -938,7 +1005,7 @@ fun ItemDetailScreen(
                                             selectedEpisodeFileId,
                                             state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                             state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
-                                            state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
+                                            state.pickedSubtitleIndex,
                                             fromBeginning = true,
                                         )
                                     } ?: nextEpisode?.let { ep ->
@@ -1047,32 +1114,8 @@ fun ItemDetailScreen(
                             },
                             // A series enters a party through the episode Play
                             // would start: the selected one, else next up.
-                            partyAction = partyActions.actionFor(
-                                (selectedEpisode ?: nextEpisode)?.let { episode ->
-                                    WatchPartyItem(
-                                        contentId = episode.contentId,
-                                        contentType = "episode",
-                                        // The party item is sent to the server and shown to
-                                        // every member, so its fallback text stays English data.
-                                        title = episode.title?.takeIf { it.isNotBlank() }
-                                            ?: "Episode ${episode.episodeNumber}",
-                                        subtitle = "${detail.title} · " + EpisodeLabel.englishText(
-                                            episode.seasonNumber, episode.episodeNumber, detail.episodeLabels, episode.airDate,
-                                            EpisodeCodeStyle.Dotted,
-                                        ),
-                                        posterUrl = detail.posterUrl,
-                                        fileId = selectedEpisodeVersion?.fileId
-                                            ?.takeIf { episode.contentId == selectedEpisode?.contentId },
-                                        libraryId = libraryId,
-                                        // The series poster stands in for the episode.
-                                        spoilers = WatchPartySpoilers(
-                                            unwatchedEpisode = EpisodeSpoilers.isUnwatched(episode.userData),
-                                            posterIsEpisodeStill = false,
-                                            backdropIsEpisodeStill = false,
-                                        ),
-                                    )
-                                },
-                            ),
+                            partyAction = (selectedEpisode ?: nextEpisode)?.let(episodePartyAction),
+                            episodePartyAction = episodePartyAction,
                         )
                     }
 
@@ -1129,7 +1172,7 @@ fun ItemDetailScreen(
                         val playbackFileId = detailPlaybackFileId(
                             displayed = selectedVersion,
                             pinned = state.hasExplicitVersionSelection,
-                            tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = detail.userData?.lastFileId,
                         )
                         val selectedLocalDownload = selectedVersion?.let { version ->
@@ -1191,6 +1234,8 @@ fun ItemDetailScreen(
                             preferredQuality = preferredQuality,
                             selectedAudioIndex = explicitAudioIndex,
                             selectedSubtitleIndex = explicitSubtitleIndex,
+                            preferredSubtitleLanguage = state.preferredSubtitleLanguage,
+                            activeProfile = state.autoSubtitleProfile(detail, activeProfile),
                             playLabel = movieTv?.let { playingOn(it) },
                             onPlayClick = if (movieTv != null) onOpenCastRemote else ({
                                 guardedPlay(
@@ -1198,7 +1243,7 @@ fun ItemDetailScreen(
                                     playbackFileId,
                                     state.hasExplicitVersionSelection && playbackFileId != null,
                                     explicitAudioIndex,
-                                    explicitSubtitleIndex,
+                                    state.pickedSubtitleIndex,
                                     if (savedPositionMatchesEdition(detail.userData, selectedVersion, detail.versions)) movieResume else 0.0,
                                 )
                             }),
@@ -1210,7 +1255,7 @@ fun ItemDetailScreen(
                                         playbackFileId,
                                         state.hasExplicitVersionSelection && playbackFileId != null,
                                         explicitAudioIndex,
-                                        explicitSubtitleIndex,
+                                        state.pickedSubtitleIndex,
                                         fromBeginning = true,
                                     )
                                 }
@@ -1344,6 +1389,9 @@ fun ItemDetailScreen(
             )
         }
 
+        downloadedPlayChoice?.let { choice ->
+            DownloadedPlayChoiceDialog(choice, onDismiss = { downloadedPlayChoice = null })
+        }
         WatchPartySoloGuardDialog(soloGuard)
         partyDialogs()
 

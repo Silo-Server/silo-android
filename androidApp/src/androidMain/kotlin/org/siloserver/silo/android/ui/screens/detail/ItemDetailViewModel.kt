@@ -32,6 +32,7 @@ import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.isAccessRefusal
+import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.metadata.DescriptionTranslationController
 import org.siloserver.silo.metadata.DescriptionTranslationPhase
@@ -46,9 +47,11 @@ import org.siloserver.silo.viewmodel.applyLocalPlaybackProgress
 import org.siloserver.silo.model.download.DownloadQuality
 import org.siloserver.silo.model.playback.withPendingSeriesSubtitleChoice
 import org.siloserver.silo.model.playback.withPendingSeriesAudioChoice
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.playback.SUBTITLE_OFF_FINGERPRINT
 import org.siloserver.silo.playback.audioTrackFingerprint
 import org.siloserver.silo.playback.resolveAudioTrackOrdinal
+import org.siloserver.silo.playback.resolveCatalogSubtitlePreferenceOrdinal
 import org.siloserver.silo.playback.resolveSubtitleTrackOrdinal
 import org.siloserver.silo.playback.subtitleTrackFingerprint
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -153,9 +156,32 @@ data class ItemDetailUiState(
     val selectedEditionId: String? = null,
     val hasExplicitAudioSelection: Boolean = false,
     val hasExplicitSubtitleSelection: Boolean = false,
+    val subtitleSource: DetailSubtitleSource = DetailSubtitleSource.Picked,
+    /** The profile's subtitle language, listed first in the Subtitles picker; null when it has none. */
+    val preferredSubtitleLanguage: String? = null,
     /** Server converts Kindle (mobi/azw/azw3) to EPUB, so they read in-app. */
     val kindleConversionAvailable: Boolean = false,
 ) {
+    /**
+     * The subtitle picked on this page (-1 is Off), which is all Play sends on
+     * this phone. A restored one is only shown: the player reads the same
+     * memory itself, checked against the server's newest answer.
+     */
+    val pickedSubtitleIndex: Int?
+        get() = selectedSubtitleIndex.takeIf {
+            hasExplicitSubtitleSelection && subtitleSource == DetailSubtitleSource.Picked
+        }
+
+    /**
+     * The subtitle a cast sends, which also pins the file. An earlier pick goes
+     * along, because a TV can't read this phone's memory. One the player saved
+     * is only shown.
+     */
+    val castSubtitleIndex: Int?
+        get() = selectedSubtitleIndex.takeIf {
+            hasExplicitSubtitleSelection && subtitleSource != DetailSubtitleSource.SavedByPlayer
+        }
+
     /** What to say above the episode rail when its seasons or episodes could not be read. */
     val seriesLoadError: UiText?
         get() = when {
@@ -172,6 +198,18 @@ data class ItemDetailUiState(
         }
         return item.userData
     }
+}
+
+/** Where the subtitle a title page shows as chosen came from. */
+enum class DetailSubtitleSource {
+    /** Picked on this page since it opened. */
+    Picked,
+
+    /** Picked on a title page earlier and restored from this phone's memory. */
+    PickedEarlier,
+
+    /** Saved by this phone's player and restored from its memory. */
+    SavedByPlayer,
 }
 
 internal class EpisodeRollupAccumulator(
@@ -220,6 +258,7 @@ class ItemDetailViewModel(
         org.siloserver.silo.repository.port.NoOpUserItemStatePort,
     /** Remembers a manual subtitle choice for the whole series on the server. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    private val profileSettings: org.siloserver.silo.domain.settings.ProfileSettingsController? = null,
     /** Where the player leaves the episode a series page lands on after playback. */
     private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     /** Waits for a closing player's last write to reach the server; false when none was closing. */
@@ -237,6 +276,7 @@ class ItemDetailViewModel(
     private var detailLoadJob: Job? = null
     private var quietDetailJob: Job? = null
     private var notInterestedJob: Job? = null
+    private var subtitleLanguageJob: Job? = null
     /** Whether [quietDetailJob] clears the page on a refusal (an access-change refresh). */
     private var quietDetailShowsRefusal = false
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
@@ -584,6 +624,7 @@ class ItemDetailViewModel(
         collectionsGeneration++
         collectionsJob?.cancel()
         _uiState.update { it.copy(similarItems = emptyList(), boxSet = null, collectionsRow = null) }
+        loadPreferredSubtitleLanguage()
         detailLoadJob = viewModelScope.launch {
             val similarOwner = recommendationRepository.captureSimilarAuthority()
             detailOwner = catalogRepository.captureWatchAuthority()
@@ -732,7 +773,23 @@ class ItemDetailViewModel(
      */
     fun refreshOnReturn() {
         refreshNotInterested()
+        loadPreferredSubtitleLanguage()
         quietRefresh()
+    }
+
+    /**
+     * Reads the profile's own setting, as on TV and Apple. The item's
+     * `effective_subtitle_language` also holds a remembered track choice, so
+     * using it would move the last picked language to the top of the list. A
+     * failed read keeps the last answer.
+     */
+    private fun loadPreferredSubtitleLanguage() {
+        val settings = profileSettings ?: return
+        subtitleLanguageJob?.cancel()
+        subtitleLanguageJob = viewModelScope.launch {
+            val language = settings.load().snapshot?.subtitleLanguage ?: return@launch
+            _uiState.update { it.copy(preferredSubtitleLanguage = language.ifBlank { null }) }
+        }
     }
 
     fun refreshAfterMetadataChange() {
@@ -833,7 +890,7 @@ class ItemDetailViewModel(
             val railRevision = trailers.revision
             // Local overlay first: the player's final position write is already
             // on disk, so the label corrects before the server round-trip.
-            val overlaid = withLocalProgress(current)
+            val overlaid = withLocalProgress(current, live = false)
             if (overlaid != current) {
                 _uiState.update { it.copy(detail = trailers.keepNewerRail(overlaid, railRevision)) }
             }
@@ -871,7 +928,7 @@ class ItemDetailViewModel(
     }
 
     private suspend fun seedCachedDetail() {
-        val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it) } ?: return
+        val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
         _uiState.update {
             it.copy(
                 isLoading = true,
@@ -1023,6 +1080,7 @@ class ItemDetailViewModel(
 
     fun onRoutePaused() {
         trailers.pause()
+        stopTranslations()
         routeActive = false
         allEpisodeFileIdsJob?.cancel()
         refreshAfterExitJob?.cancel()
@@ -1067,6 +1125,7 @@ class ItemDetailViewModel(
         // Asked before the reads below, so a stop landing during them still counts.
         if (wasPaused) refreshAfterPlayerExit()
         refreshOnReturn()
+        resumeTranslation()
         settleReturnAfterRefresh()
         // A list that settled off screen waits for the season read just
         // started, or runs now when there is none.
@@ -1638,8 +1697,13 @@ class ItemDetailViewModel(
         }
     }
 
-    private suspend fun withLocalProgress(detail: ItemDetail): ItemDetail =
-        applyLocalPlaybackProgress(detail, userItemState.localPlaybackProgress(detail.contentId))
+    /** [live] false: [detail] is a stored copy or the one on screen, not an answer the server just gave. */
+    private suspend fun withLocalProgress(detail: ItemDetail, live: Boolean = true): ItemDetail =
+        if (isAudiobookItemType(detail.type)) {
+            detail.copy(userData = personalDataRepository.audiobookUserData(detail.contentId, detail.userData, live))
+        } else {
+            applyLocalPlaybackProgress(detail, userItemState.localPlaybackProgress(detail.contentId))
+        }
 
     private suspend fun withLocalProgress(episodes: List<EpisodeListItem>): List<EpisodeListItem> {
         if (episodes.isEmpty()) return episodes
@@ -1751,7 +1815,7 @@ class ItemDetailViewModel(
                 hasExplicitAudioSelection = true,
             )
         }
-        persistTrackSelection()
+        persistAudioSelection()
         rememberSeriesAudioChoice(index, version)
     }
 
@@ -1763,7 +1827,7 @@ class ItemDetailViewModel(
                 hasExplicitAudioSelection = false,
             )
         }
-        persistTrackSelection()
+        persistAudioSelection()
         rememberSeriesAudioChoice(null, null)
     }
 
@@ -1772,9 +1836,10 @@ class ItemDetailViewModel(
             it.copy(
                 selectedSubtitleIndex = index,
                 hasExplicitSubtitleSelection = true,
+                subtitleSource = DetailSubtitleSource.Picked,
             )
         }
-        persistTrackSelection()
+        persistSubtitleSelection()
         rememberSeriesSubtitleChoice(index, version)
     }
 
@@ -1786,7 +1851,7 @@ class ItemDetailViewModel(
                 hasExplicitSubtitleSelection = false,
             )
         }
-        persistTrackSelection()
+        persistSubtitleSelection()
         rememberSeriesSubtitleChoice(null, null)
     }
 
@@ -1909,34 +1974,44 @@ class ItemDetailViewModel(
     }
 
     /**
-     * Persist the current audio/subtitle override for the selected version's
-     * file, so it survives leaving and re-opening the detail page (and lines up
+     * Persist the current subtitle override for the selected version's file,
+     * so it survives leaving and re-opening the detail page (and lines up
      * with the player, which records the same fingerprints against the same
      * port). Auto (no explicit pick) writes null to clear any prior override;
      * an explicit "Off" writes the shared off sentinel; a concrete pick writes
      * the catalog track's fingerprint. Keyed on (contentId, fileId) — different
      * versions carry independent selections, matching [selectVersion]'s reset.
+     *
+     * Audio is saved apart ([persistAudioSelection]): the other row may show a
+     * restored track, and the player may have saved a newer one since.
      */
-    private fun persistTrackSelection() {
+    private fun persistSubtitleSelection() {
         val state = _uiState.value
         val detail = state.detail ?: return
         val version = displayedVersion(state, detail) ?: return
-        val subtitleFingerprint = when {
+        val fingerprint = when {
             !state.hasExplicitSubtitleSelection -> null
             state.selectedSubtitleIndex == -1 -> SUBTITLE_OFF_FINGERPRINT
             else -> version.subtitleTracks.orEmpty()
                 .getOrNull(state.selectedSubtitleIndex)
                 ?.let(::subtitleTrackFingerprint)
         }
-        val audioFingerprint = when {
-            !state.hasExplicitAudioSelection -> null
-            else -> version.audioTracks.orEmpty()
-                .getOrNull(state.selectedAudioIndex)
-                ?.let(::audioTrackFingerprint)
-        }
         viewModelScope.launch {
-            userItemState.recordSubtitleTrackSelection(detail.contentId, version.fileId, subtitleFingerprint)
-            userItemState.recordAudioTrackSelection(detail.contentId, version.fileId, audioFingerprint)
+            userItemState.recordSubtitleTrackSelection(detail.contentId, version.fileId, fingerprint)
+        }
+    }
+
+    /** [persistSubtitleSelection] for audio, which has no Off. */
+    private fun persistAudioSelection() {
+        val state = _uiState.value
+        val detail = state.detail ?: return
+        val version = displayedVersion(state, detail) ?: return
+        val fingerprint = version.audioTracks.orEmpty()
+            .getOrNull(state.selectedAudioIndex)
+            ?.takeIf { state.hasExplicitAudioSelection }
+            ?.let(::audioTrackFingerprint)
+        viewModelScope.launch {
+            userItemState.recordAudioTrackSelection(detail.contentId, version.fileId, fingerprint)
         }
     }
 
@@ -1959,19 +2034,21 @@ class ItemDetailViewModel(
             val key = org.siloserver.silo.model.playback.seriesTrackChoiceKey(detail.seriesId, detail.contentId)
             val pendingSubtitle = key?.let { seriesTrackChoiceWriter?.pendingSubtitle(it) }
             val pendingAudio = key?.let { seriesTrackChoiceWriter?.pendingAudio(it) }
-            val subtitleOrdinal = resolveSubtitleTrackOrdinal(
-                version.subtitleTracks.orEmpty(),
-                org.siloserver.silo.model.playback.localSubtitleMemoryForSeriesChoice(
-                    localPreference = saved.subtitleFingerprint,
-                    serverChoiceKnown = true,
-                    signature = detail.withPendingSeriesSubtitleChoice(pendingSubtitle).effectiveSubtitleTrackSignature,
-                    candidates = org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates(
-                        version.subtitleTracks.orEmpty(),
-                    ),
-                    effectiveMode = detail.withPendingSeriesSubtitleChoice(pendingSubtitle).effectiveSubtitleMode,
-                    resetToAuto = key?.let { seriesTrackChoiceWriter?.subtitleResetToAuto(it) } == true,
-                ),
+            val subtitleTracks = version.subtitleTracks.orEmpty()
+            val subtitleMemory = org.siloserver.silo.model.playback.localSubtitleMemoryForSeriesChoice(
+                localPreference = saved.subtitleFingerprint,
+                serverChoiceKnown = true,
+                signature = detail.withPendingSeriesSubtitleChoice(pendingSubtitle).effectiveSubtitleTrackSignature,
+                candidates = org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates(subtitleTracks),
+                effectiveMode = detail.withPendingSeriesSubtitleChoice(pendingSubtitle).effectiveSubtitleMode,
+                resetToAuto = key?.let { seriesTrackChoiceWriter?.subtitleResetToAuto(it) } == true,
             )
+            // This page saves a track's plain fingerprint, the player a typed identity.
+            val earlierPick = resolveSubtitleTrackOrdinal(subtitleTracks, subtitleMemory)
+            val subtitleOrdinal = earlierPick
+                ?: resolveCatalogSubtitlePreferenceOrdinal(subtitleTracks, subtitleMemory)
+            val restoredSource = if (earlierPick != null) DetailSubtitleSource.PickedEarlier
+                else DetailSubtitleSource.SavedByPlayer
             // Likewise for audio: the memory only restores the track the
             // server's effective answer (the series choice) already names.
             val audioTracks = version.audioTracks.orEmpty()
@@ -1997,6 +2074,7 @@ class ItemDetailViewModel(
                     selectedSubtitleIndex = if (it.hasExplicitSubtitleSelection) it.selectedSubtitleIndex
                     else subtitleOrdinal ?: it.selectedSubtitleIndex,
                     hasExplicitSubtitleSelection = it.hasExplicitSubtitleSelection || subtitleOrdinal != null,
+                    subtitleSource = if (it.hasExplicitSubtitleSelection) it.subtitleSource else restoredSource,
                     selectedAudioIndex = if (it.hasExplicitAudioSelection) it.selectedAudioIndex
                     else audioOrdinal ?: it.selectedAudioIndex,
                     hasExplicitAudioSelection = it.hasExplicitAudioSelection || audioOrdinal != null,
@@ -2014,10 +2092,7 @@ class ItemDetailViewModel(
     fun translateDescription(auto: Boolean = false) {
         val detail = _uiState.value.detail ?: return
         val target = detail.pendingTranslationLanguage ?: return
-        if (auto) {
-            if (!descriptionTranslation.shouldAutoFire(detail.contentId, target)) return
-            descriptionTranslation.markAutoFired(detail.contentId, target)
-        }
+        if (auto && !descriptionTranslation.claimAutoFire(detail.contentId, target)) return
         descriptionTranslation.resetFailure()
         viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             descriptionTranslation.translate(
@@ -2028,7 +2103,9 @@ class ItemDetailViewModel(
                     when (val result = metadataAiRepository.refreshDetail(detail.contentId, owner)) {
                         is ApiResult.Success -> {
                             val refreshed = withLocalProgress(result.data)
-                            if (metadataAiRepository.isCurrent(owner) && _uiState.value.detail?.contentId == detail.contentId) {
+                            val current = metadataAiRepository.isCurrent(owner)
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            if (current && _uiState.value.detail?.contentId == detail.contentId) {
                                 _uiState.update { it.copy(detail = trailers.keepNewerRail(refreshed, railRevision)) }
                                 refreshed.pendingTranslationLanguage
                             } else target
@@ -2037,6 +2114,7 @@ class ItemDetailViewModel(
                     }
                 },
                 onTranslated = { },
+                asked = !auto,
             )
         }
     }
@@ -2089,8 +2167,31 @@ class ItemDetailViewModel(
                     }
                 },
                 onTranslated = {},
+                onQuiet = ::translateDeferredSeason,
             )
-            if (episodeTranslation.takeDeferredAuto()) translateShownSeasonEpisodes()
+            translateDeferredSeason()
+        }
+    }
+
+    /** The season switched to while another season's job still showed its status. */
+    private fun translateDeferredSeason() {
+        if (episodeTranslation.takeDeferredAuto()) translateShownSeasonEpisodes()
+    }
+
+    /**
+     * The page is away: stop reading for translations. When it is back, the
+     * page starts an automatic one again, and [resumeTranslation] one the
+     * viewer asked for.
+     */
+    private fun stopTranslations() {
+        descriptionTranslation.stop()
+        episodeTranslation.stop()
+    }
+
+    private fun resumeTranslation() {
+        val detail = _uiState.value.detail ?: return
+        viewModelScope.launch {
+            if (descriptionTranslation.takeInterrupted(detail.contentId, detail.pendingTranslationLanguage)) translateDescription()
         }
     }
 
@@ -2487,4 +2588,23 @@ internal fun ItemDetailUiState.withPickedSeriesChoices(detail: ItemDetail): Item
     return detail
         .withPendingSeriesSubtitleChoice(subtitle)
         .withPendingSeriesAudioChoice(audio)
+}
+
+/**
+ * [profile] as what Auto subtitles fall back to on [detail] (the server's own
+ * answer), or null when that is unknown. Right after a pick here goes back to
+ * Auto, playback returns to what the server resolves without the pick, which
+ * can be a library's setting rather than the profile's. It is the profile's
+ * only when the server already answered with the profile's language and mode.
+ */
+internal fun ItemDetailUiState.autoSubtitleProfile(detail: ItemDetail, profile: Profile?): Profile? {
+    val key = org.siloserver.silo.model.playback.seriesTrackChoiceKey(detail.seriesId, detail.contentId) ?: return profile
+    val picked = pickedSeriesSubtitleChoices[key] ?: return profile
+    if (picked.choice != null || pickedSubtitleBaselines[key]?.supersededBy(detail) == true) return profile
+    fun String?.answers(preference: String?) = isNullOrBlank() || equals(preference, ignoreCase = true)
+    return profile?.takeIf {
+        detail.effectiveSubtitleTrackSignature == null &&
+            detail.effectiveSubtitleLanguage.answers(it.subtitleLanguage) &&
+            detail.effectiveSubtitleMode.answers(it.subtitleMode)
+    }
 }

@@ -32,7 +32,7 @@ class HomeScreenV2Test {
     private var listHook: suspend () -> Unit = {}
     private val cache = object : HomeCachePort {
         override suspend fun getCachedHomeV2(owner: AuthScopeSnapshot): HomeCacheSnapshot? = cached
-        override suspend fun cacheHomeV2(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?, stillCurrent: () -> Boolean) { cacheWrites++; cached = HomeCacheSnapshot(sections, 1) }
+        override suspend fun cacheHomeV2(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?, readAtMs: Long, stillCurrent: () -> Boolean) { cacheWrites++; cached = HomeCacheSnapshot(sections, 1) }
     }
     private val layoutChanges = HomeLayoutChanges(cache)
     private val local = object : UserItemStatePort by NoOpUserItemStatePort {

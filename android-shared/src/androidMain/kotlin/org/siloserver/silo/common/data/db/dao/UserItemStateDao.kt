@@ -97,6 +97,24 @@ interface UserItemStateDao {
     )
 
     /**
+     * Notes that the server showed the sample taken at [sampledAtMs], or a newer
+     * one, by moving the sent mark past the sample's own time.
+     */
+    @Query(
+        "UPDATE user_item_state SET serverUpdatedAtMs = :sampledAtMs + 1 " +
+            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND contentId = :contentId " +
+            "AND fileId = :fileId AND positionSeconds > 0 AND positionUpdatedAtMs = :sampledAtMs",
+    )
+    suspend fun markPlaybackProgressSeen(
+        serverId: String,
+        accountId: String,
+        profileId: String,
+        contentId: String,
+        fileId: Int,
+        sampledAtMs: Long,
+    )
+
+    /**
      * Download playback positions still waiting to reach the server: a v2
      * `SET_POSITION` op is queued or in flight for that exact file. Only these
      * may override the server's answer; once acknowledged the server is the truth.

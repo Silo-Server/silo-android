@@ -242,6 +242,12 @@ data class SiloCastHandoffOffer(
     val serverName: String? = null,
     val profileId: String,
     val profileName: String? = null,
+    /**
+     * The server's user ID for the phone's account. [profileId] doesn't always
+     * say whose profile it is: every account from before profiles has one with
+     * the ID "default". Older phones omit it.
+     */
+    val userId: String? = null,
     /** Display-only: what the phone is about to launch. Older peers omit and ignore it. */
     val title: String? = null,
     /** The deployment identity the phone verified at [serverURL]. */

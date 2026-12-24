@@ -32,6 +32,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -43,6 +44,7 @@ import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.EpisodeRange
+import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.ItemExtra
 import org.siloserver.silo.model.catalog.Season
@@ -87,6 +89,9 @@ fun SeriesDetailContent(
     preferredQuality: String?,
     selectedAudioIndex: Int?,
     selectedSubtitleIndex: Int?,
+    preferredSubtitleLanguage: String?,
+    /** The profile whose subtitle preferences Auto falls back to; null until known. */
+    activeProfile: Profile?,
     onVersionSelected: (Int?) -> Unit,
     onEditionSelected: (String) -> Unit,
     onAudioSelected: (Int?) -> Unit,
@@ -129,6 +134,8 @@ fun SeriesDetailContent(
     isSeasonDownloaded: Boolean = false,
     /** The Watch Party overflow action (host, add, or suggest), when one applies. */
     partyAction: org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = null,
+    /** The same action for any episode, in its card's long-press menu. */
+    episodePartyAction: (EpisodeListItem) -> org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction? = { null },
     trailerFetch: TrailerFetchState = TrailerFetchState.Hidden,
     onFindTrailers: () -> Unit = {},
     onCollectionsChanged: () -> Unit = {},
@@ -207,6 +214,9 @@ fun SeriesDetailContent(
     // replacing it with a skeleton (and repainting different names) on every
     // horizontal episode selection.
     val resources = localizedResources()
+    val mediaInfoVersion = loadedSelectedEpisodeDetail?.versions?.getOrNull(selectedVersionIndex)
+    val mediaInfo = remember(resources, mediaInfoVersion) { mediaInfoOf(resources, mediaInfoVersion) }
+    var mediaInfoExpanded by rememberSaveable(detail.contentId) { mutableStateOf(false) }
     val seriesCastNames = remember(detail.contentId, detail.cast) {
         detail.cast.take(3).map { it.name }.takeIf { it.isNotEmpty() }?.joinToString(separator = ", ")
     }
@@ -266,12 +276,11 @@ fun SeriesDetailContent(
                                 resources,
                                 subtitleTracks,
                                 selectedSubtitleIndex,
-                                seriesSignature = loadedSelectedEpisodeDetail.effectiveSubtitleTrackSignature,
-                                seriesOff = loadedSelectedEpisodeDetail.effectiveSubtitleTrackSignature == null &&
-                                    loadedSelectedEpisodeDetail.effectiveSubtitleMode.equals("off", ignoreCase = true),
+                                subtitleAutoContext(loadedSelectedEpisodeDetail, selectedVersion, selectedAudioIndex, activeProfile),
                             ),
                             tracks = subtitleTracks,
                             selectedIndex = selectedSubtitleIndex,
+                            preferredLanguage = preferredSubtitleLanguage,
                             onSelect = onSubtitleSelected,
                         )
                     }
@@ -368,6 +377,7 @@ fun SeriesDetailContent(
                     onEpisodePlayClick = onCardPlayClick,
                     onEpisodeDetailClick = onEpisodeDetailClick,
                     onEpisodeWatchedChange = onEpisodeWatchedChange,
+                    episodePartyAction = episodePartyAction,
                     // A folded episode has no card; its row is the current one.
                     highlightContentId = foldedAnchor?.contentId ?: selectedEpisodeContentId,
                     showsSeasonSelector = false,
@@ -671,11 +681,25 @@ fun SeriesDetailContent(
             DetailFactsList(detail = detail)
         }
 
-        item(contentType = "detail-similar") {
-            SimilarRail(
-                items = similarItems,
-                onSelect = onSimilarItemClick,
-            )
+        // Skip it when empty so it leaves no extra gap above Media Info.
+        if (similarItems.isNotEmpty()) {
+            item(contentType = "detail-similar") {
+                SimilarRail(
+                    items = similarItems,
+                    onSelect = onSimilarItemClick,
+                )
+            }
+        }
+
+        if (mediaInfo != null) {
+            item(contentType = "detail-media-info") {
+                MediaInfoSection(
+                    info = mediaInfo,
+                    expanded = mediaInfoExpanded,
+                    onExpandedChange = { mediaInfoExpanded = it },
+                    episodeCode = selectedEpisode?.let { episodeNumberText(resources, it, detail.episodeLabels) },
+                )
+            }
         }
 
         item(contentType = "detail-spacer") {

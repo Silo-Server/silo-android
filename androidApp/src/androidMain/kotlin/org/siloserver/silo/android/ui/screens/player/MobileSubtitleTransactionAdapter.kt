@@ -23,9 +23,11 @@ import org.siloserver.silo.common.player.PlaybackSessionManager
 import org.siloserver.silo.common.player.PlaybackTrackSelectionWriteCoordinator
 import org.siloserver.silo.common.player.StagedVideoReplan
 import org.siloserver.silo.common.player.VideoSessionStartV3
+import org.siloserver.silo.common.player.seek.reaches
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.CommittedSubtitle
 import org.siloserver.silo.model.playback.PlaybackSubtitleModeV3
+import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SelectSubtitle
 import org.siloserver.silo.model.playback.StagedSubtitleCandidate
@@ -100,6 +102,8 @@ internal data class MobileStagedSubtitleCandidate(
     val subtitleTracks: List<PlayerSubtitleInfo>,
     val effectiveMediaFileId: Int? = null,
     val selectedSubtitleIdentity: SubtitleIdentity? = null,
+    /** The prepared stream's timeline; null when the answer keeps the stream that is playing. */
+    val timeline: PlaybackTimeline? = null,
     internal val managerHandle: StagedVideoReplan? = null,
 )
 
@@ -265,6 +269,9 @@ internal class MobileSubtitleTransactionAdapter(
     private val queuedMutations = mutableListOf<SubtitleTransitionEvent>()
     private var commitInFlight = false
     private var resetDuringCommit = false
+
+    /** The viewer moved after the request being staged was built. */
+    private var movedSinceStaged = false
     private var adoptionGeneration = 0L
 
     val snapshot: MobileSubtitleTransactionSnapshot
@@ -377,6 +384,15 @@ internal class MobileSubtitleTransactionAdapter(
         ).state.copy(committed = transition.committed)
         failureMessage = null
         publish()
+    }
+
+    /**
+     * Notes where the viewer went. A change being made then starts its stream
+     * there, not where the change was asked for.
+     */
+    fun moveTo(positionSeconds: Double) {
+        context = context?.copy(positionSeconds = positionSeconds)
+        movedSinceStaged = true
     }
 
     fun updatePlaybackContext(updated: MobileSubtitlePlaybackContext) {
@@ -772,6 +788,7 @@ internal class MobileSubtitleTransactionAdapter(
         val requestSessionId = requestContext.sessionId ?: return
         if (transition.pending?.generation != requested.generation) return
 
+        movedSinceStaged = false
         val request = MobileSubtitleStageRequest(
             generation = requested.generation,
             contentId = requestContext.contentId,
@@ -830,6 +847,13 @@ internal class MobileSubtitleTransactionAdapter(
         )
         if (validated.state == transition) {
             discardCandidateBestEffort(candidate)
+            return
+        }
+        if (movedSinceStaged && context?.let { candidate.timeline?.reaches(it.positionSeconds) } == false) {
+            // The viewer went where this stream can't start. The old one plays
+            // on while the server prepares another from there.
+            discardCandidateBestEffort(candidate)
+            transition.pending?.let(stagedRequests::trySend)
             return
         }
         val validatedState = candidate.authoritativeValidatedState(
@@ -1426,6 +1450,7 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
                         ?: ready.plan.effectiveMediaFileId
                         ?: request.mediaFileId,
                     selectedSubtitleIdentity = ready.selectedMobileSubtitleIdentity(),
+                    timeline = ready.session.playbackPlan?.timeline.takeUnless { ready.inPlace },
                     managerHandle = handle,
                 ),
             )
@@ -1478,7 +1503,7 @@ internal class PlaybackSessionManagerMobileSubtitleStagedReplanPort(
     }
 }
 
-private fun SubtitleIdentity.serverTrackIndex(): Int = when (this) {
+internal fun SubtitleIdentity.serverTrackIndex(): Int = when (this) {
     SubtitleIdentity.Off -> -1
     is SubtitleIdentity.ServerSidecar -> serverIndex
     is SubtitleIdentity.ServerBurnIn -> serverIndex

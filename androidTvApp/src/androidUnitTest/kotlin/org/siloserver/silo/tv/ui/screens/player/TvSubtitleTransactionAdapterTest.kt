@@ -17,6 +17,7 @@ import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.CommittedSubtitle
 import org.siloserver.silo.model.playback.PlaybackOutputContext
 import org.siloserver.silo.model.playback.PlaybackSubtitleModeV3
+import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.SubtitleHlsRendition
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.SubtitleMediaIdentity
@@ -805,6 +806,64 @@ class TvSubtitleTransactionAdapterTest {
         assertTrue(harness.persistence.persisted.isEmpty())
     }
 
+    @Test
+    fun `a stream prepared before a seek starts at the seek`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+        harness.adapter.moveTo(600.0)
+        harness.port.completeStage(candidate("whole", 4, timeline = PlaybackTimeline()))
+        runCurrent()
+
+        assertEquals(listOf(42.0), harness.port.requests.map { it.positionSeconds })
+        assertEquals(listOf(600.0), harness.adoptedPositions)
+    }
+
+    @Test
+    fun `a seek the prepared stream cannot reach prepares another from there`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+        harness.adapter.moveTo(600.0)
+        val growing = PlaybackTimeline(
+            canSeekAnywhere = false,
+            seekWindowStartSeconds = 40.0,
+            seekRestoration = "source_position",
+        )
+        harness.port.completeStage(candidate("short", 4, timeline = growing))
+        runCurrent()
+        assertEquals(listOf("short"), harness.port.discarded)
+        assertEquals(listOf(42.0, 600.0), harness.port.requests.map { it.positionSeconds })
+
+        // Nothing moved since this one was asked for, so its open end doesn't matter.
+        harness.port.completeStage(candidate("moved", 4, timeline = growing.copy(seekWindowStartSeconds = 598.0)))
+        runCurrent()
+        assertEquals(listOf("moved"), harness.port.committed)
+        assertEquals(listOf(600.0), harness.adoptedPositions)
+    }
+
+    @Test
+    fun `a seek while an unconfirmed change rolls back carries over to the next pick`() = runTest {
+        val harness = harness(backgroundScope)
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+        harness.port.completeStage(candidate("b", 4))
+        runCurrent()
+
+        val rollback = CompletableDeferred<Unit>()
+        harness.port.abandonGate = rollback
+        harness.adapter.select(sidecar(5))
+        runCurrent()
+        harness.adapter.moveTo(600.0)
+        rollback.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf("s-b"), harness.port.abandoned)
+        assertEquals(listOf(4 to 42.0, 5 to 600.0), harness.port.requests.map { it.subtitleTrackIndex to it.positionSeconds })
+    }
+
     private fun harness(
         scope: CoroutineScope,
         sessionId: String? = "s1",
@@ -823,6 +882,7 @@ class TvSubtitleTransactionAdapterTest {
     ): Harness {
         val port = FakeStagedPort()
         val committedPlaybacks = mutableListOf<TvSubtitleCommittedPlayback>()
+        val adoptedPositions = mutableListOf<Double>()
         val adapter = TvSubtitleTransactionAdapter(
             scope = scope,
             stagedPort = port,
@@ -836,6 +896,7 @@ class TvSubtitleTransactionAdapterTest {
                     TvSubtitleAdoptionResult.Superseded
                 } else {
                     committedPlaybacks += adoptionRequest.playback
+                    adoptedPositions += adoptionRequest.requestedSourcePositionSeconds
                     TvSubtitleAdoptionResult.Adopted
                 }
             },
@@ -847,7 +908,7 @@ class TvSubtitleTransactionAdapterTest {
             context(sessionId = sessionId, qualityPreference = qualityPreference),
             committedIdentity = sidecar(3),
         )
-        return Harness(adapter, port, persistence, committedPlaybacks)
+        return Harness(adapter, port, persistence, committedPlaybacks, adoptedPositions)
     }
 
     private suspend fun TestScope.prepareEarlyMountedLocalAudioTransaction(
@@ -902,6 +963,7 @@ class TvSubtitleTransactionAdapterTest {
         outputRouteGeneration: Long = 0L,
         effectiveMediaFileId: Int? = null,
         selectedSubtitleIdentity: SubtitleIdentity? = null,
+        timeline: PlaybackTimeline? = null,
     ): TvStagedSubtitleCandidate = TvStagedSubtitleCandidate(
         id = id,
         sessionId = sessionId,
@@ -912,6 +974,7 @@ class TvSubtitleTransactionAdapterTest {
         subtitleTracks = emptyList(),
         effectiveMediaFileId = effectiveMediaFileId,
         selectedSubtitleIdentity = selectedSubtitleIdentity,
+        timeline = timeline,
         qualityPreference = qualityPreference,
         outputRouteGeneration = outputRouteGeneration,
     )
@@ -960,6 +1023,7 @@ class TvSubtitleTransactionAdapterTest {
         val port: FakeStagedPort,
         val persistence: RecordingPersistence,
         val committedPlaybacks: MutableList<TvSubtitleCommittedPlayback>,
+        val adoptedPositions: List<Double>,
     )
 
     private fun confirmPendingPlayerBoundary(harness: Harness, snapshotKey: String) {

@@ -36,6 +36,17 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.rememberViewModelStoreOwner
+import org.siloserver.silo.android.ui.screens.profiles.LocalProfileOpeningCover
+import org.siloserver.silo.android.ui.screens.profiles.ProfileChoice
+import org.siloserver.silo.android.ui.screens.profiles.ProfileOpeningCover
+import org.siloserver.silo.android.ui.screens.profiles.ProfileOpeningCoverHost
+import org.siloserver.silo.android.ui.screens.profiles.ProfileSwitcherSheet
+import org.siloserver.silo.android.ui.screens.servers.ChangeAccountDestination
+import org.siloserver.silo.model.profile.Profile
+import org.siloserver.silo.repository.ProfileCommitResult
 import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.android.auth.ActiveProfileReset
 import org.siloserver.silo.android.profiles.ProfileLaunchAction
@@ -59,6 +70,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import org.siloserver.silo.android.ui.components.LocalDownloadedContentIds
+import org.siloserver.silo.android.ui.components.rememberDownloadedContentIds
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -69,6 +82,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -117,7 +131,6 @@ import org.siloserver.silo.viewmodel.SectionBrowseArgs
 import org.siloserver.silo.android.ui.screens.calendar.CalendarScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionDetailScreen
 import org.siloserver.silo.android.ui.screens.collections.CollectionsScreen
-import org.siloserver.silo.android.ui.screens.collections.LibraryCollectionsScreen
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailScreen
 import org.siloserver.silo.android.ui.screens.detail.ItemDetailViewModel
 import org.siloserver.silo.android.ui.screens.watchparty.WatchPartyHandoff
@@ -135,6 +148,7 @@ import org.siloserver.silo.android.ui.screens.personal.HistoryScreen
 import org.siloserver.silo.android.ui.screens.personal.PersonalListsScreen
 import org.siloserver.silo.android.ui.screens.personal.WatchlistScreen
 import org.siloserver.silo.android.ui.screens.player.MobilePlayerRouteTarget
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import org.siloserver.silo.android.ui.screens.player.PlayerScreen
 import org.siloserver.silo.android.ui.screens.player.PlayerViewModel
 import org.siloserver.silo.android.ui.screens.profiles.CreateProfileScreen
@@ -199,6 +213,9 @@ private const val DisplayedDetailContentIdKey = "displayedDetailContentId"
 
 private fun NavBackStackEntry.displayedDetailContentId(): String? =
     savedStateHandle.get<String>(DisplayedDetailContentIdKey) ?: arguments?.getString("contentId")
+
+/** Set on a picker opened by the switcher's Manage profiles, until manage mode starts. */
+private const val StartsManagingKey = "startsManaging"
 
 /** Set on a detail entry that a title's "More like this" rail opened. */
 private const val OpenedFromRelatedRailKey = "openedFromRelatedRail"
@@ -293,6 +310,19 @@ private val MarqueeRoutes = setOf(
     Route.PasswordChange.route,
 )
 
+/** Every [detailPage]. Opaque, so the page below can show whole while one of these moves. */
+private val DetailPageRoutes = setOf(
+    Route.AccountDetail.ROUTE,
+    Route.RequestDetail.ROUTE,
+    Route.CollectionDetail.ROUTE,
+    Route.BoxSet.ROUTE,
+    Route.ItemDetail.ROUTE,
+    Route.PersonDetail.ROUTE,
+)
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.leavesDetailPage(): Boolean =
+    initialState.destination.route in DetailPageRoutes
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun AppNavigation(
@@ -341,16 +371,31 @@ fun AppNavigation(
     // cancelled with that destination's own scope.
     val navScope = rememberCoroutineScope()
     val profileSwitching by profileSwitchTeardown.switching.collectAsState()
-    // Both "Switch Profile" entry points (profile menu, Settings) run here, so
-    // leaving a tab while settings are pushed cannot cancel the switch; the
-    // teardown ignores a repeat request while one is in flight.
-    val switchProfile: () -> Unit = remember(navController, profileSwitchTeardown) {
-        {
-            navScope.launch {
-                profileSwitchTeardown.switchProfile {
-                    navController.navigate(Route.ProfileSelection.route)
-                }
+    // Every way to the open account's picker (Settings' Switch Profile, the
+    // switcher's Manage profiles) runs here, so leaving a tab while settings
+    // are pushed cannot cancel the switch; the teardown ignores a repeat
+    // request while one is in flight.
+    fun openPicker(startsManaging: Boolean) {
+        navScope.launch {
+            profileSwitchTeardown.switchProfile {
+                navController.navigate(Route.ProfileSelection.route)
+                if (startsManaging) navController.currentBackStackEntry?.savedStateHandle?.set(StartsManagingKey, true)
             }
+        }
+    }
+    val switchProfile: () -> Unit = remember(navController, profileSwitchTeardown) { { openPicker(startsManaging = false) } }
+    val profileCover = remember { ProfileOpeningCover() }
+    // The back stack entry the switcher was opened over. It belongs to the
+    // profile whose screen that is, so any other screen closes it.
+    var switcherOpenOver by rememberSaveable { mutableStateOf<String?>(null) }
+    // The account open then. An account switch can fail after it has moved.
+    var switcherAccount by rememberSaveable { mutableStateOf<Pair<String?, String?>?>(null) }
+    // The switcher is changing profile or account: links and remote playback wait for the outcome.
+    var switcherBusy by remember { mutableStateOf(false) }
+    val openSwitcher: () -> Unit = remember(navController) {
+        {
+            switcherAccount = serverRegistry.activeServerId.value to serverRegistry.activeAccountId.value
+            switcherOpenOver = navController.currentBackStackEntry?.id
         }
     }
     val switchTab = rememberTabSwitch(navController) {
@@ -693,11 +738,10 @@ fun AppNavigation(
     val profileRepository: org.siloserver.silo.repository.ProfileRepository = koinInject()
     val playerSettingsStore: org.siloserver.silo.common.settings.PlayerSettingsStore = koinInject()
 
-    // The profile menu's "Add Profile", offered while the open account has
-    // one profile. Household management acts as the account's primary
+    // The switcher's "Add". Household management acts as the account's primary
     // profile, as the picker's Add does, and asks for its PIN first when it
     // has one (HouseholdReverifyHost shows the prompt). The new-profile form
-    // then opens over the screen the menu was on. With no primary known, the
+    // then opens over the screen the switcher was on. With no primary known, the
     // picker opens instead, where Add runs the same steps.
     val addProfileJob = remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val addProfile: () -> Unit = remember(navController, profileRepository, switchProfile) {
@@ -725,23 +769,142 @@ fun AppNavigation(
         )
     }
 
-    // The server switch's per-profile teardown: the previous identity's
-    // overlays, active profile and card presentation must not render under
-    // the next one.
+    // The server switch's per-profile teardown: the previous identity's active
+    // profile must not render under the next one. The overlay, card presentation
+    // and seek interval stores have already reset themselves and are loading for
+    // the new one; clearing them here would drop that.
     fun clearSwitchedIdentityCaches() {
-        overlayPrefsStore.clear()
         activeProfileStore.reset()
-        cardPresentationStore.clear()
     }
 
-    // For a profile opened without the picker, which would otherwise re-hydrate.
-    suspend fun hydrateProfileStores() {
-        overlayPrefsStore.hydrateIfNeeded()
-        cardPresentationStore.hydrateIfNeeded()
-        seekIntervalStore.hydrateIfNeeded()
-        episodeSpoilerStore.hydrateIfNeeded()
-        titleArtStore.hydrateIfNeeded()
-        advisoryAgeStore.hydrateIfNeeded()
+    // Side by side: the profile cover waits for all of them.
+    suspend fun hydrateProfileStores() = kotlinx.coroutines.coroutineScope {
+        launch { overlayPrefsStore.hydrateIfNeeded() }
+        launch { cardPresentationStore.hydrateIfNeeded() }
+        launch { seekIntervalStore.hydrateIfNeeded() }
+        launch { episodeSpoilerStore.hydrateIfNeeded() }
+        launch { titleArtStore.hydrateIfNeeded() }
+        launch { advisoryAgeStore.hydrateIfNeeded() }
+    }
+
+    // Opens the profile just selected. Its picture covers the app until the
+    // server has answered for its Home's rows and badges, so the screens of
+    // two profiles never mix; a slow server holds it for a few seconds at most.
+    suspend fun openHome(profile: Profile?) {
+        if (profile != null && profileCover.profile == null) {
+            // Home goes in once the cover hides it.
+            profileCover.show(profile)
+            if (tokenManager.getProfileId() != profile.id || profileAwayTracker.selectionRequired.value) {
+                profileCover.hide()
+                return
+            }
+        }
+        // The switch dropped the per-profile card and seek-interval caches;
+        // re-hydrate for the profile just picked. The providers above the
+        // graph only re-run when the profile id itself changes, so re-selecting
+        // the SAME profile would otherwise render cleared (default) cards until
+        // the next foreground refresh. Idempotent when they already ran.
+        val stores = navScope.launch { hydrateProfileStores() }
+        val covered = profileCover.profile
+        profileCover.expectHome()
+        // Route through the tour gate: OnboardingTourScreen checks server-side
+        // state and immediately hands off to Home when the profile has already
+        // completed or skipped the tour.
+        navController.navigate(Route.OnboardingTour.route) {
+            popUpTo(0) { inclusive = true }
+        }
+        withTimeoutOrNull(ProfileOpeningCover.LIMIT_MS) {
+            kotlinx.coroutines.flow.merge(
+                kotlinx.coroutines.flow.flow {
+                    stores.join()
+                    profileCover.awaitHome()
+                    emit(Unit)
+                },
+                // Any other screen, such as a picker that asks again, has something to show.
+                navController.currentBackStackEntryFlow
+                    .filter { it.destination.route != Route.OnboardingTour.route && it.destination.route != Route.Home.route }
+                    .map { },
+            ).first()
+        }
+        // Not a later switch's cover: a tour uncovers early and leads to Home.
+        if (profileCover.profile === covered) profileCover.hide()
+    }
+
+    // A profile chosen in the switcher. The cover goes up before the open
+    // profile closes, because closing it resets its cards, and before the
+    // switcher does, so the screen below doesn't show in between.
+    fun openChosenProfile(choice: ProfileChoice) {
+        navScope.launch {
+            profileCover.show(choice.profile)
+            switcherOpenOver = null
+            var timedOut = false
+            // Asking who is watching, on a return from the background, wins over a choice made before it.
+            val opened = profileSwitchTeardown.openProfile(endPlayback = { audiobookSession.stop()?.join() }) {
+                if (profileAwayTracker.selectionRequired.value) return@openProfile false
+                // An upload in the open profile's name can hold its identity for minutes.
+                val result = withTimeoutOrNull(ProfileOpeningCover.LIMIT_MS) {
+                    profileRepository.selectProfile(choice.profile.id, choice.token, choice.scope)
+                }
+                timedOut = result == null
+                result == ProfileCommitResult.Committed || (timedOut && tokenManager.getProfileId() == choice.profile.id)
+            }
+            when {
+                profileAwayTracker.selectionRequired.value -> profileCover.hide()
+                opened -> {
+                    // A chosen profile ends the away interval, as on the picker. If Silo
+                    // was left during the switch, the return still has to ask.
+                    if (siloCastLifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) profileLaunchPreferences.clearBackgroundedAt()
+                    openHome(choice.profile)
+                }
+                else -> {
+                    // The switch didn't happen, or another account or profile opened meanwhile and stays open.
+                    profileCover.hide()
+                    val message = if (timedOut) CommonR.string.status_errorGeneric else CommonR.string.watchParty_error_profileChanged
+                    Toast.makeText(siloCastContext, message, Toast.LENGTH_SHORT).show()
+                    hydrateProfileStores()
+                }
+            }
+        }
+    }
+
+    // Another account is active now, so nothing below its picker applies.
+    fun openPickerAsRoot() {
+        navController.navigate(Route.ProfileSelection.route) {
+            popUpTo(0) { inclusive = true }
+        }
+    }
+
+    // Another account (or none) is active now, so nothing below applies;
+    // Back from sign-in returns to Change Account.
+    fun openAccountSignIn(signIn: String = Route.Login.route) {
+        navController.navigate(Route.ChangeAccount().route) {
+            popUpTo(0) { inclusive = true }
+        }
+        navController.navigate(signIn)
+    }
+
+    // Another account became active over a profile's screens. They must not
+    // come back under it, and neither must a profile it had open: that one
+    // asks for its PIN again, as Change Account makes it.
+    fun leaveForActiveAccount() {
+        navScope.launch {
+            if (tokenManager.getAccessToken().isNullOrBlank()) {
+                navController.navigate(serverRegistry.routeAfterSignOut()) { popUpTo(0) { inclusive = true } }
+            } else {
+                profileRepository.clearProfile()
+                openPickerAsRoot()
+            }
+        }
+    }
+
+    // Server setup made its server active. The switcher and Settings › Accounts open setup over a profile's screens.
+    fun leaveServerSetup(next: String) {
+        val overProfile = Tab.entries.any { tab -> runCatching { navController.getBackStackEntry(tab.route) }.isSuccess }
+        when {
+            !overProfile -> navController.navigate(next) { popUpTo(Route.ServerSetup.route) { inclusive = true } }
+            next == Route.ProfileSelection.route -> leaveForActiveAccount()
+            else -> openAccountSignIn(next)
+        }
     }
 
     // Keyed on request identity, not route text, so delivering the same deep
@@ -774,12 +937,14 @@ fun AppNavigation(
             // screens, those screens are not a place to deliver a link: it
             // would open (or start playing) under the profile being cleared,
             // then be wiped. Wait until the request is handled; Who's
-            // Watching then holds the link as it does at launch.
+            // Watching then holds the link as it does at launch. The switcher
+            // changing profile or account holds it the same way.
             currentDestinationRoutes = kotlinx.coroutines.flow.combine(
                 navController.currentBackStackEntryFlow,
                 profileAwayTracker.selectionRequired,
-            ) { entry, selectionRequired -> entry.destination.route to selectionRequired }
-                .filter { (_, selectionRequired) -> !selectionRequired }
+                snapshotFlow { switcherBusy || profileCover.profile != null },
+            ) { entry, selectionRequired, switching -> entry.destination.route to (selectionRequired || switching) }
+                .filter { (_, waits) -> !waits }
                 .map { (route, _) -> route },
             isAlreadyAtRoute = { route ->
                 navController.isDisplayingExactPlayerRoute(
@@ -844,7 +1009,7 @@ fun AppNavigation(
             remoteDevices.foreground(
                 tv = false,
                 canOpen = {
-                    canReceive() && navController.currentDestination?.route?.let {
+                    canReceive() && !switcherBusy && profileCover.profile == null && navController.currentDestination?.route?.let {
                         it !in ProfileFreeRoutes &&
                             it != Route.Player.ROUTE && it != Route.AudiobookPlayer.ROUTE &&
                             it != Route.WatchPartyLobby.ROUTE && it != Route.WatchPartyHub.ROUTE
@@ -892,16 +1057,23 @@ fun AppNavigation(
         LocalManagement provides metadata.management,
         LocalSharedTransitionScope provides this,
         LocalHeroSourceHandoff provides heroSourceHandoff,
-        LocalProfileSwitch provides switchProfile,
+        LocalProfileSwitcher provides openSwitcher,
+        LocalProfileOpeningCover provides profileCover,
         LocalTabSwitch provides switchTab,
-        LocalAddProfile provides addProfile,
         LocalAudiobookSession provides audiobookSession,
         LocalTabBarMotion provides tabBarMotion,
         LocalGlassBackdrop provides glassBackdrop,
+        LocalDownloadedContentIds provides rememberDownloadedContentIds(),
     ) {
     // Menus open in their own window over this one, and their glass samples it.
     // It is only captured while a menu is open.
-    Box(modifier = Modifier.fillMaxSize().hazeSource(glassContent)) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .hazeSource(glassContent)
+            // Behind the profile cover the app is gone for TalkBack too.
+            .then(if (profileCover.profile != null) Modifier.clearAndSetSemantics {} else Modifier),
+    ) {
     // The pages without the bars over them, which the remote bar's glass shows.
     // It can't sample glassContent, which it is drawn in.
     val pageGlass = rememberHazeState()
@@ -939,25 +1111,26 @@ fun AppNavigation(
         popExitTransition = {
             if (switchesTabs() || detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
         },
+        // The back gesture. Left unset, Navigation shrinks the page to a bare
+        // rectangle. A detail page slides off the page below it instead, and
+        // other pages keep the usual fades.
+        predictivePopEnterTransition = {
+            if (switchesTabs() || leavesDetailPage()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+        },
+        predictivePopExitTransition = { swipeEdge ->
+            when {
+                switchesTabs() || detailPull?.owns(initialState) == true -> ExitTransition.None
+                leavesDetailPage() -> slideOutWithBackSwipe(swipeEdge)
+                else -> fadeOut(tween(PageFadeDurationMs))
+            }
+        },
     ) {
         // ---- Auth flow ----
         composable(Route.ServerSetup.route) {
             ServerSetupScreen(
-                onNavigateToSetup = {
-                    navController.navigate(Route.Setup.route) {
-                        popUpTo(Route.ServerSetup.route) { inclusive = true }
-                    }
-                },
-                onNavigateToLogin = { _ ->
-                    navController.navigate(Route.Login.route) {
-                        popUpTo(Route.ServerSetup.route) { inclusive = true }
-                    }
-                },
-                onNavigateToProfiles = {
-                    navController.navigate(Route.ProfileSelection.route) {
-                        popUpTo(Route.ServerSetup.route) { inclusive = true }
-                    }
-                },
+                onNavigateToSetup = { leaveServerSetup(Route.Setup.route) },
+                onNavigateToLogin = { _ -> leaveServerSetup(Route.Login.route) },
+                onNavigateToProfiles = { leaveServerSetup(Route.ProfileSelection.route) },
             )
         }
         composable(
@@ -1063,6 +1236,7 @@ fun AppNavigation(
 
         composable(Route.OnboardingTour.route) {
             OnboardingTourScreen(
+                onTourShown = profileCover::hide,
                 onDone = {
                     navController.navigate(Route.Home.route) {
                         popUpTo(0) { inclusive = true }
@@ -1403,35 +1577,10 @@ fun AppNavigation(
             val canReturn = navController.previousBackStackEntry != null
             ChangeAccountScreen(
                 addAccountOn = backStackEntry.arguments?.getString("addOn"),
-                onOpenPicker = {
-                    navController.navigate(Route.ProfileSelection.route) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                },
-                onReturnToPicker = {
-                    if (navController.previousBackStackEntry?.destination?.route == Route.ProfileSelection.route) {
-                        navController.popBackStack()
-                    } else {
-                        // From the avatar menu: the open account's picker, as
-                        // Switch profile shows it, with the shell below.
-                        navScope.launch {
-                            profileSwitchTeardown.switchProfile {
-                                navController.navigate(Route.ProfileSelection.route) {
-                                    popUpTo(Route.ChangeAccount.ROUTE) { inclusive = true }
-                                }
-                            }
-                        }
-                    }
-                },
-                onSignIn = {
-                    // Another account (or none) is active now, so nothing
-                    // below this screen applies; Back from sign-in returns
-                    // here.
-                    navController.navigate(Route.ChangeAccount().route) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                    navController.navigate(Route.Login.route)
-                },
+                onOpenPicker = ::openPickerAsRoot,
+                // Only the picker opens this screen over another.
+                onReturnToPicker = { navController.popBackStack() },
+                onSignIn = { openAccountSignIn() },
                 onAddServer = { navController.navigate(Route.ServerSetup.route) },
                 onBack = if (canReturn) {
                     {
@@ -1454,7 +1603,7 @@ fun AppNavigation(
         }
 
         // ---- Profile selection ----
-        composable(Route.ProfileSelection.route) {
+        composable(Route.ProfileSelection.route) { entry ->
             // Switch Profile opens the picker above Main so Back can cancel it.
             // Once profile recovery has cleared the selection (a stale PIN
             // proof), Main has no profile to return to and every request there
@@ -1473,31 +1622,13 @@ fun AppNavigation(
                 pickerActivity?.finish()
             }
             ProfileSelectionScreen(
-                onNavigateToHome = {
-                    // A chosen profile ends any away interval (silo-apple
-                    // `remember`).
+                onNavigateToHome = { profile ->
+                    // A chosen profile ends any away interval (silo-apple `remember`).
                     profileLaunchPreferences.clearBackgroundedAt()
-                    // The switch-profile paths dropped the per-profile card
-                    // and seek-interval caches; re-hydrate for the profile just picked. The
-                    // providers above the graph only re-run when the profile id
-                    // itself changes, so re-selecting the SAME profile would
-                    // otherwise render cleared (default) cards until the next
-                    // foreground refresh. Idempotent when they already ran.
-                    navScope.launch {
-                        overlayPrefsStore.hydrateIfNeeded()
-                        cardPresentationStore.hydrateIfNeeded()
-                        seekIntervalStore.hydrateIfNeeded()
-                        episodeSpoilerStore.hydrateIfNeeded()
-                        titleArtStore.hydrateIfNeeded()
-                        advisoryAgeStore.hydrateIfNeeded()
-                    }
-                    // Route through the tour gate: OnboardingTourScreen checks
-                    // server-side state and immediately hands off to Home when
-                    // the profile has already completed or skipped the tour.
-                    navController.navigate(Route.OnboardingTour.route) {
-                        popUpTo(0) { inclusive = true }
-                    }
+                    navScope.launch { openHome(profile) }
                 },
+                startsManaging = entry.savedStateHandle.get<Boolean>(StartsManagingKey) == true,
+                onManagingStarted = { entry.savedStateHandle.remove<Boolean>(StartsManagingKey) },
                 onNavigateToCreateProfile = {
                     navController.navigate(Route.CreateProfile.route)
                 },
@@ -1512,14 +1643,7 @@ fun AppNavigation(
                     navController.navigate(Route.ChangeAccount(addAccountOn = serverId).route) { launchSingleTop = true }
                 },
                 onAddServer = { navController.navigate(Route.ServerSetup.route) },
-                onSignInAgain = {
-                    // As Change Account's Sign in again: Back from sign-in
-                    // returns to Change Account, not to a picker with no session.
-                    navController.navigate(Route.ChangeAccount().route) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                    navController.navigate(Route.Login.route)
-                },
+                onSignInAgain = { openAccountSignIn() },
                 onSignOut = { removeServer ->
                     navScope.launch {
                         val signedOut = if (removeServer) signOutTeardown.signOutAndRemoveServer() else signOutTeardown.signOut()
@@ -1559,10 +1683,10 @@ fun AppNavigation(
             )
         }
         composable(Route.CreateProfile.route) {
-            // Opened from the picker, or by the profile menu's Add Profile
-            // over the profile's screens. From the menu, a new profile leads
+            // Opened from the picker, or by the switcher's Add over the
+            // profile's screens. From the switcher, a new profile leads
             // to the picker as Switch profile opens it, Back returns to the
-            // screen the menu was on, and the management session the menu
+            // screen the switcher was on, and the management session it
             // started ends once this entry leaves the back stack.
             val fromPicker = remember {
                 navController.previousBackStackEntry?.destination?.route == Route.ProfileSelection.route
@@ -1701,7 +1825,7 @@ fun AppNavigation(
                 onPairDevice = {
                     navController.navigate(Route.PairDevice().route)
                 },
-                // Same switch as the profile menu: push pending settings,
+                // The open account's picker: push pending settings,
                 // leave the shell, then drop the per-profile caches.
                 onSwitchProfile = switchProfile,
                 onReportSelected = { reportId ->
@@ -2148,7 +2272,7 @@ fun AppNavigation(
                 openingArtworkThumbhash = openingArtworkThumbhash,
                 onBackClick = { navController.popBackStack() },
                 onPlayClick = {
-                        contentId, fileId, versionChosen, audioTrackIndex, subtitleTrackIndex, resumePositionSeconds ->
+                        contentId, fileId, versionChosen, audioTrackIndex, subtitleTrackIndex, resumePositionSeconds, source ->
                     val launchedRemotely = siloCastController.launchOnConnectedTarget(
                         SiloCastPlaybackRequest(
                             contentId = contentId,
@@ -2170,6 +2294,7 @@ fun AppNavigation(
                                 contentId = contentId,
                                 fileId = fileId,
                                 versionChosen = versionChosen,
+                                source = source,
                                 audioTrackIndex = audioTrackIndex,
                                 subtitleTrackIndex = subtitleTrackIndex,
                                 resumePositionSeconds = resumePositionSeconds,
@@ -2446,6 +2571,11 @@ fun AppNavigation(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("playSource") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { backStackEntry ->
             val commandId = backStackEntry.savedStateHandle.get<String>("remote_command")
@@ -2477,6 +2607,7 @@ fun AppNavigation(
                 contentId = backStackEntry.arguments?.getString("contentId") ?: "",
                 initialFileId = backStackEntry.arguments?.getString("fileId")?.toIntOrNull(),
                 initialVersionChosen = backStackEntry.arguments?.getString("versionChosen") == "true",
+                source = PlaySource.fromWire(backStackEntry.arguments?.getString("playSource")),
                 initialQuality = VideoPlayerRouteArgs.normalizeQuality(
                     backStackEntry.arguments?.getString("quality"),
                 ),
@@ -2529,34 +2660,13 @@ fun AppNavigation(
                 },
             )
         }
-        composable(
-            route = Route.Collections.ROUTE,
-            arguments = listOf(
-                navArgument("libraryId") {
-                    type = NavType.StringType
-                    nullable = true
-                    defaultValue = null
+        composable(Route.Collections.route) {
+            CollectionsScreen(
+                onBackClick = { navController.popBackStack() },
+                onCollectionClick = { collectionId ->
+                    navController.navigate(Route.CollectionDetail(collectionId).route)
                 },
-            ),
-        ) { backStackEntry ->
-            val libraryId = backStackEntry.arguments?.getString("libraryId")?.toIntOrNull()
-            if (libraryId != null) {
-                LibraryCollectionsScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onCollectionClick = { collection ->
-                        navController.navigate(
-                            libraryCollectionDetailRoute(collection, libraryId),
-                        )
-                    },
-                )
-            } else {
-                CollectionsScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onCollectionClick = { collectionId ->
-                        navController.navigate(Route.CollectionDetail(collectionId).route)
-                    },
-                )
-            }
+            )
         }
 
     }
@@ -2720,7 +2830,7 @@ fun AppNavigation(
         // While a profile switch pushes pending settings (bounded at a few
         // seconds), show that it is under way and take input, so nothing else
         // can be opened over a switch that is about to leave the shell.
-        if (profileSwitching) {
+        if (profileSwitching && profileCover.profile == null) {
             // System Back too: composed after the NavHost, this handler wins, so
             // Back can neither pop the screen under the switch nor close the
             // app and cancel it.
@@ -2736,7 +2846,52 @@ fun AppNavigation(
                 LoadingIndicator()
             }
         }
+
+        LaunchedEffect(currentEntry?.id) {
+            if (currentEntry != null && currentEntry?.id != switcherOpenOver) switcherOpenOver = null
+        }
+        if (switcherOpenOver != null && switcherOpenOver == currentEntry?.id) {
+            val close = { switcherOpenOver = null }
+            // An account switch that failed can have moved the account already: then only its picker may open.
+            val unlessMoved: (() -> Unit) -> Unit = { next ->
+                val account = serverRegistry.activeServerId.value to serverRegistry.activeAccountId.value
+                if (switcherAccount != null && switcherAccount != account) {
+                    close()
+                    leaveForActiveAccount()
+                } else {
+                    next()
+                }
+            }
+            val closeThen: (() -> Unit) -> Unit = { next ->
+                unlessMoved {
+                    close()
+                    next()
+                }
+            }
+            // Its view models last as long as the sheet, not the activity.
+            CompositionLocalProvider(LocalViewModelStoreOwner provides rememberViewModelStoreOwner()) {
+                ProfileSwitcherSheet(
+                    onDismiss = { closeThen {} },
+                    onBusyChange = { switcherBusy = it },
+                    // Closes the sheet itself, once the cover hides the app.
+                    onOpenProfile = { choice -> unlessMoved { openChosenProfile(choice) } },
+                    onAddProfile = { closeThen(addProfile) },
+                    onManageProfiles = { closeThen { openPicker(startsManaging = true) } },
+                    onAccountDestination = { destination ->
+                        close()
+                        when (destination) {
+                            ChangeAccountDestination.SignIn -> openAccountSignIn()
+                            ChangeAccountDestination.Picker, ChangeAccountDestination.CurrentPicker -> openPickerAsRoot()
+                        }
+                    },
+                    onAddServer = { closeThen { navController.navigate(Route.ServerSetup.route) } },
+                    // The picker hands over to the password change.
+                    onPasswordChangeRequired = { closeThen(switchProfile) },
+                )
+            }
+        }
     }
+    ProfileOpeningCoverHost(profileCover)
     }
     }
     }

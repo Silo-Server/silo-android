@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HeartBroken
@@ -105,6 +106,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -190,6 +193,7 @@ import org.siloserver.silo.playback.detailPlaybackFileId
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.i18n.stringResourceWithNames
@@ -1005,13 +1009,15 @@ private fun TvDetailContent(
     val metadataAiStatus by metadataAiStore.status.collectAsState()
     val translationPhase by viewModel.translationPhase.collectAsState()
     val translatingSeasonContentId by viewModel.translatingSeasonContentId.collectAsState()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     // `auto` on-view mode fires once per (content, language); the
-    // controller latches so recompositions can't re-queue jobs.
+    // controller latches so recompositions can't re-queue jobs. Leaving the
+    // page stops a translation, so coming back asks again.
     LaunchedEffect(detail.contentId, detail.pendingTranslationLanguage, metadataAiStatus.onView) {
         if (metadataAiStatus.onView == MetadataAiOnView.Auto &&
             detail.pendingTranslationLanguage != null
         ) {
-            viewModel.translateDescription(auto = true)
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.translateDescription(auto = true) }
         }
     }
     // A series page's rail lists the selected season's episodes; the season's
@@ -1027,7 +1033,7 @@ private fun TvDetailContent(
         metadataAiStatus.onView,
     ) {
         if (metadataAiStatus.onView == MetadataAiOnView.Auto && pendingEpisodeLanguage != null) {
-            viewModel.translateShownSeasonEpisodes()
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.translateShownSeasonEpisodes() }
         }
     }
     // Label the shown description when the server reports it machine-translated:
@@ -2120,6 +2126,12 @@ private fun HeroActionRow(
 ) {
     val resources = localizedResources()
     val watchPartyEntry = rememberTvWatchPartyDetailEntry()
+    val openCollectionPicker = rememberTvCollectionPicker(
+        contentId = detail.contentId,
+        scope = viewModel.viewModelScope,
+        onChanged = viewModel::refreshCollections,
+        picker = viewModel.collectionPicker,
+    )
     var moreOpen by remember(detail.contentId) { mutableStateOf(false) }
     var playLaunchPending by remember(detail.contentId) { mutableStateOf(false) }
     LaunchedEffect(playLaunchPending) {
@@ -2564,6 +2576,19 @@ private fun HeroActionRow(
                         onClick = {
                             moreOpen = false
                             viewModel.onSetSeasonWatched(season, !seasonWatched)
+                        },
+                    ),
+                )
+            }
+            if (detail.type == "movie" || detail.type == "series") {
+                add(
+                    TvDialogOption(
+                        key = "add-to-collection",
+                        title = resources.getString(CommonR.string.collections_addTo_menuAction),
+                        icon = Icons.Rounded.CreateNewFolder,
+                        onClick = {
+                            moreOpen = false
+                            openCollectionPicker()
                         },
                     ),
                 )
@@ -3025,7 +3050,7 @@ private fun TvAudiobookAboutSection(
     onDirectionUp: (() -> Boolean)?,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by remember(overview) { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val textScroll = rememberScrollState()

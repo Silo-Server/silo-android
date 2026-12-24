@@ -74,7 +74,10 @@ class RoomUserItemStateRepository(
         val account = snapshot.accountId.orEmpty()
         if (snapshot.credentialGenerationId != null || !snapshot.isSameIdentityAs(snapshotProvider())) return null
         return db.withTransaction {
-            if (authority != ebookAuthorities.snapshotDurableLoginAuthority()) return@withTransaction null
+            // Not the login again: its lock can be held by a sign-out that waits
+            // for an identity lock whose holder waits for this transaction.
+            if (identityTransitions != null && identityTransitions.generation.value != snapshot.identityGeneration)
+                return@withTransaction null
             // A v2 row left by a crashed or failed attempt is superseded by this newer desired state.
             outboxDao.deletePersonalV2ForItem(snapshot.serverId, account, profile, command.itemId)
             // Legacy bytes have no safe v2 replay authority; never coalesce, convert or supersede them.
@@ -256,6 +259,14 @@ class RoomUserItemStateRepository(
             // the future came from a clock that was ahead and has been corrected.
             val storedAtMs = existing?.positionUpdatedAtMs
             if (storedAtMs != null && storedAtMs in (eventTimeMs + 1)..queuedAtMs) return@withTransaction false
+            val coalesceKey = "$serverId|$accountId|$profileId|$contentId|${OutboxOperation.SET_POSITION}" +
+                (runStartedAtMs?.let { "|$it" } ?: "")
+            // An audiobook's run crosses files, so its newer sample may be another
+            // file's. Queueing this one would drop that one unsent.
+            val queuedSampleAtMs = outboxDao.getLatestByCoalesceKey(coalesceKey)?.createdAtMs
+            if (queueForServer && queuedSampleAtMs != null && queuedSampleAtMs in (eventTimeMs + 1)..queuedAtMs) {
+                return@withTransaction false
+            }
             val row = existing?.copy(
                 positionSeconds = positionSeconds,
                 durationSeconds = safeDuration,
@@ -298,8 +309,7 @@ class RoomUserItemStateRepository(
                     profileId = profileId,
                     targetContentId = contentId,
                     targetFileId = fileId,
-                    coalesceKey = "$serverId|$accountId|$profileId|$contentId|${OutboxOperation.SET_POSITION}" +
-                        (runStartedAtMs?.let { "|$it" } ?: ""),
+                    coalesceKey = coalesceKey,
                     idempotencyKey = idGenerator(),
                     opVersion = 2,
                     payloadJson = OutboxOperation.encodePositionPayload(sentPosition, safeDuration),
@@ -323,13 +333,34 @@ class RoomUserItemStateRepository(
             ?.positionSeconds
     }
 
-    override suspend fun localPositionForContent(contentId: String, includeSent: Boolean): Double? {
+    override suspend fun localPositionForContent(contentId: String): LocalPlaybackProgress? {
         val snapshot = snapshotProvider() ?: return null
         val profileId = snapshot.profileId ?: return null
-        // Queued or not: the audiobook player's own resume snapshot.
-        return userStateDao.getByContent(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId)
-            .filter { includeSent || it.serverUpdatedAtMs == null }
-            .latestProgress()?.positionSeconds
+        val accountId = snapshot.accountId.orEmpty()
+        return db.withTransaction {
+            val rows = userStateDao.getByContent(snapshot.serverId, accountId, profileId, contentId)
+            rows.latestProgress()?.let { latest ->
+                // The sent mark also covers a send that got no answer, whose op
+                // is still queued, so it takes both to call it acknowledged.
+                val sentAtMs = rows.first { it.fileId == latest.fileId }.serverUpdatedAtMs
+                val queued = userStateDao
+                    .pendingProgressForContentIds(snapshot.serverId, accountId, profileId, listOf(contentId), includeSent = true)
+                    .any { it.fileId == latest.fileId }
+                val acknowledged = sentAtMs != null && !queued
+                latest.copy(
+                    acknowledged = acknowledged,
+                    seenOnServer = acknowledged && sentAtMs > latest.sampledAtMs,
+                )
+            }
+        }
+    }
+
+    override suspend fun markSeenOnServer(contentId: String, place: LocalPlaybackProgress) {
+        val snapshot = snapshotProvider() ?: return
+        val profileId = snapshot.profileId ?: return
+        userStateDao.markPlaybackProgressSeen(
+            snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId, place.fileId, place.sampledAtMs,
+        )
     }
 
     override suspend fun localPlaybackProgress(contentId: String, includeSent: Boolean): LocalPlaybackProgress? =
@@ -362,7 +393,7 @@ class RoomUserItemStateRepository(
         return contentIds.distinct().chunked(MAX_IN_LIST_IDS)
             .flatMap { userStateDao.pendingProgressForContentIds(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, it, includeSent) }
             .groupBy { it.contentId }
-            .mapValues { (_, rows) -> rows.latestProgress(byPositionTime = true) }
+            .mapValues { (_, rows) -> rows.latestProgress() }
             .filterValues { it != null }
             .mapValues { (_, value) -> value!! }
     }
@@ -609,6 +640,7 @@ class RoomUserItemStateRepository(
                 watched = it.watched,
                 favorite = null,
                 watchedPending = it.contentId in pending,
+                watchedAtMs = it.watchedUpdatedAtMs,
             )
         }
     }
@@ -768,12 +800,12 @@ private const val MAX_IN_LIST_IDS = 900
 // Newest local write wins — NOT the furthest position. Picking the max
 // position made a deliberate backward seek (or an old row for a different
 // file version) permanently shadow the real resume point.
-// [byPositionTime] orders by when the position was played rather than the row's
-// last touch, which track-selection edits also bump.
-internal fun List<UserItemStateEntity>.latestProgress(byPositionTime: Boolean = false): LocalPlaybackProgress? =
+// Ordered by when the position was played rather than the row's last touch,
+// which track-selection edits also bump.
+internal fun List<UserItemStateEntity>.latestProgress(): LocalPlaybackProgress? =
     filter { it.positionSeconds.isFinite() && it.positionSeconds > 0.0 }
         .maxWithOrNull(
-            compareBy<UserItemStateEntity> { if (byPositionTime) it.positionUpdatedAtMs ?: it.clientUpdatedAtMs else it.clientUpdatedAtMs }
+            compareBy<UserItemStateEntity> { it.playedAtMs() }
                 .thenBy { it.positionSeconds }
                 // Deterministic final tiebreak so equal-stamped rows across
                 // file versions can't flip-flop between reads.
@@ -784,5 +816,9 @@ internal fun List<UserItemStateEntity>.latestProgress(byPositionTime: Boolean = 
                 fileId = it.fileId,
                 positionSeconds = it.positionSeconds,
                 durationSeconds = it.durationSeconds,
+                sampledAtMs = it.playedAtMs(),
             )
         }
+
+/** Rows written before positionUpdatedAtMs existed fall back to clientUpdatedAtMs. */
+private fun UserItemStateEntity.playedAtMs(): Long = positionUpdatedAtMs ?: clientUpdatedAtMs

@@ -242,6 +242,7 @@ fun TvAudiobookPlayerScreen(
                 viewModel.onPositionChanged(
                     it.currentPosition / 1000.0,
                     it.currentMediaItem?.localConfiguration?.uri?.toString(),
+                    isLoaded = it.playbackState == Player.STATE_READY || it.playbackState == Player.STATE_ENDED,
                 )
             }
             delay(250)

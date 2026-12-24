@@ -116,18 +116,19 @@ import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel
 import org.siloserver.silo.viewmodel.HomeSwitch
 
-/** One editor per profile page. The server saves changes as they are made. */
+/** One editor per profile page, opened on [libraryId]'s or on Home. The server saves changes as they are made. */
 @Composable
 fun HomeSectionsEditor(
     onDismiss: () -> Unit,
     activeProfile: Profile?,
+    libraryId: Int? = null,
     viewModel: HomeSectionsEditorViewModel = koinViewModel(),
 ) {
     val identities: IdentityTransitionBarrier = koinInject()
     val generation by identities.generation.collectAsState()
     val access = rememberViewerAccessKey(koinInject())
     key(viewModel, activeProfile?.id, generation, access) {
-        SectionPagesDialog(onDismiss, activeProfile, viewModel, generation)
+        SectionPagesDialog(onDismiss, activeProfile, libraryId, viewModel, generation)
     }
 }
 
@@ -136,6 +137,7 @@ fun HomeSectionsEditor(
 private fun SectionPagesDialog(
     onDismiss: () -> Unit,
     activeProfile: Profile?,
+    initialLibraryId: Int?,
     viewModel: HomeSectionsEditorViewModel,
     generation: Long,
 ) {
@@ -144,10 +146,10 @@ private fun SectionPagesDialog(
     val settings: PlayerSettingsStore = koinInject()
     val showAudiobooks by settings.showAudiobooksFlow.collectAsState(initial = false)
     var refresh by remember { mutableIntStateOf(0) }
-    val (libraries, libraryError) = rememberSectionLibraries(showAudiobooks, refresh, koinInject())
-    var selectedId by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(libraries) {
-        if (libraries.none { it.id == selectedId }) selectedId = null
+    val (libraries, libraryError, librariesLoaded) = rememberSectionLibraries(showAudiobooks, refresh, koinInject())
+    var selectedId by remember { mutableStateOf(initialLibraryId) }
+    LaunchedEffect(libraries, librariesLoaded) {
+        if (librariesLoaded && libraries.none { it.id == selectedId }) selectedId = null
     }
 
     val editor = remember(selectedId) { pages.page(selectedId) }
@@ -260,6 +262,7 @@ private fun SectionPagesDialog(
                             }
                             else -> HomeSectionReorderList(
                                 rows = rows,
+                                isHome = selectedId == null,
                                 libraryName = libraries.find { it.id == selectedId }?.name,
                                 separateNextUp = state.separateNextUp,
                                 onToggleNextUp = editor::toggleNextUp,
@@ -328,6 +331,8 @@ private fun SectionPageSwitcher(
 @Composable
 private fun HomeSectionReorderList(
     rows: MutableList<ProfileSectionSetting>,
+    isHome: Boolean,
+    /** Null on Home, and until the list of libraries arrives. */
     libraryName: String?,
     separateNextUp: Boolean?,
     onToggleNextUp: () -> Unit,
@@ -343,7 +348,6 @@ private fun HomeSectionReorderList(
     onReset: () -> Unit,
 ) {
     val listState = rememberLazyListState()
-    val isHome = libraryName == null
     // Track the finger in list coordinates. Re-centering on every crossed
     // row would turn each half-row of travel into a full move.
     var draggedCenter by remember { mutableFloatStateOf(0f) }
@@ -358,8 +362,8 @@ private fun HomeSectionReorderList(
     ) {
         item {
             Text(
-                text = if (libraryName == null) stringResource(CommonR.string.home_editor_profileInstructions)
-                    else "$libraryName · ${stringResource(CommonR.string.library_recommended)}",
+                text = if (isHome) stringResource(CommonR.string.home_editor_profileInstructions)
+                    else listOfNotNull(libraryName, stringResource(CommonR.string.library_recommended)).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = TheatreGlassColors.SecondaryText,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),

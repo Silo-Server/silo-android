@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
+import org.siloserver.silo.common.downloads.DownloadFailure
 import org.siloserver.silo.common.downloads.DownloadReclaimCandidate
 import org.siloserver.silo.common.downloads.DownloadReclaimPlan
 import org.siloserver.silo.common.downloads.DownloadReclaimPlanner
@@ -82,6 +83,8 @@ data class DownloadItem(
      *  (failed / cancelled / unknown). The UI shows a red badge. */
     val isFailed: Boolean = false,
     val isMissingLocal: Boolean = false,
+    /** Why a [DownloadStatus.Failed] download failed; null for every other status. */
+    val failure: DownloadFailure? = null,
     val mediaType: DownloadMediaType = DownloadMediaType.Unknown,
     val fileId: Int? = null,
     val localUri: String? = null,
@@ -324,6 +327,10 @@ private fun ApiResult<*>.downloadsError(@StringRes fallback: Int, vararg args: A
 
 data class DownloadsUiState(
     val sections: List<DownloadTypeSection> = emptyList(),
+    /** Downloads that ended without a playable file. They are not in [sections]. */
+    val needsAttention: List<DownloadItem> = emptyList(),
+    /** Downloads whose Retry is asking the server. */
+    val retryingIds: Set<String> = emptySet(),
     val subscriptions: List<DownloadSubscriptionUiItem> = emptyList(),
     val reclaimPlan: DownloadReclaimPlan? = null,
     val totalBytesUsed: Long = 0,
@@ -336,8 +343,20 @@ data class DownloadsUiState(
 ) {
     /** "Is there anything?" — drives the Downloads-tab visibility in
      *  the bottom nav + the empty-state branch. */
-    val isEmpty: Boolean get() = sections.isEmpty()
+    val isEmpty: Boolean get() = sections.isEmpty() && needsAttention.isEmpty()
 }
+
+/** One build of the tab: the media sections and the downloads that need the viewer. */
+private data class DownloadsContent(
+    val sections: List<DownloadTypeSection> = emptyList(),
+    val needsAttention: List<DownloadItem> = emptyList(),
+) {
+    val totalBytesUsed: Long
+        get() = sections.sumOf { it.totalBytesUsed } + needsAttention.sumOf { it.fileSizeBytes }
+}
+
+private fun DownloadsUiState.with(content: DownloadsContent, totalBytesUsed: Long = content.totalBytesUsed): DownloadsUiState =
+    copy(sections = content.sections, needsAttention = content.needsAttention, totalBytesUsed = totalBytesUsed)
 
 /**
  * Disk-as-truth Downloads orchestrator with hierarchical grouping.
@@ -477,7 +496,7 @@ class DownloadsViewModel(
         // download finished: the worker writes the completed sidecar
         // (status + final file URI) before publishing the record, and
         // the local completion is what the row's Ready/Play state reads.
-        val (sections, bytesUsed) = withContext(Dispatchers.IO) {
+        val content = withContext(Dispatchers.IO) {
             val unseenCompletions = records.filter { sidecarMissesCompletion(it) }.map { it.id }
             // A registry read elsewhere (item detail, a background worker) can
             // remove a revoked download's saved copy; its row leaves [records].
@@ -493,20 +512,14 @@ class DownloadsViewModel(
                     metadataByRecordId[it]?.record?.statusEnum() != DownloadStatus.Completed
                 }
             }
-            val sects = buildSections(records.associateBy { it.id })
-            sects to sects.sumOf { it.totalBytesUsed }
+            buildContent(records.associateBy { it.id })
         }
         if (generation != sectionsGeneration) return@withLock
         _uiState.update {
-            it.copy(
-                isLoading = false,
-                // Preserve any delete/refresh failure — refresh() and
-                // clearError() manage the error lifecycle explicitly;
-                // a progress tick must not wipe it before it's shown.
-                error = it.error,
-                sections = sections,
-                totalBytesUsed = bytesUsed,
-            )
+            // Leaves any delete/refresh failure alone — refresh() and
+            // clearError() manage the error lifecycle explicitly;
+            // a progress tick must not wipe it before it's shown.
+            it.with(content).copy(isLoading = false)
         }
     }
 
@@ -517,12 +530,11 @@ class DownloadsViewModel(
             if (_uiState.value.isLoading) _uiState.first { !it.isLoading }
             else sectionsLock.withLock {
                 val generation = ++sectionsGeneration
-                val sections = withContext(Dispatchers.IO) {
-                    buildSections(repository.records.value.associateBy { it.id })
+                val content = withContext(Dispatchers.IO) {
+                    buildContent(repository.records.value.associateBy { it.id })
                 }
                 if (generation == sectionsGeneration) {
-                    _uiState.update { it.copy(sections = sections, isLoading = false,
-                        totalBytesUsed = sections.sumOf { section -> section.totalBytesUsed }) }
+                    _uiState.update { it.with(content).copy(isLoading = false) }
                 }
             }
             refreshEpisodeWatchState()
@@ -559,11 +571,10 @@ class DownloadsViewModel(
                 serverEpisodeWatchState?.takeIf { it.scope == scope }?.snapshots.orEmpty() + snapshots)
             sectionsLock.withLock {
                 val generation = ++sectionsGeneration
-                val sections = withContext(Dispatchers.IO) { buildSections(repository.records.value.associateBy { it.id }) }
+                val content = withContext(Dispatchers.IO) { buildContent(repository.records.value.associateBy { it.id }) }
                 if (activeDownloadScope() == scope && catalogRepository.isWatchAuthorityCurrent(owner) &&
                     generation == sectionsGeneration) {
-                    _uiState.update { it.copy(sections = sections, isLoading = false,
-                        totalBytesUsed = sections.sumOf { section -> section.totalBytesUsed }) }
+                    _uiState.update { it.with(content).copy(isLoading = false) }
                 }
             }
         } finally {
@@ -699,6 +710,29 @@ class DownloadsViewModel(
         viewModelScope.launch { removeRecords(listOf(id)) }
     }
 
+    /** Start a failed download again. One request per download at a time. */
+    fun retryDownload(item: DownloadItem) {
+        val fileId = item.fileId ?: return
+        if (item.id in _uiState.value.retryingIds) return
+        _uiState.update { it.copy(retryingIds = it.retryingIds + item.id) }
+        viewModelScope.launch {
+            try {
+                val scope = scopeByFileId[fileId] ?: activeDownloadScope()
+                val result = downloadEnqueuer.retry(
+                    item.id, fileId,
+                    DownloadEnqueuer.CancelScope(scope.serverId, scope.profileId, scope.accountId),
+                )
+                if (result !is ApiResult.Success) {
+                    _uiState.update { it.copy(error = result.downloadsError(CommonR.string.detail_error_downloadStart)) }
+                }
+                // The new status is on the saved row, which a known record id doesn't re-read.
+                publishSections(repository.records.value, forceReload = true)
+            } finally {
+                _uiState.update { it.copy(retryingIds = it.retryingIds - item.id) }
+            }
+        }
+    }
+
     /** Bulk delete for the list's multi-select mode — [ids] aggregates the
      *  recordIds of every selected top-level entry. */
     fun removeDownloadIds(ids: List<String>) {
@@ -798,16 +832,13 @@ class DownloadsViewModel(
         // StateFlow conflates it and the collector never re-emits — rebuild the tree
         // here or the deleted rows stay on screen until the next refresh.
         val generation = ++sectionsGeneration
-        val (sections, bytesUsed) = withContext(Dispatchers.IO) {
-            buildSections(repository.records.value.associateBy { it.id }) to
+        val (content, bytesUsed) = withContext(Dispatchers.IO) {
+            buildContent(repository.records.value.associateBy { it.id }) to
                 storage.totalBytesUsed(serverId, accountId, profileId)
         }
         _uiState.update {
-            if (generation != sectionsGeneration) it.copy(error = firstError ?: it.error) else it.copy(
-                error = firstError,
-                sections = sections,
-                totalBytesUsed = bytesUsed,
-            )
+            if (generation != sectionsGeneration) it.copy(error = firstError ?: it.error)
+            else it.with(content, bytesUsed).copy(error = firstError)
         }
     }
 
@@ -968,6 +999,12 @@ class DownloadsViewModel(
             status = status,
             isFailed = fileState.isFailed,
             isMissingLocal = fileState.isMissingLocal,
+            failure = when {
+                status != DownloadStatus.Failed -> null
+                record.statusEnum() == DownloadStatus.Failed -> DownloadFailure.fromCode(failureCode)
+                // Only the server says so: this device's worker hasn't asked since.
+                else -> DownloadFailure.ServerFailed
+            },
             mediaType = mediaType,
             fileId = record.mediaFileId,
             localUri = located?.uriString,
@@ -986,10 +1023,6 @@ class DownloadsViewModel(
         return if (!seriesTitle.isNullOrBlank()) DownloadMediaType.TvShow else DownloadMediaType.Movie
     }
 
-    /**
-     * Top-level: build per-mediaType sections from the Room sidecars (source of
-     * truth), in stable display order. [liveById] overlays in-flight progress.
-     */
     /** Each episode download's current user data: saved, server, and local state merged. */
     private suspend fun currentEpisodeUserData(sidecars: List<DownloadSidecar>): Map<String, LeafItemUserData> {
         val episodes = sidecars.filter { it.resolveSidecarMediaType() == DownloadMediaType.TvShow }
@@ -1008,18 +1041,34 @@ class DownloadsViewModel(
         }
     }
 
-    private suspend fun buildSections(liveById: Map<String, DownloadRecord>): List<DownloadTypeSection> {
-        val sidecars = metadataByRecordId.values.toList()
-        if (sidecars.isEmpty()) return emptyList()
+    /**
+     * Builds the tab from the Room sidecars (source of truth). [liveById]
+     * overlays in-flight progress.
+     */
+    private suspend fun buildContent(liveById: Map<String, DownloadRecord>): DownloadsContent {
+        val saved = metadataByRecordId.values.toList()
+        if (saved.isEmpty()) return DownloadsContent()
         // Watch state only decides image protection: with it off, skip the
         // Room reads that would otherwise run on every progress tick.
         val episodeUserDataByRecordId =
-            if (protectsEpisodeArtwork()) currentEpisodeUserData(sidecars) else emptyMap()
-        val byType = sidecars.map { sidecar ->
+            if (protectsEpisodeArtwork()) currentEpisodeUserData(saved) else emptyMap()
+        val sidecars = saved.map { sidecar ->
             if (sidecar.record.id in episodeUserDataByRecordId) {
                 sidecar.copy(episodeUserData = episodeUserDataByRecordId[sidecar.record.id])
             } else sidecar
-        }.groupBy { it.resolveSidecarMediaType() }
+        }
+        // Built once per download: each one stats its files on disk.
+        val items = sidecars.associate { it.record.id to it.toDownloadItem(liveById[it.record.id]) }
+        val (attention, rest) = sidecars.partition { items.getValue(it.record.id).isFailed }
+        return DownloadsContent(
+            sections = buildSections(rest, items),
+            needsAttention = attention.sortedByDescending { it.updatedAtMs }.map { items.getValue(it.record.id) },
+        )
+    }
+
+    /** Per-mediaType sections in stable display order. */
+    private fun buildSections(sidecars: List<DownloadSidecar>, items: Map<String, DownloadItem>): List<DownloadTypeSection> {
+        val byType = sidecars.groupBy { it.resolveSidecarMediaType() }
         val sectionOrder = listOf(
             DownloadMediaType.Movie,
             DownloadMediaType.TvShow,
@@ -1031,10 +1080,10 @@ class DownloadsViewModel(
             val group = byType[type].orEmpty()
             if (group.isEmpty()) return@mapNotNull null
             val entries = when (type) {
-                DownloadMediaType.TvShow -> group.toTvEntries(liveById)
-                DownloadMediaType.Audiobook, DownloadMediaType.Ebook -> group.toBookEntries(liveById)
+                DownloadMediaType.TvShow -> group.toTvEntries(items)
+                DownloadMediaType.Audiobook, DownloadMediaType.Ebook -> group.toBookEntries(items)
                 else -> group.sortedByDescending { it.updatedAtMs }
-                    .map { DownloadEntry.Single(it.toDownloadItem(liveById[it.record.id])) }
+                    .map { DownloadEntry.Single(items.getValue(it.record.id)) }
             }
             DownloadTypeSection(
                 mediaType = type,
@@ -1051,7 +1100,7 @@ class DownloadsViewModel(
      * id is absent (rows written before seriesContentId existed). A sidecar with
      * no series at all surfaces as a Single so it's still deletable.
      */
-    private fun List<DownloadSidecar>.toTvEntries(liveById: Map<String, DownloadRecord>): List<DownloadEntry> {
+    private fun List<DownloadSidecar>.toTvEntries(items: Map<String, DownloadItem>): List<DownloadEntry> {
         val bySeries = LinkedHashMap<String, MutableList<DownloadSidecar>>()
         val orphans = mutableListOf<DownloadSidecar>()
         for (sc in this) {
@@ -1068,14 +1117,14 @@ class DownloadsViewModel(
             // The download the rows' artwork belongs to; a saved series
             // poster is never a still, whichever download saved it.
             val posterSource = group.firstOrNull { it.posterUrl != null }?.let {
-                it.toDownloadItem(liveById[it.record.id]).copy(posterIsEpisodeStill = artwork.isEpisodeStill)
+                items.getValue(it.record.id).copy(posterIsEpisodeStill = artwork.isEpisodeStill)
             }
             val bySeason = LinkedHashMap<Int, MutableList<DownloadSidecar>>()
             for (sc in group) bySeason.getOrPut(sc.seasonNumber ?: -1) { mutableListOf() } += sc
             val seasons = bySeason.toSortedMap().map { (season, seasonScs) ->
                 val episodes = seasonScs
                     .sortedBy { it.episodeNumber ?: Int.MAX_VALUE }
-                    .map { DownloadEntry.Single(it.toDownloadItem(liveById[it.record.id])) }
+                    .map { DownloadEntry.Single(items.getValue(it.record.id)) }
                 DownloadEntry.Season(
                     seriesKey = seriesKey,
                     seriesTitle = seriesTitle,
@@ -1095,7 +1144,7 @@ class DownloadsViewModel(
                 posterSource = posterSource,
             )
         }
-        return seriesEntries + orphans.map { DownloadEntry.Single(it.toDownloadItem(liveById[it.record.id])) }
+        return seriesEntries + orphans.map { DownloadEntry.Single(items.getValue(it.record.id)) }
     }
 
     /**
@@ -1103,7 +1152,7 @@ class DownloadsViewModel(
      * single downloaded book renders as a flat [Single] (no drill-down clutter);
      * 2+ become an [Author] aggregate. Books with no author surface as Singles.
      */
-    private fun List<DownloadSidecar>.toBookEntries(liveById: Map<String, DownloadRecord>): List<DownloadEntry> {
+    private fun List<DownloadSidecar>.toBookEntries(items: Map<String, DownloadItem>): List<DownloadEntry> {
         val byAuthor = LinkedHashMap<String, MutableList<DownloadSidecar>>()
         val orphans = mutableListOf<DownloadSidecar>()
         for (sc in this) {
@@ -1113,7 +1162,7 @@ class DownloadsViewModel(
         val authorEntries = byAuthor.map { (author, group) ->
             val books = group
                 .sortedBy { it.title }
-                .map { DownloadEntry.Single(it.toDownloadItem(liveById[it.record.id])) }
+                .map { DownloadEntry.Single(items.getValue(it.record.id)) }
             if (books.size == 1) {
                 books.first()
             } else {
@@ -1127,6 +1176,6 @@ class DownloadsViewModel(
         }
         return authorEntries + orphans
             .sortedByDescending { it.updatedAtMs }
-            .map { DownloadEntry.Single(it.toDownloadItem(liveById[it.record.id])) }
+            .map { DownloadEntry.Single(items.getValue(it.record.id)) }
     }
 }
