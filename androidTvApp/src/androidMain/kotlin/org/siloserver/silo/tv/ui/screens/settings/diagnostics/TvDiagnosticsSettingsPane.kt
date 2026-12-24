@@ -546,7 +546,7 @@ internal fun TvAcknowledgementsDialog(onDismiss: () -> Unit) {
 
 private enum class TvDiagnosticsPicker { Destination, Consent }
 
-private fun Modifier.dimWhenDisabled(enabled: Boolean): Modifier =
+internal fun Modifier.dimWhenDisabled(enabled: Boolean): Modifier =
     if (enabled) this else alpha(0.45f)
 
 // ---------------------------------------------------------------------------

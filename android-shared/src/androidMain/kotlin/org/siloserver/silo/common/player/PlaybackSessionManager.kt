@@ -1588,6 +1588,14 @@ open class PlaybackSessionManager(
         }
     }
 
+    /**
+     * Runs [start] while no other start does. The lock has a function of its own
+     * because the start is so long: in a debug build with the lock in it, it grew
+     * past 65,535 code units, and Android skipped the unlock when a start was
+     * cancelled there. Every later start then waited until the app was restarted.
+     */
+    private suspend fun <T> startAlone(start: suspend () -> T): T = contentStartMutex.withLock { start() }
+
     suspend fun startVideoSessionV3(
         fileId: Int,
         profileId: String,
@@ -1656,7 +1664,7 @@ open class PlaybackSessionManager(
          * on a Direct-only device it asks as any start does (Silo rule 5).
          */
         watchParty: Boolean = watchPartyPreparation != null,
-    ): ApiResult<VideoSessionStartV3> = contentStartMutex.withLock {
+    ): ApiResult<VideoSessionStartV3> = startAlone withLock@{
         watchLocalRoute()
         if (!tokenManager.acceptsMetadataOwner(expectedMetadataOwner, profileId))
             return@withLock ApiResult.Error(0, "identity_changed", "The metadata viewer changed before playback admission.")

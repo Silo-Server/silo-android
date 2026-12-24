@@ -30,6 +30,13 @@ internal enum class TvPlayerRemoteKeyAction {
     ConsumeOnly,
 }
 
+/** The remote's own play and pause keys, without the keyboard's Space, which a text field may need. */
+internal val TvMediaPlayPauseKeys = setOf(
+    KeyEvent.KEYCODE_MEDIA_PLAY,
+    KeyEvent.KEYCODE_MEDIA_PAUSE,
+    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+)
+
 /**
  * Maps one remote key event onto the player's intent vocabulary, or null when
  * the key is not ours (focus navigation and unhandled keys fall through).

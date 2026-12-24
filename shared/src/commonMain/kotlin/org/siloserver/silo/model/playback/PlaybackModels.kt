@@ -407,7 +407,10 @@ data class VideoValidationClaims(
     val hlg: Boolean = false,
     @SerialName("dolby_vision") val dolbyVision: Boolean = false,
     @SerialName("dolby_vision_reason") val dolbyVisionReason: String? = null,
-)
+) {
+    /** Whether the plan delivers any HDR range, Dolby Vision included. */
+    val isHdr: Boolean get() = hdr10 || hdr10Plus || hlg || dolbyVision
+}
 
 @Serializable
 data class AudioValidationClaims(

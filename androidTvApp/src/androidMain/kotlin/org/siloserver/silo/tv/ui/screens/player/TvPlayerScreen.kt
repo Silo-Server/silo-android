@@ -469,7 +469,7 @@ fun TvPlayerScreen(
     val dolbyVisionEnabled by viewModel.dolbyVisionEnabled.collectAsState()
     val forceHdrPassthrough by viewModel.forceHdrPassthrough.collectAsState()
     val trueBlackBars by viewModel.trueBlackBars.collectAsState()
-    val dolbyVisionSwitchInFlight by viewModel.dolbyVisionSwitchInFlight.collectAsState()
+    val outputSwitchInFlight by viewModel.outputSwitchInFlight.collectAsState()
     val subtitleSearch by viewModel.subtitleSearch.collectAsState()
     val aiTranslate by viewModel.aiTranslate.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -1592,6 +1592,22 @@ fun TvPlayerScreen(
                     (action == TvPlayerRemoteKeyAction.PlayPause ||
                         action == TvPlayerRemoteKeyAction.ConsumeOnly)
                 ) {
+                    return@handler true
+                }
+                // Left to the Media3 session, these keys would pause or resume
+                // without the ViewModel knowing, and a reload from the menu,
+                // such as an HDR switch, would then restore the wrong one. A
+                // Watch Party or a Remote group hears about it through the session.
+                if (playerState.hudOpen && watchParty == null && event.keyCode in TvMediaPlayPauseKeys &&
+                    !devices.state.value.isGrouped(playerState.sessionId)
+                ) {
+                    if (action == TvPlayerRemoteKeyAction.PlayPause) {
+                        when (event.keyCode) {
+                            KeyEvent.KEYCODE_MEDIA_PLAY -> viewModel.setPausedByViewer(false)
+                            KeyEvent.KEYCODE_MEDIA_PAUSE -> viewModel.setPausedByViewer(true)
+                            else -> viewModel.onPlayPause()
+                        }
+                    }
                     return@handler true
                 }
                 return@handler false
@@ -3056,7 +3072,7 @@ fun TvPlayerScreen(
                             onHdrEnabledChanged = viewModel::onSetHdrEnabled,
                             dolbyVisionEnabled = dolbyVisionEnabled,
                             onDolbyVisionEnabledChanged = viewModel::onSetDolbyVisionEnabled,
-                            dolbyVisionSwitchInFlight = dolbyVisionSwitchInFlight,
+                            outputSwitchInFlight = outputSwitchInFlight,
                             chapters = state.chapters,
                             onSelectChapter = { idx ->
                                 viewModel.onSeekToChapter(idx)?.let { sec ->

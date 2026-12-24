@@ -295,8 +295,8 @@ internal fun TvPlayerHud(
     onHdrEnabledChanged: (Boolean) -> Unit,
     dolbyVisionEnabled: Boolean,
     onDolbyVisionEnabledChanged: (Boolean) -> Unit,
-    /** True while a DV toggle's in-place session restart is still pending. */
-    dolbyVisionSwitchInFlight: Boolean = false,
+    /** The setting whose in-place session restart is still pending. */
+    outputSwitchInFlight: TvOutputSetting? = null,
     chapters: List<VersionChapter>,
     onSelectChapter: (Int) -> Unit,
     /** A chapter card's still; null keeps the numbered card. */
@@ -562,7 +562,7 @@ internal fun TvPlayerHud(
                             onHdrEnabledChanged = onHdrEnabledChanged,
                             dolbyVisionEnabled = dolbyVisionEnabled,
                             onDolbyVisionEnabledChanged = onDolbyVisionEnabledChanged,
-                            dolbyVisionSwitchInFlight = dolbyVisionSwitchInFlight,
+                            outputSwitchInFlight = outputSwitchInFlight,
                             fillMode = videoFillMode,
                             onFillModeChanged = onVideoFillModeChanged,
                             playbackSpeed = playbackSpeed,
@@ -987,7 +987,7 @@ private fun HudPlaybackMenu(
     onHdrEnabledChanged: (Boolean) -> Unit,
     dolbyVisionEnabled: Boolean,
     onDolbyVisionEnabledChanged: (Boolean) -> Unit,
-    dolbyVisionSwitchInFlight: Boolean,
+    outputSwitchInFlight: TvOutputSetting?,
     fillMode: VideoFillMode,
     onFillModeChanged: (VideoFillMode) -> Unit,
     playbackSpeed: Double,
@@ -1114,35 +1114,37 @@ private fun HudPlaybackMenu(
             },
         )
 
+        // A toggle on an HDR file restarts the session so the server can
+        // re-plan the picture; say so on the row and swallow presses until
+        // the replacement is playing, so a second press can't queue a second
+        // restart. Swallow, not disable: a disabled row is not focusable, and
+        // taking focus off the row the viewer just pressed left the next press
+        // landing on nothing.
+        @Composable
+        fun outputValue(setting: TvOutputSetting, on: Boolean) = if (outputSwitchInFlight == setting) {
+            "${onOffLabel(on)} · ${stringResource(CommonR.string.player_hud_applying)}"
+        } else {
+            onOffLabel(on)
+        }
+
         HudFocusedSettingRow(
             label = stringResource(CommonR.string.player_hud_hdrPassthrough),
-            value = onOffLabel(hdrEnabled),
+            value = outputValue(TvOutputSetting.Hdr, hdrEnabled),
             enabled = enabled,
             showsChevron = false,
-            onActivate = { onHdrEnabledChanged(!hdrEnabled) },
+            onActivate = { if (outputSwitchInFlight == null) onHdrEnabledChanged(!hdrEnabled) },
         )
 
         // Off plays DV sources as their base layer (HDR10) — some users prefer
         // HDR10 even on DV-capable displays. Profile 5 always plays as DV (no
-        // watchable base layer). Apple parity (silo-apple e9bd775).
+        // watchable base layer). Apple parity (silo-apple e9bd775). HDR off
+        // covers Dolby Vision too, so the row locks with it.
         HudFocusedSettingRow(
             label = "Dolby Vision",
-            // A toggle on a DV file restarts the session so the server can
-            // re-plan the layer; say so on the row and swallow presses until
-            // the replacement is playing, so a second press can't queue a
-            // second restart. Swallow, not disable: a disabled row is not
-            // focusable, and taking focus off the row the viewer just pressed
-            // left the next press landing on nothing.
-            value = if (dolbyVisionSwitchInFlight) {
-                "${onOffLabel(dolbyVisionEnabled)} · ${stringResource(CommonR.string.player_hud_applying)}"
-            } else {
-                onOffLabel(dolbyVisionEnabled)
-            },
-            enabled = enabled,
+            value = outputValue(TvOutputSetting.DolbyVision, dolbyVisionEnabled),
+            enabled = enabled && hdrEnabled,
             showsChevron = false,
-            onActivate = {
-                if (!dolbyVisionSwitchInFlight) onDolbyVisionEnabledChanged(!dolbyVisionEnabled)
-            },
+            onActivate = { if (outputSwitchInFlight == null) onDolbyVisionEnabledChanged(!dolbyVisionEnabled) },
         )
     }
 

@@ -74,6 +74,19 @@ class ForceHdrPassthroughTest {
     }
 
     @Test
+    fun hdrOffReportsNoHdrEvenWithTheOverrideButKeepsThePanelFacts() {
+        for (forced in listOf(false, true)) {
+            assertTrue(detector.detect(ffmpegAvailable = false, forceHdrPassthrough = forced).hdr)
+            val off = detector.detect(ffmpegAvailable = false, forceHdrPassthrough = forced, hdrEnabled = false)
+            assertFalse(off.hdr)
+            assertEquals(HdrCapabilities(), off.hdrDetails)
+            val output = detector.detectPlaybackContext(formFactor = "tv", appVersion = "test", capabilities = off).output
+            assertEquals(HdrCapabilities(), output.hdrDetails)
+            assertEquals(true, output.display?.hdrTypes?.hdr10)
+        }
+    }
+
+    @Test
     fun mountScopedPreflightDropsStaleMountBeforeReadingRouteAndResetsDedupePerMount() {
         var currentMount = 1L
         var forced = true

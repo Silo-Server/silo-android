@@ -171,12 +171,14 @@ import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.playback.SubtitleMediaIdentity
+import org.siloserver.silo.model.playback.VideoValidationClaims
 import org.siloserver.silo.model.playback.enrichAuthoritativePlaybackSubtitleChoices
 import org.siloserver.silo.model.playback.resolvedSelectedSubtitleIndex
 import org.siloserver.silo.model.playback.mergeDownloadedSubtitles
 import org.siloserver.silo.model.playback.videoQualityPreference
 import org.siloserver.silo.model.playback.deliveredAs
 import org.siloserver.silo.model.playback.playsAs
+import org.siloserver.silo.player.DolbyVisionPolicy
 import org.siloserver.silo.playback.PlaybackMarkersUpdate
 import org.siloserver.silo.playback.RemoteCommandNotice
 import org.siloserver.silo.playback.PlaybackSubtitleReady
@@ -211,6 +213,7 @@ import org.siloserver.silo.repository.SubtitlesRepository
 import org.siloserver.silo.repository.port.PlaybackWriteScope
 import org.siloserver.silo.repository.port.TrackSelectionFingerprintUpdate
 import org.siloserver.silo.tv.ui.screens.detail.TvDetailTrackSelectionSession
+import org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting
 import org.siloserver.silo.watchtogether.RoomPlayerObservation
 import org.siloserver.silo.watchtogether.WatchPartyPlaybackContext
 import org.siloserver.silo.watchtogether.shouldNavigateToLocalNext
@@ -718,6 +721,9 @@ private fun PlayerTrackEntry.toMountedSubtitleTrack(): MountedSubtitleTrack =
         forced = isForced,
         hearingImpaired = isHearingImpaired,
     )
+
+/** The picture settings a toggle in the player applies by restarting the session. */
+enum class TvOutputSetting { Hdr, DolbyVision }
 
 /**
  * How the video surface scales to fill the player area. Session-scoped
@@ -1240,6 +1246,9 @@ class TvPlayerViewModel(
     internal val mountedTransportNonce: StateFlow<Long?> = _mountedTransportNonce
     private var seekRecoveryRollbackInvalidated = false
     private var pendingNativeSeekAfterMount: Double? = null
+
+    /** A load is preparing a stream to replace the one still playing, and hasn't published it. */
+    private var replacementLoading = false
     private var transportMountSequence = 0L
 
     /**
@@ -2784,10 +2793,30 @@ class TvPlayerViewModel(
         return transportMountSequence
     }
 
+    /** The HDR setting this playback started with. */
+    private var hdrEnabledAtStart = true
+
+    /**
+     * What to report when replanning [plan]'s session. A Watch Party keeps the
+     * HDR choice it started with until the next start. A plan that delivers HDR
+     * although HDR is off is one the server couldn't convert, so its replans
+     * keep reporting HDR.
+     */
+    private suspend fun replanCapabilities(
+        dolbyVision: DolbyVisionPolicy.Snapshot,
+        plan: PlaybackExecutionPlan?,
+    ): ClientCodecCapabilities {
+        val hdrEnabled = if (inWatchParty) hdrEnabledAtStart else playerSettingsStore.hdrEnabledFlow.first()
+        return capabilityDetector.detect(
+            dolbyVision = dolbyVision,
+            forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first(),
+            hdrEnabled = hdrEnabled || plan?.claims?.video?.isHdr == true,
+        )
+    }
+
     private suspend fun subtitlePlaybackContext(state: UiState): TvSubtitlePlaybackContext {
         val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
-        val forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first()
-        val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision, forceHdrPassthrough = forceHdrPassthrough)
+        val capabilities = replanCapabilities(dolbyVision, state.playbackPlan)
         val clientPlaybackContext = capabilityDetector.detectPlaybackContext(
             formFactor = "tv",
             appVersion = BuildConfig.VERSION_NAME,
@@ -3315,6 +3344,7 @@ class TvPlayerViewModel(
         hasRenderedFirstFrame = false
         resetSeekRecoveryForContentChange()
         transportMountGate.beginLoad()
+        replacementLoading = preserveCurrentPlaybackOnFailure
         introAutoSkipController.reset()
         segmentSkipController.reset()
         beginBufferingQualityLoad()
@@ -3405,6 +3435,7 @@ class TvPlayerViewModel(
                 // not replace the owner of the playback that is on screen.
                 val loadTrackChoiceOwner = catalogRepository.captureWatchAuthority()
                 if (!loadOwners.owns(loadOwner)) return@launch
+                hdrEnabledAtStart = playerSettingsStore.hdrEnabledFlow.first()
                 val result = loadOwners.withOwner(loadOwner) {
                     startInFlight.run(
                         onReadySession = { sessionId ->
@@ -3626,6 +3657,7 @@ class TvPlayerViewModel(
                                     roomPreparedRevision = requestRoom.selectionRevision
                                     roomPlaying = false
                                 }
+                                replacementLoading = false
                                 _uiState.update {
                                     it.copy(
                                 isLoading = false,
@@ -3666,7 +3698,7 @@ class TvPlayerViewModel(
                                 videoQualityPreference = sessionQualityPreference(),
                                 mediaFileId = result.mediaFileId,
                                 startPosition = result.startPositionSeconds,
-                                position = result.sourceStartPositionSeconds,
+                                position = pendingNativeSeekAfterMount ?: result.sourceStartPositionSeconds,
                                 duration = result.durationSeconds ?: 0.0,
                                 serverDuration = result.durationSeconds ?: 0.0,
                                 isPaused = tvPausedWhenReady(
@@ -3875,6 +3907,12 @@ class TvPlayerViewModel(
     private fun failReplacementLoad(message: String, @StringRes messageRes: Int? = null) {
         _uiState.update { failTvReplacementLoad(it, message, messageRes) }
         bufferingPicks.refused(lastVersionPick)
+        if (!replacementLoading) return
+        // The old stream plays on: it reports its position again, and a skip
+        // held for the replacement happens on it.
+        replacementLoading = false
+        transportMountGate.reset()
+        runHeldSeek()
     }
 
     private fun startIntroAutoSkipObserver() {
@@ -4131,8 +4169,7 @@ class TvPlayerViewModel(
                 failedTrackType = failedTrackType,
                 allowStuckPlaybackQuarantine = allowStuckPlaybackQuarantine,
             )
-            val forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first()
-            val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision, forceHdrPassthrough = forceHdrPassthrough)
+            val capabilities = replanCapabilities(dolbyVision, state.playbackPlan)
             val playbackContext = capabilityDetector.detectPlaybackContext(
                 formFactor = "tv",
                 appVersion = BuildConfig.VERSION_NAME,
@@ -5164,7 +5201,7 @@ class TvPlayerViewModel(
         beginAndExecuteSeek(positionSec)
     }
 
-    /** Explicit play or pause from a viewer: a cast phone or a remote control command. */
+    /** Explicit play or pause from a viewer: a cast phone, a remote control command, or a media key in a player menu. */
     fun setPausedByViewer(paused: Boolean) {
         resetPassOutStreak()
         setPausedWithoutViewerAction(paused)
@@ -5304,6 +5341,20 @@ class TvPlayerViewModel(
         // A room moves its members itself once a new stream is mounted.
         if (roomId == null) subtitleTransactions.moveTo(targetSourceSec)
         val state = _uiState.value
+        if (replacementLoading && contentLoadJob?.isActive == true) {
+            // The session on screen is about to be replaced, so nothing can be
+            // asked of it. The seek runs on the replacement, or on the old
+            // stream when there is none.
+            pendingNativeSeekAfterMount = targetSourceSec
+            Log.i(
+                TAG,
+                "seek_commit seek_id=$activeSeekId action=hold_for_replacement " +
+                    "target_source_seconds=$targetSourceSec",
+            )
+            DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.QueuedUntilMount)
+            _uiState.update { it.copy(isBuffering = true) }
+            return
+        }
         if (transportMountGate.suppressPositionReports &&
             (state.sessionId == null || state.playbackPlan == null)
         ) {
@@ -5593,12 +5644,8 @@ class TvPlayerViewModel(
         var refreshedContext: org.siloserver.silo.model.playback.ClientPlaybackContext? = null
         if (withdrawn.isNotEmpty()) {
             val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
-            val forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first()
+            val capabilities = replanCapabilities(dolbyVision, before.playbackPlan)
             if (!isCurrentSeekRecovery(request)) return
-            val capabilities = capabilityDetector.detect(
-                dolbyVision = dolbyVision,
-                forceHdrPassthrough = forceHdrPassthrough,
-            )
             refreshedCapabilities = capabilities
             refreshedContext = capabilityDetector.detectPlaybackContext(
                 formFactor = "tv",
@@ -8571,85 +8618,115 @@ class TvPlayerViewModel(
         }
     }
 
-    fun onSetHdrEnabled(value: Boolean) {
-        viewModelScope.launch { playerSettingsStore.setHdrEnabled(value) }
-    }
+    fun onSetHdrEnabled(value: Boolean) = switchOutput(
+        setting = TvOutputSetting.Hdr,
+        value = value,
+        write = playerSettingsStore::setHdrEnabled,
+        affects = TvPlaybackFormatting::isHdrOrDolbyVision,
+        planAffected = VideoValidationClaims::isHdr,
+    )
+
+    fun onSetDolbyVisionEnabled(value: Boolean) = switchOutput(
+        setting = TvOutputSetting.DolbyVision,
+        value = value,
+        write = playerSettingsStore::setDolbyVisionEnabled,
+        affects = FileVersion::isDolbyVision,
+        planAffected = VideoValidationClaims::dolbyVision,
+    )
 
     /**
      * Applies to local track selection immediately, but the part that matters
-     * for a single-track DV file — base layer vs DV delivery — is decided in
-     * the server's plan from the capability snapshot sent at load. So once the
-     * setting is written, restart the session in place at the current position
-     * if the current file is Dolby Vision: the viewer sees the layer they just
-     * chose instead of having to back out and resume to get it. A non-DV file
-     * has nothing to re-plan and is left alone.
+     * for a single-track file (HDR or SDR, base layer or DV delivery) is
+     * decided in the server's plan from the capability snapshot sent at load.
+     * So once the setting is written, restart the session in place at the
+     * current position if the setting [affects] the current file: the viewer
+     * sees the picture they just chose instead of having to back out and
+     * resume to get it. Any other file has nothing to re-plan and is left
+     * alone.
      */
-    fun onSetDolbyVisionEnabled(value: Boolean) {
+    private fun switchOutput(
+        setting: TvOutputSetting,
+        value: Boolean,
+        write: suspend (Boolean) -> Unit,
+        affects: (FileVersion) -> Boolean,
+        planAffected: (VideoValidationClaims) -> Boolean,
+    ) {
         viewModelScope.launch {
-            playerSettingsStore.setDolbyVisionEnabled(value)
+            write(value)
             // A Watch Party never restarts its session for a local setting;
             // the choice applies from the next start.
             if (roomId != null) return@launch
+            // A TV with no HDR output gets the same picture either way.
+            val hdrOutput = capabilityDetector.detect(
+                forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first(),
+            ).hdr
+            if (!hdrOutput) return@launch
+            // A version being picked starts or is refused first. Restarting the
+            // playing one now would drop the pick.
+            val sessionBefore = _uiState.value.sessionId
+            while (true) {
+                val load = contentLoadJob?.takeIf { it.isActive } ?: break
+                _outputSwitchInFlight.value = setting
+                try {
+                    load.join()
+                } finally {
+                    _outputSwitchInFlight.value = null
+                }
+            }
             val state = _uiState.value
             if (state.streamUrl == null) return@launch
+            // A pick that started may have read the new setting already.
+            if (setting == TvOutputSetting.Hdr && state.sessionId != sessionBefore && hdrEnabledAtStart == value) return@launch
             val fileId = state.selectedFileId ?: state.mediaFileId
-            val currentIsDolbyVision = state.fileVersions
-                .firstOrNull { it.fileId == fileId }
-                ?.isDolbyVision()
-                ?: (state.playbackPlan?.claims?.video?.dolbyVision == true)
-            if (!currentIsDolbyVision) return@launch
-            Log.i(TAG, "dolby_vision_toggle value=$value restart_in_place file_id=$fileId")
+            val currentIsAffected = state.fileVersions.firstOrNull { it.fileId == fileId }?.let(affects)
+                ?: state.playbackPlan?.claims?.video?.let(planAffected)
+                ?: false
+            if (!currentIsAffected) return@launch
+            Log.i(TAG, "output_toggle setting=$setting value=$value restart_in_place file_id=$fileId")
             // "In flight" until the replacement session is adopted AND has
             // frames moving — adoption is quick (~1s) but the viewer's wait is
             // the rebuffer after it, so the cue must outlast that. If the
             // replacement never arrives (the old session is kept on failure),
             // stop claiming progress after a bounded wait.
             val previousSessionId = state.sessionId
-            // The replacement publishes isPaused = false (loadContent) and the
-            // screen mirrors that to playWhenReady, so changing the setting
-            // while paused resumed the video behind the HUD. Carry the
-            // pre-switch intent across and re-assert it once the replacement is
-            // adopted — the publication that clears it is the same update that
-            // clears isLoading.
             val wasPaused = state.isPaused
-            _dolbyVisionSwitchInFlight.value = true
-            dolbyVisionSwitchWatch?.cancel()
-            dolbyVisionSwitchWatch = launch {
+            _outputSwitchInFlight.value = setting
+            outputSwitchWatch?.cancel()
+            outputSwitchWatch = launch {
                 try {
                     withTimeoutOrNull(OUTPUT_SWITCH_FEEDBACK_TIMEOUT_MS) {
-                        if (wasPaused) {
-                            // A restored pause never reaches isPlaying, so the
-                            // cue ends at adoption rather than at first frames.
-                            _uiState.first {
-                                it.sessionId != previousSessionId && !it.isLoading
-                            }
-                            setPaused(true)
-                        } else {
-                            _uiState.first {
-                                it.sessionId != previousSessionId &&
-                                    !it.isLoading && !it.isBuffering && it.isPlaying
-                            }
+                        // A video that stays paused never reaches isPlaying, so
+                        // its cue ends at adoption rather than at first frames.
+                        _uiState.first {
+                            it.sessionId != previousSessionId && !it.isLoading &&
+                                (wasPaused || (!it.isBuffering && it.isPlaying))
                         }
                     }
                 } finally {
-                    _dolbyVisionSwitchInFlight.value = false
+                    _outputSwitchInFlight.value = null
                 }
             }
             // The same file again: pinned only if the playing session was.
-            restartSessionInPlace(fileId, pinVersion = sessionLifecycle.sessionPinsVersion)
+            // Paused stays paused however long the replacement takes, unless the
+            // viewer presses Play meanwhile.
+            restartSessionInPlace(
+                fileId,
+                pinVersion = sessionLifecycle.sessionPinsVersion,
+                preservePaused = wasPaused,
+            )
         }
     }
 
-    private val _dolbyVisionSwitchInFlight = MutableStateFlow(false)
-    private var dolbyVisionSwitchWatch: Job? = null
+    private val _outputSwitchInFlight = MutableStateFlow<TvOutputSetting?>(null)
+    private var outputSwitchWatch: Job? = null
 
     /**
-     * True from a Dolby Vision toggle that restarted the session until the
-     * replacement is adopted and playing. Drives the row's "Applying…" cue
-     * and makes a second press a no-op mid-switch — without disabling the row,
-     * which would drop focus off it.
+     * The HDR or Dolby Vision setting whose toggle restarted the session,
+     * until the replacement is adopted and playing. Drives the row's
+     * "Applying…" cue and makes another press a no-op mid-switch — without
+     * disabling the row, which would drop focus off it.
      */
-    val dolbyVisionSwitchInFlight: StateFlow<Boolean> = _dolbyVisionSwitchInFlight.asStateFlow()
+    val outputSwitchInFlight: StateFlow<TvOutputSetting?> = _outputSwitchInFlight.asStateFlow()
 
     /**
      * Commits a subtitle-appearance change as a transform of the saved style.
@@ -9228,8 +9305,9 @@ class TvPlayerViewModel(
      *
      * [pinVersion] pins [fileId] for the new session: the viewer's version
      * pick does, and a settings restart keeps the playing session's pin.
+     * [preservePaused] is passed to [loadContent]; without it the replacement plays.
      */
-    private fun restartSessionInPlace(fileId: Int?, pinVersion: Boolean) {
+    private fun restartSessionInPlace(fileId: Int?, pinVersion: Boolean, preservePaused: Boolean? = null) {
         // Version and Dolby Vision restarts would choose playback locally.
         if (roomId != null) return
         val state = _uiState.value
@@ -9262,6 +9340,7 @@ class TvPlayerViewModel(
                 audioTrackIndexOverrideSpecified = fileId != null,
                 suppressResumeRewind = true,
                 preserveCurrentPlaybackOnFailure = true,
+                preservePaused = preservePaused,
             )
         }
     }

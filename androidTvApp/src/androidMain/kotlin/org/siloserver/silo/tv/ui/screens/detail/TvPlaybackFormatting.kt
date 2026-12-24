@@ -304,6 +304,9 @@ object TvPlaybackFormatting {
         { v -> v.container?.takeIf { it.isNotBlank() }?.uppercase(Locale.ROOT) },
     )
 
+    /** Whether the HDR setting applies: a Dolby Vision version isn't always flagged as HDR. */
+    fun isHdrOrDolbyVision(version: FileVersion): Boolean = version.isHdr() || version.isDolbyVision()
+
     private fun resolvedResolution(version: FileVersion): String? {
         val raw = nonEmpty(version.resolution)
             ?: version.videoTracks.orEmpty().firstNotNullOfOrNull { nonEmpty(it.resolution) }
