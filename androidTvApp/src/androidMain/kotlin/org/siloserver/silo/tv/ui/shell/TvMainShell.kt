@@ -392,21 +392,22 @@ fun TvMainShell(
     val activeLibrary: (TvLibraryTabType) -> UserLibrary? = { type -> resolvedLibraries[type] }
 
     val currentRoute = currentEntry?.destination?.route ?: firstTvRoute()
-    var calendarFocusHandoffPending by remember(currentRoute) {
-        mutableStateOf(currentRoute == TvMainRoute.Calendar.route)
-    }
-
+    // Calendar and Requests own their entry focus: the page claims a control or
+    // card and the bar stays out of focus search until it has. These say whether
+    // that claim is still owed, and count only while their page is the route.
+    // One object each for the life of the shell, renewed when the page is left:
+    // after a title the page can compose, and even land its claim, before the
+    // shell knows the route. An object made per route missed that report and
+    // kept the bar unreachable.
+    var calendarFocusHandoffPending by remember { mutableStateOf(true) }
+    var requestsFocusHandoffPending by remember { mutableStateOf(true) }
     LaunchedEffect(currentRoute) {
-        if (currentRoute != TvMainRoute.Calendar.route) {
-            calendarFocusHandoffPending = false
-        }
+        if (currentRoute != TvMainRoute.Calendar.route) calendarFocusHandoffPending = true
+        if (currentRoute != TvMainRoute.Requests.route) requestsFocusHandoffPending = true
     }
-    // Requests owns its entry focus the way Calendar does: the page claims its
-    // first card (or the card it opened a detail from) and the bar stays out of
-    // focus search until it has.
-    var requestsFocusHandoffPending by remember(currentRoute) {
-        mutableStateOf(currentRoute == TvMainRoute.Requests.route)
-    }
+    // A page that is fading out can still report. That must not settle its next
+    // entry, so this reads the route when the report comes.
+    val isShowing: (TvMainRoute) -> Boolean = { nestedNav.currentDestination?.route == it.route }
 
     LaunchedEffect(activeServerEntry?.id, activeServerEntry?.accountId, activeServerEntry?.profileId) {
         // First, in its own coroutine: sort lists need it, and it should not
@@ -1581,14 +1582,16 @@ fun TvMainShell(
                         onOpenRequestDetail = openRequestDetail,
                         onInitialContentFocus = {
                             focusState.closeProfileMenuForContent()
-                            requestsFocusHandoffPending = false
+                            if (isShowing(TvMainRoute.Requests)) requestsFocusHandoffPending = false
                         },
                         onFocusHandoffFailed = {
-                            requestsFocusHandoffPending = false
-                            focusState.requestMenuFocus(
-                                target = selectedMenuFocusTarget,
-                                suppressDwellPreview = true,
-                            )
+                            if (isShowing(TvMainRoute.Requests)) {
+                                requestsFocusHandoffPending = false
+                                focusState.requestMenuFocus(
+                                    target = selectedMenuFocusTarget,
+                                    suppressDwellPreview = true,
+                                )
+                            }
                         },
                         focusRequest = requestsEntryRequest,
                     )
@@ -1657,7 +1660,7 @@ fun TvMainShell(
                         },
                         onInitialContentFocus = {
                             focusState.closeProfileMenuForContent()
-                            calendarFocusHandoffPending = false
+                            if (isShowing(TvMainRoute.Calendar)) calendarFocusHandoffPending = false
                         },
                         onMoveUpToMenu = {
                             focusState.requestMenuFocus(
@@ -1752,8 +1755,8 @@ fun TvMainShell(
             // rail simply holds instead of focusing an invisible menu. Back
             // still pops the route via DelegateToNav.
             isFocusSuppressed = focusState.isMenuFocusSuppressed ||
-                calendarFocusHandoffPending ||
-                requestsFocusHandoffPending ||
+                (calendarFocusHandoffPending && currentRoute == TvMainRoute.Calendar.route) ||
+                (requestsFocusHandoffPending && currentRoute == TvMainRoute.Requests.route) ||
                 currentRoute == TvMainRoute.Settings.route ||
                 currentRoute == TvMainRoute.RequestDetail.ROUTE,
             focusRequest = focusState.menuFocusRequest,
