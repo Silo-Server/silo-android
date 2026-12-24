@@ -779,10 +779,9 @@ class DownloadsViewModel(
             if (id in unlessFinished && fileId != null) {
                 // Look before stopping the worker, which may still be saving subtitles
                 // for a finished file, and again after, when it can no longer finish.
-                val finished = hasFinished(id, fileId, scope) || run {
-                    downloadEnqueuer.cancelTransfer(id)
+                val finished = hasFinished(id, fileId, scope) ||
+                    !downloadEnqueuer.cancelTransferUnlessFinishing(id) ||
                     hasFinished(id, fileId, scope)
-                }
                 if (finished) {
                     Log.i(TAG, "remove($id): finished since the user was asked, kept")
                     keptFinished = true

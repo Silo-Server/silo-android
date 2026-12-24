@@ -319,7 +319,9 @@ fun DownloadsScreen(
             onConfirm = {
                 // The list can change while the question is up: skip what has left it,
                 // and keep a download that was still running then and has finished since.
-                val current = state.sections.flatMap { it.entries }.flatMap { it.items() }.associateBy { it.id }
+                // One that failed meanwhile has moved to the downloads that need attention.
+                val current = (state.sections.flatMap { it.entries }.flatMap { it.items() } + state.needsAttention)
+                    .associateBy { it.id }
                 val deletable = pending.items.filter { asked ->
                     val now = current[asked.id]
                     now != null && (asked.isComplete || !now.isComplete)
