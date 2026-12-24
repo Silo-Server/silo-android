@@ -6,6 +6,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.width
@@ -14,7 +16,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import org.siloserver.silo.common.cards.LocalCardPresentation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,7 +46,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
@@ -49,6 +59,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,6 +123,8 @@ fun MediaRow(
     /** Opens the row's full page: the title gains a chevron and the row ends
      *  with an "Explore all" card. Null shows neither. */
     onExploreAllClick: (() -> Unit)? = null,
+    /** What a long press on the title offers. */
+    titleActions: List<RowTitleAction> = emptyList(),
     showProgress: Boolean = false,
     cardStyle: CardStyle = CardStyle.Poster,
     icon: ImageVector? = null,
@@ -170,7 +183,7 @@ fun MediaRow(
     }
 
     Column(modifier = modifier) {
-        MediaRowHeader(title = title, icon = icon, onExploreAllClick = onExploreAllClick)
+        MediaRowHeader(title = title, icon = icon, onExploreAllClick = onExploreAllClick, actions = titleActions)
 
         // Horizontal rows live inside the vertically scrolling feed. iOS gets
         // this "for free": the nested horizontal/vertical UIScrollViews claim by
@@ -350,17 +363,24 @@ fun MediaRow(
     }
 }
 
+/** One choice in the menu a long press on a row's title opens. */
+class RowTitleAction(val label: String, val icon: ImageVector, val onClick: () -> Unit)
+
 /**
  * A row's heading: optional leading [icon] and the title. With
  * [onExploreAllClick] the title opens the row's full page and carries a
- * chevron. Shared by [MediaRow] and the row of collections.
+ * chevron. A long press opens a menu of [actions], which TalkBack lists as
+ * actions of the title. Shared by [MediaRow] and the row of collections.
  */
 @Composable
 internal fun MediaRowHeader(
     title: String,
     icon: ImageVector? = null,
     onExploreAllClick: (() -> Unit)? = null,
+    actions: List<RowTitleAction> = emptyList(),
 ) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     // iOS MediaRow header: optional leading icon (16pt semibold onSurface,
     // 6pt to the title), siloHeadline (16sp) title. rowVerticalSpacing =
     // smallPadding (8dp) below the header. A row with a full page makes
@@ -374,13 +394,35 @@ internal fun MediaRowHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
-            modifier = if (onExploreAllClick != null) {
-                Modifier
-                    .clip(MaterialTheme.shapes.small)
-                    .clickable(onClickLabel = stringResource(CommonR.string.rows_exploreAll), role = Role.Button, onClick = onExploreAllClick)
-            } else {
-                Modifier
-            },
+            modifier = Modifier
+                .then(
+                    when {
+                        onExploreAllClick != null -> Modifier
+                            .clip(MaterialTheme.shapes.small)
+                            .combinedClickable(
+                                onClickLabel = stringResource(CommonR.string.rows_exploreAll),
+                                role = Role.Button,
+                                onLongClickLabel = stringResource(CommonR.string.detail_moreOptions).takeIf { actions.isNotEmpty() },
+                                onLongClick = { menuOpen = true }.takeIf { actions.isNotEmpty() },
+                                onClick = onExploreAllClick,
+                            )
+                        // A title that opens nothing must not be announced as a button.
+                        actions.isNotEmpty() -> Modifier.pointerInput(Unit) {
+                            detectTapGestures(onLongPress = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                menuOpen = true
+                            })
+                        }
+                        else -> Modifier
+                    },
+                )
+                .then(
+                    if (actions.isEmpty()) Modifier else Modifier.semantics(mergeDescendants = true) {
+                        customActions = actions.map { action ->
+                            CustomAccessibilityAction(action.label) { action.onClick(); true }
+                        }
+                    },
+                ),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -413,6 +455,18 @@ internal fun MediaRowHeader(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                     modifier = Modifier.size(24.dp),
+                )
+            }
+        }
+        SiloDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            actions.forEach { action ->
+                SiloMenuItem(
+                    label = action.label,
+                    icon = action.icon,
+                    onClick = {
+                        menuOpen = false
+                        action.onClick()
+                    },
                 )
             }
         }
