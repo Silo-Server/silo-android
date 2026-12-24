@@ -12,9 +12,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 class RoomSessionTest {
     @Test
@@ -120,6 +122,33 @@ class RoomSessionTest {
         assertEquals(1, repository.resetCount)
     }
 
+    @Test
+    fun `an identity change finishes while this device ends the party`() = runTest {
+        val repository = FakeRoomSessionRepository()
+        val barrier = DefaultIdentityTransitionBarrier()
+        val session = RoomSession(repository, backgroundScope, barrier)
+        session.adopt("room-a").join()
+        val closing = CompletableDeferred<Unit>()
+        val changing = CompletableDeferred<Unit>()
+        repository.onClose = {
+            closing.complete(Unit)
+            changing.await()
+            // What the request's sign-in needs.
+            barrier.withCurrentGeneration(0L) { }
+        }
+
+        val departure = session.depart(closeRoom = true)
+        closing.await()
+        val transition = launch { barrier.changing(IdentityTransitionKind.SIGN_OUT) { } }
+        changing.complete(Unit)
+
+        withTimeout(5.seconds) {
+            transition.join()
+            departure.join()
+        }
+        assertEquals(1, repository.resetCount)
+    }
+
     private class FakeRoomSessionRepository : RoomSessionRepository {
         override val roomSnapshot = MutableStateFlow<RoomSnapshot?>(null)
         override val roomClosedReason = MutableStateFlow<String?>(null)
@@ -149,6 +178,11 @@ class RoomSessionTest {
             roomSnapshot.value = null
         }
 
-        override suspend fun closeRoom(): ApiResult<Unit> = ApiResult.Success(Unit)
+        var onClose: suspend () -> Unit = {}
+
+        override suspend fun closeRoom(): ApiResult<Unit> {
+            onClose()
+            return ApiResult.Success(Unit)
+        }
     }
 }
