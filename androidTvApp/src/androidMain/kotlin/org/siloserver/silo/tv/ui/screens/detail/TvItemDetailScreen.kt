@@ -103,6 +103,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -998,13 +1000,15 @@ private fun TvDetailContent(
     val metadataAiStatus by metadataAiStore.status.collectAsState()
     val translationPhase by viewModel.translationPhase.collectAsState()
     val translatingSeasonContentId by viewModel.translatingSeasonContentId.collectAsState()
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     // `auto` on-view mode fires once per (content, language); the
-    // controller latches so recompositions can't re-queue jobs.
+    // controller latches so recompositions can't re-queue jobs. Leaving the
+    // page stops a translation, so coming back asks again.
     LaunchedEffect(detail.contentId, detail.pendingTranslationLanguage, metadataAiStatus.onView) {
         if (metadataAiStatus.onView == MetadataAiOnView.Auto &&
             detail.pendingTranslationLanguage != null
         ) {
-            viewModel.translateDescription(auto = true)
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.translateDescription(auto = true) }
         }
     }
     // A series page's rail lists the selected season's episodes; the season's
@@ -1020,7 +1024,7 @@ private fun TvDetailContent(
         metadataAiStatus.onView,
     ) {
         if (metadataAiStatus.onView == MetadataAiOnView.Auto && pendingEpisodeLanguage != null) {
-            viewModel.translateShownSeasonEpisodes()
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.translateShownSeasonEpisodes() }
         }
     }
     // Label the shown description when the server reports it machine-translated:
@@ -2996,7 +3000,7 @@ private fun TvAudiobookAboutSection(
     onDirectionUp: (() -> Boolean)?,
     modifier: Modifier = Modifier,
 ) {
-    var expanded by remember(overview) { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val textScroll = rememberScrollState()

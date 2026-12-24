@@ -56,6 +56,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
 import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
@@ -581,12 +583,15 @@ fun ItemDetailScreen(
                 val translationEligible = metadataAiStatus.onView != MetadataAiOnView.Off &&
                     detail.pendingTranslationLanguage != null
                 // `auto` on-view mode fires once per (content, language); the
-                // controller latches so recompositions can't re-queue jobs.
+                // controller latches so recompositions can't re-queue jobs. Leaving
+                // the page stops a translation, so coming back asks again.
                 LaunchedEffect(detail.contentId, detail.pendingTranslationLanguage, metadataAiStatus.onView) {
                     if (metadataAiStatus.onView == MetadataAiOnView.Auto &&
                         detail.pendingTranslationLanguage != null
                     ) {
-                        viewModel.translateDescription(auto = true)
+                        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                            viewModel.translateDescription(auto = true)
+                        }
                     }
                 }
                 // The series page lists the selected season's episodes inline;
@@ -602,7 +607,9 @@ fun ItemDetailScreen(
                     metadataAiStatus.onView,
                 ) {
                     if (metadataAiStatus.onView == MetadataAiOnView.Auto && pendingEpisodeLanguage != null) {
-                        viewModel.translateShownSeasonEpisodes()
+                        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                            viewModel.translateShownSeasonEpisodes()
+                        }
                     }
                 }
                 val translationSlot: (@Composable () -> Unit)? = if (translationEligible &&

@@ -1319,7 +1319,8 @@ private fun OverviewBlock(
     text: String,
     reserveCollapsedSpace: Boolean = false,
 ) {
-    var expanded by remember(text) { mutableStateOf(false) }
+    // Not keyed to the text: a translation that lands must not close what someone is reading.
+    var expanded by remember { mutableStateOf(false) }
     val canExpand = text.length > 140
 
     // iOS overviewBlock: 15pt regular (0.78 alpha), lineSpacing 3, top pad 8.

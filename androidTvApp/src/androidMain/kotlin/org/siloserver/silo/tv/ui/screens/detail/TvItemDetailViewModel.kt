@@ -1075,6 +1075,7 @@ class TvItemDetailViewModel(
         val seriesReturned = applySeriesPlaybackReturn()
         routePaused = false
         quietRefresh(afterPlayback = nextUpPlayed || seriesReturned)
+        resumeTranslation()
         // A list that settled off screen waits for the season read just
         // started, or runs now when there is none.
         reconcilePendingUnavailableSelection()
@@ -1592,6 +1593,7 @@ class TvItemDetailViewModel(
 
     /** The page left the screen; [refreshOnReturn] brings it back. */
     fun onRoutePaused() {
+        stopTranslations()
         routePaused = true
     }
 
@@ -3024,10 +3026,7 @@ class TvItemDetailViewModel(
     fun translateDescription(auto: Boolean = false) {
         val detail = _uiState.value.detail ?: return
         val target = detail.pendingTranslationLanguage ?: return
-        if (auto) {
-            if (!descriptionTranslation.shouldAutoFire(detail.contentId, target)) return
-            descriptionTranslation.markAutoFired(detail.contentId, target)
-        }
+        if (auto && !descriptionTranslation.claimAutoFire(detail.contentId, target)) return
         descriptionTranslation.resetFailure()
         viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             descriptionTranslation.translate(
@@ -3037,7 +3036,9 @@ class TvItemDetailViewModel(
                     when (val result = metadataAiRepository.refreshDetail(detail.contentId, owner)) {
                         is ApiResult.Success -> {
                             val refreshed = withLocalProgress(result.data)
-                            if (metadataAiRepository.isCurrent(owner) && _uiState.value.detail?.contentId == detail.contentId) {
+                            val current = metadataAiRepository.isCurrent(owner)
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            if (current && _uiState.value.detail?.contentId == detail.contentId) {
                                 _uiState.update { it.copy(detail = refreshed) }
                                 val seriesId = detail.seriesId
                                 val seasonNumber = detail.seasonNumber
@@ -3053,6 +3054,7 @@ class TvItemDetailViewModel(
                     }
                 },
                 onTranslated = {},
+                asked = !auto,
             )
         }
     }
@@ -3121,8 +3123,31 @@ class TvItemDetailViewModel(
                     refreshEpisodesForTranslation(detail.contentId, seasonNumber, owner, target)
                 },
                 onTranslated = {},
+                onQuiet = ::translateDeferredSeason,
             )
-            if (episodeTranslation.takeDeferredAuto()) translateShownSeasonEpisodes()
+            translateDeferredSeason()
+        }
+    }
+
+    /** The season switched to while another season's job still showed its status. */
+    private fun translateDeferredSeason() {
+        if (episodeTranslation.takeDeferredAuto()) translateShownSeasonEpisodes()
+    }
+
+    /**
+     * The page is away: stop reading for translations. When it is back, the
+     * page starts an automatic one again, and [resumeTranslation] one the
+     * viewer asked for.
+     */
+    private fun stopTranslations() {
+        descriptionTranslation.stop()
+        episodeTranslation.stop()
+    }
+
+    private fun resumeTranslation() {
+        val detail = _uiState.value.detail ?: return
+        viewModelScope.launch {
+            if (descriptionTranslation.takeInterrupted(detail.contentId, detail.pendingTranslationLanguage)) translateDescription()
         }
     }
 
