@@ -91,6 +91,23 @@ class OfflineTracksTest {
     }
 
     @Test
+    fun savesEveryMarkerTheManifestListsForTheSkipButtons() {
+        val listed = decodeOfflineManifestMarkers(
+            """
+            {"intro": {"start": 60, "end": 90}, "marker_segments": [
+              {"kind": "credits", "start_seconds": 1080, "end_seconds": 1290},
+              {"kind": "recap", "start_seconds": 0, "end_seconds": 45},
+              {"kind": "intro", "start_seconds": 45, "end_seconds": 105}
+            ]}
+            """.trimIndent(),
+        )
+        assertEquals(listOf("recap" to 0.0, "intro" to 45.0, "credits" to 1080.0), listed?.map { it.kind to it.startSeconds })
+        // A file without markers is known to have none; unreadable ones stay unknown and are asked for again.
+        assertEquals(emptyList(), decodeOfflineManifestMarkers("""{"marker_segments": []}"""))
+        assertNull(decodeOfflineManifestMarkers("""{"marker_segments": [{"kind": "intro"}]}"""))
+    }
+
+    @Test
     fun refreshesSavedExternalSidecarsButNotOnesWhosePositionNowNamesAnotherFile() {
         val manifest = requireNotNull(
             decodeOfflineManifestTracks(

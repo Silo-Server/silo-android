@@ -30,7 +30,8 @@ import java.util.concurrent.TimeUnit
  * file next to the media (an automatic or manual sync, or a timing set or
  * reset), the download's manifest lists that subtitle at a new `revision`;
  * this worker re-fetches those sidecars and replaces the saved copies, so the
- * next offline playback uses the corrected timing.
+ * next offline playback uses the corrected timing. The same manifest updates
+ * the skip markers, which downloads made by older versions were saved without.
  *
  * It runs periodically while the device has a network, for the downloads of
  * the login and profile that are active when it fires, like
@@ -64,7 +65,7 @@ class OfflineSubtitleRefreshWorker(
             val downloadId = sidecar.record.id
             val fileId = sidecar.record.mediaFileId
             val staged = try {
-                fetcher.stageSubtitleRefresh(downloadId, tracks) { managedDownloadAuth(scope) }
+                fetcher.stageSubtitleRefresh(downloadId, fileId, tracks) { managedDownloadAuth(scope) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
