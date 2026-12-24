@@ -739,6 +739,10 @@ fun PlayerOverlay(
                 // can no longer play anything shows Finished while open.
                 nextEpisode = state.nextEpisode
                     ?: retainedUpNextInfo.takeUnless { state.showUpNext && state.shuffle != null },
+                lookup = state.nextUpLookup,
+                finishedTitle = state.finishedTitle,
+                finishedItemIsEpisode = state.contentType == "episode",
+                starting = state.isNextUpTransitioning,
                 onVideoBoundsChanged = onNextUpVideoBoundsChanged,
                 spinnerVisible = spinnerVisible,
                 onDeckItems = state.onDeckItems,
