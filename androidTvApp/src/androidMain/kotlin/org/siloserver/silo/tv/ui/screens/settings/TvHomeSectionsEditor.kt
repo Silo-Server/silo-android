@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -238,6 +240,7 @@ private fun SectionPanel(
         }
     }
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     var isEditing by remember { mutableStateOf(false) }
     var focusedMoveControl by remember { mutableStateOf<Pair<String, Int>?>(null) }
     fun move(row: ProfileSectionSetting, offset: Int) {
@@ -245,7 +248,10 @@ private fun SectionPanel(
         val target = index + offset
         if (closing || index < 0 || target !in rows.indices) return
         val lastIndex = rows.lastIndex
+        // Home's other settings sit above the rows in the same list, so ask it where the row is.
+        val listIndex = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == row.id }?.index
         editor.move(row.id, offset)
+        if (listIndex != null) listState.keepMovedRowInView(listIndex + offset)
 
         scope.launch {
             val requesters = rowFocusRequesters[row.id] ?: return@launch
@@ -299,6 +305,7 @@ private fun SectionPanel(
             ))
             else -> {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(bottom = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -370,6 +377,21 @@ private fun SectionPanel(
             Text(footer, style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
                 color = if (failure != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+/**
+ * Keeps the row moved to [index] on screen. By default the list follows its
+ * first visible row by key, which can push the moved row out of view, and a
+ * row that isn't composed can't hold focus.
+ */
+private fun LazyListState.keepMovedRowInView(index: Int) {
+    val first = firstVisibleItemIndex
+    val lastWhole = layoutInfo.visibleItemsInfo.lastOrNull { it.offset + it.size <= layoutInfo.viewportEndOffset }?.index
+    when {
+        index <= first -> requestScrollToItem(index)
+        lastWhole != null && index > lastWhole -> requestScrollToItem(first + 1, firstVisibleItemScrollOffset)
+        else -> requestScrollToItem(first, firstVisibleItemScrollOffset)
     }
 }
 
