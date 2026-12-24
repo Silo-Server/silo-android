@@ -295,6 +295,19 @@ private val MarqueeRoutes = setOf(
     Route.PasswordChange.route,
 )
 
+/** Every [detailPage]. Opaque, so the page below can show whole while one of these moves. */
+private val DetailPageRoutes = setOf(
+    Route.AccountDetail.ROUTE,
+    Route.RequestDetail.ROUTE,
+    Route.CollectionDetail.ROUTE,
+    Route.BoxSet.ROUTE,
+    Route.ItemDetail.ROUTE,
+    Route.PersonDetail.ROUTE,
+)
+
+private fun AnimatedContentTransitionScope<NavBackStackEntry>.leavesDetailPage(): Boolean =
+    initialState.destination.route in DetailPageRoutes
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun AppNavigation(
@@ -941,6 +954,19 @@ fun AppNavigation(
         },
         popExitTransition = {
             if (switchesTabs() || detailPull?.owns(initialState) == true) ExitTransition.None else fadeOut(tween(PageFadeDurationMs))
+        },
+        // The back gesture. Left unset, Navigation shrinks the page to a bare
+        // rectangle. A detail page slides off the page below it instead, and
+        // other pages keep the usual fades.
+        predictivePopEnterTransition = {
+            if (switchesTabs() || leavesDetailPage()) EnterTransition.None else fadeIn(tween(PageFadeDurationMs))
+        },
+        predictivePopExitTransition = { swipeEdge ->
+            when {
+                switchesTabs() || detailPull?.owns(initialState) == true -> ExitTransition.None
+                leavesDetailPage() -> slideOutWithBackSwipe(swipeEdge)
+                else -> fadeOut(tween(PageFadeDurationMs))
+            }
         },
     ) {
         // ---- Auth flow ----
