@@ -8028,6 +8028,9 @@ class PlayerViewModel(
                     // The same file again: pinned only if the playing session was.
                     versionChosen = sessionLifecycle.sessionPinsVersion,
                     keepPaused = true,
+                    // A download that finished meanwhile would bring HDR back. It is
+                    // still the better choice when the server can't be reached.
+                    streams = serverReachabilityMonitor.state.value.canUseServer,
                 ).join()
                 loadJob?.join()
             } finally {
@@ -8154,13 +8157,15 @@ class PlayerViewModel(
      * Stops the playing session and loads [version] where it was, with the
      * audio and subtitles that play now. The video plays, unless [keepPaused]
      * and it is paused by then: stopping can take a while, and a pause made
-     * meanwhile counts. [onStartRefused] is passed to [loadContent].
+     * meanwhile counts. [streams] never plays a download instead, and
+     * [onStartRefused] is passed to [loadContent].
      */
     private fun restartInPlace(
         state: PlayerUiState,
         version: FileVersion,
         versionChosen: Boolean,
         keepPaused: Boolean = false,
+        streams: Boolean = false,
         onStartRefused: ((PlayerMessage) -> Unit)? = null,
     ): Job {
         pendingVersionSwitchCarry = versionSwitchTrackChoices(state)
@@ -8197,6 +8202,7 @@ class PlayerViewModel(
                 suppressResumeRewind = true,
                 preserveRouteIntent = true,
                 preservePaused = keepPaused && _uiState.value.isPaused,
+                streams = streams,
                 onStartRefused = onStartRefused,
             )
         }
