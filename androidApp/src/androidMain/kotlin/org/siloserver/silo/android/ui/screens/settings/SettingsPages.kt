@@ -16,6 +16,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.produceState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.downloads.DownloadStorage
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.LaunchedEffect
@@ -124,7 +125,7 @@ internal fun SettingsPageScaffold(
                         start = SettingsDimens.pageGutter,
                         end = SettingsDimens.pageGutter,
                         top = if (stickyHeader != null) 4.dp else SettingsDimens.pageTopPadding,
-                        bottom = SettingsDimens.pageBottomSpacer,
+                        bottom = SettingsDimens.pageBottomSpacer + LocalBottomChromeInset.current,
                     ),
                     verticalArrangement = Arrangement.spacedBy(SettingsDimens.sectionGap),
                     content = content,
@@ -1244,7 +1245,7 @@ internal fun SettingsSplitDetailLazyColumn(
             start = SettingsDimens.pageGutter,
             end = SettingsDimens.pageGutter,
             top = SettingsDimens.pageTopPadding,
-            bottom = SettingsDimens.pageBottomSpacer,
+            bottom = SettingsDimens.pageBottomSpacer + LocalBottomChromeInset.current,
         ),
         verticalArrangement = Arrangement.spacedBy(SettingsDimens.sectionGap),
         content = content,

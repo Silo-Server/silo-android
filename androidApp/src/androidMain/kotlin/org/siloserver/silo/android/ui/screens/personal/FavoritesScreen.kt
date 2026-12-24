@@ -35,7 +35,7 @@ fun FavoritesScreen(
         val query = controls.currentQuery()
         FavoritesGridContent(
             onItemClick = onItemClick,
-            contentPadding = padding,
+            contentPadding = padding.withTabBarRoom(),
             query = query,
             header = { state -> PersonalListControlsRow(controls = controls, total = state.total) },
         )

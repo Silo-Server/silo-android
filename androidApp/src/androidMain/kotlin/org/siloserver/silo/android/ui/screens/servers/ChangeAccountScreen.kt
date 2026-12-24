@@ -131,7 +131,9 @@ fun ChangeAccountScreen(
             ChangeAccountDestination.SignIn -> onSignIn()
         }
     }
-    BackHandler(enabled = onBack != null && !state.isWorking) { onBack?.invoke() }
+    // Back does nothing while an account opens: the pages below belong to the
+    // last one. Turned off, this would leave Back to the nav host.
+    BackHandler(enabled = onBack != null) { if (!state.isWorking) onBack?.invoke() }
 
     if (state.failedSwitch != null) {
         AccountSwitchFailureDialog(viewModel::retrySwitch, viewModel::dismissSwitchFailure)

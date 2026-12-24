@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.servers
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -73,6 +74,8 @@ fun AccountsScreen(
     viewModel: ServerListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    // As on Change Account: the pages below belong to the account being replaced.
+    BackHandler(enabled = state.isWorking) {}
     if (state.failedSwitch != null) {
         AccountSwitchFailureDialog(viewModel::retrySwitch, viewModel::dismissSwitchFailure)
     }
@@ -85,7 +88,7 @@ fun AccountsScreen(
         onSwitched(destination)
     }
 
-    SettingsPageScaffold(title = stringResource(CommonR.string.accounts_title), onBackClick = onBack) {
+    SettingsPageScaffold(title = stringResource(CommonR.string.accounts_title), onBackClick = { if (!state.isWorking) onBack() }) {
         state.servers.forEach { server ->
             item(key = "server-${server.id}") {
                 Column {
@@ -190,6 +193,8 @@ fun AccountDetailScreen(
     viewModel: ServerListViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    // As in AccountsScreen.
+    BackHandler(enabled = state.isWorking) {}
     if (state.failedSwitch != null) {
         AccountSwitchFailureDialog(viewModel::retrySwitch, viewModel::dismissSwitchFailure)
     }
@@ -216,7 +221,7 @@ fun AccountDetailScreen(
     val server = state.servers.firstOrNull { it.id == account.serverId }
     val summary = state.downloads[account.localAccountId]
 
-    SettingsPageScaffold(title = account.displayName(), onBackClick = onBack) {
+    SettingsPageScaffold(title = account.displayName(), onBackClick = { if (!state.isWorking) onBack() }) {
         item(key = "account") {
             SettingsSection(title = null) {
                 SettingsNavigationRow(label = stringResource(CommonR.string.account_username), value = account.username ?: "—")

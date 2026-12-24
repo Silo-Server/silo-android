@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.selection.selectable
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.android.ui.theme.SiloAccent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,7 +39,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -149,7 +149,7 @@ private enum class TabletDetailSubpage {
  */
 @Composable
 fun SettingsScreen(
-    onLoggedOut: () -> Unit,
+    onSignOut: () -> Unit,
     onBackClick: (() -> Unit)? = null,
     onOpenGeneral: () -> Unit = {},
     onOpenInterface: () -> Unit = {},
@@ -170,13 +170,6 @@ fun SettingsScreen(
     val state by viewModel.uiState.collectAsState()
     val downloadsState by downloadsViewModel.uiState.collectAsState()
     var confirmSignOut by rememberSaveable { mutableStateOf(false) }
-
-    LaunchedEffect(state.loggedOut) {
-        if (state.loggedOut) {
-            viewModel.onLogoutConsumed()
-            onLoggedOut()
-        }
-    }
 
     val showDownloadsCategory = state.downloadsCapabilityAllowed ||
         !downloadsState.isEmpty ||
@@ -234,7 +227,7 @@ fun SettingsScreen(
         visible = confirmSignOut,
         onConfirm = {
             confirmSignOut = false
-            viewModel.logout()
+            onSignOut()
         },
         onDismiss = { confirmSignOut = false },
     )
@@ -280,7 +273,7 @@ private fun PhoneSettingsOverview(
             contentPadding = PaddingValues(
                 start = SettingsDimens.pageGutter,
                 end = SettingsDimens.pageGutter,
-                bottom = SettingsDimens.pageBottomSpacer,
+                bottom = SettingsDimens.pageBottomSpacer + LocalBottomChromeInset.current,
             ),
             verticalArrangement = Arrangement.spacedBy(SettingsDimens.sectionGap),
         ) {
@@ -385,99 +378,111 @@ private fun TabletTwoPaneSettings(
     val filteredCategories = visibleCategories.filter { matchesCategory(it, search) }
 
     Row(modifier = Modifier.fillMaxSize()) {
-        // Persistent left category rail
-        Column(
+        // Persistent left category rail. All of it scrolls: a phone in landscape
+        // is wide enough for two panes and far too short for the rail.
+        LazyColumn(
             modifier = Modifier
                 .width(300.dp)
                 .fillMaxHeight()
-                .background(Color.White.copy(alpha = 0.02f))
-                .padding(horizontal = 14.dp, vertical = 16.dp),
+                .background(Color.White.copy(alpha = 0.02f)),
+            contentPadding = PaddingValues(
+                start = 14.dp,
+                top = 16.dp,
+                end = 14.dp,
+                bottom = 16.dp + LocalBottomChromeInset.current,
+            ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                if (onBackClick != null) {
-                    IconButton(onClick = onBackClick) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(CommonR.string.common_back),
-                            tint = TheatreGlassColors.PrimaryText,
-                        )
+            item(key = "title") {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (onBackClick != null) {
+                        IconButton(onClick = onBackClick) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(CommonR.string.common_back),
+                                tint = TheatreGlassColors.PrimaryText,
+                            )
+                        }
                     }
+                    Text(
+                        text = stringResource(CommonR.string.settings_title),
+                        style = SettingsTextStyles.largeTitle,
+                        fontSize = 26.sp,
+                        color = TheatreGlassColors.PrimaryText,
+                    )
                 }
-                Text(
-                    text = stringResource(CommonR.string.settings_title),
-                    style = SettingsTextStyles.largeTitle,
-                    fontSize = 26.sp,
-                    color = TheatreGlassColors.PrimaryText,
+            }
+
+            item(key = "account") {
+                SettingsAccountCard(
+                    profile = state.activeProfile,
+                    user = state.user,
+                    serverHost = serverHostForSettings(state.serverUrl),
+                    onClick = onSwitchProfile,
                 )
             }
 
-            SettingsAccountCard(
-                profile = state.activeProfile,
-                user = state.user,
-                serverHost = serverHostForSettings(state.serverUrl),
-                onClick = onSwitchProfile,
-            )
+            item(key = "search") {
+                SettingsSearchField(query = query, onQueryChange = { query = it })
+            }
 
-            SettingsSearchField(query = query, onQueryChange = { query = it })
-
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                items(filteredCategories.size, key = { filteredCategories[it].name }) { idx ->
-                    val category = filteredCategories[idx]
-                    val selected = category == activeCategory
-                    val shape = RoundedCornerShape(12.dp)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(shape)
-                            .background(if (selected) TheatreGlassColors.RailSelected else Color.Transparent)
-                            .then(
-                                if (selected) {
-                                    Modifier.border(
-                                        BorderStroke(1.dp, TheatreGlassColors.TopSpecular),
-                                        shape,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .selectable(selected = selected, role = Role.Tab) {
-                                selectedCategory = category
-                                detailSubpage = TabletDetailSubpage.Root
+            item(key = "categories") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    filteredCategories.forEach { category ->
+                        val selected = category == activeCategory
+                        val shape = RoundedCornerShape(12.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(if (selected) TheatreGlassColors.RailSelected else Color.Transparent)
+                                .then(
+                                    if (selected) {
+                                        Modifier.border(
+                                            BorderStroke(1.dp, TheatreGlassColors.TopSpecular),
+                                            shape,
+                                        )
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .selectable(selected = selected, role = Role.Tab) {
+                                    selectedCategory = category
+                                    detailSubpage = TabletDetailSubpage.Root
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            SettingsIconTile(icon = category.icon, tint = category.accent)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(category.titleRes),
+                                    style = SettingsTextStyles.rowLabel,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = TheatreGlassColors.PrimaryText,
+                                )
+                                Text(
+                                    text = stringResource(category.subtitleRes),
+                                    style = SettingsTextStyles.rowDescription,
+                                    color = TheatreGlassColors.SecondaryText,
+                                )
                             }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        SettingsIconTile(icon = category.icon, tint = category.accent)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stringResource(category.titleRes),
-                                style = SettingsTextStyles.rowLabel,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = TheatreGlassColors.PrimaryText,
-                            )
-                            Text(
-                                text = stringResource(category.subtitleRes),
-                                style = SettingsTextStyles.rowDescription,
-                                color = TheatreGlassColors.SecondaryText,
-                            )
                         }
                     }
                 }
             }
 
-            SettingsSectionCard {
-                SettingsButtonRow(
-                    label = stringResource(CommonR.string.settings_signOut),
-                    onClick = onSignOutClick,
-                )
+            item(key = "sign-out") {
+                SettingsSectionCard {
+                    SettingsButtonRow(
+                        label = stringResource(CommonR.string.settings_signOut),
+                        onClick = onSignOutClick,
+                    )
+                }
             }
         }
 

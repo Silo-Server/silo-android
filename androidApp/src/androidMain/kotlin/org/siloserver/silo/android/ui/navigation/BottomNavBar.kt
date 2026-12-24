@@ -92,6 +92,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavHostController
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
@@ -228,13 +229,16 @@ private val LibraryStackIcon: ImageVector
  * older build could arrive holding them, and this does not repair that, so older
  * tab entries may be left underneath.
  */
-internal fun NavHostController.bottomMostTabRoute(): String? {
-    val tabRoutes = Tab.entries.mapTo(mutableSetOf()) { it.route }
-    return currentBackStack.value
-        .firstOrNull { entry -> entry.destination.route in tabRoutes }
-        ?.destination
-        ?.route
-}
+internal fun NavHostController.bottomMostTabRoute(): String? = tabRoutesOnStack().firstOrNull()
+
+/** The tab destination highest on the back stack: the tab the viewer is in, with or without a page over it. */
+internal fun NavHostController.topMostTabRoute(): String? = tabRoutesOnStack().lastOrNull()
+
+private fun NavHostController.tabRoutesOnStack(): List<String> =
+    entriesOnStack().mapNotNull { entry -> entry.destination.route?.takeIf { tabForRoute(it) != null } }
+
+/** Every page that is open, from the bottom up. The only place here that reads this restricted API. */
+internal fun NavHostController.entriesOnStack(): List<NavBackStackEntry> = currentBackStack.value
 
 /** The route's tab, if it is one. */
 internal fun tabForRoute(route: String): Tab? = Tab.entries.firstOrNull { it.route == route }

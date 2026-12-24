@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.people
 
+import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
@@ -201,7 +202,7 @@ private fun PersonDetailContent(
             start = SafePadding,
             end = SafePadding,
             top = 0.dp,
-            bottom = LargePadding,
+            bottom = LargePadding + LocalBottomChromeInset.current,
         ),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),

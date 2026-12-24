@@ -134,6 +134,8 @@ internal fun NavGraphBuilder.detailPage(
     input: DetailPullNavigation?,
     route: String,
     arguments: List<NamedNavArgument> = emptyList(),
+    /** Set for a page that also opens inside a tab, where it keeps the tab bar (see [tabPage]). */
+    insideTabs: NavHostController? = null,
     content: @Composable AnimatedContentScope.(NavBackStackEntry) -> Unit,
 ) {
     composable(route, arguments) { entry ->
@@ -149,7 +151,11 @@ internal fun NavGraphBuilder.detailPage(
                     onDismiss = { input.finish(entry) },
                 ),
             ) {
-                destination.content(entry)
+                if (insideTabs == null) {
+                    destination.content(entry)
+                } else {
+                    PageInTab(insideTabs, entry) { destination.content(entry) }
+                }
             }
         }
     }
