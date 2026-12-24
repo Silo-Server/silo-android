@@ -123,6 +123,8 @@ fun TvCatalogGrid(
         tvArtworkAspectRatioForMediaType(item.type)
     },
     onBrowseItemClick: ((BrowseItem) -> Unit)? = null,
+    /** The one library this page shows; the remote's Play button starts titles in it. */
+    playLibraryId: Int? = null,
     header: (@Composable () -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
     emptyState: (@Composable () -> Unit)? = null,
@@ -337,7 +339,8 @@ fun TvCatalogGrid(
                     } else {
                         firstItemFocusRequester.takeIf { index == 0 }
                     },
-                    cardModifier = if (index == 0) firstItemCardModifier else Modifier,
+                    cardModifier = (if (index == 0) firstItemCardModifier else Modifier)
+                        .tvCardPlayKey(item.contentId, item.type, playLibraryId),
                     modifier = Modifier
                         .fillMaxWidth()
                         // hasFocus, not isFocused: this modifier lands on the
