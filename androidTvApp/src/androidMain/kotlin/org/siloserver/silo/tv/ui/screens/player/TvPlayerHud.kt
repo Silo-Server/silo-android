@@ -1303,6 +1303,14 @@ private fun HudSubtitlesMenu(
     val pageEntryFocus = remember { FocusRequester() }
     var focusedPageRow by remember { mutableStateOf<String?>(null) }
     var lastPage by remember { mutableStateOf(page) }
+    suspend fun moveFocusTo(target: FocusRequester, key: String) {
+        requestFocusUntilObserved(
+            maxAttempts = TvFrameRelocationMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = target::requestFocus,
+            isFocused = { focusedPageRow == key },
+        )
+    }
     LaunchedEffect(page) {
         val previous = lastPage
         lastPage = page
@@ -1317,16 +1325,20 @@ private fun HudSubtitlesMenu(
             }
             else -> pageEntryFocus to "page:entry"
         }
-        requestFocusUntilObserved(
-            maxAttempts = TvFrameRelocationMaxAttempts,
-            awaitAttempt = { withFrameNanos { } },
-            requestFocus = target::requestFocus,
-            isFocused = { focusedPageRow == key },
-        )
+        moveFocusTo(target, key)
     }
     // The track list can empty under the menu (a reload); step out of it.
     LaunchedEffect(hasTracks) {
         if (!hasTracks && page == HudSubtitlePage.Tracks) onPageChange(HudSubtitlePage.Root)
+    }
+    // The focused track can leave the open list, as an AI subtitle's live row
+    // does when the finished one replaces it. Focus then goes to the current
+    // choice; otherwise the remote would have nothing to move from.
+    val trackIds = presentation.rows.map { row -> row.stableId }
+    var focusedTrack by remember { mutableStateOf<String?>(null) }
+    val focusedTrackLeft = focusedTrack != null && focusedTrack !in trackIds
+    LaunchedEffect(trackIds) {
+        if (focusedTrackLeft && page == HudSubtitlePage.Tracks) moveFocusTo(pageEntryFocus, "page:entry")
     }
     fun Modifier.trackPageFocus(key: String) = onFocusChanged { state ->
         if (state.isFocused) {
@@ -1488,7 +1500,15 @@ private fun HudSubtitlesMenu(
                             syncStatus = syncStatus(row.identity)?.text(),
                             enabled = enabled,
                             focusRequester = pageEntryFocus.takeIf { row == entryRow },
-                            modifier = if (row == entryRow) Modifier.trackPageFocus("page:entry") else Modifier,
+                            modifier = Modifier
+                                .then(if (row == entryRow) Modifier.trackPageFocus("page:entry") else Modifier)
+                                .onFocusChanged { state ->
+                                    if (state.isFocused) {
+                                        focusedTrack = row.stableId
+                                    } else if (focusedTrack == row.stableId) {
+                                        focusedTrack = null
+                                    }
+                                },
                             onFocused = { presentation.onFocused(row.stableId) },
                             onSelect = {
                                 presentation.onSelect(row.identity)

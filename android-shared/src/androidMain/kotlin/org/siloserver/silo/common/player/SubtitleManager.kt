@@ -40,6 +40,8 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import androidx.media3.ui.SubtitleView
+import org.siloserver.silo.common.player.subtitle.ClockedCueTrack
+import org.siloserver.silo.common.player.subtitle.SubtitleOffsetHolder
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleIdentity
@@ -72,6 +74,7 @@ class SubtitleManager(
     private val libassBridge: LibassBridge? = null,
     private val presentation: AndroidSubtitlePresentation =
         AndroidSubtitlePresentation.Television,
+    private val subtitleOffsetHolder: SubtitleOffsetHolder = SubtitleOffsetHolder(),
 ) {
 
     private val videoRectSyncs = WeakHashMap<PlayerView, SubtitleVideoRectSync>()
@@ -122,6 +125,20 @@ class SubtitleManager(
         set(value) {
             field = value
             videoRectSyncs.values.forEach { it.captionStyles = value }
+        }
+
+    /**
+     * Drawn from the player's clock in place of the subtitle the player has
+     * selected, whatever kind that is. The player's own choice is untouched
+     * and is back on screen once this is null. A burned-in subtitle is part of
+     * the picture and stays.
+     */
+    var coveringTrack: ClockedCueTrack? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            libassBridge?.setOverlayHidden(value != null)
+            videoRectSyncs.values.forEach { it.coveringTrack = value }
         }
 
     /**
@@ -384,6 +401,7 @@ class SubtitleManager(
                 playerView = playerView,
                 presentation = presentation,
                 libassBridge = libassBridge,
+                subtitleOffset = subtitleOffsetHolder,
                 onPostLayoutReconciled = { postLayoutReconciliationObserver?.invoke() },
             ).also {
                 it.letterbox = letterbox
@@ -391,6 +409,7 @@ class SubtitleManager(
                 it.appearance = appearance
                 it.brightness = brightness
                 it.captionStyles = captionStyles
+                it.coveringTrack = coveringTrack
                 videoRectSyncs[playerView] = it
             }
         } else {
@@ -1396,6 +1415,9 @@ internal fun neutralizeFullWidthCueSizes(cueGroup: CueGroup): CueGroup {
  */
 private const val MAX_SUBTITLE_RELAYOUT_ATTEMPTS = 3
 
+/** How often a covering track is read. A cue is at most this late, which nobody sees. */
+private const val COVERING_CLOCK_MS = 50L
+
 /**
  * The text cue styles for one appearance: [arabic] has the bundled Arabic face
  * ([ArabicSubtitleTypeface]) and draws any cue group with Arabic letters;
@@ -1415,6 +1437,7 @@ private class SubtitleVideoRectSync(
     playerView: PlayerView,
     private val presentation: AndroidSubtitlePresentation,
     private val libassBridge: LibassBridge?,
+    private val subtitleOffset: SubtitleOffsetHolder,
     private val onPostLayoutReconciled: () -> Unit,
 ) :
     View.OnLayoutChangeListener,
@@ -1531,6 +1554,54 @@ private class SubtitleVideoRectSync(
     /** The last group received from the player, BEFORE any transformation. */
     private var lastCueGroup: CueGroup? = null
 
+    /** See [SubtitleManager.coveringTrack]. */
+    var coveringTrack: ClockedCueTrack? = null
+        set(value) {
+            if (field === value) return
+            field = value
+            playerViewRef.get()?.removeCallbacks(coveringClock)
+            coveringCues = null
+            if (value != null) {
+                subtitleOffset.addListener(onOffsetChanged)
+                coveringClock.run()
+            } else {
+                subtitleOffset.removeListener(onOffsetChanged)
+                reforwardLastCues()
+            }
+        }
+
+    /** The cues of [coveringTrack] on screen, null while nothing covers the player's own. */
+    private var coveringCues: CueGroup? = null
+
+    /** Runs by itself while the player plays. Whatever else moves the lines runs it once. */
+    private val coveringClock = object : Runnable {
+        override fun run() {
+            val playerView = playerViewRef.get() ?: return
+            playerView.removeCallbacks(this)
+            val track = coveringTrack ?: return
+            if (isDisposed) return
+            val player = playerView.player
+            val sourceTimeUs = (player?.currentPosition ?: 0L) * 1_000L - subtitleOffset.getOffsetUs()
+            val cues = track.cuesAt(sourceTimeUs)
+            if (coveringCues?.cues != cues) {
+                coveringCues = CueGroup(cues, sourceTimeUs)
+                reforwardLastCues()
+            }
+            if (player?.isPlaying == true) playerView.postDelayed(this, COVERING_CLOCK_MS)
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) = coveringClock.run()
+
+    override fun onPositionDiscontinuity(
+        oldPosition: Player.PositionInfo,
+        newPosition: Player.PositionInfo,
+        reason: Int,
+    ) = coveringClock.run()
+
+    /** The viewer can change the delay while the film is paused. Any thread. */
+    private val onOffsetChanged: () -> Unit = { playerViewRef.get()?.post(coveringClock) }
+
     /** Keeps captions that stay on screen on their lines; see [SimultaneousTextCueStacker]. */
     private val cueStacker = SimultaneousTextCueStacker()
 
@@ -1582,6 +1653,7 @@ private class SubtitleVideoRectSync(
             // to override that initial full-width write for an already-playing
             // player (e.g. an engine swap mid-cue).
             currentPlayer?.let { forwardNeutralizedCues(playerView, it.currentCues) }
+            coveringClock.run()
         }
         applyRect(playerView)
         hideCuesUntilVideoIsSized(playerView)
@@ -1688,6 +1760,10 @@ private class SubtitleVideoRectSync(
 
     private fun forwardNeutralizedCues(playerView: PlayerView, cueGroup: CueGroup) {
         lastCueGroup = cueGroup
+        drawCues(playerView, coveringCues ?: cueGroup)
+    }
+
+    private fun drawCues(playerView: PlayerView, cueGroup: CueGroup) {
         val subtitleView = playerView.subtitleView ?: return
         val cues = remapBitmapCues(
             cueGroup = remapDefaultTextCuePlacements(
@@ -1719,8 +1795,7 @@ private class SubtitleVideoRectSync(
     private fun reforwardLastCues() {
         if (isDisposed) return
         val playerView = playerViewRef.get() ?: return
-        val cueGroup = lastCueGroup ?: return
-        forwardNeutralizedCues(playerView, cueGroup)
+        drawCues(playerView, coveringCues ?: lastCueGroup ?: CueGroup.EMPTY_TIME_ZERO)
     }
 
     override fun onLayoutChange(
@@ -2185,6 +2260,8 @@ private class SubtitleVideoRectSync(
         observedPlayer = null
         // Cues hold decoded bitmaps; do not outlive the view they were for.
         lastCueGroup = null
+        playerView?.removeCallbacks(coveringClock)
+        subtitleOffset.removeListener(onOffsetChanged)
         bitmapDimmer.clear()
         playerView?.removeOnLayoutChangeListener(this)
         playerView?.removeOnAttachStateChangeListener(this)

@@ -125,6 +125,7 @@ import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.common.player.SessionState
 import org.siloserver.silo.common.player.SubtitleFontsNotice
 import org.siloserver.silo.common.player.SubtitleManager
+import org.siloserver.silo.common.player.subtitle.liveCueTracks
 import org.siloserver.silo.common.player.videoPlayerViewport
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
 import org.siloserver.silo.common.player.plannedProgressiveBitrateBps
@@ -1534,6 +1535,11 @@ fun PlayerScreen(
                     }
                     val party = watchParty
                     if (party == null) {
+                        // Media3 reports a lost sound also while it is paused.
+                        if (!playWhenReady &&
+                            (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+                        ) viewModel.onSoundLost()
                         // Play must act on what the player is really doing with
                         // this screen's stream. A screen being replaced stops
                         // its own, and that says nothing about this one.
@@ -2322,6 +2328,11 @@ fun PlayerScreen(
                 val pv = playerViewRef ?: return@LaunchedEffect
                 subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
             }
+
+            LaunchedEffect(viewModel, subtitleManager) {
+                viewModel.liveSubtitleState.liveCueTracks().collect { subtitleManager.coveringTrack = it }
+            }
+            DisposableEffect(subtitleManager) { onDispose { subtitleManager.coveringTrack = null } }
 
             val activeTabletopPaneLayout = tabletopPaneLayout.takeIf {
                 useTabletopPlayerLayout

@@ -207,7 +207,7 @@ fun PlayerControls(
         val bottomSpace = edgePadding + PlayerChrome.TouchSize * 2 + 20.dp + PlayButtonSize / 2
         val transportCenter = maxOf(maxHeight / 2, bottomSpace)
         // Classify the window before padding and cutouts reduce its height.
-        val compactLandscape = maxWidth >= maxHeight && maxHeight < 600.dp
+        val compactLandscape = isCompactLandscape(maxWidth, maxHeight)
         val contentModifier = if (tabletopMode) {
             Modifier
                 .fillMaxSize()
@@ -355,6 +355,9 @@ fun PlayerControls(
         }
     }
 }
+
+/** A phone on its side: the top bar uses the full height there, whatever camera inset is reported. */
+internal fun isCompactLandscape(width: Dp, height: Dp): Boolean = width >= height && height < 600.dp
 
 @Composable
 private fun PlayerTopBar(

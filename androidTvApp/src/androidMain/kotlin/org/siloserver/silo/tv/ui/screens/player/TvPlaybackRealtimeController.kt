@@ -8,6 +8,7 @@ import org.siloserver.silo.playback.decodeMarkersUpdate
 import org.siloserver.silo.playback.decodePlaybackSubtitleReady
 import org.siloserver.silo.playback.decodePlaybackSubtitleSyncUpdated
 import org.siloserver.silo.playback.decodePlaybackSubtitleTimingChanged
+import org.siloserver.silo.playback.decodePlaybackSubtitleTranslation
 import org.siloserver.silo.playback.decidePlaybackAction
 import org.siloserver.silo.playback.isTransport
 import kotlinx.coroutines.CancellationException
@@ -121,6 +122,8 @@ class TvPlaybackRealtimeController(
                 viewModel.applySubtitleTimingChanged(decodePlaybackSubtitleTimingChanged(event))
             "subtitle_sync_updated" ->
                 viewModel.applySubtitleSyncUpdated(decodePlaybackSubtitleSyncUpdated(event))
+            "subtitle_translation_started", "subtitle_translation_cues" ->
+                decodePlaybackSubtitleTranslation(event)?.let(viewModel::applySubtitleTranslation)
             "markers_updated" -> viewModel.applyMarkersUpdate(decodeMarkersUpdate(event))
             // chapter_thumbnail_ready: no scrubber-thumbnail UI yet → nothing to update.
             else -> { /* ignore */ }

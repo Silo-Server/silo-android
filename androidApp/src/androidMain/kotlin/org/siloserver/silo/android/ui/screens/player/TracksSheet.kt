@@ -60,6 +60,8 @@ fun TracksSheet(
     onSyncSubtitle: (String) -> Unit = {},
     onResetTiming: (String) -> Unit = {},
     tabletopPaneHeight: Dp? = null,
+    /** The AI subtitle on screen while it is being made, in place of the selected one. */
+    liveSubtitleLabel: String? = null,
 ) {
     if (picker == null) return
 
@@ -110,9 +112,12 @@ fun TracksSheet(
                 PlayerMenuScrollColumn {
                     PlayerTrackRow(
                         title = stringResource(CommonR.string.player_tracks_subtitlesOff),
-                        selected = selectedSubtitleIndex == -1,
+                        selected = selectedSubtitleIndex == -1 && liveSubtitleLabel == null,
                         onClick = { choose { onSelectSubtitle(-1) } },
                     )
+                    if (liveSubtitleLabel != null) {
+                        PlayerTrackRow(title = liveSubtitleLabel, selected = true, onClick = { controller.dismiss() })
+                    }
                     val unsupportedFormat = stringResource(CommonR.string.subtitle_trackUnsupportedFormat)
                     order.forEach { index ->
                         val subtitle = subtitles[index]
@@ -125,7 +130,7 @@ fun TracksSheet(
                             chips = presentation.chips + presentation.formatAndSource,
                             detail = presentation.detail,
                             maxLines = Int.MAX_VALUE,
-                            selected = index == selectedSubtitleIndex,
+                            selected = index == selectedSubtitleIndex && liveSubtitleLabel == null,
                             enabled = !subtitle.unplayable,
                             onClick = { choose { onSelectSubtitle(index) } },
                         )

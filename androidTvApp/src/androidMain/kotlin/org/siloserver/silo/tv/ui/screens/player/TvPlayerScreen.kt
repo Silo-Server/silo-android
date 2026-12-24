@@ -178,6 +178,9 @@ import org.siloserver.silo.common.player.playerErrorMountAttribution
 import org.siloserver.silo.common.player.NoticeTone
 import org.siloserver.silo.common.player.EarlyEndReason
 import org.siloserver.silo.common.player.PlayerNotice
+import org.siloserver.silo.common.player.menuLabel
+import org.siloserver.silo.common.player.playerNotice
+import org.siloserver.silo.common.player.subtitle.liveCueTracks
 import org.siloserver.silo.common.player.video.ManualMarkerKind
 import org.siloserver.silo.common.player.SessionState
 import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
@@ -427,6 +430,7 @@ fun TvPlayerScreen(
     val sessionPlayer by activePlayerHolder.player.collectAsState()
     val notice by viewModel.notice.collectAsState()
     val hudSubtitleSync by viewModel.hudSubtitleSync.collectAsState()
+    val liveSubtitles by viewModel.liveSubtitleSummary.collectAsState()
     val remoteMessage by viewModel.remoteMessage.collectAsState()
     LaunchedEffect(remoteMessage?.id) {
         remoteMessage?.let { message ->
@@ -897,7 +901,7 @@ fun TvPlayerScreen(
         resources = labelResources,
         onSelect = selectTvSubtitle,
         onFocused = { stableId -> subtitleFocusedStableId = stableId },
-    )
+    ).let { menu -> liveSubtitles.track?.let { menu.withLiveSubtitle(it.menuLabel()) } ?: menu }
 
     fun requestIdleOverlayFocus(target: TvIdleOverlayFocusTarget) {
         idleOverlayFocusRequest = TvIdleOverlayFocusRequest(
@@ -2153,6 +2157,11 @@ fun TvPlayerScreen(
                     }
                     val party = watchParty
                     if (party == null) {
+                        // Media3 reports a lost sound also while it is paused.
+                        if (!playWhenReady &&
+                            (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                                reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+                        ) viewModel.onSoundLost()
                         // Play must act on what the player is really doing with
                         // this screen's stream. A screen being replaced stops
                         // its own, and that says nothing about this one.
@@ -2635,6 +2644,11 @@ fun TvPlayerScreen(
         subtitleManager.applyAppearance(pv, subtitleAppearance, subtitleBrightness)
     }
 
+    LaunchedEffect(viewModel, subtitleManager) {
+        viewModel.liveSubtitleState.liveCueTracks().collect { subtitleManager.coveringTrack = it }
+    }
+    DisposableEffect(subtitleManager) { onDispose { subtitleManager.coveringTrack = null } }
+
     // While the controls are up the cue rises above them (they reach ~207dp
     // up the screen) instead of landing on the title and scrubber; while a
     // player menu is open the cue is hidden, so nothing reads through it or
@@ -3039,7 +3053,7 @@ fun TvPlayerScreen(
                             onAudioDelayChanged = viewModel::onAudioDelayChanged,
                             subtitleDelayMs = subtitleDelayMs,
                             subtitleDelayEnabled =
-                                state.committedSubtitleIdentity !is SubtitleIdentity.ServerBurnIn,
+                                subtitlePresentation.committedIdentity !is SubtitleIdentity.ServerBurnIn,
                             onSubtitleDelayChanged = viewModel::onSubtitleDelayChanged,
                             subtitleAppearance = subtitleAppearance,
                             onEditSubtitleAppearance = viewModel::onEditSubtitleAppearance,
@@ -3059,7 +3073,8 @@ fun TvPlayerScreen(
                                 null
                             },
                             onSubtitlesPaneShown = viewModel::onSubtitlesPaneShown,
-                            subtitleSync = hudSubtitleSync,
+                            // The covered subtitle's timing isn't what is on screen.
+                            subtitleSync = if (liveSubtitles.track == null) hudSubtitleSync else hudSubtitleSync.copy(timing = null),
                             onSyncSubtitle = viewModel::requestSubtitleSync,
                             onResetSubtitleTiming = viewModel::resetSubtitleTiming,
                             onSearchSubtitles = if (canSearchSubtitles) {
@@ -3236,7 +3251,7 @@ fun TvPlayerScreen(
         TvPlayerOverlays(
             isInPictureInPictureMode = isInPictureInPictureMode,
             // Lifecycle notices (an outage, say) win over buffering ones.
-            notice = notice ?: bufferingPlayerNotice,
+            notice = notice ?: liveSubtitles.notice?.playerNotice() ?: bufferingPlayerNotice,
             bufferingPill = bufferingPill,
             bufferingCountdownRun = bufferingCountdownRun,
             bufferingTimerRunning = bufferingTimerRunning,
