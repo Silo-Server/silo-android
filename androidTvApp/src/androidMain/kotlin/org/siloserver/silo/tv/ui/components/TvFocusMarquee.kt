@@ -267,6 +267,8 @@ private fun TvMarqueeBlock(
                             ),
                         ),
                         spacing = MarqueeMetaGap,
+                        // Leaves room for the icon after it.
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
                 // The block has no spare row, so the machine-translation
