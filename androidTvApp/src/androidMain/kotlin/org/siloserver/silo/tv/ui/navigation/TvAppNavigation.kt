@@ -68,6 +68,7 @@ import org.siloserver.silo.tv.ui.screens.profiles.TvEditProfileScreen
 import org.siloserver.silo.tv.ui.screens.collections.TvCollectionDetailScreen
 import org.siloserver.silo.tv.ui.screens.detail.TvItemDetailScreen
 import org.siloserver.silo.tv.ui.screens.people.TvPersonDetailScreen
+import org.siloserver.silo.tv.ui.screens.requests.TvRequestDetailScreen
 import org.siloserver.silo.tv.ui.screens.library.TvLibraryCollectionDetailScreen
 import org.siloserver.silo.tv.ui.screens.library.TvSectionBrowseScreen
 import org.siloserver.silo.viewmodel.SectionBrowseArgs
@@ -119,6 +120,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import org.koin.compose.koinInject
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.common.player.playbackDisplayId
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.qualifier.named
@@ -1815,7 +1817,34 @@ fun TvAppNavigation(
                 onOpenItemDetail = { itemContentId ->
                     navController.navigateToTvItemDetail(itemContentId)
                 },
+                onOpenRequestDetail = { mediaType, tmdbId ->
+                    navController.navigate(TvRoute.RequestDetail(mediaType, tmdbId).route)
+                },
                 onBack = { navController.popBackStack() },
+            )
+        }
+
+        composable(
+            route = TvRoute.RequestDetail.ROUTE,
+            arguments = listOf(
+                navArgument(TvRoute.RequestDetail.ARG_MEDIA_TYPE) { type = NavType.StringType },
+                navArgument(TvRoute.RequestDetail.ARG_TMDB_ID) { type = NavType.IntType },
+            ),
+        ) { backStack ->
+            // As in the shell, request pages close once the server says
+            // requests are off: the whole run of them, back to the person.
+            val requestsUnavailable by koinInject<RequestsFeatureStore>().isKnownUnavailable.collectAsState()
+            LaunchedEffect(requestsUnavailable) {
+                if (requestsUnavailable) navController.popBackStack(TvRoute.PersonDetail.ROUTE, inclusive = false)
+            }
+            TvRequestDetailScreen(
+                mediaType = backStack.arguments?.getString(TvRoute.RequestDetail.ARG_MEDIA_TYPE).orEmpty(),
+                tmdbId = backStack.arguments?.getInt(TvRoute.RequestDetail.ARG_TMDB_ID) ?: 0,
+                onBack = { navController.popBackStack() },
+                onOpenLibraryItem = { contentId -> navController.navigateToTvItemDetail(contentId) },
+                onOpenRequestDetail = { mediaType, tmdbId ->
+                    navController.navigate(TvRoute.RequestDetail(mediaType, tmdbId).route)
+                },
             )
         }
 

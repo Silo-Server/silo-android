@@ -11,6 +11,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.siloserver.silo.network.apiv2.ApiV2Fixtures.plusUnknown
 import org.siloserver.silo.network.apiv2.ApiV2Fixtures.with
+import org.siloserver.silo.model.request.PersonMissingTitles
+import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.auth.DeviceLoginCancelResponse
 import org.siloserver.silo.model.auth.DeviceLoginLookupResponse
 import org.siloserver.silo.model.auth.DeviceLoginStartResponse
@@ -88,6 +90,9 @@ class ApiV2ContractTest {
                     "getWatchTrickplay" -> ApiV2Fixtures.decode<WatchTrickplayV2>(body)
                     "getCatalogSearchCapabilities" -> ApiV2Fixtures.decode<CatalogSearchCapabilitiesV2>(body)
                     "listCatalogItemCollections" -> decodeItemCollectionsV2(body)
+                    "getPersonMissingTitlesCapability" -> assertTrue(ApiV2Fixtures.decode<PersonMissingTitlesCapability>(body).offered)
+                    "listPersonMissingTitles" ->
+                        assertEquals(listOf("The Curator", "Producer"), ApiV2Fixtures.decode<PersonMissingTitles>(body).items.single().roles)
                     else -> error("unhandled success fixture ${entry.name} (${entry.operationId})")
                 }
             }
@@ -123,8 +128,8 @@ class ApiV2ContractTest {
         val profile = ApiV2Fixtures.decode<ProfileV2>(ApiV2Fixtures.bodyObject("update_profile_ok"))
         assertEquals("p-owner", profile.id)
         assertEquals("Laura", profile.name)
-        assertEquals("preset:fox", profile.avatar)
-        assertEquals("/avatars/presets/fox.png", profile.avatarUrl)
+        assertEquals("preset:farm-cow", profile.avatar)
+        assertEquals("/profile-avatars/farm-cow.png", profile.avatarUrl)
         assertEquals("preset", profile.avatarSource.wire)
         assertFalse(profile.hasPin)
         assertTrue(profile.isPrimary)

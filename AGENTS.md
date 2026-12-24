@@ -11,11 +11,11 @@ fixes separate. See `docs/playback/` for playback decisions.
   Video, Audio and Reading are library modes.
 - TV keeps search on the left, then Home, the available media tabs, For You
   with Watchlist and Favorites, Calendar and the profile avatar on the right.
-- When `requests_enabled` is set, expose Requests in search and the profile
-  menu on both devices. Allow requesting, canceling one's own pending requests
-  and checking status. Administration and moderation stay on the web. Keep
-  pairing. Adding STATS, other admin tools or login session management
-  requires a product decision.
+- When `requests_enabled` is set, expose Requests in search, the profile menu
+  and a person page's Not in library view on both devices. Allow requesting,
+  canceling one's own pending requests and checking status. Administration and
+  moderation stay on the web. Keep pairing. Adding STATS, other admin tools or
+  login session management requires a product decision.
 - Expose Watch Party under Settings → General → Features → Watch Party on both
   apps, including detail actions and phone invitations. Enabled by default across
   debug and release builds. Require server room and playback capabilities. See

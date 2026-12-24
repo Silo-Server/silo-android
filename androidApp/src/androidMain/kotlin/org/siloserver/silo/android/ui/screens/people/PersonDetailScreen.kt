@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.people
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
+import android.widget.Toast
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -50,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -79,7 +81,12 @@ import org.siloserver.silo.model.catalog.Person
 import org.siloserver.silo.model.catalog.personInitials
 import org.siloserver.silo.model.catalog.personMetadataBadges
 import org.siloserver.silo.model.catalog.personWorksCountLabel
+import org.siloserver.silo.common.requests.rememberRequestRouter
+import org.siloserver.silo.model.request.RequestMediaResult
+import org.siloserver.silo.viewmodel.PersonFilmographyView
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import java.time.LocalDate
+import org.koin.compose.koinInject
 import org.siloserver.silo.common.R as CommonR
 
 private val SafePadding = 16.dp
@@ -96,9 +103,19 @@ private val LargePadding = 24.dp
 fun PersonDetailScreen(
     onBackClick: () -> Unit,
     onItemClick: (String) -> Unit,
+    onRequestDetailClick: (mediaType: String, tmdbId: Int) -> Unit,
     viewModel: PersonDetailViewModel,
 ) {
     val state by viewModel.uiState.collectAsState()
+    val missingTitles = viewModel.missingTitles
+    val missing by missingTitles.state.collectAsState()
+    val requestRouter = rememberRequestRouter(koinInject(), onItemClick, onRequestDetailClick)
+    val context = LocalContext.current
+    LaunchedEffect(missing.actionMessage) {
+        val message = missing.actionMessage ?: return@LaunchedEffect
+        Toast.makeText(context, message.text.text(context), Toast.LENGTH_SHORT).show()
+        missingTitles.dismissMessage()
+    }
 
     Box(
         modifier = Modifier
@@ -130,6 +147,12 @@ fun PersonDetailScreen(
                     onLoadMore = viewModel::loadMoreIfNeeded,
                     onRetryItems = viewModel::retryItems,
                     onItemClick = onItemClick,
+                    missing = missing,
+                    onViewSelected = missingTitles::show,
+                    onMissingFilterSelected = { missingTitles.select(it.mediaType) },
+                    onLoadMoreMissing = missingTitles::loadMore,
+                    onRequestMissing = missingTitles::request,
+                    onOpenMissing = requestRouter::openResult,
                 )
             }
             else -> Unit
@@ -188,7 +211,14 @@ private fun PersonDetailContent(
     onLoadMore: () -> Unit,
     onRetryItems: () -> Unit,
     onItemClick: (String) -> Unit,
+    missing: PersonMissingTitlesState,
+    onViewSelected: (PersonFilmographyView) -> Unit,
+    onMissingFilterSelected: (PersonMediaFilter) -> Unit,
+    onLoadMoreMissing: () -> Unit,
+    onRequestMissing: (RequestMediaResult) -> Unit,
+    onOpenMissing: (RequestMediaResult) -> Unit,
 ) {
+    val showsMissing = missing.showsList(person)
     val gridState = rememberDetailGridState()
     DeferImagePresentationWhileScrolling(gridState) {
     LazyVerticalGrid(
@@ -217,17 +247,22 @@ private fun PersonDetailContent(
             ) {
                 PersonHeader(person = person, isRefreshingMetadata = isRefreshingMetadata)
                 FilmographyHeader(
-                    selected = selectedFilter,
-                    availableFilters = availableFilters,
-                    totalLoaded = items.size,
-                    totalItems = totalItems,
-                    hasMore = hasMore,
-                    onSelect = onFilterSelected,
+                    selected = if (showsMissing) PersonMissingFilters.first { it.mediaType == missing.mediaType } else selectedFilter,
+                    availableFilters = if (showsMissing) PersonMissingFilters else availableFilters,
+                    totalLoaded = if (showsMissing) missing.items.size else items.size,
+                    // The missing list has no total: it counts "20+" until its last page.
+                    totalItems = if (showsMissing) 0 else totalItems,
+                    hasMore = if (showsMissing) missing.hasMore else hasMore,
+                    onSelect = if (showsMissing) onMissingFilterSelected else onFilterSelected,
+                    view = missing.view.takeIf { missing.showsSwitch(person) },
+                    onViewSelected = onViewSelected,
                 )
             }
         }
 
-        if (items.isEmpty() && isLoadingItems) {
+        if (showsMissing) {
+            personMissingTitles(missing, onLoadMoreMissing, onRequestMissing, onOpenMissing)
+        } else if (items.isEmpty() && isLoadingItems) {
             item(span = { GridItemSpan(maxLineSpan) }) {
                 Box(
                     modifier = Modifier
@@ -454,6 +489,9 @@ private fun FilmographyHeader(
     totalItems: Int,
     hasMore: Boolean,
     onSelect: (PersonMediaFilter) -> Unit,
+    /** The view the switch shows; null hides the switch. */
+    view: PersonFilmographyView?,
+    onViewSelected: (PersonFilmographyView) -> Unit,
 ) {
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -476,6 +514,7 @@ private fun FilmographyHeader(
                 )
             }
         }
+        if (view != null) FilmographyViewSwitch(selected = view, onSelect = onViewSelected)
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -548,7 +587,7 @@ private fun ExternalProfileSection(person: Person) {
 }
 
 @Composable
-private fun PagingFooter(
+internal fun PagingFooter(
     isLoading: Boolean,
     error: UiText?,
     onRetry: () -> Unit,

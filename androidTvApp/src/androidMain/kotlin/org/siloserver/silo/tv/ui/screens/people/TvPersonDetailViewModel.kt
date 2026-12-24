@@ -11,7 +11,11 @@ import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.personWorksFiltersForTv
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.viewmodel.PersonMissingTitlesController
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -55,6 +59,25 @@ data class TvPersonDetailUiState(
     val error: UiText? = null,
 )
 
+private val TvPersonMissingFilters: List<TvPersonMediaFilter> =
+    listOf(TvPersonMediaFilter.All, TvPersonMediaFilter.Movies, TvPersonMediaFilter.Series)
+
+/**
+ * The page with the Not in library list in place of the library's, so both
+ * share one grid with its paging, retry and focus. Each grid item only names
+ * its title, by request key; the screen draws the request card.
+ */
+internal fun TvPersonDetailUiState.showing(missing: PersonMissingTitlesState): TvPersonDetailUiState = copy(
+    items = missing.items.map { BrowseItem(contentId = it.key, type = it.mediaType, title = it.title) },
+    isLoadingItems = missing.isLoading,
+    selectedFilter = TvPersonMissingFilters.first { it.mediaType == missing.mediaType },
+    availableFilters = TvPersonMissingFilters,
+    // The missing list has no total: it counts "20+" until its last page.
+    totalItems = 0,
+    hasMore = missing.hasMore,
+    pagingError = UiText.Res(CommonR.string.person_missing_error).takeIf { missing.failed },
+)
+
 /**
  * Drives the Android TV person detail screen — the cast/crew profile plus their
  * filmography. Replicates the phone-only `PersonDetailViewModel` (which lives in
@@ -71,7 +94,12 @@ class TvPersonDetailViewModel(
     private val personId: Long,
     private val personalDataRepository: org.siloserver.silo.repository.PersonalDataRepository? = null,
     private val showAudiobooksProvider: suspend () -> Boolean = { true },
+    requestsRepository: RequestsRepository,
+    requestsFeature: RequestsFeatureStore,
 ) : ViewModel() {
+
+    /** The person's titles the library lacks. */
+    val missingTitles = PersonMissingTitlesController(viewModelScope, requestsRepository, requestsFeature, personId)
 
     private val _uiState = MutableStateFlow(TvPersonDetailUiState())
     val uiState: StateFlow<TvPersonDetailUiState> = _uiState.asStateFlow()
@@ -159,6 +187,7 @@ class TvPersonDetailViewModel(
     }
 
     fun reload() {
+        missingTitles.refresh()
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             when (val result = catalogRepository.getPerson(personId)) {

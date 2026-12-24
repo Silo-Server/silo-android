@@ -2,6 +2,8 @@ package org.siloserver.silo.repository
 
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
+import org.siloserver.silo.model.request.PersonMissingTitles
+import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestFollowEvent
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
@@ -105,6 +107,12 @@ class RequestsRepository(
         mediaType: String? = null,
         page: Int = 1,
     ): ApiResult<RequestMediaPage> = watched { api.search(query, mediaType, page) }
+
+    suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
+        read({ api.personMissingTitlesCapability() })
+
+    suspend fun personMissingTitles(personId: Long, mediaType: String?, cursor: String?): ApiResult<PersonMissingTitles> =
+        read({ watched { api.personMissingTitles(personId, mediaType, cursor) } })
 
     suspend fun detail(mediaType: String, tmdbId: Int): ApiResult<RequestMediaDetail> =
         read({ fetchDetail(mediaType, tmdbId) }) { cache.store(it) }

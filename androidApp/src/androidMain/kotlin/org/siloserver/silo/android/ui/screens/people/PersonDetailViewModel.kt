@@ -20,7 +20,10 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
+import org.siloserver.silo.model.feature.RequestsFeatureStore
 import org.siloserver.silo.repository.CatalogRepository
+import org.siloserver.silo.repository.RequestsRepository
+import org.siloserver.silo.viewmodel.PersonMissingTitlesController
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +57,10 @@ enum class PersonMediaFilter(
 private val MobilePersonMediaFilters: List<PersonMediaFilter> =
     personWorksFiltersForMobile().mapNotNull { PersonMediaFilter.fromKey(it.key) }
 
+/** The chips of the Not in library list, which holds only movies and series. */
+val PersonMissingFilters: List<PersonMediaFilter> =
+    listOf(PersonMediaFilter.All, PersonMediaFilter.Movies, PersonMediaFilter.Series)
+
 data class PersonDetailUiState(
     val isLoading: Boolean = true,
     val person: Person? = null,
@@ -77,6 +84,8 @@ class PersonDetailViewModel(
     private val catalogRepository: CatalogRepository,
     savedStateHandle: SavedStateHandle,
     private val tokenManager: TokenManager? = null,
+    requestsRepository: RequestsRepository,
+    requestsFeature: RequestsFeatureStore,
 ) : ViewModel() {
 
     private val personId: Long =
@@ -89,6 +98,9 @@ class PersonDetailViewModel(
 
     private val _uiState = MutableStateFlow(PersonDetailUiState())
     val uiState: StateFlow<PersonDetailUiState> = _uiState.asStateFlow()
+
+    /** The person's titles the library lacks. */
+    val missingTitles = PersonMissingTitlesController(viewModelScope, requestsRepository, requestsFeature, personId)
 
     private var metadataRefreshJob: kotlinx.coroutines.Job? = null
     private var detailJob: kotlinx.coroutines.Job? = null
@@ -107,6 +119,7 @@ class PersonDetailViewModel(
     }
 
     fun reload() {
+        missingTitles.refresh()
         val run = ++detailGeneration
         detailJob?.cancel()
         metadataRefreshJob?.cancel()

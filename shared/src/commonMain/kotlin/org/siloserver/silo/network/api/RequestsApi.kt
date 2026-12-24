@@ -2,6 +2,8 @@ package org.siloserver.silo.network.api
 
 import org.siloserver.silo.model.request.CreateMediaRequest
 import org.siloserver.silo.model.request.MediaRequest
+import org.siloserver.silo.model.request.PersonMissingTitles
+import org.siloserver.silo.model.request.PersonMissingTitlesCapability
 import org.siloserver.silo.model.request.RequestMediaDetail
 import org.siloserver.silo.model.request.RequestMediaPage
 import org.siloserver.silo.model.request.RequestState
@@ -82,6 +84,14 @@ interface RequestsApi {
     /** `DELETE` of the same path: stop the notification. Answers 204 whether or not the viewer followed. */
     suspend fun unfollow(mediaType: String, tmdbId: Int, catalogSeasonId: String? = null): ApiResult<Unit> =
         ApiResult.Error(0, "capability_unsupported", "Following is not supported.")
+
+    /** Whether this profile can list a person's titles outside the library; older servers answer 404. */
+    suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> =
+        ApiResult.Error(0, "capability_unsupported", "A person's missing titles are not supported.")
+
+    /** One page of a person's titles outside the library. A null [mediaType] reads movies and series. */
+    suspend fun personMissingTitles(personId: Long, mediaType: String?, cursor: String?): ApiResult<PersonMissingTitles> =
+        ApiResult.Error(0, "capability_unsupported", "A person's missing titles are not supported.")
 }
 
 class DefaultRequestsApi(
@@ -206,6 +216,21 @@ class DefaultRequestsApi(
     override suspend fun unfollow(mediaType: String, tmdbId: Int, catalogSeasonId: String?): ApiResult<Unit> = safeApiV2Call(gate) {
         client.delete("/api/v2/requests/follows/$mediaType/$tmdbId") {
             catalogSeasonId?.let { parameter("catalog_season_id", it) }
+        }
+    }
+
+    override suspend fun personMissingTitlesCapability(): ApiResult<PersonMissingTitlesCapability> = safeApiV2Call(gate) {
+        client.get("/api/v2/capabilities/person-missing-titles")
+    }
+
+    override suspend fun personMissingTitles(
+        personId: Long,
+        mediaType: String?,
+        cursor: String?,
+    ): ApiResult<PersonMissingTitles> = safeApiV2Call(gate) {
+        client.get("/api/v2/catalog/people/$personId/missing-titles") {
+            parameter("media_type", mediaType)
+            parameter("cursor", cursor)
         }
     }
 }

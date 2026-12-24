@@ -2,6 +2,7 @@ package org.siloserver.silo.model.request
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import org.siloserver.silo.network.apiv2.PageInfo
 
 object RequestMediaType {
     const val Movie = "movie"
@@ -92,7 +93,12 @@ data class RequestMediaResult(
     val availability: String = RequestAvailability.Missing,
     @SerialName("library_content_id") val libraryContentId: String? = null,
     val request: RequestState = RequestState(),
-)
+    /** A person's roles on the title, only in that person's list ([PersonMissingTitles]). */
+    val roles: List<String> = emptyList(),
+) {
+    /** One title's key within a list. */
+    val key: String get() = "$mediaType-$tmdbId"
+}
 
 @Serializable
 data class RequestMediaPage(
@@ -117,6 +123,23 @@ data class RequestDiscoverySection(
      */
     @SerialName("next_page") val nextPage: Int? = null,
 )
+
+/**
+ * `GET /api/v2/capabilities/person-missing-titles`. The list and its switch
+ * show only when [offered]; an older server has no such capability (404).
+ */
+@Serializable
+data class PersonMissingTitlesCapability(val state: String, val allowed: Boolean? = null) {
+    val offered: Boolean get() = state == "available" && allowed == true
+}
+
+/**
+ * One page of `GET /api/v2/catalog/people/{id}/missing-titles`: the person's
+ * movies and series the library does not have. A page can be empty while
+ * [page] says there are more.
+ */
+@Serializable
+data class PersonMissingTitles(val items: List<RequestMediaResult>, val page: PageInfo)
 
 /** One row of the server's Discover layout, in page order. */
 @Serializable
@@ -219,6 +242,17 @@ data class SeasonRequestOffer(
     /** The series' request, followed by its [tmdbId]; [following] when the viewer already hears of it. */
     data class Follow(val tmdbId: Int, val following: Boolean)
 }
+
+/** A request for this title straight from its card; the server fills in the other IDs. */
+fun RequestMediaResult.toCreateMediaRequest(): CreateMediaRequest = CreateMediaRequest(
+    mediaType = mediaType,
+    tmdbId = tmdbId,
+    title = title,
+    year = year,
+    overview = overview,
+    posterPath = posterPath,
+    backdropPath = backdropPath,
+)
 
 /** A request for this title, as the request page sends it. */
 fun RequestMediaDetail.toCreateMediaRequest(): CreateMediaRequest = CreateMediaRequest(
