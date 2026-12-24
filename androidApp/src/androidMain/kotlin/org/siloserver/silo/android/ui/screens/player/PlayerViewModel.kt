@@ -119,6 +119,7 @@ import org.siloserver.silo.domain.player.MarkerTimeline
 import org.siloserver.silo.domain.player.NextUpPrompt
 import org.siloserver.silo.model.catalog.MarkerSegment
 import org.siloserver.silo.model.catalog.TimeRange
+import org.siloserver.silo.model.catalog.isExtraItemType
 import org.siloserver.silo.model.download.DownloadMediaType
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.SubtitleAppearance
@@ -7543,8 +7544,13 @@ class PlayerViewModel(
     }
 
     private fun skipAutomaticNextUp(videoEnded: Boolean): Boolean {
-        if (nextUpEnabled.value || shufflePlayback != null) return false
-        if (_uiState.value.contentType != "episode" && !localIsEpisode) return false
+        if (shufflePlayback != null) return false
+        val contentType = _uiState.value.contentType
+        // Nothing follows a trailer or other extra, so it closes whatever the setting.
+        if (!isExtraItemType(contentType)) {
+            if (nextUpEnabled.value) return false
+            if (contentType != "episode" && !localIsEpisode) return false
+        }
         pendingApproachingEndVideoEnded = null
         if (videoEnded) _closeOnPlaybackEnd.trySend(Unit)
         return true

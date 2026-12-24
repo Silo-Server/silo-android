@@ -141,6 +141,7 @@ import org.siloserver.silo.domain.player.MarkerTimeline
 import org.siloserver.silo.domain.player.NextUpPrompt
 import org.siloserver.silo.model.catalog.MarkerSegment
 import org.siloserver.silo.model.catalog.TimeRange
+import org.siloserver.silo.model.catalog.isExtraItemType
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.model.settings.NextEpisodeMode
 import org.siloserver.silo.model.settings.SubtitleAppearance
@@ -6478,7 +6479,10 @@ class TvPlayerViewModel(
     }
 
     private fun skipAutomaticNextUp(videoEnded: Boolean): Boolean {
-        if (nextUpEnabled.value || _uiState.value.shuffle != null || _uiState.value.contentType != "episode") return false
+        if (_uiState.value.shuffle != null) return false
+        val contentType = _uiState.value.contentType
+        // Nothing follows a trailer or other extra, so it closes whatever the setting.
+        if (!isExtraItemType(contentType) && (nextUpEnabled.value || contentType != "episode")) return false
         pendingApproachingEndVideoEnded = null
         if (videoEnded) {
             // An open Up Next, such as one the viewer opened, stays to choose from, as on Apple.
