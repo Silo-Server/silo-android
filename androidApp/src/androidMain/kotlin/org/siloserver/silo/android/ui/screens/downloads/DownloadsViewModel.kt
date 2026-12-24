@@ -893,7 +893,8 @@ class DownloadsViewModel(
                     title = sidecar.title,
                     status = (live ?: sidecar.record).status,
                     fileSizeBytes = item.fileSizeBytes,
-                    completed = watchedStates[sidecar.record.contentId]?.watched == true,
+                    // The server may have heard since that it was unwatched on another device.
+                    completed = watchedStates[sidecar.record.contentId]?.watched == true && item.isWatched,
                     updatedAtMs = sidecar.updatedAtMs,
                 )
             }
@@ -1075,8 +1076,7 @@ class DownloadsViewModel(
             sidecar.record.id to resolveDownloadEpisodeUserData(
                 saved = sidecar.episodeUserData,
                 remote = sidecar.episodeUserData.takeIf { readAtMs != null },
-                // A mark from before the read says nothing against it.
-                localState = marks[id]?.takeIf { readAtMs == null || it.watchedPending || (it.watchedAtMs ?: 0) >= readAtMs },
+                localState = marks[id]?.takeIf { it.markStands(readAtMs) },
                 progress = positions[id],
                 localOverridesRemote = id in changedSinceRead,
                 finishedHere = id in finishedHere,

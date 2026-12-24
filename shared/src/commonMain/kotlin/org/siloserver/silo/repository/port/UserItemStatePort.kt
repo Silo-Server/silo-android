@@ -270,7 +270,13 @@ data class LocalContentState(
     val favorite: Boolean?,
     val watchedPending: Boolean = false,
     val watchedAtMs: Long? = null,
-)
+) {
+    /**
+     * Whether [watched] still replaces what the server said in a read that started at [readAtMs], or null when it was
+     * never read: until the server has the mark and has been read since. The one rule for cards and for downloads.
+     */
+    fun markStands(readAtMs: Long?): Boolean = readAtMs == null || watchedPending || (watchedAtMs ?: 0L) >= readAtMs
+}
 
 /** Local per-file track choices; null fields mean "no local override". */
 data class LocalTrackSelection(val audioFingerprint: String?, val subtitleFingerprint: String?)
