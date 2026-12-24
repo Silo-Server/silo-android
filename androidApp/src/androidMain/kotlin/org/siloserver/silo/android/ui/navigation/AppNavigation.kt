@@ -1058,6 +1058,10 @@ fun AppNavigation(
             // Behind the profile cover the app is gone for TalkBack too.
             .then(if (profileCover.profile != null) Modifier.clearAndSetSemantics {} else Modifier),
     ) {
+    // The pages without the bars over them, which the remote bar's glass shows.
+    // It can't sample glassContent, which it is drawn in.
+    val pageGlass = rememberHazeState()
+    Box(modifier = Modifier.fillMaxSize().hazeSource(pageGlass)) {
     // The first-run screens draw over one shared brand-light backdrop that
     // lives outside the destinations, so it keeps moving while they fade.
     AnimatedVisibility(
@@ -2643,6 +2647,7 @@ fun AppNavigation(
         }
 
     }
+    }
     val membershipRepository: org.siloserver.silo.repository.PersonalDataRepository = koinInject()
     org.siloserver.silo.common.ui.MembershipNoticeHost(
         actions = membershipRepository.memberships,
@@ -2685,9 +2690,9 @@ fun AppNavigation(
             )
         }
         // Menu-less routes (detail screens etc.) get the cast bar as a bottom
-        // overlay. Tab routes render it inside MainScreen's Scaffold, stacked
-        // above the nav menu (iOS placement); the full remote and the local
-        // player own their whole screen.
+        // overlay, in the same glass capsule. Tab routes render it inside
+        // MainScreen's Scaffold, stacked above the nav menu (iOS placement);
+        // the full remote and the local player own their whole screen.
         val currentRoute = currentEntry?.destination?.route
         val castBarInlineRoutes = setOf(
             Route.Home.route,
@@ -2702,9 +2707,8 @@ fun AppNavigation(
             SiloCastMiniBar(
                 controller = siloCastController,
                 onOpenRemote = { navController.navigate(Route.SiloCastRemote.route) },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+                hazeState = pageGlass,
             )
         }
 
