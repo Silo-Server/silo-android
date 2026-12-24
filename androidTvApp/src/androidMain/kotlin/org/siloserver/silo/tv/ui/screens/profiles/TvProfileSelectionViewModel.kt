@@ -58,6 +58,8 @@ data class TvProfileSelectionUiState(
     val showAddChoice: Boolean = false,
     /** Where the screen goes next; consumed by [TvProfileSelectionViewModel.onNavigationConsumed]. */
     val navigation: TvPickerNavigation? = null,
+    /** The open account's profile last opened on this TV: marked, and focused first. */
+    val lastUsedProfileId: String? = null,
 )
 
 private fun List<Profile>.deletable(id: String?) =
@@ -220,6 +222,12 @@ class TvProfileSelectionViewModel(
      */
     private var gridScope: AuthScopeSnapshot? = null
 
+    /** The TV remembers one profile across all accounts: null when it is another account's. */
+    private fun lastUsedProfileId(): String? {
+        val lastTile = launchPreferences?.lastTile?.value ?: return null
+        return lastTile.profileId.takeIf { lastTile.accountId == serverRegistry?.activeAccountId?.value }
+    }
+
     fun loadProfiles() {
         val load = ++loadAttempt
         viewModelScope.launch {
@@ -245,7 +253,7 @@ class TvProfileSelectionViewModel(
                     return@launch
                 }
             }
-            _uiState.update { it.copy(isLoading = true, error = null) }
+            _uiState.update { it.copy(isLoading = true, error = null, lastUsedProfileId = lastUsedProfileId()) }
             val loadAccountId = serverRegistry?.activeAccountId?.value
             val scope = profileRepository.captureIdentityScope()
             val skipSingle = skipsSingleProfile ?: consumeSkipsSingleProfile().also { skipsSingleProfile = it }
