@@ -460,16 +460,15 @@ class ItemDetailViewModel(
 
     private suspend fun reportDownloadStart(result: ApiResult<*>) {
         _downloadStartEvents.emit(result is ApiResult.Success)
-        if (result !is ApiResult.Success) {
-            _downloadFailureMessages.emit(
-                if (result is ApiResult.Error && result.error == MISSING_SERIES_ERROR) {
-                    UiText.Res(CommonR.string.detail_error_episodeMissingSeries)
-                } else {
-                    result.errorText(CommonR.string.detail_error_downloadStart)
-                },
-            )
-        }
+        if (result !is ApiResult.Success) _downloadFailureMessages.emit(downloadFailureText(result))
     }
+
+    private fun downloadFailureText(result: ApiResult<*>): UiText =
+        if (result is ApiResult.Error && result.error == MISSING_SERIES_ERROR) {
+            UiText.Res(CommonR.string.detail_error_episodeMissingSeries)
+        } else {
+            result.errorText(CommonR.string.detail_error_downloadStart)
+        }
 
     private suspend fun startDownload(
         version: FileVersion,
@@ -532,17 +531,32 @@ class ItemDetailViewModel(
         reportDownloadStart(result)
     }
 
-    /** Series-level "Download series" — uses the server's batch endpoint
-     *  (one POST → N records sharing a batchId). */
-    fun onSeriesDownloadTapped() {
-        val detail = _uiState.value.detail ?: return
-        viewModelScope.launch { reportDownloadStart(downloadEnqueuer.startSeries(detail.contentId)) }
-    }
-
-    /** "Download Season N": the same batch endpoint, for one season (0 is Specials). */
-    fun onSeasonDownloadTapped(seasonNumber: Int) {
-        val detail = _uiState.value.detail ?: return
-        viewModelScope.launch { reportDownloadStart(downloadEnqueuer.startSeason(detail.contentId, seasonNumber)) }
+    /**
+     * Downloads the series, or the season [seasonNumber] (0 is Specials).
+     * [onAnswered] tells the sheet why the request was refused, null when the
+     * server took it; the episodes it registered are still being prepared here
+     * at that point.
+     */
+    fun onBatchDownload(
+        seasonNumber: Int?,
+        quality: DownloadQuality,
+        templateFileId: Int?,
+        onAnswered: (refusal: UiText?) -> Unit,
+    ) {
+        val detail = _uiState.value.detail ?: return onAnswered(UiText.Res(CommonR.string.detail_error_downloadStart))
+        viewModelScope.launch {
+            var accepted = false
+            val result = downloadEnqueuer.startBatch(detail.contentId, seasonNumber, quality, templateFileId) {
+                accepted = true
+                onAnswered(null)
+            }
+            if (accepted) {
+                reportDownloadStart(result)
+            } else {
+                _downloadStartEvents.emit(false)
+                onAnswered(downloadFailureText(result))
+            }
+        }
     }
 
     init {

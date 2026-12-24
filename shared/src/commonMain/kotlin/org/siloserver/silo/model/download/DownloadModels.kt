@@ -2,6 +2,8 @@ package org.siloserver.silo.model.download
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
+import org.siloserver.silo.network.ApiResult
 
 /**
  * Wire shape of a download record. Mirrors the server's `downloadResponse`
@@ -47,6 +49,8 @@ data class DownloadRecord(
 data class DownloadsListResponse(
     val downloads: List<DownloadRecord> = emptyList(),
     val skipped: List<SkippedDownload> = emptyList(),
+    /** Why a batch ended early, after the server had registered [downloads]. Never sent; set by the client. */
+    @Transient val failure: ApiResult<Nothing>? = null,
 )
 
 @Serializable
@@ -125,7 +129,8 @@ data class DownloadCaps(
  * top of the always-required `contentId`. `series = true` requests batch
  * download of all episodes for a series content id (server expands and
  * returns one DownloadRecord per file under a shared batchId), and
- * `seasonNumber` narrows that to one season; 0 is Specials.
+ * `seasonNumber` narrows that to one season; 0 is Specials. There, `fileId`
+ * is a version template: each episode gets its version closest to that file.
  */
 @Serializable
 data class DownloadRequest(
@@ -218,6 +223,10 @@ data class DownloadCapability(
     @SerialName("transcode_enabled") val transcodeEnabled: Boolean = false,
     @SerialName("transcode_user_allowed") val transcodeUserAllowed: Boolean = false,
     @SerialName("season_download") val seasonDownload: Boolean = false,
+    /** Season and series downloads take any of [qualityPresets]; without it, Original only. */
+    @SerialName("bulk_quality") val bulkQuality: Boolean = false,
+    /** A season or series download follows a version template: see [DownloadRequest]. */
+    @SerialName("batch_version") val batchVersion: Boolean = false,
     @SerialName("series_monitoring") val seriesMonitoring: Boolean = false,
     @SerialName("monitoring_modes") val monitoringModes: List<String> = emptyList(),
     /** A `revoked` entry was revoked by an administrator: delete the local copy, then the entry (§9.3). */

@@ -57,6 +57,10 @@ open class DownloadsApi(
      * a `batch_id`) instead of a single record. Wired separately from
      * [create] so the return shape is type-safe at the call site.
      */
-    open suspend fun createBatch(request: DownloadRequest, scope: AuthScopeSnapshot?): ApiResult<DownloadsListResponse> =
-        if (scope == null) changed() else creation.createBatch(request, scope)
+    open suspend fun createBatch(
+        request: DownloadRequest,
+        scope: AuthScopeSnapshot?,
+        replaceable: List<DownloadRecord> = emptyList(),
+    ): ApiResult<DownloadsListResponse> =
+        if (scope == null) changed() else creation.createBatch(request, scope, replaceable)
 }

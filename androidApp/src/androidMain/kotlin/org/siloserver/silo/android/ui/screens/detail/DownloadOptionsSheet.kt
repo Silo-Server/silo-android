@@ -11,9 +11,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -22,6 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,7 +34,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,35 +78,53 @@ internal class DownloadOptionsRequest(
     val onDownload: (FileVersion, DownloadQuality) -> Unit,
 )
 
+/** A version and its edition. Without a [fileId] it is Auto, within that edition. */
+internal data class DownloadVersionPick(val fileId: Int?, val editionId: String?)
+
 /**
  * The version a Download sheet saves. It opens on what the page shows and never
  * changes the page: what is picked here is not what Play uses.
  */
-internal class DownloadVersionChoice(private val source: DownloadVersions) {
+internal class DownloadVersionChoice(
+    private val source: DownloadVersions,
+    /** What was picked in the sheet, null until then. It outlives this when the title's versions change. */
+    private val picked: MutableState<DownloadVersionPick?> = mutableStateOf(null),
+) {
     val editions: List<PlaybackEdition> = playbackEditions(source.versions, source.variants)
-
-    /** Null is Auto. */
-    var fileId: Int? by mutableStateOf(source.pickedFileId)
-        private set
 
     // The cut the sheet opens on stays its cut, so Auto never moves to another
     // one when the connection, and with it the preferred quality, changes.
-    private var editionId: String? by mutableStateOf(source.pickedEditionId ?: editionOf(resolve(fileId, null))?.id)
+    private val opening = DownloadVersionPick(
+        fileId = source.pickedFileId,
+        editionId = source.pickedEditionId ?: editionOf(resolve(source.pickedFileId, null))?.id,
+    )
+
+    /** What was picked, as far as the title still has it. */
+    private val current: DownloadVersionPick
+        get() {
+            val pick = picked.value ?: return opening
+            return DownloadVersionPick(
+                fileId = pick.fileId?.takeIf { id -> source.versions.any { it.fileId == id } },
+                editionId = pick.editionId?.takeIf { id -> editions.any { it.id == id } } ?: opening.editionId,
+            )
+        }
+
+    /** Null is Auto. */
+    val fileId: Int? get() = current.fileId
 
     /** The file that is saved, Auto included. */
-    val version: FileVersion? get() = resolve(fileId, editionId)
-    val autoVersion: FileVersion? get() = resolve(null, editionId)
+    val version: FileVersion? get() = resolve(current.fileId, current.editionId)
+    val autoVersion: FileVersion? get() = resolve(null, current.editionId)
     val edition: PlaybackEdition? get() = editionOf(version) ?: editions.firstOrNull()
     val versions: List<FileVersion>
         get() = if (editions.hasEditionChoices()) edition?.versions.orEmpty() else source.versions
 
     fun pickVersion(fileId: Int?) {
-        this.fileId = fileId
+        picked.value = current.copy(fileId = fileId)
     }
 
     fun pickEdition(id: String) {
-        editionId = id
-        fileId = null
+        picked.value = DownloadVersionPick(fileId = null, editionId = id)
     }
 
     private fun editionOf(version: FileVersion?): PlaybackEdition? = editions.firstOrNull { version?.fileId in it.fileIds }
@@ -166,6 +189,10 @@ internal fun DownloadOptionsSheet(
 internal fun DownloadSheetScaffold(
     title: String,
     confirmEnabled: Boolean,
+    /** The request is on its way: the sheet waits, so a refusal doesn't lose what was picked. */
+    isWorking: Boolean = false,
+    /** Why the last request was refused. It stays beside the button, in view wherever the choices are scrolled. */
+    problem: String? = null,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
@@ -199,38 +226,57 @@ internal fun DownloadSheetScaffold(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            if (problem != null) {
+                Text(
+                    text = problem,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFFF9F0A),
+                    modifier = Modifier
+                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             Button(
                 onClick = onConfirm,
-                enabled = confirmEnabled,
+                enabled = confirmEnabled && !isWorking,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 50.dp),
             ) {
-                Text(stringResource(CommonR.string.detail_download))
+                if (isWorking) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    Text(stringResource(CommonR.string.detail_download))
+                }
             }
-            TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(CommonR.string.common_cancel))
+            // A request already sent can't be taken back from here.
+            if (!isWorking) {
+                TextButton(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(CommonR.string.common_cancel))
+                }
             }
         }
     }
 }
 
-/** A titled card of rows, with an optional note under it. */
+/** A card of rows, with an optional title above it and note under it. */
 @Composable
 internal fun DownloadSheetSection(
-    title: String,
+    title: String?,
     footer: String? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .semantics { heading() },
-        )
+        if (title != null) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .semantics { heading() },
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -252,7 +298,7 @@ internal fun DownloadSheetSection(
 
 /** The Edition and Version cards; a title with one edition shows versions only. */
 @Composable
-internal fun DownloadVersionSections(choice: DownloadVersionChoice) {
+internal fun DownloadVersionSections(choice: DownloadVersionChoice, showsSizes: Boolean = true) {
     val resources = localizedResources()
     if (choice.editions.hasEditionChoices()) {
         DownloadSheetSection(title = stringResource(CommonR.string.detail_edition)) {
@@ -270,7 +316,7 @@ internal fun DownloadVersionSections(choice: DownloadVersionChoice) {
             }
         }
     }
-    val rows = downloadVersionRows(resources, choice.versions)
+    val rows = downloadVersionRows(resources, choice.versions, showsSizes)
     DownloadSheetSection(title = stringResource(CommonR.string.detail_version)) {
         SiloMenuItem(
             label = stringResource(CommonR.string.detail_auto),
@@ -352,14 +398,14 @@ private data class DownloadVersionRow(val version: FileVersion, val title: Strin
  * A row per version with its container and size. Rows that would read the same
  * add what tells them apart: the edition, else the file name, else the file id.
  */
-private fun downloadVersionRows(resources: Resources, versions: List<FileVersion>): List<DownloadVersionRow> {
+private fun downloadVersionRows(resources: Resources, versions: List<FileVersion>, showsSizes: Boolean): List<DownloadVersionRow> {
     val rows = versions.map { version ->
         DownloadVersionRow(
             version = version,
             title = formatVersionMenuLabel(resources, version),
             detail = listOfNotNull(
                 version.container?.trim()?.uppercase()?.takeIf { it.isNotEmpty() },
-                version.fileSize.takeIf { it > 0 }?.let { formatBytes(it) },
+                version.fileSize.takeIf { showsSizes && it > 0 }?.let { formatBytes(it) },
             ).joinToString(" · "),
         )
     }

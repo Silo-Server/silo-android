@@ -420,8 +420,12 @@ fun ItemDetailScreen(
     var pendingCancelDownloadAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     val savedDownloadQuality by playerSettingsStore.defaultDownloadQualityFlow
         .collectAsState(initial = DownloadQuality.Original.wire)
+    val defaultDownloadQuality = downloadCapability.effectiveDefault(DownloadQuality.fromWire(savedDownloadQuality))
     /** The Download Options sheet on screen, if any. */
     var downloadOptions by remember(state.detail?.contentId) { mutableStateOf<DownloadOptionsRequest?>(null) }
+    var showsSeriesDownload by remember(state.detail?.contentId) { mutableStateOf(false) }
+    var sendingSeriesDownload by remember(state.detail?.contentId) { mutableStateOf(false) }
+    var seriesDownloadRefusal by remember(state.detail?.contentId) { mutableStateOf<SeriesDownloadRefusal?>(null) }
     val withDownloadPermission = rememberLegacyPublicDownloadPermission()
 
     fun runDownloadAction(requirePermission: Boolean = true, action: () -> Unit) {
@@ -1047,79 +1051,98 @@ fun ItemDetailScreen(
                             onPlayExtra = { extra ->
                                 guardedPlay(extra.contentId, extra.fileId, false, null, null, 0.0)
                             },
-                            onSeriesDownloadClick = {
-                                // Series/season batches are Original-only server-side
-                                // (501 bulk_quality_unavailable otherwise), so no
-                                // quality picker — just start the batch. GAP 3.
-                                if (seriesDownloadState.isDownloaded) {
-                                    runDownloadAction(requirePermission = false) {
-                                        viewModel.onSeriesDownloadTapped()
-                                    }
-                                } else {
-                                    runDownloadAction {
-                                        viewModel.onSeriesDownloadTapped()
-                                    }
-                                }
-                            },
+                            onDownloadClick = if (downloadCapability?.isUsable != false) ({
+                                seriesDownloadRefusal = null
+                                showsSeriesDownload = true
+                            }) else null,
                             seriesDownloadState = seriesDownloadState,
-                            onSeasonDownloadClick = if (downloadCapability?.seasonDownload == true) {
-                                { season ->
-                                    runDownloadAction { viewModel.onSeasonDownloadTapped(season.seasonNumber) }
-                                }
-                            } else {
-                                null
-                            },
-                            isSeasonDownloaded = seasonDownloaded,
                             episodeDownloadState = episodeDownloadState,
-                            onEpisodeDownloadClick = selectedEpisodeVersion?.let { version ->
-                                selectedEpisodeDetail?.let { episode ->
+                            onCancelEpisodeDownload = episodeDownloadVersion
+                                ?.takeIf { episodeDownloadState.progress != null }
+                                ?.let { version ->
                                     {
-                                        runDownloadTap(
-                                            downloadState = episodeDownloadState,
-                                            directAction = {
-                                                viewModel.onDownloadTapped(
-                                                    episodeDownloadVersion ?: version, episode.title,
-                                                    forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
-                                                    episode = episode,
-                                                )
-                                            },
-                                            qualityAction = { quality ->
-                                                viewModel.onDownloadTapped(
-                                                    version, episode.title,
-                                                    forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
-                                                    downloadQuality = quality,
-                                                    episode = episode,
-                                                )
-                                            },
-                                            options = DownloadOptionsRequest(
-                                                title = episode.title,
-                                                source = DownloadVersions(
-                                                    versions = selectedEpisodeVersions,
-                                                    variants = episode.playbackVariants,
-                                                    userData = selectedEpisode?.userData,
-                                                    preferredQuality = preferredQuality,
-                                                    pickedFileId = version.fileId.takeIf { state.hasExplicitVersionSelection },
-                                                    pickedEditionId = state.selectedEditionId,
-                                                ),
-                                                onDownload = { picked, quality ->
-                                                    viewModel.onDownloadTapped(
-                                                        picked, episode.title,
-                                                        forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
-                                                        downloadQuality = quality,
-                                                        episode = episode,
-                                                        startOnly = true,
-                                                    )
-                                                },
-                                            ),
-                                        )
+                                        pendingCancelDownloadAction = {
+                                            viewModel.onDownloadTapped(version, selectedEpisodeDetail?.title.orEmpty(), episode = selectedEpisodeDetail)
+                                        }
                                     }
-                                }
-                            },
+                                },
                             // A series enters a party through the episode Play
                             // would start: the selected one, else next up.
                             partyAction = (selectedEpisode ?: nextEpisode)?.let(episodePartyAction),
                             episodePartyAction = episodePartyAction,
                         )
+                        if (showsSeriesDownload && downloadCapability?.isUsable != false) {
+                            SeriesDownloadSheet(
+                                target = SeriesDownloadTarget(
+                                    seriesTitle = detail.title,
+                                    episodeId = selectedEpisodeDetail?.contentId,
+                                    episodeTitle = selectedEpisode?.let { episode ->
+                                        listOfNotNull(
+                                            episodeNumberText(resources, episode, detail.episodeLabels),
+                                            episode.title?.takeIf { it.isNotBlank() },
+                                        ).joinToString(" · ")
+                                    }.orEmpty(),
+                                    episodeState = episodeDownloadState,
+                                    season = state.seasons.firstOrNull { it.seasonNumber == state.selectedSeasonNumber },
+                                    isSeasonDownloaded = seasonDownloaded,
+                                    isSeriesDownloaded = seriesDownloadState.isDownloaded,
+                                    versions = selectedEpisodeDetail?.takeIf { it.versions.isNotEmpty() }?.let { episode ->
+                                        DownloadVersions(
+                                            versions = episode.versions,
+                                            variants = episode.playbackVariants,
+                                            userData = selectedEpisode?.userData,
+                                            preferredQuality = preferredQuality,
+                                            pickedFileId = selectedEpisodeVersion?.fileId.takeIf { state.hasExplicitVersionSelection },
+                                            pickedEditionId = state.selectedEditionId,
+                                        )
+                                    },
+                                ),
+                                offersSeason = downloadCapability?.seasonDownload == true,
+                                offersBatchQuality = downloadCapability?.bulkQuality == true,
+                                offersBatchVersion = downloadCapability?.batchVersion == true,
+                                qualities = allowedVideoQualities,
+                                defaultQuality = defaultDownloadQuality,
+                                qualityLabel = { quality -> downloadQualityLabel(quality, downloadCapability) },
+                                availableBytes = remember { downloadStorage.usableSpaceBytes() },
+                                isSending = sendingSeriesDownload,
+                                refusal = seriesDownloadRefusal,
+                                onDownload = { scope, version, quality ->
+                                    runDownloadAction {
+                                        if (scope is SeriesDownloadScope.Episode) {
+                                            showsSeriesDownload = false
+                                            if (version != null && selectedEpisodeDetail != null) {
+                                                viewModel.onDownloadTapped(
+                                                    version, selectedEpisodeDetail.title,
+                                                    forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
+                                                    downloadQuality = quality,
+                                                    episode = selectedEpisodeDetail,
+                                                    startOnly = true,
+                                                )
+                                            }
+                                        } else {
+                                            sendingSeriesDownload = true
+                                            seriesDownloadRefusal = null
+                                            viewModel.onBatchDownload(
+                                                seasonNumber = (scope as? SeriesDownloadScope.Season)?.number,
+                                                quality = quality,
+                                                templateFileId = version?.fileId,
+                                                onAnswered = { refusal ->
+                                                    sendingSeriesDownload = false
+                                                    if (refusal == null) {
+                                                        showsSeriesDownload = false
+                                                    } else if (showsSeriesDownload) {
+                                                        seriesDownloadRefusal = SeriesDownloadRefusal(scope, version?.fileId, quality, refusal)
+                                                    } else {
+                                                        Toast.makeText(context, refusal.text(context), Toast.LENGTH_LONG).show()
+                                                    }
+                                                },
+                                            )
+                                        }
+                                    }
+                                },
+                                onDismiss = { showsSeriesDownload = false },
+                            )
+                        }
                     }
 
                     else -> {
@@ -1365,7 +1388,7 @@ fun ItemDetailScreen(
             DownloadOptionsSheet(
                 request = request,
                 qualities = allowedVideoQualities,
-                defaultQuality = downloadCapability.effectiveDefault(DownloadQuality.fromWire(savedDownloadQuality)),
+                defaultQuality = defaultDownloadQuality,
                 qualityLabel = { quality -> downloadQualityLabel(quality, downloadCapability) },
                 availableBytes = remember { downloadStorage.usableSpaceBytes() },
                 onDownload = { version, quality ->
