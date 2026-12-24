@@ -6913,6 +6913,9 @@ class TvPlayerViewModel(
         subtitle: List<PlayerTrackEntry>,
         video: List<PlayerTrackEntry>,
     ) {
+        // The error screen empties the player. Its empty list would read as
+        // subtitles Off, and the title page would start with that next time.
+        if (_uiState.value.error != null) return
         // videoQualities is the server-transcode ladder built at session load
         // (see loadContent) — NOT derived from the mounted adaptive variants, so
         // it is intentionally not touched here.

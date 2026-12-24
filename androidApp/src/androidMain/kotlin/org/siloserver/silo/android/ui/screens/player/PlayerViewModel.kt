@@ -2592,7 +2592,10 @@ class PlayerViewModel(
         return copy(
             initialAudioTrackIndex = initialAudioTrackIndex.takeIf { picks == null || it == picks.audioTrackIndex },
             initialSubtitleTrackIndex = initialSubtitleTrackIndex.takeIf { picks == null || it == picks.subtitleTrackIndex },
-        ).resumingAt(failed.position.takeIf { it > 0.0 } ?: resumePositionOverride)
+            // Also 0:00 after a skip back to the start, and never rewound from there.
+            resumePositionOverride = failed.position,
+            suppressResumeRewind = true,
+        )
     }
 
     /** "Try Anyway" escape hatch: replay the last load bypassing the gate. */
@@ -4981,6 +4984,7 @@ class PlayerViewModel(
                                 SEEK_FAILED_MESSAGE.also {
                                     Log.w(TAG, "Seek recovery ended: ${decision.reason}: ${decision.message}")
                                 },
+                                retryable = decision.retryable,
                             )
                             currentRoomContext?.let { room ->
                                 publishRoomRefusal(room, room.fileId, decision.reason)
@@ -5040,6 +5044,7 @@ class PlayerViewModel(
         request: ServerSeekRecoveryRequest,
         recoveryGeneration: Long,
         message: PlayerMessage,
+        retryable: Boolean = true,
     ) {
         if (!isCurrentServerSeek(request, recoveryGeneration)) return
         val state = _uiState.value
@@ -5090,7 +5095,9 @@ class PlayerViewModel(
             return
         }
         DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.Failed)
-        _uiState.update { it.copy(isBuffering = false, error = message) }
+        _uiState.update {
+            it.copy(isBuffering = false, error = message, finalError = message.takeUnless { retryable })
+        }
     }
 
     private fun isCurrentServerSeek(
