@@ -7,6 +7,7 @@ import org.siloserver.silo.common.data.db.SiloDatabase
 import org.siloserver.silo.common.data.db.dao.CompletedDownloadRow
 import org.siloserver.silo.common.data.db.dao.DownloadArtworkRow
 import org.siloserver.silo.common.data.db.entity.DownloadEntity
+import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.download.DownloadSidecar
 
 /**
@@ -21,8 +22,30 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
 
     private val downloadDao = db.downloadDao()
 
+    /** The last [saveUserData] since the app started. Kept here so that it outlives the page. */
+    @Volatile var lastWatchRead: WatchRead? = null
+
+    /** [itemIds] are the titles whose answer nothing on this device was about to change. */
+    class WatchRead(val identityGeneration: Long, val elapsedAtMs: Long, val readAtMs: Long, val itemIds: Set<String>)
+
     suspend fun writeSidecar(serverId: String, accountId: String, profileId: String, sidecar: DownloadSidecar) {
         downloadDao.upsert(sidecar.toEntity(serverId, accountId, profileId))
+    }
+
+    /**
+     * Saves what the server said about each file's title at [readAtMs]. Nothing
+     * else of a row changes, so a transfer writing to it meanwhile loses nothing.
+     */
+    suspend fun saveUserData(
+        serverId: String,
+        accountId: String,
+        profileId: String,
+        userDataByFileId: Map<Int, LeafItemUserData>,
+        readAtMs: Long,
+    ) = db.withTransaction {
+        userDataByFileId.forEach { (fileId, data) ->
+            downloadDao.updateUserData(serverId, accountId, profileId, fileId, encodeUserData(data, readAtMs))
+        }
     }
 
     suspend fun readSidecar(serverId: String, accountId: String, profileId: String, fileId: Int): DownloadSidecar? =

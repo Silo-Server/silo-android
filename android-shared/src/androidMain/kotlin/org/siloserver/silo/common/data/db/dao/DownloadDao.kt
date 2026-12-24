@@ -50,6 +50,12 @@ interface DownloadDao {
     )
     suspend fun get(serverId: String, accountId: String, profileId: String, mediaFileId: Int): DownloadEntity?
 
+    @Query(
+        "UPDATE downloads SET episodeUserDataJson = :userDataJson " +
+            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND mediaFileId = :mediaFileId",
+    )
+    suspend fun updateUserData(serverId: String, accountId: String, profileId: String, mediaFileId: Int, userDataJson: String)
+
     @Query("SELECT * FROM downloads WHERE recordId = :recordId")
     suspend fun getByRecordId(recordId: String): DownloadEntity?
 

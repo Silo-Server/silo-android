@@ -83,8 +83,7 @@ private fun SectionItem.withLocalContentState(state: LocalContentState?, readAtM
  */
 fun MediaItemUserState?.withLocalContentState(state: LocalContentState, readAtMs: Long): MediaItemUserState {
     val base = this ?: MediaItemUserState()
-    val stands = state.watchedPending || (state.watchedAtMs ?: 0L) >= readAtMs
-    val watched = if (state.watched != null && stands) base.withPlayed(state.watched) else base
+    val watched = if (state.watched != null && state.markStands(readAtMs)) base.withPlayed(state.watched) else base
     return watched.copy(isFavorite = state.favorite ?: base.isFavorite)
 }
 

@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -488,13 +490,15 @@ private fun SingleRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-            } else Row(verticalAlignment = Alignment.CenterVertically) {
+            } else FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     text = formatBytes(item.fileSizeBytes, currentFormatLocale()),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Spacer(modifier = Modifier.width(8.dp))
                 val isProblemStatus = wait == DownloadWaitReason.StorageLimit || item.status.isProblemStatus(item.isMissingLocal)
                 Text(
                     text = wait?.let { downloadWaitLabel(stringResource(it.message), item.progress) } ?: downloadStatusLabel(
@@ -511,6 +515,7 @@ private fun SingleRow(
                     },
                     fontWeight = if (isProblemStatus) FontWeight.SemiBold else FontWeight.Normal,
                 )
+                if (item.isComplete && item.isWatched) WatchedMark(item.mediaType)
             }
             if (!item.isComplete && !item.isFailed && item.progress > 0f) {
                 Spacer(modifier = Modifier.height(4.dp))
@@ -585,7 +590,7 @@ private fun ExpandableAggregateRow(
         AggregateRow(
             title = downloadEntryTitle(entry),
             subtitle = downloadEntrySubtitle(entry),
-            totalBytesUsed = entry.totalBytesUsed,
+            size = downloadEntrySize(entry),
             progress = entry.progress,
             isComplete = entry.isComplete,
             posterUrl = entry.posterUrl,
@@ -613,6 +618,28 @@ private fun ExpandableAggregateRow(
     }
 }
 
+/** A tick with "Watched", or "Finished" for a book, at the end of a download's status line. */
+@Composable
+private fun WatchedMark(mediaType: DownloadMediaType) {
+    val isBook = mediaType == DownloadMediaType.Audiobook || mediaType == DownloadMediaType.Ebook
+    // One piece, so a narrow row or large text moves the tick to the next line with its word.
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(
+            imageVector = Icons.Default.Check,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(14.dp),
+        )
+        Spacer(modifier = Modifier.width(2.dp))
+        Text(
+            text = stringResource(if (isBook) CommonR.string.detail_audiobook_finished else CommonR.string.downloads_row_watched),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
 /** An aggregate row's title: "Specials" or "Season N", the series, else the entry's own. */
 @Composable
 private fun downloadEntryTitle(entry: DownloadEntry): String = when (entry) {
@@ -627,23 +654,24 @@ private fun downloadEntryTitle(entry: DownloadEntry): String = when (entry) {
     else -> entry.title
 }
 
-/** An aggregate row's "N of M episodes" / "N of M books" progress line. */
+/** What an aggregate row holds: "8 episodes · 2 seasons", or "N of M episodes" / "N of M books" while some are missing. */
 @Composable
 private fun downloadEntrySubtitle(entry: DownloadEntry): String = when (entry) {
-    is DownloadEntry.Season -> pluralStringResource(
-        CommonR.plurals.downloads_entry_episodesDone,
-        entry.episodes.size,
-        entry.episodes.size,
-        LocaleFormat.integer(entry.completedCount),
-        LocaleFormat.integer(entry.episodes.size),
-    )
-    is DownloadEntry.Series -> pluralStringResource(
-        CommonR.plurals.downloads_entry_episodesDone,
-        entry.totalEpisodes,
-        entry.totalEpisodes,
-        LocaleFormat.integer(entry.completedEpisodes),
-        LocaleFormat.integer(entry.totalEpisodes),
-    )
+    is DownloadEntry.Season ->
+        if (entry.isComplete) episodeCount(entry.episodes.size) else episodesDone(entry.completedCount, entry.episodes.size)
+    is DownloadEntry.Series ->
+        if (entry.isComplete) {
+            val season = entry.seasons.singleOrNull()
+            val seasons = when {
+                season == null -> pluralStringResource(CommonR.plurals.downloads_seriesRow_seasons, entry.seasons.size, entry.seasons.size)
+                // Its row isn't shown, so nothing else names it. Below zero nobody knows which season it is.
+                season.seasonNumber >= 0 -> downloadEntryTitle(season)
+                else -> null
+            }
+            listOfNotNull(episodeCount(entry.totalEpisodes), seasons).joinToString(" · ")
+        } else {
+            episodesDone(entry.completedEpisodes, entry.totalEpisodes)
+        }
     is DownloadEntry.Author -> pluralStringResource(
         CommonR.plurals.downloads_entry_booksDone,
         entry.books.size,
@@ -652,6 +680,34 @@ private fun downloadEntrySubtitle(entry: DownloadEntry): String = when (entry) {
         LocaleFormat.integer(entry.books.size),
     )
     is DownloadEntry.Single -> storedDownloadSubtitle(entry.subtitle, entry.item.mediaType).orEmpty()
+}
+
+@Composable
+private fun episodeCount(count: Int): String =
+    pluralStringResource(CommonR.plurals.downloads_seriesRow_episodes, count, count, LocaleFormat.integer(count))
+
+@Composable
+private fun episodesDone(done: Int, total: Int): String = pluralStringResource(
+    CommonR.plurals.downloads_entry_episodesDone, total, total, LocaleFormat.integer(done), LocaleFormat.integer(total),
+)
+
+/** An aggregate row's size, and for episodes how many are watched. */
+@Composable
+private fun downloadEntrySize(entry: DownloadEntry): String {
+    val episodes = when (entry) {
+        is DownloadEntry.Season -> entry.episodes
+        is DownloadEntry.Series -> entry.seasons.flatMap { it.episodes }
+        else -> emptyList()
+    }
+    val watchedCount = episodes.count { it.item.isWatched }
+    val watched = when (watchedCount) {
+        0 -> null
+        episodes.size -> stringResource(CommonR.string.downloads_seriesRow_allWatched)
+        else -> pluralStringResource(
+            CommonR.plurals.downloads_seriesRow_watchedCount, watchedCount, watchedCount, LocaleFormat.integer(watchedCount),
+        )
+    }
+    return listOfNotNull(isolated(formatBytes(entry.totalBytesUsed, currentFormatLocale())), watched).joinToString(" · ")
 }
 
 /**
@@ -686,7 +742,7 @@ private fun storedDownloadSubtitle(stored: String?, mediaType: DownloadMediaType
 private fun AggregateRow(
     title: String,
     subtitle: String,
-    totalBytesUsed: Long,
+    size: String,
     progress: Float,
     isComplete: Boolean,
     posterUrl: String?,
@@ -731,7 +787,7 @@ private fun AggregateRow(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = formatBytes(totalBytesUsed, currentFormatLocale()),
+                text = size,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

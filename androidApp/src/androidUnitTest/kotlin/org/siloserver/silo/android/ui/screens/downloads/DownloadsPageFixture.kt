@@ -18,8 +18,6 @@ import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.downloads.DownloadSubscriptionEvaluatorFactory
 import org.siloserver.silo.common.downloads.LegacyDownloadImporter
-import org.siloserver.silo.common.settings.EpisodeSpoilerState
-import org.siloserver.silo.common.settings.EpisodeSpoilerStore
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.download.DownloadMediaType
 import org.siloserver.silo.model.download.DownloadRecord
@@ -38,6 +36,7 @@ import org.siloserver.silo.network.api.ProfileApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.DownloadCreationV2Api
 import org.siloserver.silo.network.apiv2.DownloadRegistryV2Api
+import org.siloserver.silo.network.apiv2.WatchProgressV2Api
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.DownloadSubscriptionRepository
 import org.siloserver.silo.repository.DownloadsRepository
@@ -113,8 +112,7 @@ internal class DownloadsPageFixture(
             subscriptionEvaluatorFactory = DownloadSubscriptionEvaluatorFactory(catalog, metadata, enqueuer),
             userItemStatePort = NoOpUserItemStatePort,
             playerSettingsStore = settings,
-            catalogRepository = catalog,
-            episodeSpoilerStore = idle<EpisodeSpoilerStore>("getState" to MutableStateFlow(EpisodeSpoilerState())),
+            watchProgress = WatchProgressV2Api(client, TokenManagerImpl(), ApiV2Gate.Unrestricted),
         )
     }
 
