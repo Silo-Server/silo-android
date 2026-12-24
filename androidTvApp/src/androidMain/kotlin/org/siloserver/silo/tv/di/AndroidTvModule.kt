@@ -619,6 +619,8 @@ val androidTvModule = module {
             showAudiobooksProvider = {
                 get<TvLibraryScopeStore>().getShowAudiobooksTab()
             },
+            requestsRepository = get(),
+            requestsFeature = get(),
         )
     }
     viewModel {

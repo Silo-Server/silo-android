@@ -557,7 +557,7 @@ val androidModule = module {
             awaitPlayerExit = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()::awaitPlayerExit,
         )
     }
-    viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
+    viewModel { params -> PersonDetailViewModel(get(), params.get(), get(), get(), get()) }
     // Box set id, then its library id.
     viewModel { params -> org.siloserver.silo.viewmodel.BoxSetViewModel(get(), params[0], params[1]) }
     viewModel { FavoritesViewModel(get(), get()) }

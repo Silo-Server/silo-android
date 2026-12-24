@@ -125,6 +125,8 @@ fun TvCatalogGrid(
     onBrowseItemClick: ((BrowseItem) -> Unit)? = null,
     /** The one library this page shows; the remote's Play button starts titles in it. */
     playLibraryId: Int? = null,
+    /** Draws an item in place of the library card, for a list whose titles the library doesn't have. */
+    card: (@Composable (item: BrowseItem, focusRequester: FocusRequester?, onClick: () -> Unit) -> Unit)? = null,
     header: (@Composable () -> Unit)? = null,
     footer: (@Composable () -> Unit)? = null,
     emptyState: (@Composable () -> Unit)? = null,
@@ -278,9 +280,6 @@ fun TvCatalogGrid(
                 key = { _, item -> item.contentId },
                 contentType = { _, item -> item.type },
             ) { index, item ->
-                val (actions, userState, positionSeconds) = rememberTvBrowseItemCardActions(item)
-                val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
-                val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
                 val isRestoreTarget =
                     restoreItemFocusRequester != null && index == resolvedRestoreItemIndex
                 if (isRestoreTarget) {
@@ -310,6 +309,31 @@ fun TvCatalogGrid(
                         }
                     }
                 }
+                val cardFocusRequester = if (isRestoreTarget) {
+                    restoreItemFocusRequester
+                } else {
+                    firstItemFocusRequester.takeIf { index == 0 }
+                }
+                val cardModifier = Modifier
+                    .fillMaxWidth()
+                    // hasFocus, not isFocused: this modifier lands on the
+                    // card's outer Column while the Material Card inside it
+                    // owns focus, so isFocused is never true here and the
+                    // helper would never see a card take focus at all.
+                    .onFocusChanged {
+                        onItemFocusedAtIndex(
+                            item,
+                            rawIndexByContentId[item.contentId] ?: index,
+                            it.hasFocus,
+                        )
+                    }
+                if (card != null) {
+                    Box(cardModifier) { card(item, cardFocusRequester) { onItemClick(item.contentId) } }
+                    return@itemsIndexed
+                }
+                val (actions, userState, positionSeconds) = rememberTvBrowseItemCardActions(item)
+                val spoilerPrefs = LocalEpisodeSpoilerPrefs.current
+                val hideArtwork = EpisodeSpoilers.hidesBrowseArtwork(item, spoilerPrefs, userState.played, positionSeconds = positionSeconds)
                 // A box set card opens the box set and has no item menu.
                 val boxSet = item.boxSetCard
                 val caption = item.tvCardCaption()
@@ -334,26 +358,10 @@ fun TvCatalogGrid(
                     },
                     fillWidth = true,
                     artworkAspectRatio = artworkAspectRatioForItem(item),
-                    focusRequester = if (isRestoreTarget) {
-                        restoreItemFocusRequester
-                    } else {
-                        firstItemFocusRequester.takeIf { index == 0 }
-                    },
+                    focusRequester = cardFocusRequester,
                     cardModifier = (if (index == 0) firstItemCardModifier else Modifier)
                         .tvCardPlayKey(item.contentId, item.type, playLibraryId),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // hasFocus, not isFocused: this modifier lands on the
-                        // card's outer Column while the Material Card inside it
-                        // owns focus, so isFocused is never true here and the
-                        // helper would never see a card take focus at all.
-                        .onFocusChanged {
-                            onItemFocusedAtIndex(
-                                item,
-                                rawIndexByContentId[item.contentId] ?: index,
-                                it.hasFocus,
-                            )
-                        },
+                    modifier = cardModifier,
                     overlay = OverlayDataExtractor.fromBrowseItem(item).takeIf { boxSet == null },
                     actions = if (boxSet != null) TvMediaCardActions() else actions,
                 )

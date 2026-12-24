@@ -120,6 +120,7 @@ fun RequestMediaCard(
         onClick = onClick,
         modifier = modifier,
         width = width,
+        roles = item.roles.joinToString(", "),
     )
 }
 
@@ -153,8 +154,9 @@ private fun RequestPosterCard(
     onClick: () -> Unit,
     modifier: Modifier,
     width: Dp,
+    roles: String = "",
 ) {
-    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, progress?.shortText?.text()).joinToString(", ")
+    val label = listOfNotNull(title, year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }, roles.ifEmpty { null }, progress?.shortText?.text()).joinToString(", ")
     Column(
         modifier = modifier
             .width(width)
@@ -217,6 +219,9 @@ private fun RequestPosterCard(
                 color = SiloSecondaryText,
                 maxLines = 1,
             )
+        }
+        if (roles.isNotEmpty()) {
+            Text(text = roles, fontSize = 12.sp, color = SiloSecondaryText, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

@@ -1,7 +1,7 @@
 repository=https://github.com/Silo-Server/silo-server
 path=contracts/api/v2/fixtures
-commit=93794454b84aa818979bee19b8e192944395635a
-ref=main
+commit=e0078243fc1b154946077b0ebdb91f3fade02096
+ref=feat/person-titles-not-in-library
 snapshot=committed
 api_major=2
 

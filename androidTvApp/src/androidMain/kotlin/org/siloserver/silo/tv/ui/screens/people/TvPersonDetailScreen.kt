@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -36,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -58,6 +60,8 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,7 +88,12 @@ import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.theme.DarkSurfaceElevated
 import org.siloserver.silo.tv.ui.theme.Spacing
 import org.siloserver.silo.tv.ui.theme.tvPresetGridColumns
+import org.siloserver.silo.common.requests.rememberRequestRouter
+import org.siloserver.silo.tv.ui.screens.requests.TvRequestCard
+import org.siloserver.silo.viewmodel.PersonFilmographyView
+import org.siloserver.silo.viewmodel.PersonMissingTitlesState
 import java.time.LocalDate
+import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.koin.core.parameter.parametersOf
 import kotlinx.coroutines.launch
@@ -104,6 +113,7 @@ import org.siloserver.silo.common.R as CommonR
 fun TvPersonDetailScreen(
     personId: Long,
     onOpenItemDetail: (contentId: String) -> Unit,
+    onOpenRequestDetail: (mediaType: String, tmdbId: Int) -> Unit,
     onBack: () -> Unit,
     viewModel: TvPersonDetailViewModel = koinViewModel(
         key = "person-$personId",
@@ -111,6 +121,9 @@ fun TvPersonDetailScreen(
     ),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val missingTitles = viewModel.missingTitles
+    val missing by missingTitles.state.collectAsState()
+    val requestRouter = rememberRequestRouter(koinInject(), onOpenItemDetail, onOpenRequestDetail)
 
     BackHandler(enabled = true) { onBack() }
 
@@ -128,14 +141,25 @@ fun TvPersonDetailScreen(
                 onRetry = viewModel::reload,
                 modifier = Modifier.background(MaterialTheme.colorScheme.background),
             )
-            state.person != null -> TvPersonDetailContent(
-                person = state.person!!,
-                state = state,
-                onFilterSelected = viewModel::applyFilter,
-                onLoadMore = viewModel::loadMoreIfNeeded,
-                onRetryItems = viewModel::retryItems,
-                onOpenItemDetail = onOpenItemDetail,
-            )
+            state.person != null -> {
+                val showsMissing = missing.showsList(state.person!!)
+                TvPersonDetailContent(
+                    person = state.person!!,
+                    state = if (showsMissing) state.showing(missing) else state,
+                    missing = missing,
+                    onViewSelected = missingTitles::show,
+                    onFilterSelected = { if (showsMissing) missingTitles.select(it.mediaType) else viewModel.applyFilter(it) },
+                    onLoadMore = { if (showsMissing) missingTitles.loadMore() else viewModel.loadMoreIfNeeded() },
+                    onRetryItems = { if (showsMissing) missingTitles.loadMore() else viewModel.retryItems() },
+                    onOpenItem = { id ->
+                        if (showsMissing) {
+                            missing.items.firstOrNull { it.key == id }?.let(requestRouter::openResult)
+                        } else {
+                            onOpenItemDetail(id)
+                        }
+                    },
+                )
+            }
         }
     }
 }
@@ -143,15 +167,21 @@ fun TvPersonDetailScreen(
 @Composable
 private fun TvPersonDetailContent(
     person: Person,
+    /** The list that shows, the library's or the missing titles. */
     state: TvPersonDetailUiState,
+    missing: PersonMissingTitlesState,
+    onViewSelected: (PersonFilmographyView) -> Unit,
     onFilterSelected: (TvPersonMediaFilter) -> Unit,
     onLoadMore: () -> Unit,
     onRetryItems: () -> Unit,
-    onOpenItemDetail: (contentId: String) -> Unit,
+    onOpenItem: (id: String) -> Unit,
 ) {
+    val showsSwitch = missing.showsSwitch(person)
+    val showsMissing = missing.showsList(person)
+    val selectedViewFocusRequester = remember { FocusRequester() }
     val selectedFilterFocusRequester = remember { FocusRequester() }
     var filterRowHasFocus by remember { mutableStateOf(false) }
-    var lastRefocusedFilter by remember { mutableStateOf(state.selectedFilter) }
+    var lastRefocusedList by rememberSaveable { mutableStateOf(showsMissing to state.selectedFilter) }
     val bioFocusRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
@@ -181,7 +211,7 @@ private fun TvPersonDetailContent(
         hasMore = state.hasMore,
         isLoadingMore = state.isLoadingItems,
         errorMessage = state.pagingError?.text(),
-        surfaceKey = "person-${person.id}-${state.selectedFilter.name}",
+        surfaceKey = "person-${person.id}-${if (showsMissing) "missing-" else ""}${state.selectedFilter.name}",
         onLoadMore = onLoadMore,
         // The header is one full-span slot ahead of the posters, so the grid's
         // own index runs one past the item index.
@@ -219,17 +249,22 @@ private fun TvPersonDetailContent(
     //
     // The first composition is not a change. Seeding from the current value is
     // what makes that true even on a return, where entry belongs to the
-    // restoration rather than to the chips.
-    LaunchedEffect(state.selectedFilter) {
-        if (state.selectedFilter == lastRefocusedFilter) return@LaunchedEffect
-        lastRefocusedFilter = state.selectedFilter
+    // restoration rather than to the chips. It is saved, so a list that closed
+    // behind a request page counts as a change when the viewer comes back.
+    LaunchedEffect(showsMissing, state.selectedFilter) {
+        val list = showsMissing to state.selectedFilter
+        if (list == lastRefocusedList) return@LaunchedEffect
+        val viewChanged = lastRefocusedList.first != showsMissing
+        lastRefocusedList = list
+        // The missing list can close by itself with the header scrolled away.
+        if (viewChanged) gridState.scrollToItem(0)
         // key() disposes the whole grid on a filter change, including the chip
         // the viewer just pressed, so this is a relocation onto a node being
         // recreated — short budget, and observed rather than assumed.
         requestFocusUntilObserved(
             maxAttempts = TvFrameRelocationMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
-            requestFocus = selectedFilterFocusRequester::requestFocus,
+            requestFocus = { (if (viewChanged && showsSwitch) selectedViewFocusRequester else selectedFilterFocusRequester).requestFocus() },
             isFocused = { filterRowHasFocus },
         )
     }
@@ -240,7 +275,7 @@ private fun TvPersonDetailContent(
     // path: an asynchronous filter gate can fall back to All without
     // clearing. Keying it here makes the precondition hold by construction
     // rather than by timing.
-    key(state.selectedFilter) {
+    key(showsMissing, state.selectedFilter) {
         TvCatalogGrid(
             items = state.items,
             isLoading = state.isLoadingItems,
@@ -250,7 +285,7 @@ private fun TvPersonDetailContent(
                     itemId = contentId,
                     index = state.items.indexOfFirst { it.contentId == contentId },
                 )
-                onOpenItemDetail(contentId)
+                onOpenItem(contentId)
             },
             onLoadMore = onLoadMore,
             restoreItemIndex = restoration.requesterItemIndex,
@@ -277,6 +312,17 @@ private fun TvPersonDetailContent(
             horizontalSpacing = PersonGridItemSpacing,
             verticalSpacing = Spacing.sectionSpacing,
             artworkAspectRatioForItem = ::personWorkCardAspectRatio,
+            card = if (showsMissing) {
+                { item, focusRequester, onClick ->
+                    missing.items.firstOrNull { it.key == item.contentId }?.let { result ->
+                        BoxWithConstraints {
+                            TvRequestCard(result = result, onClick = onClick, focusRequester = focusRequester, width = maxWidth)
+                        }
+                    }
+                }
+            } else {
+                null
+            },
             header = {
                 // The chips live in this header and the flag belongs to the
                 // screen, so observe here: "focus is in the header" is the
@@ -295,6 +341,9 @@ private fun TvPersonDetailContent(
                         selectedFilterFocusRequester = selectedFilterFocusRequester,
                         onMoveUp = if (hasBio) focusBio else restoreHeaderTop,
                         onSelect = onFilterSelected,
+                        view = missing.view.takeIf { showsSwitch },
+                        selectedViewFocusRequester = selectedViewFocusRequester,
+                        onViewSelected = onViewSelected,
                     )
                     state.pagingError?.let { error ->
                         Text(
@@ -320,7 +369,11 @@ private fun TvPersonDetailContent(
                 }
             },
             emptyState = {
-                TvCatalogEmptyState(message = stringResource(CommonR.string.person_emptyGrid))
+                if (!showsMissing) {
+                    TvCatalogEmptyState(message = stringResource(CommonR.string.person_emptyGrid))
+                } else if (state.pagingError == null) {
+                    TvCatalogEmptyState(message = stringResource(CommonR.string.person_missing_empty))
+                }
             },
         )
     }
@@ -618,6 +671,10 @@ private fun FilmographyHeader(
     selectedFilterFocusRequester: FocusRequester,
     onMoveUp: () -> Unit,
     onSelect: (TvPersonMediaFilter) -> Unit,
+    /** The view the switch shows; null hides the switch. */
+    view: PersonFilmographyView?,
+    selectedViewFocusRequester: FocusRequester,
+    onViewSelected: (PersonFilmographyView) -> Unit,
 ) {
     // tvOS `filmographyHeader` at half scale: title-case 36pt semibold
     // headline with the count label sitting beside it at the baseline,
@@ -670,6 +727,29 @@ private fun FilmographyHeader(
             horizontalArrangement = Arrangement.spacedBy(Spacing.sm),
             verticalArrangement = Arrangement.spacedBy(Spacing.sm),
         ) {
+            if (view != null) {
+                // In the filter row, so Left and Right reach both groups and Up keeps its one handler.
+                PersonFilmographyView.entries.forEach { option ->
+                    FilterChoiceChip(
+                        label = stringResource(
+                            when (option) {
+                                PersonFilmographyView.InLibrary -> CommonR.string.person_view_inLibrary
+                                PersonFilmographyView.Missing -> CommonR.string.person_view_missing
+                            },
+                        ),
+                        selected = option == view,
+                        onClick = { onViewSelected(option) },
+                        modifier = if (option == view) Modifier.focusRequester(selectedViewFocusRequester) else Modifier,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .padding(horizontal = 6.dp)
+                        .size(width = 1.dp, height = 22.dp)
+                        .background(Color.White.copy(alpha = 0.18f)),
+                )
+            }
             availableFilters.forEachIndexed { index, filter ->
                 FilterChoiceChip(
                     label = stringResource(filter.title),
@@ -740,7 +820,7 @@ private fun FilterChoiceChip(
                 shape = RoundedCornerShape(999.dp),
             ),
         ),
-        modifier = modifier,
+        modifier = modifier.semantics { this.selected = selected },
     ) {
         Text(
             text = label,
