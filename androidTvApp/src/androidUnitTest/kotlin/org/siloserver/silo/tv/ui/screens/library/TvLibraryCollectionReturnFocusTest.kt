@@ -57,7 +57,7 @@ class TvLibraryCollectionReturnFocusTest {
     private val client = HttpClient(
         MockEngine { request ->
             val body = if (request.url.encodedPath == "/api/v2/catalog") {
-                val items = (1..30).joinToString { """{"content_id":"m$it","type":"movie","title":"Movie $it"}""" }
+                val items = (1..30).filterNot { it == removed }.joinToString { """{"content_id":"m$it","type":"movie","title":"Movie $it"}""" }
                 """{"items":[$items],"page":{"has_more":false,"next_cursor":null},"total":30,"total_exact":true,"window_cursor":"window"}"""
             } else {
                 "{}"
@@ -66,6 +66,8 @@ class TvLibraryCollectionReturnFocusTest {
         },
     ) { install(ContentNegotiation) { json(SiloJson) } }
 
+    private var removed: Int? = null
+    private var viewModel by mutableStateOf(newViewModel())
     private var pageOpen by mutableStateOf(true)
     private val opened = mutableListOf<String>()
 
@@ -121,14 +123,31 @@ class TvLibraryCollectionReturnFocusTest {
         assertEquals(listOf("m3", "m3"), opened)
     }
 
+    @Test
+    fun backLandsOnTheNextTitleWhenTheOpenedOneIsGone() {
+        openCollection()
+        press(Key.DirectionDown, times = 2)
+        press(Key.DirectionRight, times = 2)
+        select()
+        // The page reads its list once, so it only sees a removal when Android rebuilds it.
+        removed = 15
+        leaveAndComeBack { viewModel = newViewModel() }
+
+        select()
+        press(Key.DirectionLeft)
+        select()
+        assertEquals(listOf("m15", "m16", "m14"), opened)
+    }
+
+    private fun newViewModel() = TvLibraryCollectionDetailViewModel(
+        SectionRepository(SectionApi(client)),
+        CatalogRepository(CatalogApi(client)),
+        libraryId = 7,
+        collectionId = "c1",
+        title = "Classics",
+    )
+
     private fun openCollection() {
-        val viewModel = TvLibraryCollectionDetailViewModel(
-            SectionRepository(SectionApi(client)),
-            CatalogRepository(CatalogApi(client)),
-            libraryId = 7,
-            collectionId = "c1",
-            title = "Classics",
-        )
         rule.setContent {
             // Saves the page's state while a title is open, as the navigation host does.
             val screens = rememberSaveableStateHolder()
@@ -153,9 +172,10 @@ class TvLibraryCollectionReturnFocusTest {
         awaitFocus()
     }
 
-    private fun leaveAndComeBack() {
+    private fun leaveAndComeBack(whileAway: () -> Unit = {}) {
         pageOpen = false
         rule.waitForIdle()
+        whileAway()
         pageOpen = true
         awaitFocus()
     }
