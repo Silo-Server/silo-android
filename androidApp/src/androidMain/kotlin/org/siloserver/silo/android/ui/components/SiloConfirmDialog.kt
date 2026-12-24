@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import org.siloserver.silo.android.ui.theme.SiloDestructive
 import org.siloserver.silo.android.ui.theme.SiloAccent
@@ -72,6 +73,8 @@ internal object SiloDialogColors {
 /**
  * Confirmations center the prompt over the actions. Forms keep the heading
  * aligned with the fields. The whole card can scroll on a short display.
+ *
+ * With [glass] the card is the glass of menus and sheets, over [LocalGlassBackdrop].
  */
 @Composable
 fun SiloDialog(
@@ -82,16 +85,19 @@ fun SiloDialog(
     message: String? = null,
     icon: ImageVector? = null,
     iconTint: Color = SiloForeground,
+    glass: Boolean = false,
+    /** The tap to open beside, in window pixels. Null centers the card. */
+    press: IntOffset? = rememberMenuPress(),
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val confirmation = content == null
     SiloDialogWindow(
         onDismissRequest = onDismissRequest,
         compact = true,
-        press = rememberMenuPress(),
+        press = press,
         verticalMargin = 24.dp,
     ) {
-        val shape = RoundedCornerShape(28.dp)
+        val shape = RoundedCornerShape(DialogCornerRadius)
         val colors = MaterialTheme.colorScheme
         val alignment = if (confirmation) Alignment.CenterHorizontally else Alignment.Start
         val textAlignment = if (confirmation) TextAlign.Center else TextAlign.Start
@@ -101,73 +107,84 @@ fun SiloDialog(
             else -> iconTint
         }
         val initialFocus = remember { FocusRequester() }
-        Column(
-            modifier = modifier
-                .widthIn(max = 420.dp)
-                .fillMaxWidth()
-                .clip(shape)
-                .background(colors.surfaceContainerHigh)
-                .border(1.dp, colors.outlineVariant, shape)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 24.dp),
-            horizontalAlignment = alignment,
-        ) {
-            if (icon != null) {
-                Box(
-                    modifier = Modifier
-                        .padding(bottom = 16.dp)
-                        .size(52.dp)
-                        .clip(CircleShape)
-                        .background(tint.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
+        Box(modifier.widthIn(max = 420.dp).fillMaxWidth()) {
+            if (glass) {
+                SiloGlassCapsule(LocalGlassBackdrop.current?.content, Modifier.matchParentSize(), cornerRadius = DialogCornerRadius)
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .then(
+                        if (glass) {
+                            Modifier.background(GlassPanelScrim)
+                        } else {
+                            Modifier.background(colors.surfaceContainerHigh).border(1.dp, colors.outlineVariant, shape)
+                        },
+                    )
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 24.dp),
+                horizontalAlignment = alignment,
+            ) {
+                if (icon != null) {
+                    Box(
+                        modifier = Modifier
+                            .padding(bottom = 16.dp)
+                            .size(52.dp)
+                            .clip(CircleShape)
+                            .background(tint.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(26.dp))
+                    }
                 }
-            }
-            Text(
-                text = title,
-                color = colors.onSurface,
-                textAlign = textAlignment,
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.SemiBold,
-            )
-            if (!message.isNullOrBlank()) {
                 Text(
-                    text = message,
-                    color = colors.onSurface.copy(alpha = 0.76f),
+                    text = title,
+                    color = colors.onSurface,
                     textAlign = textAlignment,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.padding(top = 10.dp),
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.SemiBold,
                 )
-            }
-            if (content != null) {
-                CompositionLocalProvider(
-                    LocalContentColor provides colors.onSurface.copy(alpha = 0.76f),
-                    LocalTextStyle provides MaterialTheme.typography.bodyLarge,
-                ) {
-                    Column(
-                        modifier = Modifier.padding(top = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        content = content,
+                if (!message.isNullOrBlank()) {
+                    Text(
+                        text = message,
+                        color = colors.onSurface.copy(alpha = 0.76f),
+                        textAlign = textAlignment,
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier.padding(top = 10.dp),
                     )
                 }
-            }
-            if (actions.isNotEmpty()) {
-                Column(
-                    modifier = Modifier.padding(top = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    actions.forEach { action ->
-                        SiloDialogButton(action, if (action.focusedByDefault) initialFocus else null)
+                if (content != null) {
+                    CompositionLocalProvider(
+                        LocalContentColor provides colors.onSurface.copy(alpha = 0.76f),
+                        LocalTextStyle provides MaterialTheme.typography.bodyLarge,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(top = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            content = content,
+                        )
                     }
-                    if (actions.any { it.focusedByDefault && it.enabled }) {
-                        LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
+                }
+                if (actions.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier.padding(top = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        actions.forEach { action ->
+                            SiloDialogButton(action, if (action.focusedByDefault) initialFocus else null)
+                        }
+                        if (actions.any { it.focusedByDefault && it.enabled }) {
+                            LaunchedEffect(Unit) { runCatching { initialFocus.requestFocus() } }
+                        }
                     }
                 }
             }
         }
     }
 }
+
+private val DialogCornerRadius = 28.dp
 
 @Composable
 private fun SiloDialogButton(action: SiloDialogAction, focusRequester: FocusRequester?) {
