@@ -232,6 +232,17 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         }.onFailure {
             android.util.Log.w("SiloApplication", "Legacy download importer init failed", it)
         }
+        // Waiting downloads follow the profile's "Wi-Fi only" setting. Guarded:
+        // without it they keep the rule they were queued with.
+        runCatching {
+            org.siloserver.silo.common.downloads.DownloadNetworkRuleStarter(
+                registry = koinApp.koin.get(),
+                settings = koinApp.koin.get(),
+                enqueuer = koinApp.koin.get(),
+            ).start()
+        }.onFailure {
+            android.util.Log.w("SiloApplication", "Download network rule starter init failed", it)
+        }
         // Keep monitored-download subscriptions evaluated in the background.
         // The periodic request carries no scope input, so the worker follows
         // whatever server/profile is active when it fires. Guarded — never

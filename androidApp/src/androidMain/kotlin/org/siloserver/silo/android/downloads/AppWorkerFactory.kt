@@ -66,6 +66,7 @@ class AppWorkerFactory : WorkerFactory() {
                             koin.get<org.siloserver.silo.repository.ProfileRepository>().getActiveProfileId()
                     },
                     activeAccount = { koin.get<org.siloserver.silo.network.ServerRegistry>().activeAccountId.value },
+                    settings = koin.get(),
                 )
             }
             DownloadStatusWorker::class.java.name -> {
