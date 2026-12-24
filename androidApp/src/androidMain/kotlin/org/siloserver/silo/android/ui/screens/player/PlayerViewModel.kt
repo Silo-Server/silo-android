@@ -5871,6 +5871,12 @@ class PlayerViewModel(
         )
     }
 
+    /** The viewer closed the picture-in-picture window: pause here, so reopening Silo resumes from this point. */
+    fun onPictureInPictureClosed() {
+        cancelUpNextCountdown()
+        remotePause()
+    }
+
     fun remotePause() {
         playIntentRevision++
         _uiState.update { it.copy(isPaused = true) }
