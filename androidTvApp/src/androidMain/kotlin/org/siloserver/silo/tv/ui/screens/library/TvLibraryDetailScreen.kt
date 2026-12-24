@@ -25,6 +25,7 @@ import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridLayoutInfo
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
@@ -49,6 +50,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -410,6 +412,19 @@ private enum class TvBrowsePanel { Sort, Filter }
 internal fun libraryLazyGridIndex(itemIndex: Int, headerCount: Int): Int =
     itemIndex.coerceAtLeast(0) + headerCount.coerceAtLeast(0)
 
+/**
+ * How far to scroll to put a grid that opens with one control row back at its
+ * top, when a card at [offset] is in its first row of titles. Null for any
+ * other card, and while the control row is out of view.
+ */
+private fun LazyGridLayoutInfo.firstRowFromTop(offset: Float): Float? {
+    val controls = visibleItemsInfo.firstOrNull { it.index == 0 } ?: return null
+    val firstCard = visibleItemsInfo.firstOrNull { it.index == 1 } ?: return null
+    val rowTop = (firstCard.offset.y + beforeContentPadding).toFloat()
+    val inFirstRow = offset > rowTop - 1f && offset < rowTop + firstCard.size.height
+    return if (inFirstRow) controls.offset.y.toFloat() else null
+}
+
 @Composable
 private fun LibraryTab(
     state: TvLibraryDetailViewModel.UiState,
@@ -456,7 +471,35 @@ private fun LibraryTab(
         },
         requestFocus = restoredGridItemFocusRequester::requestFocus,
         onRestored = onInitialContentFocus,
+        focusFirstItemWithoutTarget = !showBrowseControls,
     )
+
+    // Browse opens on Sort, as on Apple TV, with the titles still to load. An
+    // error page takes the controls' place until Retry, and focus follows, but
+    // only from the part that goes away: a background refresh clears the error
+    // too, and must not pull focus out of the menu. A return from a title
+    // belongs to the restoration above until it has landed.
+    val showsError = state.browseError != null
+    val sortFocusRequester = remember { FocusRequester() }
+    val errorFocusRequester = remember { FocusRequester() }
+    var controlsHaveFocus by remember { mutableStateOf(false) }
+    // Stays true when the next switch comes before focus has landed.
+    var focusPending by remember { mutableStateOf(true) }
+    val claimsFocus = remember(showsError) { focusPending || controlsHaveFocus }
+    LaunchedEffect(showsError) {
+        focusPending = claimsFocus && showBrowseControls && (!restoration.isReturning || restoration.completed)
+        if (!focusPending) return@LaunchedEffect
+        controlsHaveFocus = false
+        val target = if (showsError) errorFocusRequester else sortFocusRequester
+        val landed = requestFocusUntilObserved(
+            maxAttempts = TvContentInitialFocusMaxAttempts,
+            awaitAttempt = { withFrameNanos { } },
+            requestFocus = target::requestFocus,
+            isFocused = { controlsHaveFocus },
+        )
+        focusPending = false
+        if (landed == TvObservedFocusResult.Focused) onInitialContentFocus()
+    }
 
     if (state.browseError != null) {
         // The error replaces the Sort/Filter row, and Retry resends the same
@@ -469,11 +512,15 @@ private fun LibraryTab(
             onRetry = onRetry,
             secondaryActionLabel = stringResource(CommonR.string.library_clearFilters).takeIf { canClearFilters },
             onSecondaryAction = { onFacetSelectionApplied(TvCatalogFacetSelection()) }.takeIf { canClearFilters },
-            modifier = Modifier.padding(
-                start = Spacing.safeArea,
-                top = TvTopMenuLayout.contentTopInset,
-                end = Spacing.safeArea,
-            ),
+            // On a box that takes no focus itself, the requester focuses Retry.
+            modifier = Modifier
+                .focusRequester(errorFocusRequester)
+                .onFocusChanged { controlsHaveFocus = it.hasFocus }
+                .padding(
+                    start = Spacing.safeArea,
+                    top = TvTopMenuLayout.contentTopInset,
+                    end = Spacing.safeArea,
+                ),
         )
         return
     }
@@ -510,6 +557,9 @@ private fun LibraryTab(
                 onGenreChanged = onGenreChanged,
                 onClearAudiobookGroup = onClearAudiobookGroup,
                 showBrowseControls = showBrowseControls,
+                sortFocusRequester = sortFocusRequester,
+                enterOnControls = showBrowseControls && !restoration.isReturning,
+                onControlsFocusChanged = { controlsHaveFocus = it },
                 onOpenSortPanel = { openPanel = TvBrowsePanel.Sort },
                 onOpenFilterPanel = { openPanel = TvBrowsePanel.Filter },
                 onClearFilters = { onFacetSelectionApplied(TvCatalogFacetSelection()) },
@@ -577,12 +627,18 @@ private fun LibraryGrid(
     onGenreChanged: (String?) -> Unit,
     onClearAudiobookGroup: (() -> Unit)?,
     showBrowseControls: Boolean = false,
+    sortFocusRequester: FocusRequester,
+    /** Whether focus first enters on the control row rather than on a card. */
+    enterOnControls: Boolean,
+    onControlsFocusChanged: (Boolean) -> Unit,
     onOpenSortPanel: () -> Unit = {},
     onOpenFilterPanel: () -> Unit = {},
     onClearFilters: () -> Unit = {},
     onShuffle: (() -> Unit)? = null,
 ) {
     var attachedRestoreItemId by remember { mutableStateOf<String?>(null) }
+    // Focus that leaves for the menu comes back to where it was.
+    var controlsFocusedLast by remember { mutableStateOf(enterOnControls) }
     val nearEnd by remember(
         gridState,
         state.browseHasMore,
@@ -617,7 +673,9 @@ private fun LibraryGrid(
 
     val browseTopInset = if (showBrowseControls) LibraryBrowseContentTopInset else TvTopMenuLayout.contentTopInset
     CompositionLocalProvider(
-        LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(browseTopInset),
+        LocalBringIntoViewSpec provides rememberTvGridBringIntoViewSpec(browseTopInset) { offset ->
+            if (showBrowseControls) gridState.layoutInfo.firstRowFromTop(offset) else null
+        },
     ) {
         LazyVerticalGrid(
             state = gridState,
@@ -631,8 +689,15 @@ private fun LibraryGrid(
                 // the Sort button — and the restoration then visibly walked
                 // focus down to the card.
                 .focusProperties {
-                    enter = {
-                        if (attachedRestoreItemId != null) restoredItemFocusRequester else FocusRequester.Default
+                    enter = { direction ->
+                        // Sideways entry comes from the letter rail and wants
+                        // the titles, also when the rail was reached from Sort.
+                        val fromRail = direction == FocusDirection.Left || direction == FocusDirection.Right
+                        when {
+                            controlsFocusedLast && !fromRail -> sortFocusRequester
+                            attachedRestoreItemId != null -> restoredItemFocusRequester
+                            else -> FocusRequester.Default
+                        }
                     }
                 },
             horizontalArrangement = Arrangement.spacedBy(LibraryGridColumnSpacing),
@@ -677,7 +742,12 @@ private fun LibraryGrid(
                         onSort = onOpenSortPanel,
                         onFilter = onOpenFilterPanel,
                         onClearFilters = onClearFilters,
-                        modifier = Modifier.onFocusChanged { controlsFocused = it.hasFocus },
+                        modifier = Modifier.onFocusChanged {
+                            controlsFocused = it.hasFocus
+                            if (it.hasFocus) controlsFocusedLast = true
+                            onControlsFocusChanged(it.hasFocus)
+                        },
+                        sortPillFocusRequester = sortFocusRequester,
                         onShuffle = onShuffle,
                     )
                 }
@@ -769,7 +839,10 @@ private fun LibraryGrid(
                         cardModifier = Modifier.tvCardPlayKey(item.contentId, item.type, libraryId),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .onFocusChanged { onItemFocused(index, it.hasFocus) },
+                            .onFocusChanged {
+                                if (it.hasFocus) controlsFocusedLast = false
+                                onItemFocused(index, it.hasFocus)
+                            },
                         overlay = org.siloserver.silo.overlays.OverlayDataExtractor.fromBrowseItem(item),
                         actions = actions,
                     )
