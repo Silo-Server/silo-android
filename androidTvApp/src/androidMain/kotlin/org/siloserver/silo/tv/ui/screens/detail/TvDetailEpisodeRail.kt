@@ -87,6 +87,7 @@ import org.siloserver.silo.tv.ui.components.tvEpisodeCardWidth
 import org.siloserver.silo.tv.ui.components.tvPlayKey
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.TvRailScrollBehavior
+import org.siloserver.silo.tv.ui.theme.fromLayoutStart
 import org.siloserver.silo.tv.ui.theme.tvRailPinOnFocus
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
@@ -738,7 +739,7 @@ private fun TvDetailEpisodeCard(
                 // spoiler protection empties them, so the cards stay one height.
                 Text(
                     text = visibleOverview.orEmpty(),
-                    style = CaptionOverviewStyle,
+                    style = CaptionOverviewStyle.fromLayoutStart(),
                     color = SiloSecondaryText,
                     minLines = 3,
                     maxLines = 3,

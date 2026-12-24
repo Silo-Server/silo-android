@@ -37,7 +37,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -48,6 +47,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import kotlinx.coroutines.delay
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.tv.ui.theme.fromLayoutStart
 
 /**
  * Generic single-field text-input dialog for TV. Text entry intentionally uses
@@ -117,7 +117,7 @@ fun TvTextInputDialog(
                         },
                         label = { Text(label) },
                         singleLine = true,
-                        textStyle = androidx.compose.material3.LocalTextStyle.current.copy(textDirection = TextDirection.Content, textAlign = TextAlign.Left),
+                        textStyle = androidx.compose.material3.LocalTextStyle.current.copy(textDirection = TextDirection.Content).fromLayoutStart(),
                         enabled = !isBusy,
                         visualTransformation = if (keyboardType.isPasswordKeyboardType()) {
                             PasswordVisualTransformation()

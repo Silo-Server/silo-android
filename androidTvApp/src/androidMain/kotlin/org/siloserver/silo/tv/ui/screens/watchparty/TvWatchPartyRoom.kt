@@ -49,11 +49,11 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -86,6 +86,7 @@ import org.siloserver.silo.tv.ui.focus.tvModalFocusBoundary
 import org.siloserver.silo.tv.ui.screens.auth.QrCodePanel
 import org.siloserver.silo.tv.ui.theme.SiloOnSurface
 import org.siloserver.silo.tv.ui.theme.SiloSecondaryText
+import org.siloserver.silo.tv.ui.theme.endTextAlign
 import org.siloserver.silo.watchtogether.WatchPartyEligibility
 import org.siloserver.silo.watchtogether.WatchPartyFeatures
 import org.siloserver.silo.watchtogether.WatchPartyLobbyHero
@@ -387,7 +388,7 @@ internal fun TvWatchPartyRoomView(
                             text = hint,
                             fontSize = TvPartyMetrics.caption,
                             color = SiloSecondaryText.copy(alpha = 0.7f),
-                            textAlign = TextAlign.End,
+                            textAlign = LocalLayoutDirection.current.endTextAlign,
                             modifier = Modifier.widthIn(max = 360.dp),
                         )
                     }

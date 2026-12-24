@@ -51,6 +51,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -233,6 +234,7 @@ import org.siloserver.silo.tv.ui.focus.claimFocusOrReport
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.theme.TvSmoothBringIntoViewSpec
 import org.siloserver.silo.tv.ui.components.bidiIsolated
+import org.siloserver.silo.tv.ui.theme.LeftToRight
 import org.siloserver.silo.common.i18n.isRightToLeftText
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.model.catalog.EpisodeLabel
@@ -3145,13 +3147,15 @@ fun TvPlayerScreen(
                         contentAlignment = Alignment.TopCenter,
                     ) {
                         TvPlayerClockScope(viewModel, roomPendingSeekSeconds) { clock ->
-                            TvHoldSeekIndicator(
-                                isVisible = true,
-                                rate = cleanSeekRate,
-                                previewTimeSec = cleanSeekPreviewSec,
-                                durationSec = clock.duration,
-                                thumbnail = trickplayThumbnail,
-                            )
+                            LeftToRight {
+                                TvHoldSeekIndicator(
+                                    isVisible = true,
+                                    rate = cleanSeekRate,
+                                    previewTimeSec = cleanSeekPreviewSec,
+                                    durationSec = clock.duration,
+                                    thumbnail = trickplayThumbnail,
+                                )
+                            }
                         }
                     }
                 }
@@ -3190,10 +3194,12 @@ fun TvPlayerScreen(
                             ),
                         contentAlignment = Alignment.BottomCenter,
                     ) {
-                        TvSkipSeekIndicator(
-                            feedback = skipSeekFeedback,
-                            showTrack = !state.showControls,
-                        )
+                        LeftToRight {
+                            TvSkipSeekIndicator(
+                                feedback = skipSeekFeedback,
+                                showTrack = !state.showControls,
+                            )
+                        }
                     }
                 }
 
@@ -3809,7 +3815,7 @@ private fun TvPlayerIdleOverlay(
     val showsInfo = openMenu != null && tvPlayerMenuShowsInfo(openMenu, playbackDetail)
     val overlayAlpha by animateFloatAsState(if (showsInfo) 0f else 1f, animationSpec = tween(160), label = "idleOverlayAlpha")
     val hidesTitle = openMenu == TvPlayerMenu.Playback && playbackDetail == TvPlaybackDetail.Chapters
-    val titleEndClearance = openMenu?.let { tvPlayerMenuTitleClearance(it, playbackDetail) } ?: 0.dp
+    val titleMenuClearance = openMenu?.let { tvPlayerMenuTitleClearance(it, playbackDetail) } ?: 0.dp
 
     Box(
         modifier = Modifier
@@ -3902,7 +3908,7 @@ private fun TvPlayerIdleOverlay(
                 // Laid out even when hidden, so the timeline does not move.
                 Column(
                     modifier = Modifier
-                        .padding(end = titleEndClearance)
+                        .absolutePadding(right = titleMenuClearance)
                         .graphicsLayer { alpha = if (hidesTitle) 0f else 1f },
                 ) {
                     if (!eyebrow.isNullOrBlank()) {
@@ -3924,72 +3930,74 @@ private fun TvPlayerIdleOverlay(
 
             // Interactive scrubber — capsule track with chapter ticks, interval
             // skip, hold-to-auto-seek, and Select to commit. tvOS spec §4.1.
-            TvPlayerScrubber(
-                modifier = Modifier.onFocusChanged { scrubberHasFocus = it.hasFocus },
-                focusEnabled = !menuOpen,
-                positionSec = positionSec,
-                durationSec = durationSec,
-                bufferedAheadSec = bufferedAheadSec,
-                isScrubbing = isScrubbing,
-                scrubPreviewSec = scrubPreviewSec,
-                previewThumbnail = scrubThumbnail,
-                chapters = chapters.map {
-                    ChapterInfo(
-                        timeSec = it.startSeconds,
-                        title = it.title.ifBlank { null },
-                    )
-                },
-                markers = markers,
-                cancelOnBlur = false,
-                skipBackSeconds = skipBackSeconds,
-                skipForwardSeconds = skipForwardSeconds,
-                onSkipBack = onSkipBack,
-                onSkipForward = onSkipForward,
-                onBeginScrub = onBeginScrub,
-                onUpdateScrub = onUpdateScrub,
-                onCommitScrub = onCommitScrub,
-                onCancelScrub = onCancelScrub,
-                onRequestFocus = scrubberFocus,
-                onPlayPause = onPlayPause,
-                canToggleAfterCommit = canToggleAfterCommit,
-                playbackSpeed = playbackSpeed,
-                onMoveDownToTransport = {
-                    playPauseFocus.claimFocusOrReport(
-                        target = "player_transport",
-                        action = "scrubber_move_down",
-                    )
-                },
-                onExitWhenIdle = onClose,
-            )
+            LeftToRight {
+                TvPlayerScrubber(
+                    modifier = Modifier.onFocusChanged { scrubberHasFocus = it.hasFocus },
+                    focusEnabled = !menuOpen,
+                    positionSec = positionSec,
+                    durationSec = durationSec,
+                    bufferedAheadSec = bufferedAheadSec,
+                    isScrubbing = isScrubbing,
+                    scrubPreviewSec = scrubPreviewSec,
+                    previewThumbnail = scrubThumbnail,
+                    chapters = chapters.map {
+                        ChapterInfo(
+                            timeSec = it.startSeconds,
+                            title = it.title.ifBlank { null },
+                        )
+                    },
+                    markers = markers,
+                    cancelOnBlur = false,
+                    skipBackSeconds = skipBackSeconds,
+                    skipForwardSeconds = skipForwardSeconds,
+                    onSkipBack = onSkipBack,
+                    onSkipForward = onSkipForward,
+                    onBeginScrub = onBeginScrub,
+                    onUpdateScrub = onUpdateScrub,
+                    onCommitScrub = onCommitScrub,
+                    onCancelScrub = onCancelScrub,
+                    onRequestFocus = scrubberFocus,
+                    onPlayPause = onPlayPause,
+                    canToggleAfterCommit = canToggleAfterCommit,
+                    playbackSpeed = playbackSpeed,
+                    onMoveDownToTransport = {
+                        playPauseFocus.claimFocusOrReport(
+                            target = "player_transport",
+                            action = "scrubber_move_down",
+                        )
+                    },
+                    onExitWhenIdle = onClose,
+                )
 
-            Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-            TvPlayerTransportCluster(
-                modifier = Modifier.onFocusChanged { state ->
-                    transportHasFocus = state.hasFocus
-                    onTransportFocusChanged(state.hasFocus)
-                    if (!state.hasFocus) focusedTarget = null
-                },
-                isPlaying = !isPaused,
-                skipBackSeconds = skipBackSeconds,
-                skipForwardSeconds = skipForwardSeconds,
-                onSkipBack = onSkipBack,
-                onPlayPause = onPlayPause,
-                onSkipForward = onSkipForward,
-                menus = menus,
-                openMenu = openMenu,
-                onOpenMenu = onOpenMenu,
-                onUpNext = onUpNext,
-                onClose = onClose,
-                focus = transportFocus,
-                onFocusedTarget = { target -> focusedTarget = target },
-                onMoveUpToScrubber = {
-                    scrubberFocus.claimFocusOrReport(
-                        target = "player_scrubber",
-                        action = "transport_move_up",
-                    )
-                },
-            )
+                TvPlayerTransportCluster(
+                    modifier = Modifier.onFocusChanged { state ->
+                        transportHasFocus = state.hasFocus
+                        onTransportFocusChanged(state.hasFocus)
+                        if (!state.hasFocus) focusedTarget = null
+                    },
+                    isPlaying = !isPaused,
+                    skipBackSeconds = skipBackSeconds,
+                    skipForwardSeconds = skipForwardSeconds,
+                    onSkipBack = onSkipBack,
+                    onPlayPause = onPlayPause,
+                    onSkipForward = onSkipForward,
+                    menus = menus,
+                    openMenu = openMenu,
+                    onOpenMenu = onOpenMenu,
+                    onUpNext = onUpNext,
+                    onClose = onClose,
+                    focus = transportFocus,
+                    onFocusedTarget = { target -> focusedTarget = target },
+                    onMoveUpToScrubber = {
+                        scrubberFocus.claimFocusOrReport(
+                            target = "player_scrubber",
+                            action = "transport_move_up",
+                        )
+                    },
+                )
+            }
         }
 
     }
@@ -5060,7 +5068,7 @@ private fun TvPlayerOverlays(
     hudOpen: Boolean,
     /** Info is open at the top of the screen. */
     hudShowsInfo: Boolean = false,
-    /** How far an open menu reaches in from the trailing edge. */
+    /** How far an open menu reaches in from the right, its side in every language. */
     hudMenuClearance: Dp = 0.dp,
     showNextUp: Boolean,
     nextEpisode: NextEpisodeState?,
@@ -5382,7 +5390,7 @@ private fun TvPlayerOverlays(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = if (hudShowsInfo) 290.dp else 0.dp, end = hudMenuClearance),
+                    .absolutePadding(top = if (hudShowsInfo) 290.dp else 0.dp, right = hudMenuClearance),
                 contentAlignment = Alignment.Center,
             ) {
                 TvPlayerLoadingSpinner()

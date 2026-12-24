@@ -7,6 +7,9 @@ import org.siloserver.silo.common.player.playMethodLabel
 import org.siloserver.silo.common.player.PlaybackStatsSection
 import org.siloserver.silo.common.player.PlaybackStatsContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.foundation.layout.absolutePadding
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.ui.AbsoluteAlignment
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.text
@@ -55,7 +58,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
@@ -117,6 +119,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -125,7 +128,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -161,6 +163,8 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
+import org.siloserver.silo.tv.ui.theme.LeftToRight
+import org.siloserver.silo.tv.ui.theme.endTextAlign
 
 // Geometry on a 960×540dp screen, following tvOS TVPlayerInfoHUD: the
 // Audio, Subtitles and Playback menus sit at the trailing edge just above the
@@ -170,6 +174,13 @@ private val HudMenuWidth = 320.dp
 /** Above the scrubber: 26dp inset, 44dp transport, 16dp gap, 54dp scrubber, and 12dp clear. */
 private val HudMenuBottomInset = 152.dp
 private val HudMenuTopInset = 24.dp
+
+/**
+ * Where a menu sits: above its button, which stays on the right in every
+ * language with the rest of the transport row.
+ */
+private fun Modifier.hudMenuInsets(): Modifier =
+    absolutePadding(top = HudMenuTopInset, right = TvPlayerChrome.SideInset, bottom = HudMenuBottomInset)
 private val HudMenuPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
 private val HudPickerWidth = 360.dp
 private val HudStatsWidth = 520.dp
@@ -191,8 +202,8 @@ private const val HudLeftColumnWeight = 33f
 private const val HudRightColumnWeight = 38f
 
 /**
- * How far from the trailing edge an open menu can reach, so the title above
- * the timeline ends before it: the widest panel the menu presents, and a gap.
+ * How far from the right edge an open menu can reach, so the title above the
+ * timeline ends before it: the widest panel the menu presents, and a gap.
  * Info sits at the top and Chapters hides the title, so neither needs any.
  */
 internal fun tvPlayerMenuTitleClearance(menu: TvPlayerMenu, detail: TvPlaybackDetail?): Dp = when {
@@ -584,15 +595,17 @@ internal fun TvPlayerHud(
                         )
                     }
                     when (playbackDetail) {
-                        TvPlaybackDetail.Chapters -> HudChapterStrip(
-                            chapters = chapters,
-                            positionSec = positionSec,
-                            chapterThumbnail = chapterThumbnail,
-                            onSelectChapter = { index ->
-                                onSelectChapter(index)
-                                onDismiss()
-                            },
-                        )
+                        TvPlaybackDetail.Chapters -> LeftToRight {
+                            HudChapterStrip(
+                                chapters = chapters,
+                                positionSec = positionSec,
+                                chapterThumbnail = chapterThumbnail,
+                                onSelectChapter = { index ->
+                                    onSelectChapter(index)
+                                    onDismiss()
+                                },
+                            )
+                        }
                         TvPlaybackDetail.Info -> HudInfoPanel(content = infoPane)
                         TvPlaybackDetail.Stats -> {
                             val subtitles = subtitlePresentation.rows
@@ -620,18 +633,14 @@ internal fun TvPlayerHud(
                 }
             }
 
-            // The picker takes the menu's place at the trailing edge.
+            // The picker takes the menu's place.
             val picker = activePicker
             if (picker != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(
-                            top = HudMenuTopInset,
-                            end = TvPlayerChrome.SideInset,
-                            bottom = HudMenuBottomInset,
-                        ),
-                    contentAlignment = Alignment.BottomEnd,
+                        .hudMenuInsets(),
+                    contentAlignment = AbsoluteAlignment.BottomRight,
                 ) {
                     HudPickerDialog(
                         presentation = picker,
@@ -743,8 +752,8 @@ private fun HudMenuPanel(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = HudMenuTopInset, end = TvPlayerChrome.SideInset, bottom = HudMenuBottomInset),
-        contentAlignment = Alignment.BottomEnd,
+            .hudMenuInsets(),
+        contentAlignment = AbsoluteAlignment.BottomRight,
     ) {
         Column(
             modifier = Modifier
@@ -865,8 +874,8 @@ private fun HudStatsPanel(sections: List<PlaybackStatsSection>) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = HudMenuTopInset, end = TvPlayerChrome.SideInset, bottom = HudMenuBottomInset),
-        contentAlignment = Alignment.BottomEnd,
+            .hudMenuInsets(),
+        contentAlignment = AbsoluteAlignment.BottomRight,
     ) {
         HudReadOnlyPanel(
             focusRequester = focus.requester,
@@ -2266,7 +2275,7 @@ private fun HudReadOnlyRow(label: String, value: String, maxValueLines: Int = 1)
             style = TvPlayerType.Value,
             maxLines = maxValueLines,
             overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
+            textAlign = LocalLayoutDirection.current.endTextAlign,
             modifier = Modifier.weight(1f),
         )
     }
@@ -2851,7 +2860,7 @@ private fun HudCheckSlot(checked: Boolean, tint: Color) {
 @Composable
 private fun HudChevron(tint: Color) {
     Icon(
-        imageVector = Icons.Rounded.ChevronRight,
+        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
         contentDescription = null,
         tint = tint,
         modifier = Modifier
