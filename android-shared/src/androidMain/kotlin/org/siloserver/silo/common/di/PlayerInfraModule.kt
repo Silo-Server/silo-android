@@ -279,8 +279,8 @@ val playerInfraModule = module {
                     )
                 }
             } else if (snapshot.runStartedAtMs != null) {
-                // Downloaded playback: queued for the server. A stream's session
-                // already reports its progress, so it writes nothing locally.
+                // Downloads and audiobooks: queued for the server. A streamed
+                // video's session already reports its progress, so it writes nothing.
                 userItemState.recordPosition(
                     snapshot.scope,
                     snapshot.contentId,

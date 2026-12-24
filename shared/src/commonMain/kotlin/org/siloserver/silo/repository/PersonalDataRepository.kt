@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.siloserver.silo.audiobook.newestAgainst
+import org.siloserver.silo.audiobook.newestAgainstStored
+import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.personal.SyncProgressItem
 import org.siloserver.silo.model.personal.UserLibrary
 import org.siloserver.silo.network.apiv2.HistoryContinuationV2
@@ -184,6 +187,30 @@ open class PersonalDataRepository(
         personalDataApi.listHistory(continuation, limit)
 
     // -- Progress --
+
+    /**
+     * The user data of the audiobook [contentId] with its newest place: this
+     * device's last one, or the server's. [detail] is what its live detail just
+     * gave. The player and the detail pages both ask here, so Resume and where
+     * it starts agree.
+     *
+     * [live] false: [detail] is a stored answer, so ask nothing more.
+     */
+    suspend fun audiobookUserData(
+        contentId: String,
+        detail: LeafItemUserData?,
+        live: Boolean = true,
+    ): LeafItemUserData? {
+        val local = userItemStatePort.localPositionForContent(contentId) ?: return detail
+        if (!live) return local.newestAgainstStored(detail)
+        val newest = local.newestAgainst(detail) {
+            (personalDataApi.progressSince(contentId, local.sampledAtMs) as? ApiResult.Success)?.data
+        }
+        if (newest.detailHasIt && local.acknowledged && !local.seenOnServer) {
+            userItemStatePort.markSeenOnServer(contentId, local)
+        }
+        return newest.userData
+    }
 
     /** Legacy sessionless convenience path: admitted playback uses sequenced v2 progress. */
     open suspend fun syncProgress(items: List<SyncProgressItem>): ApiResult<Unit> =

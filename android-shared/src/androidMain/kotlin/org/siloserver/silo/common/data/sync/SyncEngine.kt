@@ -12,9 +12,11 @@ import org.siloserver.silo.network.CleartextOriginNotApprovedException
 import org.siloserver.silo.network.SiloAuthUnavailableException
 import org.siloserver.silo.network.api.DownloadProgressReceipt
 import org.siloserver.silo.network.api.EbookReaderApi
+import org.siloserver.silo.network.api.MAX_CLOCK_SKEW_MS
 import org.siloserver.silo.network.api.PersonalDataApi
 import org.siloserver.silo.repository.port.WriteOutcome
 import org.siloserver.silo.repository.port.toWriteOutcome
+import kotlin.math.abs
 
 /**
  * Drains typed membership writes, ebook progress, and download playback
@@ -33,6 +35,10 @@ class SyncEngine(
     private val dao = db.dirtyOperationDao()
     private val contentDao = db.contentItemStateDao()
     private val userStateDao = db.userItemStateDao()
+
+    /** The server this device's clock was last found to agree with. */
+    @Volatile
+    private var clockAgreesWithServerId: String? = null
 
     data class DrainResult(
         val synced: Int = 0,
@@ -193,7 +199,7 @@ class SyncEngine(
             contentId = op.targetContentId,
             positionSeconds = position,
             durationSeconds = duration,
-            updatedAt = java.time.Instant.ofEpochMilli(op.createdAtMs).toString(),
+            updatedAt = java.time.Instant.ofEpochMilli(eventTimeMs(op, scope)).toString(),
         )
         return when {
             result is ApiResult.Success -> when (result.data) {
@@ -206,9 +212,9 @@ class SyncEngine(
             // Everything else is sent again, including a send that may already have
             // been applied (a timeout, a reset, an unreadable answer): the server
             // merges on updated_at with strict newer-wins, so resending the same
-            // event changes nothing unless the device clock ran over two minutes
-            // fast. Settling on doubt instead would delete positions the server
-            // never received.
+            // event changes nothing (see eventTimeMs for a clock that is wrong).
+            // Settling on doubt instead would delete positions the server never
+            // received.
             else -> {
                 // It may have arrived, so it no longer beats the server's answer at
                 // start; newer progress from another device would win. Offline it
@@ -226,6 +232,29 @@ class SyncEngine(
                 WriteOutcome.RETRIABLE
             }
         }
+    }
+
+    /**
+     * When [op]'s position was played, by the server's clock if this device's is
+     * more than two minutes off it. The server takes a time further ahead for
+     * "now", so from a fast clock each resend would count as newer listening,
+     * over whatever another device saved since. From a slow clock it accepts a
+     * new place without storing it, because the older one it has looks newer.
+     *
+     * A place stamped later than this clock's present was stamped before the
+     * clock was set back, so today's offset says nothing about it: it keeps its
+     * own time, or it would pass for one played now.
+     *
+     * One right answer serves until something has to be sent again, so listening
+     * doesn't ask with every place it sends.
+     */
+    private suspend fun eventTimeMs(op: DirtyOperationEntity, scope: AuthScopeSnapshot): Long {
+        if (op.attemptCount == 0 && clockAgreesWithServerId == op.serverId) return op.createdAtMs
+        if (op.createdAtMs > now()) return op.createdAtMs
+        val offsetMs = (personalDataApi.serverClockOffsetMs(scope) as? ApiResult.Success)?.data ?: return op.createdAtMs
+        val agrees = abs(offsetMs) <= MAX_CLOCK_SKEW_MS
+        clockAgreesWithServerId = op.serverId.takeIf { agrees }
+        return if (agrees) op.createdAtMs else op.createdAtMs + offsetMs
     }
 
     /** True when a progress send left the device and got no usable answer. */
