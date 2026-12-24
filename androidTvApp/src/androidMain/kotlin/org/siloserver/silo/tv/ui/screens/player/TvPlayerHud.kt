@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -2334,6 +2333,7 @@ private val TvSubtitleAiKindLabels = mapOf(
  * One inline subtitle track: a check column, the language with its chips,
  * and the format and source on the right. Select switches to it at once.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HudSubtitleTrackRow(
     row: TvSubtitleHudRow,
@@ -2354,7 +2354,6 @@ private fun HudSubtitleTrackRow(
     val parts = remember(row.label, forcedLabel, sdhLabel) { tvSubtitleRowParts(row.label, forcedLabel, sdhLabel) }
     val unsupportedFormat = stringResource(CommonR.string.subtitle_trackUnsupportedFormat)
     val aiKind = parts.aiKind?.let { kind -> TvSubtitleAiKindLabels[kind]?.let { stringResource(it) } ?: kind }
-    // The AI kind leads so it survives the detail's ellipsis.
     val detail = listOfNotNull(
         aiKind,
         row.status ?: unsupportedFormat.takeIf { row.unplayable } ?: syncStatus,
@@ -2386,37 +2385,39 @@ private fun HudSubtitleTrackRow(
                 indication = null,
             ) { onSelect() }
             .semantics { selected = row.checked }
-            .padding(horizontal = HudRowPadding, vertical = 4.dp),
+            .padding(horizontal = HudRowPadding, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HudCheckSlot(checked = row.checked, tint = colors.content)
-        // The title side takes what the detail leaves; the detail is short
-        // ("SRT · External") and capped, so a long name ellipsizes first.
-        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = parts.title,
-                style = TvPlayerType.Row,
-                color = colors.content,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
-            )
-            parts.chips.forEach { chip ->
-                Spacer(modifier = Modifier.width(6.dp))
-                HudChip(TvSubtitleChipLabels[chip]?.let { stringResource(it) } ?: chip, onPaper = isFocused)
+        // The detail sits at the end of the row ("SRT · External"). One that
+        // carries the track's own title and doesn't fit there moves to a
+        // second line, as on Apple TV, so the title is never cut short.
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = parts.title,
+                    style = TvPlayerType.Row,
+                    color = colors.content,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                parts.chips.forEach { chip ->
+                    Spacer(modifier = Modifier.width(6.dp))
+                    HudChip(TvSubtitleChipLabels[chip]?.let { stringResource(it) } ?: chip, onPaper = isFocused)
+                }
+                Spacer(modifier = Modifier.width(12.dp))
             }
-        }
-        if (detail != null) {
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = detail,
-                style = TvPlayerType.RowDetail,
-                color = colors.detail,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End,
-                modifier = Modifier.widthIn(max = 168.dp),
-            )
+            if (detail != null) {
+                Text(
+                    text = detail,
+                    style = TvPlayerType.RowDetail,
+                    color = colors.detail,
+                )
+            }
         }
     }
 }

@@ -239,6 +239,22 @@ private fun meaningfulDescriptor(
     return normalized.takeUnless { redundant }
 }
 
+/**
+ * Whether a subtitle's own [title] is a file or release name, which says
+ * nothing about the track: a sidecar's title is often its file name, and a
+ * download's is its release name with the provider behind it
+ * ("Show.S01E02.HDTV-GRP (opensubtitles)"). Length and brackets are no sign
+ * of one, so "Spanish [Latinoamericano] (Forced)" is a title.
+ */
+fun isSubtitleReleaseName(title: String): Boolean {
+    val name = title.replace(providerSuffix, "").trim()
+    return looksLikeReleaseName(title) ||
+        looksLikeReleaseName(name) ||
+        fileLikeSubtitleExtensions.containsMatchIn(title) ||
+        releaseNoiseTokens.containsMatchIn(name) ||
+        name.none(Char::isWhitespace) && name.count { it == '.' } >= 2
+}
+
 private fun isFileLikeSubtitleLabel(label: String): Boolean {
     if (label.contains('/') || label.contains('\\')) return true
     if (fileLikeSubtitleExtensions.containsMatchIn(label)) return true

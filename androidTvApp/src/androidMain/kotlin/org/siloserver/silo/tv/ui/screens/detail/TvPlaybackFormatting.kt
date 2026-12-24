@@ -23,6 +23,7 @@ import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
 import org.siloserver.silo.tv.ui.navigation.TvSubtitleLaunchSelection
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
+import org.siloserver.silo.player.isSubtitleReleaseName
 import java.util.Locale
 import android.content.res.Resources
 import androidx.compose.runtime.Composable
@@ -806,18 +807,12 @@ object TvPlaybackFormatting {
         // Catalog titles for external tracks are often the complete media/show
         // release filename. Keep that identity internally; never render it in
         // either subtitle selector.
-        if (title.length > 28 || '[' in title || SUBTITLE_FILENAME_SUFFIXES.any(lowered::endsWith)) {
-            return null
-        }
+        if (isSubtitleReleaseName(title)) return null
         if (lowered == "forced" || lowered in listOf("sdh", "cc", "hearing impaired")) {
             return null
         }
         return displayTitle(title)
     }
-
-    private val SUBTITLE_FILENAME_SUFFIXES = listOf(
-        ".srt", ".ass", ".ssa", ".vtt", ".sub", ".sup", ".idx",
-    )
 
     /** Mirrors tvOS `isForced`: flag OR a "forced" mention in the title. */
     private fun isForcedSubtitle(track: SubtitleTrack): Boolean =
