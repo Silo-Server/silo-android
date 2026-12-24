@@ -45,6 +45,8 @@ data class HomeSectionsEditorState(
     val rows: List<ProfileSectionSetting> = emptyList(),
     val loadError: UiText? = null,
     val pendingSaves: Int = 0,
+    /** The page takes no edits until the reset is answered. */
+    val isResetting: Boolean = false,
     val separateNextUp: Boolean? = null,
     /** The switches this server offers the profile, with their values; empty on a library page. */
     val switches: Map<HomeSwitch, Boolean> = emptyMap(),
@@ -212,6 +214,24 @@ class SectionPageEditor internal constructor(
         if (id in _state.value.excludedIds) return
         val rows = _state.value.rows.map { if (it.id == id) it.copy(hidden = hidden) else it }
         commit(rows, HomeSectionEdit(hidden = mapOf(id to hidden)))
+    }
+
+    /** Deletes the profile's choices for this page once its queued edits are saved. */
+    fun resetToServerDefault() {
+        val current = layout ?: return
+        // An edit made now would build on rows the reset is about to replace.
+        layout = null
+        _state.update { it.copy(isResetting = true, saveError = null) }
+        enqueue {
+            val result = repository.reset(current)
+            if (result is ApiResult.Success) {
+                load(keepRows = true)
+                _state.update { it.copy(isResetting = false) }
+            } else {
+                layout = current
+                _state.update { it.copy(isResetting = false, saveError = result.errorText(saveFailed)) }
+            }
+        }
     }
 
     fun dismissSaveError() {

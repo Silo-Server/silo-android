@@ -126,6 +126,7 @@ class HomeSectionsEditorViewModelTest {
                         if (status == HttpStatusCode.NoContent) storeWrite(puts.last().jsonObject)
                         respond("", status)
                     }
+                    request.method == HttpMethod.Delete -> respond("", HttpStatusCode.NoContent)
                     request.url.encodedPath.endsWith("/flags") -> respond(flags, HttpStatusCode.OK, json)
                     request.url.encodedPath.endsWith("/settings") -> {
                         val status = settingsStatuses.removeFirstOrNull() ?: HttpStatusCode.OK
@@ -396,5 +397,24 @@ class HomeSectionsEditorViewModelTest {
         assertNotNull(vm.state.value.saveError, "the queued hide must not mask the lost move")
         assertTrue(last.none { "position" in it })
         assertEquals(JsonPrimitive(true), last.single { it["section_id"] == JsonPrimitive("recent") }["hidden"])
+    }
+
+    @Test
+    fun aResetDeletesOnlyItsOwnPageOfTheSignedInProfile() = scenario {
+        val library = pages.page(7).also { it.load() }
+        runCurrent()
+        requests.clear()
+        library.resetToServerDefault()
+        runCurrent()
+        assertTrue(requests.isNotEmpty())
+        assertTrue(requests.all { it.parameters["scope"] == "library" && it.parameters["library_id"] == "7" })
+        assertEquals(0L, changes.revision.value)
+
+        owner = owner.copy(identityGeneration = owner.identityGeneration + 1)
+        requests.clear()
+        library.resetToServerDefault()
+        runCurrent()
+        assertTrue(requests.isEmpty())
+        assertNotNull(library.state.value.saveError)
     }
 }
