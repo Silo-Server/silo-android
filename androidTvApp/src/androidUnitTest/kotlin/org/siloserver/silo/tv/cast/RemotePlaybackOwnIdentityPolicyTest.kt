@@ -56,6 +56,17 @@ class RemotePlaybackOwnIdentityPolicyTest {
         assertFalse(accepts(ownProfileId = ""), "a blank profile")
     }
 
+    @Test fun theProfileEveryOlderAccountHasNeedsTheSameAccountToo() {
+        fun legacy(ownUserId: String?, offerUserId: String?) =
+            accepts(ownProfileId = "default", offerProfileId = "default", ownUserId = ownUserId, offerUserId = offerUserId)
+        assertTrue(legacy("1", "1"))
+        assertFalse(legacy("1", "2"))
+        assertFalse(legacy("1", null), "an older phone doesn't say whose profile it is")
+        assertFalse(legacy(null, "1"))
+        assertTrue(accepts(ownUserId = "1"), "any other profile ID belongs to one account")
+        assertFalse(accepts(ownUserId = "1", offerUserId = "2"))
+    }
+
     private fun accepts(
         authorizedAtHello: Boolean = true,
         holdsTemporaryIdentity: Boolean = false,
@@ -64,6 +75,9 @@ class RemotePlaybackOwnIdentityPolicyTest {
         ownProfileId: String? = "profile-1",
         ownIdentity: String? = null,
         offerIdentity: String? = null,
+        offerProfileId: String = "profile-1",
+        ownUserId: String? = null,
+        offerUserId: String? = null,
     ) = RemotePlaybackOwnIdentityPolicy.accepts(
         authorizedAtHello = authorizedAtHello,
         holdsTemporaryIdentity = holdsTemporaryIdentity,
@@ -71,9 +85,11 @@ class RemotePlaybackOwnIdentityPolicyTest {
         ownServerId = ownServerId,
         ownProfileId = ownProfileId,
         offerServerId = SERVER_ID,
-        offerProfileId = "profile-1",
+        offerProfileId = offerProfileId,
         ownServerIdentity = ownIdentity,
         offerServerIdentity = offerIdentity,
+        ownUserId = ownUserId,
+        offerUserId = offerUserId,
     )
 
     private companion object {
