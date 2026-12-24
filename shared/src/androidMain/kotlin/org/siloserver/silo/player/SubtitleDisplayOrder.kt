@@ -3,6 +3,7 @@ package org.siloserver.silo.player
 import java.text.Collator
 import java.util.Locale
 import org.siloserver.silo.model.catalog.SubtitleTrack
+import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.playback.canonicalSubtitleLanguage
 import org.siloserver.silo.playback.subtitleLabelIndicatesHearingImpaired
 
@@ -22,6 +23,15 @@ fun SubtitleTrack.orderTraits(): SubtitleOrderTraits = SubtitleOrderTraits(
     forced = forced,
     hearingImpaired = hearingImpaired || subtitleLabelIndicatesHearingImpaired(title),
     isDefault = isDefault,
+)
+
+/** [orderTraits] for a track of the player's own list. */
+fun PlayerSubtitleInfo.orderTraits(): SubtitleOrderTraits = SubtitleOrderTraits(
+    language = language,
+    codec = codec,
+    forced = forced == true,
+    hearingImpaired = hearingImpaired == true || subtitleLabelIndicatesHearingImpaired(catalogLabel ?: label),
+    isDefault = isDefault == true,
 )
 
 /**
@@ -75,7 +85,7 @@ private fun subtitleFormatRank(codec: String?): Int {
         value == "srt" || value.contains("subrip") -> 0
         value.contains("ass") -> 1
         value.contains("ssa") -> 2
-        value == "vtt" || value.contains("webvtt") -> 3
+        value.contains("vtt") -> 3
         value.contains("mov_text") || value.contains("movtext") || value.contains("tx3g") -> 4
         value == "sup" || value.contains("pgs") || value.contains("hdmv") -> 5
         value.contains("dvd") || value.contains("vobsub") || value.contains("dvb") -> 6

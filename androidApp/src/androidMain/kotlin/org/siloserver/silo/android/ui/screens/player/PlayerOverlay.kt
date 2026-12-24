@@ -802,6 +802,7 @@ fun PlayerOverlay(
             selectedAudioIndex = state.selectedAudioIndex,
             subtitles = state.subtitleTracks,
             selectedSubtitleIndex = state.selectedSubtitleIndex,
+            preferredSubtitleLanguage = state.preferredTextLanguage ?: state.offlineSubtitleLanguage,
             onSelectAudio = onSelectAudio,
             onSelectSubtitle = onSelectSubtitle,
             onDismiss = { trackPicker = null },

@@ -871,11 +871,20 @@ fun TvPlayerScreen(
     }
     val labelResources = tvLabelResources()
     val subtitlePresentation = buildTvSubtitleHudPresentation(
-        options = buildTvSubtitleHudOptions(
-            subtitleUrls = state.subtitleUrls,
-            subtitleTracks = state.subtitleTracks,
-            resources = labelResources,
-        ),
+        options = remember(
+            state.subtitleUrls,
+            state.subtitleTracks,
+            state.preferredTextLanguage,
+            labelResources,
+            LocaleFormat.interfaceLocale(),
+        ) {
+            buildTvSubtitleHudOptions(
+                subtitleUrls = state.subtitleUrls,
+                subtitleTracks = state.subtitleTracks,
+                preferredLanguage = state.preferredTextLanguage,
+                resources = labelResources,
+            )
+        },
         committedIdentity = state.committedSubtitleIdentity,
         pendingIdentity = state.pendingSubtitleIdentity,
         hudOpen = state.hudOpen,
