@@ -64,7 +64,7 @@ class DownloadsProfileSwitchTest {
             tmp = tmp,
             repository = repository,
             activeProfile = { profile },
-            onReadSubscriptions = { if (switchDuringLoad.getAndSet(false)) switchProfile() },
+            onReadWatched = { if (switchDuringLoad.getAndSet(false)) switchProfile() },
         )
     }
 

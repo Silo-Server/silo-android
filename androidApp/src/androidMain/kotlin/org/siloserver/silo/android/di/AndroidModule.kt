@@ -11,11 +11,11 @@ import kotlinx.coroutines.flow.onEach
 import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadHttp
-import org.siloserver.silo.common.downloads.DownloadSubscriptionEvaluatorFactory
 import org.siloserver.silo.common.downloads.DownloadSubscriptionWorker
 import org.siloserver.silo.common.downloads.OfflineMediaResolver
 import org.siloserver.silo.common.downloads.DownloadStorage
 import org.siloserver.silo.common.downloads.DownloadWorker
+import org.siloserver.silo.common.downloads.mayNameDownloads
 import org.siloserver.silo.common.downloads.withNewConnections
 import org.siloserver.silo.common.cast.SiloCastNsdBrowser
 import org.siloserver.silo.common.pairing.PairingDeviceId
@@ -224,9 +224,6 @@ val androidModule = module {
     single<org.siloserver.silo.repository.port.RevokedDownloadCleanupPort> {
         org.siloserver.silo.common.downloads.RevokedDownloadCleanup(androidContext(), get(), get())
     }
-    single<org.siloserver.silo.repository.DownloadSubscriptionRepository> {
-        org.siloserver.silo.common.data.repository.RoomDownloadSubscriptionRepository(db = get())
-    }
     single {
         val tokenManager: TokenManager = get()
         org.siloserver.silo.common.data.sync.SyncEngine(
@@ -425,7 +422,35 @@ val androidModule = module {
     single { org.siloserver.silo.common.downloads.LegacyDownloadImporter(androidContext().filesDir, get()) }
     single { OfflineMediaResolver(get(), get(), get()) }
     single { DownloadEnqueuer(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { DownloadSubscriptionEvaluatorFactory(get(), get(), get()) }
+    single { org.siloserver.silo.android.downloads.NewEpisodesNotifier(androidContext()) }
+    single {
+        org.siloserver.silo.common.downloads.SeriesMonitors(
+            api = get(),
+            db = get(),
+            downloads = get(),
+            metadata = get(),
+            enqueuer = get(),
+            catalog = get(),
+            settings = get(),
+            registry = get(),
+            authorities = get(),
+            transitions = get(),
+            isMetered = androidContext().getSystemService(android.net.ConnectivityManager::class.java)::isActiveNetworkMetered,
+            onEpisodesQueued = get<org.siloserver.silo.android.downloads.NewEpisodesNotifier>()::episodesQueued,
+            requestSync = { onWifi -> DownloadSubscriptionWorker.syncSoon(androidContext(), onWifi) },
+        )
+    }
+    single {
+        org.siloserver.silo.common.downloads.SeriesMonitorOverview(
+            monitors = get(),
+            db = get(),
+            downloads = get(),
+            waits = get(),
+            calendar = get(),
+            catalog = get(),
+            registry = get(),
+        )
+    }
     single { org.siloserver.silo.common.downloads.DownloadWaitReasons.create(androidContext()) }
     single(DownloadHttp) {
         createSiloClient(
@@ -452,6 +477,7 @@ val androidModule = module {
             transitions = get(),
             gate = get(),
             settings = get(),
+            mayName = get<org.siloserver.silo.network.ServerRegistry>()::mayNameDownloads,
         )
     }
     worker {
@@ -467,10 +493,7 @@ val androidModule = module {
         DownloadSubscriptionWorker(
             appContext = androidContext(),
             params = get(),
-            repository = get(),
-            evaluatorFactory = get(),
-            serverRegistry = get(),
-            profileRepository = get(),
+            monitors = get(),
         )
     }
     worker {
@@ -665,7 +688,11 @@ val androidModule = module {
     single { org.siloserver.silo.android.auth.ActiveProfileReset(get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { SettingsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), advisoryAgeStore = get()) }
     viewModel { DiagnosticsViewModel(get()) }
-    viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { DownloadsViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+    viewModel { org.siloserver.silo.android.ui.screens.downloads.MonitoredSeriesViewModel(get(), get()) }
+    viewModel { (seriesId: String) ->
+        org.siloserver.silo.android.ui.screens.downloads.SeriesMonitorViewModel(seriesId, get(), get(), get(), get(), get())
+    }
     viewModel { org.siloserver.silo.android.ui.screens.pairing.CompanionPairingViewModel(get(), get(), get()) }
     viewModel {
         val tokens = get<org.siloserver.silo.network.TokenManager>()

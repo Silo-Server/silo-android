@@ -1,9 +1,12 @@
 package org.siloserver.silo.common.data.db
 
 import android.content.Context
+import androidx.room.DeleteTable
+import androidx.room.migration.AutoMigrationSpec
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import org.siloserver.silo.common.data.db.dao.MembershipProjectionDao
+import org.siloserver.silo.common.data.db.dao.SeriesMonitorDao
 import org.siloserver.silo.common.data.db.entity.MembershipProjectionEntity
 import org.siloserver.silo.common.data.db.entity.LegacyMembershipQuarantineEntity
 import androidx.room.AutoMigration
@@ -15,7 +18,6 @@ import org.siloserver.silo.common.data.db.dao.ContentItemStateDao
 import org.siloserver.silo.common.data.db.dao.DirtyOperationDao
 import org.siloserver.silo.common.data.db.dao.DownloadDao
 import org.siloserver.silo.common.data.db.dao.DownloadDeletionDao
-import org.siloserver.silo.common.data.db.dao.DownloadSubscriptionDao
 import org.siloserver.silo.common.data.db.dao.ServerPurgeDao
 import org.siloserver.silo.common.data.db.dao.HomeCacheDao
 import org.siloserver.silo.common.data.db.dao.LegacyImportDao
@@ -25,9 +27,9 @@ import org.siloserver.silo.common.data.db.entity.ContentItemStateEntity
 import org.siloserver.silo.common.data.db.entity.DirtyOperationEntity
 import org.siloserver.silo.common.data.db.entity.DownloadEntity
 import org.siloserver.silo.common.data.db.entity.DownloadDeletionEntity
-import org.siloserver.silo.common.data.db.entity.DownloadSubscriptionEntity
 import org.siloserver.silo.common.data.db.entity.HomeCacheEntity
 import org.siloserver.silo.common.data.db.entity.LegacyImportEntity
+import org.siloserver.silo.common.data.db.entity.SeriesMonitorEntity
 import org.siloserver.silo.common.data.db.entity.UserItemStateEntity
 
 /**
@@ -52,11 +54,11 @@ import org.siloserver.silo.common.data.db.entity.UserItemStateEntity
         HomeCacheEntity::class,
         CatalogCacheEntity::class,
         DownloadDeletionEntity::class,
-        DownloadSubscriptionEntity::class,
+        SeriesMonitorEntity::class,
         MembershipProjectionEntity::class,
         LegacyMembershipQuarantineEntity::class,
     ],
-    version = 18,
+    version = 19,
     exportSchema = true,
     autoMigrations = [
         AutoMigration(from = 1, to = 2),
@@ -73,6 +75,7 @@ import org.siloserver.silo.common.data.db.entity.UserItemStateEntity
         AutoMigration(from = 13, to = 14),
         AutoMigration(from = 14, to = 15),
         AutoMigration(from = 17, to = 18),
+        AutoMigration(from = 18, to = 19, spec = ReplaceDownloadSubscriptions::class),
     ],
 )
 abstract class SiloDatabase : RoomDatabase() {
@@ -85,7 +88,7 @@ abstract class SiloDatabase : RoomDatabase() {
     abstract fun legacyImportDao(): LegacyImportDao
     abstract fun homeCacheDao(): HomeCacheDao
     abstract fun catalogCacheDao(): CatalogCacheDao
-    abstract fun downloadSubscriptionDao(): DownloadSubscriptionDao
+    abstract fun seriesMonitorDao(): SeriesMonitorDao
     abstract fun serverPurgeDao(): ServerPurgeDao
 
     companion object {
@@ -229,3 +232,10 @@ abstract class SiloDatabase : RoomDatabase() {
                 .addMigrations(MIGRATION_9_10, MIGRATION_15_16, MIGRATION_16_17).addCallback(CALLBACK).build()
     }
 }
+
+/**
+ * v19 keeps series monitors as the server stores them. The table it drops held
+ * monitors evaluated on this device, and no screen could ever create one.
+ */
+@DeleteTable(tableName = "download_subscriptions")
+class ReplaceDownloadSubscriptions : AutoMigrationSpec

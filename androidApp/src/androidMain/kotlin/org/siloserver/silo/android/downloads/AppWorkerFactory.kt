@@ -9,17 +9,16 @@ import org.siloserver.silo.common.data.sync.SyncEngine
 import org.siloserver.silo.common.data.sync.SyncWorker
 import org.siloserver.silo.common.downloads.DownloadHttp
 import org.siloserver.silo.common.downloads.DownloadStorage
-import org.siloserver.silo.common.downloads.DownloadSubscriptionEvaluatorFactory
 import org.siloserver.silo.common.downloads.DownloadSubscriptionWorker
 import org.siloserver.silo.common.downloads.DownloadStatusWorker
 import org.siloserver.silo.common.downloads.DownloadWorker
+import org.siloserver.silo.common.downloads.mayNameDownloads
 import org.siloserver.silo.common.downloads.OfflineSubtitleRefreshWorker
 import org.siloserver.silo.common.diagnostics.DiagnosticsCoordinator
 import org.siloserver.silo.common.diagnostics.DiagnosticsUploadWorker
 import org.siloserver.silo.common.diagnostics.HostedDiagnosticsDeletionWorker
 import org.siloserver.silo.common.diagnostics.HostedDiagnosticsReportDeleter
 import org.siloserver.silo.common.diagnostics.PendingReportStore
-import org.siloserver.silo.repository.DownloadSubscriptionRepository
 import org.siloserver.silo.repository.DownloadsRepository
 import io.ktor.client.HttpClient
 import org.koin.core.context.GlobalContext
@@ -68,6 +67,7 @@ class AppWorkerFactory : WorkerFactory() {
                     },
                     activeAccount = { koin.get<org.siloserver.silo.network.ServerRegistry>().activeAccountId.value },
                     settings = koin.get(),
+                    mayName = koin.get<org.siloserver.silo.network.ServerRegistry>()::mayNameDownloads,
                 )
             }
             DownloadStatusWorker::class.java.name -> {
@@ -98,10 +98,7 @@ class AppWorkerFactory : WorkerFactory() {
                 DownloadSubscriptionWorker(
                     appContext = appContext,
                     params = workerParameters,
-                    repository = koin.get<DownloadSubscriptionRepository>(),
-                    evaluatorFactory = koin.get<DownloadSubscriptionEvaluatorFactory>(),
-                    serverRegistry = koin.get<org.siloserver.silo.network.ServerRegistry>(),
-                    profileRepository = koin.get<org.siloserver.silo.repository.ProfileRepository>(),
+                    monitors = koin.get(),
                 )
             }
             SyncWorker::class.java.name -> {

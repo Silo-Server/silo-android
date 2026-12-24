@@ -22,6 +22,16 @@ data class DownloadArtworkRow(
     val seriesPosterThumbhash: String?,
 )
 
+/** One episode download of a series, for [DownloadDao.observeSeriesDownloads]. */
+data class SeriesDownloadRow(
+    val recordId: String,
+    val contentId: String,
+    val seriesContentId: String,
+    val seasonNumber: Int?,
+    val episodeNumber: Int?,
+    val status: String,
+)
+
 /**
  * Downloads projection access. Scoped reads seed the Downloads tab and the
  * offline player without a server round-trip; status scans drive
@@ -77,6 +87,13 @@ interface DownloadDao {
     )
     suspend fun getByStatus(serverId: String, accountId: String, profileId: String, status: String): List<DownloadEntity>
 
+    /** The row belongs to no series monitor any more. */
+    @Query(
+        "UPDATE downloads SET batchId = NULL " +
+            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND mediaFileId = :mediaFileId",
+    )
+    suspend fun clearBatch(serverId: String, accountId: String, profileId: String, mediaFileId: Int)
+
     @Query(
         "DELETE FROM downloads " +
             "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND mediaFileId = :mediaFileId",
@@ -114,6 +131,14 @@ interface DownloadDao {
             "ORDER BY mediaFileId",
     )
     fun observeCompletedFiles(serverId: String, accountId: String, profileId: String): Flow<List<CompletedDownloadRow>>
+
+    /** Every episode download that names its series; re-queried on every downloads write. */
+    @Query(
+        "SELECT recordId, contentId, seriesContentId, seasonNumber, episodeNumber, status FROM downloads " +
+            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND seriesContentId IS NOT NULL " +
+            "ORDER BY recordId",
+    )
+    fun observeSeriesDownloads(serverId: String, accountId: String, profileId: String): Flow<List<SeriesDownloadRow>>
 
     /** First download (any scope) for a content id — offline player contentId→file lookup. */
     @Query("SELECT * FROM downloads WHERE contentId = :contentId LIMIT 1")

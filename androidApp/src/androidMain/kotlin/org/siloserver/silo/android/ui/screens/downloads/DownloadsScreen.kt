@@ -36,7 +36,6 @@ import androidx.compose.material.icons.outlined.DownloadForOffline
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.material3.ScaffoldDefaults
@@ -69,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.siloserver.silo.android.downloads.rememberLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import org.siloserver.silo.common.R as CommonR
@@ -99,9 +99,13 @@ fun DownloadsScreen(
     showTopBar: Boolean = false,
     onBackClick: (() -> Unit)? = null,
     contentTopPadding: Dp = 0.dp,
+    onMonitoredClick: () -> Unit = {},
     viewModel: DownloadsViewModel = koinViewModel(),
+    monitoredViewModel: MonitoredSeriesViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val monitored = monitoredViewModel.shown(monitoredViewModel.state.collectAsStateWithLifecycle().value).orEmpty()
+    val canMonitor by monitoredViewModel.canMonitor.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(viewModel, lifecycleOwner) {
@@ -168,10 +172,11 @@ fun DownloadsScreen(
                     ),
                 )
             }
-            state.isEmpty && state.subscriptions.isEmpty() -> {
+            state.isEmpty && monitored.isEmpty() -> {
                 val online = rememberOnlineState()
                 DownloadsEmptyState(
                     isOnline = online,
+                    canMonitor = canMonitor,
                     modifier = Modifier.padding(
                         top = padding.calculateTopPadding() + contentTopPadding,
                     ),
@@ -203,14 +208,6 @@ fun DownloadsScreen(
                         )
                     }
 
-                    item(contentType = "downloads-actions") {
-                        DownloadsActionRow(
-                            hasMonitoredDownloads = state.subscriptions.isNotEmpty(),
-                            isRunningMonitoredDownloads = state.isRunningMonitoredDownloads,
-                            onRunMonitoredDownloads = viewModel::runMonitoredDownloadsNow,
-                        )
-                    }
-
                     if (!state.keepWatchedDownloads && state.reclaimable.isNotEmpty()) {
                         item(contentType = "downloads-reclaim") {
                             ReclaimWatchedCard(
@@ -224,12 +221,11 @@ fun DownloadsScreen(
                         }
                     }
 
-                    item(contentType = "downloads-monitored") {
-                        MonitoredDownloadsCard(
-                            subscriptions = state.subscriptions,
-                            isRunning = state.isRunningMonitoredDownloads,
-                            onRunNow = viewModel::runMonitoredDownloadsNow,
-                        )
+                    // An existing monitor stays reachable where the server no longer offers new ones.
+                    if (!isSelecting && (canMonitor || monitored.isNotEmpty())) {
+                        item(contentType = "downloads-monitored") {
+                            MonitoredEntryRow(monitored, onMonitoredClick)
+                        }
                     }
 
                     renderNeedsAttention(
@@ -262,6 +258,7 @@ fun DownloadsScreen(
                     state.sections.forEach { section ->
                         renderSection(
                             section = section,
+                            monitoredSeriesIds = monitored.mapTo(mutableSetOf()) { it.monitor.seriesId },
                             onItemClick = onItemClick,
                             onReadEbook = { item -> onReadEbook(item.contentId, item.fileId) },
                             onOpenExternalDownload = { item ->
@@ -490,32 +487,6 @@ private fun DownloadsSelectBar(
     }
 }
 
-@Composable
-private fun DownloadsActionRow(
-    hasMonitoredDownloads: Boolean,
-    isRunningMonitoredDownloads: Boolean,
-    onRunMonitoredDownloads: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        OutlinedButton(
-            onClick = onRunMonitoredDownloads,
-            enabled = hasMonitoredDownloads && !isRunningMonitoredDownloads,
-            modifier = Modifier.weight(1f),
-        ) {
-            Text(
-                stringResource(
-                    if (isRunningMonitoredDownloads) CommonR.string.downloads_monitored_checking else CommonR.string.downloads_monitored_checkAll,
-                ),
-            )
-        }
-    }
-}
-
 /** "Free up 5.2 GB / 3 watched", and Review to choose what goes. */
 @Composable
 private fun ReclaimWatchedCard(items: List<DownloadItem>, enabled: Boolean, onReview: () -> Unit) {
@@ -548,74 +519,6 @@ private fun ReclaimWatchedCard(items: List<DownloadItem>, enabled: Boolean, onRe
 }
 
 @Composable
-private fun MonitoredDownloadsCard(
-    subscriptions: List<DownloadSubscriptionUiItem>,
-    isRunning: Boolean,
-    onRunNow: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(CommonR.string.downloads_monitored_title),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 16.sp,
-                )
-                Text(
-                    text = if (subscriptions.isEmpty()) {
-                        stringResource(CommonR.string.downloads_monitored_none)
-                    } else {
-                        pluralStringResource(CommonR.plurals.downloads_monitored_active, subscriptions.size, subscriptions.size)
-                    },
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 13.sp,
-                )
-            }
-            TextButton(
-                onClick = onRunNow,
-                enabled = subscriptions.isNotEmpty() && !isRunning,
-            ) {
-                Text(
-                    stringResource(
-                        if (isRunning) CommonR.string.downloads_monitored_checking else CommonR.string.downloads_monitored_checkNow,
-                    ),
-                )
-            }
-        }
-
-        subscriptions.take(3).forEach { subscription ->
-            Column {
-                Text(
-                    text = subscription.title,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-                Text(
-                    text = subscription.lastError ?: subscription.subtitle,
-                    color = if (subscription.lastError == null) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.error
-                    },
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun SectionHeader(label: String) {
     Text(
         text = label.uppercase(),
@@ -638,6 +541,7 @@ private fun SectionHeader(label: String) {
 @Composable
 private fun DownloadsEmptyState(
     isOnline: Boolean,
+    canMonitor: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val icon: ImageVector
@@ -647,7 +551,8 @@ private fun DownloadsEmptyState(
     if (isOnline) {
         icon = Icons.Outlined.DownloadForOffline
         title = stringResource(CommonR.string.downloads_empty_title)
-        subtitle = stringResource(CommonR.string.downloads_empty_body)
+        subtitle = stringResource(CommonR.string.downloads_empty_body) +
+            if (canMonitor) " " + stringResource(CommonR.string.downloads_manager_emptyMonitorHintTap) else ""
         accent = MaterialTheme.colorScheme.primary
     } else {
         icon = Icons.Outlined.CloudOff

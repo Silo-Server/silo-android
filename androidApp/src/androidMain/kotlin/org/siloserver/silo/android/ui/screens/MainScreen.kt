@@ -360,10 +360,13 @@ fun MainScreen(
             profileId = activeEntry?.profileId ?: headerState.activeProfile?.id,
         )
     }
-    val visibleTabs = remember(mediaCapabilities, downloadRecords, activeScopeLocalBytes) {
+    val monitoredSeries by koinInject<org.siloserver.silo.common.downloads.SeriesMonitors>().monitors.collectAsState(initial = emptyList())
+    val visibleTabs = remember(mediaCapabilities, downloadRecords, activeScopeLocalBytes, monitoredSeries.size) {
         val hasAnyDownload = shouldShowDownloadsTab(
             serverRecordCount = downloadRecords.size,
             activeScopeLocalBytes = activeScopeLocalBytes,
+            // A series that only waits for its next episode has no download yet.
+            monitoredSeriesCount = monitoredSeries.size,
         )
         visibleMobileTabs(
             capabilities = mediaCapabilities,
@@ -738,6 +741,7 @@ fun MainScreen(
                             onReadEbook = { contentId, fileId ->
                                 navController.navigate(Route.BookReader(contentId, fileId).route)
                             },
+                            onMonitoredClick = { navController.navigate(Route.MonitoredSeries.route) },
                             contentTopPadding = tabContentTop,
                         )
                     }

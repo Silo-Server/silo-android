@@ -19,7 +19,7 @@ import kotlinx.serialization.json.longOrNull
 /**
  * Maps between the on-the-wire-ish [DownloadSidecar] (the download's full local
  * picture) and the Room [DownloadEntity] projection. Chapters serialize to a JSON
- * column (no TypeConverter). `batchId`/`deliveryFormat`/`targetBitrateKbps` on
+ * column (no TypeConverter). `deliveryFormat`/`targetBitrateKbps` on
  * [DownloadRecord] have no entity column and aren't read anywhere in the
  * download/playback paths, so they round-trip as null.
  *
@@ -74,6 +74,7 @@ fun DownloadSidecar.toEntity(serverId: String, accountId: String, profileId: Str
         chaptersJson = chapters?.let { mappingJson.encodeToString(it) },
         resumeValidator = resumeValidator,
         failureCode = failureCode,
+        batchId = record.batchId,
         status = record.status,
         kind = record.kind,
         fileSize = record.fileSize,
@@ -97,7 +98,7 @@ fun DownloadEntity.toSidecar(): DownloadSidecar {
             id = recordId,
             contentId = contentId,
             episodeId = null,
-            batchId = null,
+            batchId = batchId,
             mediaFileId = mediaFileId,
             fileSize = fileSize,
             bytesSent = bytesSent,

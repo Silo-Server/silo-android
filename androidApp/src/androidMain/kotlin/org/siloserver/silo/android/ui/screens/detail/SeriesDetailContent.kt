@@ -124,6 +124,10 @@ fun SeriesDetailContent(
     onSimilarItemClick: (String) -> Unit,
     onPlayExtra: (ItemExtra) -> Unit = {},
     onSeriesDownloadClick: (() -> Unit)? = null,
+    /** Opens the monitoring options; null where the series can't be monitored. */
+    onMonitorClick: (() -> Unit)? = null,
+    /** The monitored series' status line; it draws nothing for any other series. */
+    monitorBanner: @Composable () -> Unit = {},
     onEpisodeDownloadClick: (() -> Unit)? = null,
     episodeDownloadState: DetailDownloadState = DetailDownloadState(),
     downloadOffer: DetailDownloadOffer = DetailDownloadOffer.Available,
@@ -575,7 +579,8 @@ fun SeriesDetailContent(
                     downloadSlot = if (downloadOffer == DetailDownloadOffer.Restricted) {
                         { DownloadUnavailableButton() }
                     } else if (
-                        onSeriesDownloadClick != null || onEpisodeDownloadClick != null || downloadOffer == DetailDownloadOffer.Loading
+                        onSeriesDownloadClick != null || onEpisodeDownloadClick != null || onMonitorClick != null ||
+                        downloadOffer == DetailDownloadOffer.Loading
                     ) {
                         {
                             var showDownloadMenu by remember { mutableStateOf(false) }
@@ -596,6 +601,7 @@ fun SeriesDetailContent(
                                             onEpisodeDownloadClick,
                                             downloadableSelectedSeason,
                                             onSeriesDownloadClick,
+                                            onMonitorClick,
                                         )
                                         // A viewer who may not download any more still manages the episode that is here.
                                         val managesEpisode = onEpisodeDownloadClick != null && episodeDownloadActions != null &&
@@ -603,7 +609,7 @@ fun SeriesDetailContent(
                                         if (choices.size > 1 || managesEpisode) {
                                             showDownloadMenu = true
                                         } else {
-                                            (onEpisodeDownloadClick ?: onSeriesDownloadClick)?.invoke()
+                                            (onEpisodeDownloadClick ?: onSeriesDownloadClick ?: onMonitorClick)?.invoke()
                                         }
                                     },
                                 )
@@ -658,6 +664,15 @@ fun SeriesDetailContent(
                                             },
                                         )
                                     }
+                                    if (onMonitorClick != null) {
+                                        SiloDropdownMenuItem(
+                                            text = { Text(stringResource(CommonR.string.downloads_seriesSheet_monitor)) },
+                                            onClick = {
+                                                showDownloadMenu = false
+                                                onMonitorClick()
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -667,6 +682,7 @@ fun SeriesDetailContent(
                     downloadPhase = if (onEpisodeDownloadClick != null) episodeDownloadState.phase else seriesDownloadState.phase,
                 )
                 TrailerFetchStatusPill(trailerFetch)
+                monitorBanner()
             }
         }
 

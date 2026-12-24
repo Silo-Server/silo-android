@@ -37,7 +37,7 @@ interface ServerPurgeDao {
      */
     @Query(
         "SELECT DISTINCT serverId FROM downloads " +
-            "UNION SELECT DISTINCT serverId FROM download_subscriptions " +
+            "UNION SELECT DISTINCT serverId FROM series_monitors " +
             "UNION SELECT DISTINCT serverId FROM download_deletions " +
             "UNION SELECT DISTINCT serverId FROM dirty_operations " +
             "UNION SELECT DISTINCT serverId FROM content_item_state " +
@@ -57,7 +57,7 @@ interface ServerPurgeDao {
      */
     @Query(
         "SELECT DISTINCT serverId, accountId FROM downloads WHERE accountId != '' " +
-            "UNION SELECT DISTINCT serverId, accountId FROM download_subscriptions WHERE accountId != '' " +
+            "UNION SELECT DISTINCT serverId, accountId FROM series_monitors WHERE accountId != '' " +
             "UNION SELECT DISTINCT serverId, accountId FROM download_deletions WHERE accountId != '' " +
             "UNION SELECT DISTINCT serverId, accountId FROM dirty_operations WHERE accountId != '' " +
             "AND state != 'legacy_membership_quarantined' " +
@@ -83,8 +83,8 @@ interface ServerPurgeDao {
     @Query("DELETE FROM downloads WHERE serverId = :serverId")
     suspend fun deleteDownloads(serverId: String)
 
-    @Query("DELETE FROM download_subscriptions WHERE serverId = :serverId")
-    suspend fun deleteDownloadSubscriptions(serverId: String)
+    @Query("DELETE FROM series_monitors WHERE serverId = :serverId")
+    suspend fun deleteSeriesMonitors(serverId: String)
 
     @Query("DELETE FROM download_deletions WHERE serverId = :serverId")
     suspend fun deleteDownloadDeletions(serverId: String)
@@ -107,7 +107,7 @@ interface ServerPurgeDao {
     @Transaction
     suspend fun deleteAllRowsForServer(serverId: String) {
         deleteDownloads(serverId)
-        deleteDownloadSubscriptions(serverId)
+        deleteSeriesMonitors(serverId)
         deleteDownloadDeletions(serverId)
         deleteDirtyOperations(serverId)
         deleteContentItemState(serverId)
@@ -121,8 +121,8 @@ interface ServerPurgeDao {
     @Query("DELETE FROM downloads WHERE serverId = :serverId AND accountId = :accountId")
     suspend fun deleteAccountDownloads(serverId: String, accountId: String)
 
-    @Query("DELETE FROM download_subscriptions WHERE serverId = :serverId AND accountId = :accountId")
-    suspend fun deleteAccountDownloadSubscriptions(serverId: String, accountId: String)
+    @Query("DELETE FROM series_monitors WHERE serverId = :serverId AND accountId = :accountId")
+    suspend fun deleteAccountSeriesMonitors(serverId: String, accountId: String)
 
     @Query("DELETE FROM download_deletions WHERE serverId = :serverId AND accountId = :accountId")
     suspend fun deleteAccountDownloadDeletions(serverId: String, accountId: String)
@@ -150,7 +150,7 @@ interface ServerPurgeDao {
     suspend fun deleteAllRowsForAccount(serverId: String, accountId: String) {
         require(accountId.isNotEmpty()) { "Rows written before accounts existed are purged with their server" }
         deleteAccountDownloads(serverId, accountId)
-        deleteAccountDownloadSubscriptions(serverId, accountId)
+        deleteAccountSeriesMonitors(serverId, accountId)
         deleteAccountDownloadDeletions(serverId, accountId)
         deleteAccountDirtyOperations(serverId, accountId)
         deleteAccountContentItemState(serverId, accountId)
@@ -168,8 +168,8 @@ interface ServerPurgeDao {
     @Query("UPDATE OR IGNORE downloads SET accountId = :accountId WHERE serverId = :serverId AND accountId = ''")
     suspend fun adoptDownloads(serverId: String, accountId: String)
 
-    @Query("UPDATE OR IGNORE download_subscriptions SET accountId = :accountId WHERE serverId = :serverId AND accountId = ''")
-    suspend fun adoptDownloadSubscriptions(serverId: String, accountId: String)
+    @Query("UPDATE OR IGNORE series_monitors SET accountId = :accountId WHERE serverId = :serverId AND accountId = ''")
+    suspend fun adoptSeriesMonitors(serverId: String, accountId: String)
 
     @Query("UPDATE OR IGNORE download_deletions SET accountId = :accountId WHERE serverId = :serverId AND accountId = ''")
     suspend fun adoptDownloadDeletions(serverId: String, accountId: String)
@@ -214,7 +214,7 @@ interface ServerPurgeDao {
     suspend fun adoptLegacyRows(serverId: String, accountId: String) {
         require(accountId.isNotEmpty())
         adoptDownloads(serverId, accountId)
-        adoptDownloadSubscriptions(serverId, accountId)
+        adoptSeriesMonitors(serverId, accountId)
         adoptDownloadDeletions(serverId, accountId)
         adoptDirtyOperations(serverId, accountId)
         adoptContentItemState(serverId, accountId)

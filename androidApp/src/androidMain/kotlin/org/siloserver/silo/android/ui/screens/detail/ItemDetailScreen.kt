@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -1030,8 +1031,30 @@ fun ItemDetailScreen(
                                 ),
                             )
                         }
+                        val monitor by org.siloserver.silo.android.ui.screens.downloads.seriesMonitorViewModel(detail.contentId)
+                            .uiState.collectAsState()
+                        var showMonitor by rememberSaveable(detail.contentId) { mutableStateOf(false) }
+                        if (showMonitor) {
+                            org.siloserver.silo.android.ui.screens.downloads.SeriesMonitorSheet(
+                                seriesId = detail.contentId,
+                                seriesTitle = detail.title,
+                                onDismiss = { showMonitor = false },
+                            )
+                        }
                         SeriesDetailContent(
                             trailerFetch = state.trailerFetch,
+                            onMonitorClick = if (monitor.offersMonitor) {
+                                { runDownloadAction { showMonitor = true } }
+                            } else {
+                                null
+                            },
+                            monitorBanner = {
+                                org.siloserver.silo.android.ui.screens.downloads.SeriesMonitorBanner(
+                                    seriesId = detail.contentId,
+                                    onOpen = { runDownloadAction { showMonitor = true } },
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            },
                             onFindTrailers = viewModel::findTrailers,
                             onCollectionsChanged = viewModel::refreshCollections,
                             libraryId = libraryId,
