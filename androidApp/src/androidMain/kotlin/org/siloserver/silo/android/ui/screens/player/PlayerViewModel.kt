@@ -2290,8 +2290,9 @@ class PlayerViewModel(
                 // detail fetch but tolerate failure. A Watch Party always
                 // streams the room's file, so it never plays a download.
                 // While the server is known to be down, any saved copy beats
-                // an error, whatever the viewer picked before it went.
-                val serverDown = !serverReachabilityMonitor.state.value.canUseServer
+                // an error, whatever the viewer picked before it went. A 404
+                // renewal has just heard from the server, so it is not down.
+                val serverDown = recoveryStartParams == null && !serverReachabilityMonitor.state.value.canUseServer
                 val triesDownload = room == null && !streamsOnly && (serverDown || chosenSource != PlaySource.Stream)
                 val localPlaybackStarted = triesDownload && tryLocalPlayback(
                     contentId = contentId,
