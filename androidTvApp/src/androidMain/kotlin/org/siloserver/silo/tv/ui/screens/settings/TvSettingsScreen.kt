@@ -3007,6 +3007,15 @@ private fun SettingsAccountRow(
     }
 }
 
+/** Shows [caption] in the bottom bar while the row has focus, and follows it when it changes there. */
+@Composable
+private fun ReportRowCaption(isFocused: Boolean, caption: String?) {
+    val reportCaption = LocalTvSettingsCaptionReporter.current
+    LaunchedEffect(isFocused, caption) {
+        if (isFocused) reportCaption(caption)
+    }
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 internal fun SettingsValueRow(
@@ -3022,8 +3031,7 @@ internal fun SettingsValueRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
-    val reportCaption = LocalTvSettingsCaptionReporter.current
-    val latestCaption by rememberUpdatedState(caption)
+    ReportRowCaption(isFocused, caption)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -3040,7 +3048,6 @@ internal fun SettingsValueRow(
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)
-                    reportCaption(latestCaption)
                 }
             },
     ) {
@@ -3101,8 +3108,7 @@ internal fun SettingsActionRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
-    val reportCaption = LocalTvSettingsCaptionReporter.current
-    val latestCaption by rememberUpdatedState(caption)
+    ReportRowCaption(isFocused, caption)
     Surface(
         onClick = onClick,
         enabled = enabled,
@@ -3119,7 +3125,6 @@ internal fun SettingsActionRow(
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)
-                    reportCaption(latestCaption)
                 }
             },
     ) {
@@ -3168,10 +3173,7 @@ internal fun SettingsToggleRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
-    val reportCaption = LocalTvSettingsCaptionReporter.current
-    LaunchedEffect(isFocused, caption) {
-        if (isFocused) reportCaption(caption)
-    }
+    ReportRowCaption(isFocused, caption)
     Surface(
         onClick = { onCheckedChange(!checked) },
         enabled = enabled,
@@ -3242,8 +3244,7 @@ private fun <T> TvSettingsSegmentedRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
-    val reportCaption = LocalTvSettingsCaptionReporter.current
-    val latestCaption by rememberUpdatedState(caption)
+    ReportRowCaption(isFocused, caption)
     val selectedIndex = options.indexOfFirst { it.first == selected }.coerceAtLeast(0)
 
     val currentValue = options.firstOrNull { it.first == selected }?.second.orEmpty()
@@ -3267,7 +3268,6 @@ private fun <T> TvSettingsSegmentedRow(
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)
-                    reportCaption(latestCaption)
                 }
             },
     ) {
@@ -3355,8 +3355,7 @@ private fun TvSettingsColorSwatchRow(
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()
     val reportDetailFocus = LocalSettingsDetailFocusReporter.current
-    val reportCaption = LocalTvSettingsCaptionReporter.current
-    val latestCaption by rememberUpdatedState(caption)
+    ReportRowCaption(isFocused, caption)
 
     val currentValue = caption ?: selectedHex
     Surface(
@@ -3374,7 +3373,6 @@ private fun TvSettingsColorSwatchRow(
             .onFocusChanged {
                 if (it.isFocused) {
                     reportDetailFocus(true)
-                    reportCaption(latestCaption)
                 }
             },
     ) {
