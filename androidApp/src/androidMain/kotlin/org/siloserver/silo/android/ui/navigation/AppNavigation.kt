@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import org.siloserver.silo.android.ui.components.LocalDownloadedContentIds
+import org.siloserver.silo.android.ui.components.rememberDownloadedContentIds
 import org.siloserver.silo.android.ui.components.LoadingIndicator
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -147,6 +149,7 @@ import org.siloserver.silo.android.ui.screens.personal.HistoryScreen
 import org.siloserver.silo.android.ui.screens.personal.PersonalListsScreen
 import org.siloserver.silo.android.ui.screens.personal.WatchlistScreen
 import org.siloserver.silo.android.ui.screens.player.MobilePlayerRouteTarget
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import org.siloserver.silo.android.ui.screens.player.PlayerScreen
 import org.siloserver.silo.android.ui.screens.player.PlayerViewModel
 import org.siloserver.silo.android.ui.screens.profiles.CreateProfileScreen
@@ -1048,6 +1051,7 @@ fun AppNavigation(
         LocalAudiobookSession provides audiobookSession,
         LocalTabBarMotion provides tabBarMotion,
         LocalGlassBackdrop provides glassBackdrop,
+        LocalDownloadedContentIds provides rememberDownloadedContentIds(),
     ) {
     // Menus open in their own window over this one, and their glass samples it.
     // It is only captured while a menu is open.
@@ -2235,7 +2239,7 @@ fun AppNavigation(
                 openingArtworkThumbhash = openingArtworkThumbhash,
                 onBackClick = { navController.popBackStack() },
                 onPlayClick = {
-                        contentId, fileId, versionChosen, audioTrackIndex, subtitleTrackIndex, resumePositionSeconds ->
+                        contentId, fileId, versionChosen, audioTrackIndex, subtitleTrackIndex, resumePositionSeconds, source ->
                     val launchedRemotely = siloCastController.launchOnConnectedTarget(
                         SiloCastPlaybackRequest(
                             contentId = contentId,
@@ -2257,6 +2261,7 @@ fun AppNavigation(
                                 contentId = contentId,
                                 fileId = fileId,
                                 versionChosen = versionChosen,
+                                source = source,
                                 audioTrackIndex = audioTrackIndex,
                                 subtitleTrackIndex = subtitleTrackIndex,
                                 resumePositionSeconds = resumePositionSeconds,
@@ -2533,6 +2538,11 @@ fun AppNavigation(
                     nullable = true
                     defaultValue = null
                 },
+                navArgument("playSource") {
+                    type = NavType.StringType
+                    nullable = true
+                    defaultValue = null
+                },
             ),
         ) { backStackEntry ->
             val commandId = backStackEntry.savedStateHandle.get<String>("remote_command")
@@ -2564,6 +2574,7 @@ fun AppNavigation(
                 contentId = backStackEntry.arguments?.getString("contentId") ?: "",
                 initialFileId = backStackEntry.arguments?.getString("fileId")?.toIntOrNull(),
                 initialVersionChosen = backStackEntry.arguments?.getString("versionChosen") == "true",
+                source = PlaySource.fromWire(backStackEntry.arguments?.getString("playSource")),
                 initialQuality = VideoPlayerRouteArgs.normalizeQuality(
                     backStackEntry.arguments?.getString("quality"),
                 ),
@@ -2649,6 +2660,7 @@ fun AppNavigation(
     }
     }
     val membershipRepository: org.siloserver.silo.repository.PersonalDataRepository = koinInject()
+    org.siloserver.silo.common.ui.FailedChangeToasts(membershipRepository, koinInject())
     org.siloserver.silo.common.ui.MembershipNoticeHost(
         actions = membershipRepository.memberships,
         deferred = currentEntry?.destination?.route == Route.Player.ROUTE ||

@@ -628,6 +628,7 @@ data class PlaybackSourceDescriptorV3(
     /** The source file's bitrate; 0 when the server did not report it. */
     @SerialName("bitrate_kbps") val bitrateKbps: Int = 0,
     @SerialName("dynamic_range") val dynamicRange: String? = null,
+    @SerialName("dolby_vision_profile") val dolbyVisionProfile: Int? = null,
     @SerialName("audio_codec") val audioCodec: String? = null,
     @SerialName("letterbox_top_fraction") val letterboxTopFraction: Double = 0.0,
     @SerialName("letterbox_bottom_fraction") val letterboxBottomFraction: Double = 0.0,

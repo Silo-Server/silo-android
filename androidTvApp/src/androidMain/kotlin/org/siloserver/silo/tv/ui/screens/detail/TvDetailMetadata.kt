@@ -14,6 +14,8 @@ import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.selectedMediaRuntimeMinutes
 import org.siloserver.silo.model.catalog.titleRatings
+import org.siloserver.silo.player.isDolbyVision
+import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.tv.ui.components.TvHeroFactToken
 import java.time.Instant
 import java.time.LocalDate
@@ -205,9 +207,9 @@ internal object TvDetailMetadata {
         val tokens = mutableListOf<TvHeroFactToken>()
         resolutionLabel(version.resolution)?.let { tokens += TvHeroFactToken.Chip(it) }
         when {
-            TvPlaybackFormatting.isDolbyVision(version) ->
+            version.isDolbyVision() ->
                 tokens += TvHeroFactToken.Chip("DOLBY VISION")
-            TvPlaybackFormatting.isHdr(version) ->
+            version.isHdr() ->
                 tokens += TvHeroFactToken.Chip("HDR")
         }
         primaryAudioLabel(version)?.let { tokens += TvHeroFactToken.Chip(it) }

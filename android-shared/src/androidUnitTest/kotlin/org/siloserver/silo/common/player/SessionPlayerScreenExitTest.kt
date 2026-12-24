@@ -83,6 +83,42 @@ class SessionPlayerScreenExitTest {
         assertEquals(Player.STATE_IDLE, sessionPlayer.playbackState)
     }
 
+    private fun Media3VideoPlaybackBackend.hears(playWhenReady: Boolean, hasMounted: Boolean = true) =
+        reportsOwnPlayWhenReady(sessionPlayer, playWhenReady, hasMounted, activeMountInstanceId)
+
+    @Test
+    fun `a successor that has not mounted yet ignores the replaced screen's stop`() {
+        val replaced = screen()
+        replaced.mountTitle("a")
+        val successor = screen()
+        // Its backend starts from the mount it found, so the id alone would match.
+        assertEquals(replaced.activeMountInstanceId, successor.activeMountInstanceId)
+
+        sessionPlayer.pause()
+        assertFalse(successor.hears(playWhenReady = false, hasMounted = false))
+
+        replaced.exit()
+        assertFalse(successor.hears(playWhenReady = false, hasMounted = false))
+
+        // The report can also arrive once the successor's own stream is on.
+        successor.mountTitle("b")
+        assertFalse(successor.hears(playWhenReady = false))
+        assertPlaying(successor)
+    }
+
+    @Test
+    fun `a pause of the screen's own stream counts, also while the same title reloads`() {
+        val only = screen()
+        only.mountTitle("a")
+        sessionPlayer.pause()
+        assertTrue(only.hears(playWhenReady = false))
+
+        only.mountTitle("a", quality = "720p")
+        assertFalse(only.hears(playWhenReady = false))
+        sessionPlayer.pause()
+        assertTrue(only.hears(playWhenReady = false))
+    }
+
     @Test
     fun `a screen that refreshed its stream knows the new mount as its own and stops it on exit`() {
         val only = screen()

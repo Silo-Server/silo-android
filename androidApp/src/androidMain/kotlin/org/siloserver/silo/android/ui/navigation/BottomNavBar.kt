@@ -101,7 +101,10 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
 import org.siloserver.silo.android.ui.components.GlassSelection
 import org.siloserver.silo.android.ui.components.SiloGlassCapsule
 import org.siloserver.silo.android.ui.components.outset
@@ -153,6 +156,21 @@ fun ReportBottomNavPageTop(state: ScrollableState) {
         snapshotFlow { state.canScrollBackward }
             .drop(1)
             .collect { canScrollBackward -> if (!canScrollBackward) scrolledToTop() }
+    }
+}
+
+/** Taps on the tab already on screen; the page answers them with [OnTabReselected]. */
+val LocalTabReselections = staticCompositionLocalOf<Flow<Unit>> { emptyFlow() }
+
+/** Runs [scrollToTop] each time the viewer taps the tab they are already on. */
+@Composable
+fun OnTabReselected(scrollToTop: suspend () -> Unit) {
+    val reselections = LocalTabReselections.current
+    val currentScrollToTop by rememberUpdatedState(scrollToTop)
+    LaunchedEffect(reselections) {
+        // Latest, because a drag that interrupts the scroll cancels only that
+        // scroll here; a plain collect would stop listening for good.
+        reselections.collectLatest { currentScrollToTop() }
     }
 }
 
@@ -682,6 +700,7 @@ private fun TabCapsule(
                                 var position = geometry.positionAt(down.position.x)
                                 // Stays null when the system cancels the touch.
                                 var chosen: Tab? = null
+                                var leftCurrentTab = false
                                 motion.hold(position)
                                 try {
                                     while (true) {
@@ -689,6 +708,7 @@ private fun TabCapsule(
                                             .changes.firstOrNull { it.id == down.id } ?: break
                                         if (change.isConsumed) break
                                         change.consume()
+                                        if (tabs[position.roundToInt()] != latestCurrentTab) leftCurrentTab = true
                                         if (change.changedToUpIgnoreConsumed()) {
                                             chosen = tabs[position.roundToInt()]
                                             break
@@ -699,7 +719,10 @@ private fun TabCapsule(
                                 } finally {
                                     motion.release(tabs.indexOf(chosen ?: latestCurrentTab).coerceAtLeast(0))
                                 }
-                                chosen?.let { latestOnTabSelected(it) }
+                                // Dragging back to the current tab backs out of a
+                                // switch; it is not a tap on that tab.
+                                chosen?.takeUnless { it == latestCurrentTab && leftCurrentTab }
+                                    ?.let { latestOnTabSelected(it) }
                             }
                         },
                 )

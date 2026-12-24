@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.ui.screens.player
 
+import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.diagnostics.DiagnosticsPlaybackLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsSeekEvent
@@ -40,6 +41,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.tv.data.preferences.PlaybackQuality
+import org.siloserver.silo.common.player.MissingSessionRenewal
 import org.siloserver.silo.common.player.PlaybackAnalyticsListener
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackSessionLifecycle
@@ -175,6 +177,7 @@ import org.siloserver.silo.model.playback.videoQualityPreference
 import org.siloserver.silo.model.playback.deliveredAs
 import org.siloserver.silo.model.playback.playsAs
 import org.siloserver.silo.playback.PlaybackMarkersUpdate
+import org.siloserver.silo.playback.RemoteCommandNotice
 import org.siloserver.silo.playback.PlaybackSubtitleReady
 import org.siloserver.silo.playback.PlaybackSubtitleTimingChanged
 import org.siloserver.silo.playback.PlaybackSubtitleSyncUpdated
@@ -846,6 +849,8 @@ data class RemoteMessage(
     val durationMs: Long = 5_000L,
     /** When set, the toast shows this catalog string; [text] keeps the English. */
     @StringRes val textRes: Int? = null,
+    /** A remote command's titled notice, shown instead of [text]. */
+    val notice: RemoteCommandNotice? = null,
 )
 
 /** The resolved next episode for auto-advance / "Up next". */
@@ -1402,6 +1407,7 @@ class TvPlayerViewModel(
         val title: String = "",
         val seriesTitle: String? = null,
         val year: Int? = null,
+        val overview: String? = null,
         val contentType: String? = null,
         /**
          * Artwork URL for Now Playing lock-screen / Bluetooth / Wear surfaces.
@@ -1808,6 +1814,9 @@ class TvPlayerViewModel(
     /** `replacement_required` starts a new attempt once per failure. */
     private val replacementRestarts = org.siloserver.silo.common.player.ReplacementRestartGate()
 
+    /** The same rule for a session the server no longer has; see [replaceMissingSession]. */
+    private val missingSessionRenewals = org.siloserver.silo.common.player.ReplacementRestartGate()
+
     /** A Silo Direct `replan` action waiting for this screen's recovery may get it now that its work ended. */
     private fun Job.endsDirectRecoveryWait(): Job = apply {
         invokeOnCompletion { playbackSessionManager.directRecoveryMayStart() }
@@ -1882,8 +1891,11 @@ class TvPlayerViewModel(
      * per-item subtitle preference is held back here. An automatic pick must
      * never be written back as though the viewer had made it; the next explicit
      * selection clears this and persists normally.
+     *
+     * Off until a plan arrives, then the plan's own subtitle until the tracks
+     * land: leaving before anything was decided is not a pick either.
      */
-    private var autoSelectedSubtitleIdentity: SubtitleIdentity? = null
+    private var autoSelectedSubtitleIdentity: SubtitleIdentity? = SubtitleIdentity.Off
 
     /** True from issuing an automatic selection until the adapter commits it. */
     private var autoSubtitleSelectionInFlight = false
@@ -2617,22 +2629,7 @@ class TvPlayerViewModel(
             }
         }
         viewModelScope.launch {
-            sessionLifecycle.missingSessionEvents.collect { renewal ->
-                val state = _uiState.value
-                if (
-                    state.error != TvPlayerErrors.DAMAGED_VIDEO &&
-                    state.sessionId == renewal.staleSessionId &&
-                    renewal.startParams.contentId == contentId
-                ) {
-                    loadContent(
-                        startPositionOverride = renewal.positionSeconds,
-                        preferredFileIdOverride = renewal.startParams.fileId,
-                        recoveryStartParams = renewal.startParams,
-                        suppressResumeRewind = true,
-                        preservePaused = state.isPaused,
-                    )
-                }
-            }
+            sessionLifecycle.missingSessionEvents.collect(::replaceMissingSession)
         }
         viewModelScope.launch {
             capabilityDetector.outputRouteGeneration.drop(1).collect {
@@ -2723,7 +2720,6 @@ class TvPlayerViewModel(
                     backendDisplayName = capabilities.displayName,
                     backendRoute = capabilities.route.displayName,
                     subtitleRendering = capabilities.subtitleRendering.name,
-                    hardContainers = if (capabilities.supportsHardContainers) "Yes" else "No",
                 ),
             )
         }
@@ -3311,7 +3307,6 @@ class TvPlayerViewModel(
         // own file: an earlier automatic Off left text disabled, and only a new
         // decision mounts the subtitle this plan commits.
         autoTextSubtitleSelectionAttempted = false
-        autoSelectedSubtitleIdentity = null
         autoSubtitleSelectionInFlight = false
         // Cleared here and raised only if the carried choice actually RESOLVES
         // against this episode's tracks.
@@ -3622,6 +3617,7 @@ class TvPlayerViewModel(
                                 title = result.title,
                                 seriesTitle = result.seriesTitle,
                                 year = result.year,
+                                overview = result.watchDetail?.overview,
                                 contentType = result.contentType,
                                 artworkUrl = result.artworkUrl,
                                 sessionId = result.sessionId,
@@ -3715,6 +3711,9 @@ class TvPlayerViewModel(
                                         catalogOrdinal = plannedAudioOrdinal,
                                     )
                                 }
+                                // A restored preference is a pick the viewer made before.
+                                autoSelectedSubtitleIdentity = committedIdentity
+                                    .takeIf { freshRestore.resolution == null }
                                 subtitleTransactions.resetContent(
                                     context = publishedSubtitleContext,
                                     committedIdentity = committedIdentity,
@@ -4376,7 +4375,7 @@ class TvPlayerViewModel(
                         state.sessionId?.let(::stopDirectUnavailable)
                     } else if (serverEnd != null) {
                         leaveServerEndedSession(serverEnd)
-                    } else {
+                    } else if (keepsPlayingAfterFailedReplan(classification) || !renewIfSessionMissing(result)) {
                         onReplanRequestFailed(classification, notice, result.message)
                     }
                 }
@@ -4409,6 +4408,74 @@ class TvPlayerViewModel(
     }
 
     /**
+     * Recovery found the server no longer has this session, after a restart or
+     * a long pause: it is replaced as when the progress report finds that
+     * first ([replaceMissingSession]).
+     */
+    private fun renewIfSessionMissing(result: ApiResult.Error): Boolean {
+        val sessionId = _uiState.value.sessionId ?: return false
+        if (!sessionLifecycle.isSessionMissing(sessionId, result)) return false
+        Log.i(TAG, "recovery found the session missing; renewing it")
+        sessionLifecycle.renewMissingSession(sessionId)
+        return true
+    }
+
+    /**
+     * Starts a new session for the one on screen, which the server no longer
+     * has, at the viewer's latest seek or where playback is, with the audio
+     * they confirmed. Once until something plays, so a title whose sessions
+     * keep vanishing ends in the error. Nothing stops the old one
+     * ([PlaybackSessionManager.dropLostSession]).
+     */
+    private fun replaceMissingSession(renewal: MissingSessionRenewal) {
+        val state = _uiState.value
+        val params = renewal.startParams
+        if (state.error == TvPlayerErrors.DAMAGED_VIDEO || state.sessionId != renewal.staleSessionId ||
+            params.contentId != contentId
+        ) {
+            return
+        }
+        if (!missingSessionRenewals.take(params.contentId)) {
+            Log.w(TAG, "the new session is missing too, before it played")
+            lastAdoptedSessionId = null
+            _uiState.update {
+                it.copy(
+                    error = PLAYBACK_FAILED_MESSAGE,
+                    isLoading = false,
+                    isBuffering = false,
+                    isPlaying = false,
+                    isPaused = true,
+                    sessionId = null,
+                    playMethod = null,
+                    playbackPlan = null,
+                    delivery = null,
+                    streamUrl = null,
+                )
+            }
+            // Only this app's own state is left to clear.
+            sessionLifecycle.stopAsync(expectedSessionId = renewal.staleSessionId)
+            return
+        }
+        // Audio switched on the player itself never reached the session's own parameters.
+        val confirmedAudio = state.desiredAudioOrdinal
+            ?.takeIf { state.desiredAudioConfirmed && (state.selectedFileId ?: state.mediaFileId) == params.fileId }
+        loadContent(
+            startPositionOverride = activeSeekTargetSec ?: state.position,
+            preferredFileIdOverride = params.fileId,
+            recoveryStartParams = params.copy(audioTrackIndex = confirmedAudio ?: params.audioTrackIndex),
+            suppressResumeRewind = true,
+            // The server has just answered; the reachability check may still call it away after an outage.
+            force = true,
+            preservePaused = state.isPaused,
+        )
+    }
+
+    /** The stream on screen still plays after a replan of this kind fails. */
+    private fun keepsPlayingAfterFailedReplan(classification: String): Boolean =
+        classification in PlaybackSessionManager.USER_INVALIDATION_CLASSIFICATIONS ||
+            classification in SUBTITLE_SELECTION_FAILURE_CLASSIFICATIONS
+
+    /**
      * A replan HTTP failure is only fatal when the replan was recovering a
      * broken route. For a user track/quality/route change the old route is
      * still mounted and healthy, so a benign 409 or a network blip must not
@@ -4421,9 +4488,7 @@ class TvPlayerViewModel(
         /** The request got no response. */
         unreachable: Boolean = false,
     ) {
-        if (classification in PlaybackSessionManager.USER_INVALIDATION_CLASSIFICATIONS ||
-            classification in SUBTITLE_SELECTION_FAILURE_CLASSIFICATIONS
-        ) {
+        if (keepsPlayingAfterFailedReplan(classification)) {
             Log.w(TAG, "Invalidation replan failed ($classification): $detail")
             _uiState.update { it.copy(isLoading = false, isBuffering = false) }
         } else {
@@ -4449,6 +4514,18 @@ class TvPlayerViewModel(
         "flac" -> androidx.media3.common.MimeTypes.AUDIO_FLAC
         "opus" -> androidx.media3.common.MimeTypes.AUDIO_OPUS
         else -> this?.takeIf { it.startsWith("audio/") }
+    }
+
+    /**
+     * Whether the subtitle that plays was decided by Auto, not by the viewer. A title moved
+     * here from another screen names its subtitle without saying who chose it, so it counts
+     * as automatic until the viewer picks one here.
+     */
+    private fun playsAutomaticSubtitle(state: UiState): Boolean {
+        val movedHere = launchArgs.remotePlayback
+            ?.let { it.contentId == state.contentId && !it.subtitlePicked } == true
+        return (!manualSubtitleSelectionApplied || movedHere) &&
+            autoSelectedSubtitleIdentity?.playsAs(state.committedSubtitleIdentity) == true
     }
 
     internal fun selectedSubtitleTrackIndex(state: UiState): Int? {
@@ -4603,7 +4680,11 @@ class TvPlayerViewModel(
     }
 
     fun onPlayingChanged(isPlaying: Boolean) {
-        if (isPlaying) reopenedAfterOutage = false
+        if (isPlaying) {
+            reopenedAfterOutage = false
+            // Audio alone, or behind a locked screen, plays without drawing a frame.
+            missingSessionRenewals.played()
+        }
         _uiState.update { it.copy(isPlaying = isPlaying) }
     }
 
@@ -4626,6 +4707,7 @@ class TvPlayerViewModel(
         damageRecovery.onFrame(_uiState.value.transportMountNonce, renderedFrames)
         hasRenderedFirstFrame = true
         replacementRestarts.played()
+        missingSessionRenewals.played()
         _uiState.update { it.copy(startedContentId = it.contentId) }
         playbackSessionManager.reportFirstVideoFrame(_uiState.value.stats)
         if (nextUpTransitionGate.completeOnFirstFrame(transportMountNonce)) {
@@ -5004,6 +5086,18 @@ class TvPlayerViewModel(
         resetPassOutStreak()
         playIntentRevision++
         _uiState.update { it.copy(isPaused = !it.isPaused) }
+    }
+
+    /**
+     * Playback was paused or resumed outside this screen: an assistant, the
+     * system's media controls, lost audio focus. [byViewer] is a deliberate
+     * press, which counts as one here too.
+     */
+    fun onOutsidePlayPause(paused: Boolean, byViewer: Boolean) {
+        if (_uiState.value.isPaused == paused) return
+        if (byViewer) resetPassOutStreak()
+        playIntentRevision++
+        setPaused(paused)
     }
 
     /**
@@ -5389,6 +5483,8 @@ class TvPlayerViewModel(
                         } else if (result.isDirectUnavailable()) {
                             // A Direct-only device: no recovery over the regular path.
                             before.sessionId?.let(::stopDirectUnavailable)
+                        } else if (renewIfSessionMissing(result)) {
+                            return
                         } else if (result.error == "seek_reanchor_not_supported") {
                             handleSeekRecoveryFailure(
                                 request,
@@ -5502,6 +5598,7 @@ class TvPlayerViewModel(
                     before.sessionId?.let(::stopDirectUnavailable)
                     return
                 }
+                if (renewIfSessionMissing(result)) return
                 val message = if (result.error == "seek_reanchor_not_supported") {
                     TvPlayerErrors.SEEK_UNSUPPORTED
                 } else {
@@ -5933,7 +6030,7 @@ class TvPlayerViewModel(
     fun remoteUnpause() = setPausedByViewer(false)
     fun remoteTogglePlayPause() = onPlayPause()
     fun remoteSeek(positionSeconds: Double) = seekImmediate(positionSeconds)
-    fun remoteStop(notice: String? = null) { _remoteStopRequests.tryEmit(notice?.let(UiText::Raw)) }
+    fun remoteStop(notice: UiText? = null) { _remoteStopRequests.tryEmit(notice) }
 
     /**
      * The server ended this session for good: an administrator stopped it
@@ -5945,8 +6042,13 @@ class TvPlayerViewModel(
         Log.i(TAG, "The server ended this playback session ($end); leaving playback")
         _remoteStopRequests.tryEmit(end.exitNotice)
     }
-    fun remoteDisplayMessage(message: String) {
-        _remoteMessage.value = RemoteMessage(++remoteMessageCounter, message)
+    fun showRemoteNotice(notice: RemoteCommandNotice) {
+        _remoteMessage.value = RemoteMessage(
+            id = ++remoteMessageCounter,
+            text = "",
+            durationMs = notice.seconds * 1_000L,
+            notice = notice,
+        )
     }
     fun clearRemoteMessage() { _remoteMessage.value = null }
 
@@ -5998,12 +6100,8 @@ class TvPlayerViewModel(
         )
         if (identity != null) {
             _pendingRemoteSubtitleIndex.compareAndSet(index, null)
-            subtitleChoiceGeneration += 1
-            rememberSeriesSubtitleChoice(identity)
-            playbackMutationFence.beginReplan()
-            launchSubtitleTransaction(_uiState.value) {
-                subtitleTransactions.select(identity)
-            }
+            // The viewer's pick, as in this TV's own menu.
+            selectSubtitleOption(identity)
         } else {
             _pendingRemoteSubtitleIndex.value = index
         }
@@ -6771,6 +6869,9 @@ class TvPlayerViewModel(
     fun dismissNextUp() {
         if (nextUpTransitionGate.isActive) return
         autoAdvanceHandled = true
+        // Staying wins over a shuffle advance still waiting for the server:
+        // its late answer must not switch playback.
+        shuffleAdvanceJob?.cancel()
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
         _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }
@@ -8430,7 +8531,7 @@ class TvPlayerViewModel(
             val fileId = state.selectedFileId ?: state.mediaFileId
             val currentIsDolbyVision = state.fileVersions
                 .firstOrNull { it.fileId == fileId }
-                ?.let(org.siloserver.silo.tv.ui.screens.detail.TvPlaybackFormatting::isDolbyVision)
+                ?.isDolbyVision()
                 ?: (state.playbackPlan?.claims?.video?.dolbyVision == true)
             if (!currentIsDolbyVision) return@launch
             Log.i(TAG, "dolby_vision_toggle value=$value restart_in_place file_id=$fileId")
@@ -8486,8 +8587,14 @@ class TvPlayerViewModel(
      */
     val dolbyVisionSwitchInFlight: StateFlow<Boolean> = _dolbyVisionSwitchInFlight.asStateFlow()
 
-    fun onSetSubtitleAppearance(value: SubtitleAppearance) {
-        viewModelScope.launch { playerSettingsStore.setSubtitleAppearance(value) }
+    /**
+     * Commits a subtitle-appearance change as a transform of the saved style.
+     * [subtitleAppearance] is the style on screen, which with Use system
+     * captions on is the device's; saving a copy of it would replace the
+     * viewer's own.
+     */
+    fun onEditSubtitleAppearance(transform: (SubtitleAppearance) -> SubtitleAppearance) {
+        viewModelScope.launch { playerSettingsStore.updateSubtitleAppearance(transform) }
     }
 
     /**
@@ -8635,7 +8742,9 @@ class TvPlayerViewModel(
             contentId = contentId,
             fileId = state.selectedFileId ?: state.mediaFileId,
             audio = null,
-            subtitle = selectedSubtitleTrackIndex(state),
+            // A subtitle Auto chose isn't the viewer's: the page would show it
+            // ticked as a pick and start every later play with it.
+            subtitle = selectedSubtitleTrackIndex(state).takeUnless { playsAutomaticSubtitle(state) },
             positionSeconds = state.position,
             durationSeconds = state.duration.takeIf { it > 0.0 },
         )

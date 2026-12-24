@@ -15,6 +15,29 @@ fun shouldReconcileExternalPlayWhenReady(reason: Int): Boolean =
         reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
 
 /**
+ * Whether a [playWhenReady] a player screen's MediaController just reported is
+ * about the screen's own stream and still true, read from the shared session
+ * [player] itself.
+ *
+ * A player screen that replaces another connects before the old one goes away,
+ * and the old one then pauses the player to stop its stream
+ * ([stopSessionPlayerOnScreenExit]). The new screen hears that pause too, and
+ * must not open paused because of it.
+ *
+ * [hasMounted] is whether the screen has put a stream on the player itself.
+ * [activeMountInstanceId] alone can't tell: a new screen's backend answers with
+ * the mount it found there, which is the old screen's.
+ */
+fun reportsOwnPlayWhenReady(
+    player: Player?,
+    playWhenReady: Boolean,
+    hasMounted: Boolean,
+    activeMountInstanceId: Long?,
+): Boolean = player != null && hasMounted && activeMountInstanceId != null &&
+    player.currentSiloMountInstanceId() == activeMountInstanceId &&
+    player.playWhenReady == playWhenReady
+
+/**
  * Suppresses the callback produced by our own room/ViewModel synchronization.
  * Media3 reports a programmatic `playWhenReady` assignment as USER_REQUEST, so
  * the reason alone cannot distinguish it from a notification/headset command.
@@ -24,9 +47,15 @@ class PlayWhenReadyReconciliationGate(
 ) {
     private data class PendingChange(val value: Boolean, val createdAtMs: Long)
 
+    /**
+     * [isOutside] is true when something other than this screen paused or
+     * resumed playback: a deliberate press when [shouldReconcile], else the
+     * platform (audio focus, a noisy route). The end of an item is neither.
+     */
     data class CallbackDecision(
         val shouldReconcile: Boolean,
         val followUpProgrammaticValue: Boolean? = null,
+        val isOutside: Boolean = false,
     )
 
     private var inFlight: PendingChange? = null
@@ -70,6 +99,7 @@ class PlayWhenReadyReconciliationGate(
         }
         return CallbackDecision(
             shouldReconcile = shouldReconcileExternalPlayWhenReady(reason),
+            isOutside = reason != Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM,
         )
     }
 

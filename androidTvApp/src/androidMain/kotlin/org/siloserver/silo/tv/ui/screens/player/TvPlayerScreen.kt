@@ -11,7 +11,8 @@ import org.siloserver.silo.common.remote.RemoteOutput
 import org.siloserver.silo.common.remote.RemoteControls
 import org.siloserver.silo.common.remote.isPlayingInGroup
 import org.siloserver.silo.common.remote.isCueing
-
+import org.siloserver.silo.player.trackLanguageDisplayName
+import org.siloserver.silo.common.player.PlaybackStatsContext
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
@@ -104,6 +105,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -166,6 +169,7 @@ import org.siloserver.silo.common.player.PlaybackSpeedAudioPolicy
 import org.siloserver.silo.common.player.DecodedAudioRemountEffect
 import org.siloserver.silo.common.player.TrackSelectionSettle
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
+import org.siloserver.silo.common.player.reportsOwnPlayWhenReady
 import org.siloserver.silo.common.player.PlaybackCapabilityDetector
 import org.siloserver.silo.common.player.PlaybackPreflightListener
 import org.siloserver.silo.common.player.PlayerErrorMountAttribution
@@ -1372,6 +1376,7 @@ fun TvPlayerScreen(
                 bufferingPillVisible = bufferingPill.isVisible,
                 qualityOffered = lowerQuality != null,
                 showNextUp = state.showNextUp,
+                nextUpKeepsWatching = !state.nextUpVideoEnded && !state.isNextUpTransitioning,
                 hudOpen = state.hudOpen,
                 partyPanelOpen = showPartyPanel,
                 showControls = state.showControls,
@@ -1392,6 +1397,7 @@ fun TvPlayerScreen(
             TvPlayerBackStep.DismissIntroPrompt -> viewModel.onDismissIntroPrompt()
             TvPlayerBackStep.DismissSegmentPrompt -> viewModel.onDismissSegmentPrompt()
             TvPlayerBackStep.DismissQualityOffer -> qualityOffer.dismissed = true
+            TvPlayerBackStep.KeepWatching -> viewModel.dismissNextUp()
             TvPlayerBackStep.CloseHud -> viewModel.closeHUD()
             TvPlayerBackStep.ClosePartyPanel -> showPartyPanel = false
             TvPlayerBackStep.HideControls -> viewModel.setControlsVisible(false)
@@ -2126,7 +2132,29 @@ fun TvPlayerScreen(
                         ) controller.playWhenReady = committed
                         return
                     }
-                    val party = watchParty ?: return
+                    val party = watchParty
+                    if (party == null) {
+                        // Play must act on what the player is really doing with
+                        // this screen's stream. A screen being replaced stops
+                        // its own, and that says nothing about this one.
+                        // A group plays on when this device loses its sound:
+                        // the remote engine keeps that, and it is no pause.
+                        val lostSoundInGroup = !provenance.shouldReconcile &&
+                            devices.state.value.isGroupedOn(viewModel.uiState.value.contentId)
+                        if (provenance.isOutside && !lostSoundInGroup && !exitRequested && reportsOwnPlayWhenReady(
+                                player = activePlayerHolder.player.value,
+                                playWhenReady = playWhenReady,
+                                hasMounted = mountedTransportNonce != null,
+                                activeMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                            )
+                        ) {
+                            viewModel.onOutsidePlayPause(
+                                paused = !playWhenReady,
+                                byViewer = provenance.shouldReconcile,
+                            )
+                        }
+                        return
+                    }
                     // Audio focus loss and a noisy route are local holds:
                     // nothing is sent to the room.
                     if (!playWhenReady &&
@@ -2915,6 +2943,9 @@ fun TvPlayerScreen(
                             playbackDetail = playbackDetail,
                             onPlaybackDetailChange = { playbackDetail = it },
                             title = state.title,
+                            seriesTitle = state.seriesTitle,
+                            year = state.year,
+                            overview = state.overview,
                             positionSec = clock.position,
                             durationSec = clock.duration,
                             seasonNumber = state.seasonNumber,
@@ -2932,6 +2963,19 @@ fun TvPlayerScreen(
                             speedControlsVisible = watchParty == null && !inGroup,
                             subtitlePresentation = subtitlePresentation,
                             stats = state.stats,
+                            statsContext = PlaybackStatsContext(
+                                container = state.container,
+                                audioLanguage = trackLanguageDisplayName(
+                                    state.playingAudioLanguage(),
+                                    LocaleFormat.interfaceLocale(),
+                                ),
+                                isPlaying = state.isPlaying,
+                                isPaused = state.isPaused,
+                                hasEnded = state.nextUpVideoEnded,
+                                bufferedAheadSeconds = mediaController?.let {
+                                    (it.bufferedPosition - it.currentPosition).coerceAtLeast(0L) / 1000.0
+                                },
+                            ),
                             playbackPlan = state.playbackPlan,
                             desiredAudioOrdinal = state.desiredAudioOrdinal,
                             desiredAudioConfirmed = state.desiredAudioConfirmed,
@@ -2965,7 +3009,8 @@ fun TvPlayerScreen(
                                 state.committedSubtitleIdentity !is SubtitleIdentity.ServerBurnIn,
                             onSubtitleDelayChanged = viewModel::onSubtitleDelayChanged,
                             subtitleAppearance = subtitleAppearance,
-                            onSubtitleAppearanceChanged = viewModel::onSetSubtitleAppearance,
+                            onEditSubtitleAppearance = viewModel::onEditSubtitleAppearance,
+                            subtitlesFollowSystemCaptions = subtitlesMatchDevice,
                             subtitleTextOpacitySupported = subtitleTextOpacitySupported,
                             subtitleBrightness = if (subtitleBrightnessSupported) {
                                 TvHudSubtitleBrightness(
@@ -3091,6 +3136,7 @@ fun TvPlayerScreen(
                 if (!isInPictureInPictureMode && state.showSubtitleSearchDialog) {
                     TvSubtitleSearchDialog(
                         state = subtitleSearch,
+                        preferredLanguage = state.preferredTextLanguage,
                         onLanguageChanged = viewModel::setSubtitleSearchLanguage,
                         onSearch = viewModel::searchSubtitles,
                         onDownload = viewModel::downloadSubtitle,
@@ -3113,8 +3159,7 @@ fun TvPlayerScreen(
                         aiState = aiTranslate,
                         subtitleSources = translatableSubtitleSources,
                         audioSources = state.audioTracks,
-                        defaultTargetLanguage = state.preferredTextLanguage
-                            ?.takeIf { it.isNotBlank() } ?: "en",
+                        preferredLanguage = state.preferredTextLanguage,
                         onSubmit = viewModel::submitAiTranslate,
                         onCancelJob = viewModel::cancelAiTranslateJob,
                         onClearError = viewModel::clearAiTranslateError,
@@ -3488,9 +3533,7 @@ private fun TvSiloCastPlayerRegistration(
             },
             setSubtitleSyncMs = viewModel::onSubtitleDelayChanged,
             setSubtitlePosition = { value ->
-                viewModel.onSetSubtitleAppearance(
-                    latestSiloCastSubtitleAppearance.copy(position = value.toSiloCastSubtitlePosition()),
-                )
+                viewModel.onEditSubtitleAppearance { it.copy(position = value.toSiloCastSubtitlePosition()) }
             },
             setVolume = { volume ->
                 latestSiloCastMediaController?.let { controller ->
@@ -4915,7 +4958,7 @@ private fun TvPlayerOverlays(
             }
         }
 
-        // Remote-control "display_message" toast (top-center), shown a few
+        // Remote command notice or player message (top-center), shown a few
         // seconds regardless of controls visibility.
         if (!isInPictureInPictureMode) remoteMessage?.let { message ->
             Box(
@@ -4925,18 +4968,37 @@ private fun TvPlayerOverlays(
                     .zIndex(10f),
                 contentAlignment = Alignment.TopCenter,
             ) {
-                Box(
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                     modifier = Modifier
+                        .widthIn(max = 640.dp)
                         .background(
                             color = Color.Black.copy(alpha = 0.82f),
                             shape = RoundedCornerShape(12.dp),
                         )
                         .padding(horizontal = 24.dp, vertical = 14.dp),
                 ) {
+                    message.notice?.let { notice ->
+                        Text(
+                            text = notice.title.text(),
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleLarge,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    // The server lets a message run to 2,048 characters.
                     Text(
-                        text = message.textRes?.let { stringResource(it) } ?: tvPlayerMessageText(message.text),
+                        text = message.notice?.text?.text()
+                            ?: message.textRes?.let { stringResource(it) }
+                            ?: tvPlayerMessageText(message.text),
                         color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 8,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
@@ -5185,4 +5247,11 @@ private fun liftSubtitlesClearOfControls(
         0
     }
     subtitleManager.liftTextCues(subtitleView, liftPx)
+}
+
+/** The playing audio track's language: the title's own track, which a transcode's stream may not name. */
+private fun TvPlayerViewModel.UiState.playingAudioLanguage(): String? {
+    val file = fileVersions.firstOrNull { it.fileId == (selectedFileId ?: mediaFileId) }
+    val ordinal = desiredAudioOrdinal ?: playbackPlan?.selectedTracks?.audioIndex ?: 0
+    return file?.audioTracks?.getOrNull(ordinal)?.language ?: audioTracks.firstOrNull { it.isSelected }?.language
 }

@@ -88,6 +88,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import org.siloserver.silo.common.player.PlayWhenReadyReconciliationGate
+import org.siloserver.silo.common.player.reportsOwnPlayWhenReady
 import org.siloserver.silo.android.ui.components.rememberVideoSeekIntervals
 import org.siloserver.silo.android.cast.GOOGLE_CAST_LEGACY_SEEK_INTERVALS
 import androidx.media3.common.VideoSize
@@ -284,6 +285,8 @@ fun PlayerScreen(
     libraryId: Int? = null,
     initialFileId: Int? = null,
     initialVersionChosen: Boolean = false,
+    /** The viewer's choice between the copy saved on this device and the stream; null when not asked. */
+    source: PlaySource? = null,
     initialQuality: String? = null,
     initialAudioTrackIndex: Int? = null,
     initialSubtitleTrackIndex: Int? = null,
@@ -1068,6 +1071,7 @@ fun PlayerScreen(
         if (inRoom) return@LaunchedEffect
         if (!viewModel.claimInitialRouteLoad()) return@LaunchedEffect
         viewModel.attachShuffle(shuffleId)
+        source?.let { viewModel.choosePlaySource(it, contentId, initialFileId) }
         remotePlayback?.let { viewModel.continueUnattended(it.autoAdvances) }
         viewModel.loadContent(
             libraryId = libraryId,
@@ -1081,6 +1085,7 @@ fun PlayerScreen(
             routeResumePositionSeconds = resumePositionOverride,
             suppressResumeRewind = remotePlayback != null,
             remoteAttempt = remotePlayback?.attempt,
+            subtitlePicked = remotePlayback?.subtitlePicked != false,
             preservePaused = remotePlayback?.paused,
             playIntent = true,
         )
@@ -1474,7 +1479,29 @@ fun PlayerScreen(
                         ) controller.playWhenReady = committed
                         return
                     }
-                    val party = watchParty ?: return
+                    val party = watchParty
+                    if (party == null) {
+                        // Play must act on what the player is really doing with
+                        // this screen's stream. A screen being replaced stops
+                        // its own, and that says nothing about this one.
+                        // A group plays on when this device loses its sound:
+                        // the remote engine keeps that, and it is no pause.
+                        val lostSoundInGroup = !provenance.shouldReconcile &&
+                            devices.state.value.isGroupedOn(viewModel.uiState.value.contentId)
+                        if (provenance.isOutside && !lostSoundInGroup && !exitRequested && reportsOwnPlayWhenReady(
+                                player = activePlayerHolder.player.value,
+                                playWhenReady = playWhenReady,
+                                hasMounted = viewModel.mountedSubtitleMount.value != null,
+                                activeMountInstanceId = latestVideoBackend?.activeMountInstanceId,
+                            )
+                        ) {
+                            viewModel.onOutsidePlayPause(
+                                paused = !playWhenReady,
+                                byViewer = provenance.shouldReconcile,
+                            )
+                        }
+                        return
+                    }
                     // Audio focus loss and a noisy route pause this device
                     // only. The room hears nothing until the viewer resumes.
                     if (!playWhenReady &&
@@ -2062,6 +2089,12 @@ fun PlayerScreen(
                         }
                         OutlinedButton(onClick = { viewModel.playIgnoringServerReachability() }) {
                             Text(stringResource(CommonR.string.player_tryAnyway))
+                        }
+                    }
+                    // The chosen download is gone: streaming starts only on the viewer's word.
+                    if (uiState.error == PlayerViewModel.DOWNLOAD_REMOVED_MESSAGE) {
+                        Button(onClick = { viewModel.streamRemovedDownload() }) {
+                            Text(stringResource(CommonR.string.detail_offlineChoice_stream))
                         }
                     }
                     // Silo rule 5: a Direct-only device that cannot play offers the one-tap switch.

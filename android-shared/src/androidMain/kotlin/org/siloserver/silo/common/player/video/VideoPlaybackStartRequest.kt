@@ -45,9 +45,9 @@ data class VideoPlaybackStartRequest(
      */
     val episodeSelectionHandoff: EpisodeSelectionHandoff? = null,
     /**
-     * Exact adoption-time evidence for renewing a server session that vanished.
-     * A renewal is the same output route, so probing capabilities or rebuilding
-     * context here would silently turn it into a different playback decision.
+     * What a server session that vanished was started with, for its renewal.
+     * The device's capabilities are detected again, as for a failure replan: a
+     * conversion that has failed here since must not be offered once more.
      */
     val recoveryStartParams: StartParams? = null,
     val libraryId: Int? = null,
@@ -64,6 +64,8 @@ data class VideoPlaybackStartRequest(
     val versionChosen: Boolean = false,
     /** The server binds a transfer to one v3 attempt. Never carry it to retries or the next episode. */
     val remoteAttempt: String? = null,
+    /** Another screen sent this title here: [subtitleTrackIndex] is the server's number, not a position on the title page. */
+    val namesServerSubtitle: Boolean = false,
     /**
      * Audio and subtitle the viewer picked earlier in this player session,
      * laid over the target's effective tracks when it is the same series.

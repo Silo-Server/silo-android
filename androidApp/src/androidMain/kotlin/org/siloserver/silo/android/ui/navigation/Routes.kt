@@ -3,7 +3,9 @@ package org.siloserver.silo.android.ui.navigation
 import android.net.Uri
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import org.siloserver.silo.android.ui.screens.player.PlaySource
 import org.siloserver.silo.common.player.video.VideoPlayerRouteArgs
+import org.siloserver.silo.model.calendar.CalendarItem
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.section.LibraryCollection
 import org.siloserver.silo.model.section.SectionCollectionCard
@@ -291,6 +293,8 @@ sealed class Route(val route: String) {
         val shuffleId: String? = null,
         /** The viewer picked [fileId] in a version picker: the start pins it. */
         val versionChosen: Boolean = false,
+        /** The viewer was asked and chose between the copy saved on this device ([fileId]) and the stream. */
+        val source: PlaySource? = null,
     ) : Route(
         buildString {
             append("player/${contentId.routeEncode()}")
@@ -298,6 +302,7 @@ sealed class Route(val route: String) {
                 libraryId?.let { "libraryId=$it" },
                 fileId?.let { "fileId=$it" },
                 "versionChosen=true".takeIf { versionChosen && fileId != null },
+                source?.let { "playSource=${it.wire}" },
                 // normalizeQuality is a closed wire-value set, so no URI
                 // escaping (or Android framework dependency) is needed here.
                 VideoPlayerRouteArgs.normalizeQuality(quality)?.let { "quality=$it" },
@@ -316,7 +321,7 @@ sealed class Route(val route: String) {
     ) {
         companion object {
             const val ROUTE =
-                "player/{contentId}?libraryId={libraryId}&fileId={fileId}&versionChosen={versionChosen}&quality={quality}&audioTrackIndex={audioTrackIndex}&subtitleTrackIndex={subtitleTrackIndex}&resumePosition={resumePosition}&roomId={roomId}&shuffleId={shuffleId}"
+                "player/{contentId}?libraryId={libraryId}&fileId={fileId}&versionChosen={versionChosen}&quality={quality}&audioTrackIndex={audioTrackIndex}&subtitleTrackIndex={subtitleTrackIndex}&resumePosition={resumePosition}&roomId={roomId}&shuffleId={shuffleId}&playSource={playSource}"
         }
     }
 
@@ -472,6 +477,20 @@ internal fun sectionBrowseDetailRoute(item: BrowseItem, libraryId: Int?): String
         ).route
     } else {
         Route.ItemDetail(item.contentId, libraryId = libraryId).route
+    }
+}
+
+/** A calendar episode opens its series at that season and episode; anything else opens itself. */
+internal fun calendarDetailRoute(item: CalendarItem): String {
+    val seriesId = item.seriesId?.takeIf { it.isNotBlank() }
+    return if (item.isEpisode && seriesId != null && item.seasonNumber != null) {
+        Route.ItemDetail(
+            contentId = seriesId,
+            seasonNumber = item.seasonNumber,
+            episodeContentId = item.contentId,
+        ).route
+    } else {
+        Route.ItemDetail(item.contentId).route
     }
 }
 

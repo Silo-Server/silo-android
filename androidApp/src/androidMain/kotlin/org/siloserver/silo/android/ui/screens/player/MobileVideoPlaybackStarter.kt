@@ -42,7 +42,7 @@ import org.siloserver.silo.model.playback.resolvePlaybackStartRequestPosition
 import org.siloserver.silo.model.playback.resolvedSelectedSubtitleIndex
 import org.siloserver.silo.model.playback.videoQualityPreference
 import org.siloserver.silo.model.playback.withCarriedSeriesTrackChoices
-import org.siloserver.silo.model.playback.matchesSignature
+import org.siloserver.silo.model.playback.matching
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.playback.orNullIfBlank
 import org.siloserver.silo.playback.resolveCatalogSubtitlePreferenceOrdinal
@@ -224,9 +224,7 @@ internal class MobileVideoPlaybackStarter(
                 }
                 val capsDeferred = async {
                     val dv = playerSettingsStore.dolbyVisionPolicySnapshot()
-                    val caps = request.recoveryStartParams?.capabilities
-                        ?: capabilityDetector.detect(dolbyVision = dv)
-                    dv to caps
+                    dv to capabilityDetector.detect(dolbyVision = dv)
                 }
                 val (dv, caps) = capsDeferred.await()
                 Quad(watchDeferred.await(), profileDeferred.await(), dv, caps)
@@ -343,7 +341,7 @@ internal class MobileVideoPlaybackStarter(
                 ?.takeUnless { watchDetail.effectiveSubtitleMode.equals("off", ignoreCase = true) }
             val seriesSubtitleCandidate = seriesSubtitleSignature?.let { signature ->
                 org.siloserver.silo.model.playback.catalogAutoSubtitleCandidates(version.subtitleTracks.orEmpty())
-                    .firstOrNull { it.matchesSignature(signature) }
+                    .matching(signature)
             }
             var restoredSeriesSubtitleIndex: Int? = null
             val persistedTrackSelection = if (
@@ -388,16 +386,24 @@ internal class MobileVideoPlaybackStarter(
                     diagnosticsCode = PlaybackDiagnosticsCode.NOT_AUTHENTICATED,
                 )
             val capabilities = precomputedCapabilities
-            val playbackContext = request.recoveryStartParams?.clientPlaybackContext
-                ?: capabilityDetector.detectPlaybackContext(
-                    formFactor = "mobile",
-                    appVersion = BuildConfig.VERSION_NAME,
-                    dolbyVision = dolbyVision,
-                    capabilities = capabilities,
-                )
+            val playbackContext = capabilityDetector.detectPlaybackContext(
+                formFactor = "mobile",
+                appVersion = BuildConfig.VERSION_NAME,
+                dolbyVision = dolbyVision,
+                capabilities = capabilities,
+            )
+            // A renewal repeats the exact start, and another screen names the
+            // server's own number; anything else names the pick by its position
+            // in this version's list.
+            val renewal = request.recoveryStartParams
+            val explicitSubtitleIndex = when {
+                renewal != null -> renewal.subtitleTrackIndex
+                request.namesServerSubtitle -> request.subtitleTrackIndex
+                else -> request.subtitleTrackIndex?.let { version.subtitleTracks.orEmpty().serverSubtitleIndex(it) }
+            }
             val initialTracks = resolveMobileInitialTrackSelection(
                 explicitAudioTrackIndex = request.audioTrackIndex,
-                explicitSubtitleTrackIndex = request.subtitleTrackIndex ?: restoredSeriesSubtitleIndex,
+                explicitSubtitleTrackIndex = explicitSubtitleIndex ?: restoredSeriesSubtitleIndex,
                 audioTracks = version.audioTracks.orEmpty(),
                 subtitleTracks = version.subtitleTracks.orEmpty(),
                 persisted = persistedTrackSelection,

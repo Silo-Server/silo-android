@@ -404,4 +404,26 @@ class AutoSubtitleResolverTest {
         language = lang,
         title = title,
     )
+
+    @Test
+    fun theWantedRegionalVariantWinsWithinItsTrackClass() {
+        fun pick(wanted: String, vararg tracks: SubtitleTrack): String? = resolveAutoSubtitle(
+            catalogAutoSubtitleCandidates(tracks.toList()),
+            AutoSubtitleContext(preferredLanguage = wanted, mode = "always"),
+        ).selectedCandidate()?.let { "${it.language}${if (it.forced) " forced" else ""}" }
+
+        val european = SubtitleTrack(index = 2, codec = "subrip", language = "pt-PT")
+        val brazilian = SubtitleTrack(index = 0, codec = "srt", language = "por-BR", external = true)
+        // Listed first and embedded, the other variant still loses.
+        assertEquals("por-BR", pick("pt-BR", european, brazilian))
+        assertEquals("pt-PT", pick("pt-PT", european, brazilian))
+        // Any variant beats no subtitles, and full dialogue beats the right variant's forced track.
+        assertEquals("pt-PT", pick("pt-BR", european))
+        assertEquals("pt-PT", pick("pt-BR", european, brazilian.copy(forced = true)))
+        // Files name Chinese by region, the pickers by script.
+        val simplified = SubtitleTrack(index = 2, codec = "subrip", language = "zh-CN")
+        val traditional = SubtitleTrack(index = 3, codec = "subrip", language = "zh-TW")
+        assertEquals("zh-TW", pick("zh-Hant", simplified, traditional))
+        assertEquals("zh-CN", pick("zh-Hans", traditional, simplified))
+    }
 }

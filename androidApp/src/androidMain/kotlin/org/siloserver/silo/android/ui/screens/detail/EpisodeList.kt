@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.siloserver.silo.android.ui.util.formatCardDate
+import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
 import org.siloserver.silo.android.ui.util.playbackResumePosition
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
@@ -94,6 +95,8 @@ fun EpisodeList(
     onEpisodePlayClick: ((String, Double?) -> Unit)? = null,
     onEpisodeDetailClick: (String) -> Unit,
     onEpisodeWatchedChange: ((String, Boolean) -> Unit)? = null,
+    /** The Watch Party action for an episode's menu, when one applies. */
+    episodePartyAction: (EpisodeListItem) -> DetailPartyAction? = { null },
     highlightContentId: String? = null,
     selectsCenteredEpisode: Boolean = false,
     /** Expanded rails select on tap and never force the card into centre. */
@@ -184,6 +187,7 @@ fun EpisodeList(
                     onWatchedChange = onEpisodeWatchedChange?.let { change ->
                         { watched -> change(episode.contentId, watched) }
                     },
+                    partyAction = episodePartyAction(episode),
                     isCurrent = episode.contentId == highlightContentId,
                     reservesNowViewing = railHasCurrentEpisode,
                     partSelection = partSelection,
@@ -212,6 +216,7 @@ private fun EpisodeRailCard(
     onPlayClick: (() -> Unit)?,
     onSelect: () -> Unit,
     onWatchedChange: ((Boolean) -> Unit)?,
+    partyAction: DetailPartyAction?,
     isCurrent: Boolean,
     /** The rail marks a current episode, so every card keeps room for the tag. */
     reservesNowViewing: Boolean,
@@ -239,7 +244,7 @@ private fun EpisodeRailCard(
             .width(cardWidth)
             .cardMenuClickable(
                 menu = menu,
-                hasMenu = LocalManagement.current != null || onWatchedChange != null,
+                hasMenu = LocalManagement.current != null || onWatchedChange != null || partyAction != null,
                 onClick = onSelect,
             ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -401,6 +406,7 @@ private fun EpisodeRailCard(
             val part = partTabs?.selected
             val code = episodeCode(localizedResources(), episode.seasonNumber, part?.episodeNumber ?: episode.episodeNumber)
             val title = listOfNotNull(code, part?.title ?: episode.title).joinToString(" · ")
+            if (partyAction != null) DetailPartyActionRow(partyAction, menu::dismiss)
             if (onWatchedChange != null) WatchedActionRow(
                 text = stringResource(
                     if (isWatched) CommonR.string.detail_more_markUnwatched else CommonR.string.detail_more_markWatched,

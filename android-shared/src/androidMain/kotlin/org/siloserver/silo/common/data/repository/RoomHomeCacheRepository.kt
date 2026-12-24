@@ -91,6 +91,13 @@ class RoomHomeCacheRepository(
         }
     }
 
+    override suspend fun clearHomeV2(owner: AuthScopeSnapshot) {
+        val profile = owner.profileId ?: return
+        // Keys also carry the identity generation, which starts over with the process. A copy saved under
+        // another generation would be found again after a restart, so match every key of this profile.
+        scopedDao.deleteSections(owner.serverId, owner.accountId.orEmpty(), profile, legacyKey(owner), "home-sections-v2%")
+    }
+
     override suspend fun getCachedHomeV2(owner: AuthScopeSnapshot): HomeCacheSnapshot? {
         val profile = owner.profileId ?: return null
         val account = owner.accountId.orEmpty()

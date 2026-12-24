@@ -86,10 +86,14 @@ import org.koin.compose.viewmodel.koinViewModel
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.components.EmptyStateView
 import org.siloserver.silo.android.ui.components.ErrorView
+import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.components.SiloTopBar
 import org.siloserver.silo.android.ui.screens.libraries.libraryIcon
+import org.siloserver.silo.android.ui.screens.settings.SettingsDestructiveRow
+import org.siloserver.silo.android.ui.screens.settings.SettingsSection
 import org.siloserver.silo.android.ui.screens.settings.SettingsSectionCard
 import org.siloserver.silo.android.ui.screens.settings.SettingsSegmentedRow
+import org.siloserver.silo.android.ui.screens.settings.SettingsSwitchRow
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.pluralStringResourceWithNames
 import org.siloserver.silo.common.i18n.sectionTitle
@@ -98,6 +102,8 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.rememberViewerAccessKey
+import org.siloserver.silo.common.ui.settings.description
+import org.siloserver.silo.common.ui.settings.label
 import org.siloserver.silo.common.ui.settings.rememberSectionLibraries
 import org.siloserver.silo.common.ui.settings.TheatreGlassColors
 import org.siloserver.silo.common.ui.settings.theatreGlassCanvas
@@ -108,19 +114,21 @@ import org.siloserver.silo.network.IdentityTransitionBarrier
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.viewmodel.HomeSectionsEditorViewModel
+import org.siloserver.silo.viewmodel.HomeSwitch
 
-/** One editor per profile page. The server saves changes as they are made. */
+/** One editor per profile page, opened on [libraryId]'s or on Home. The server saves changes as they are made. */
 @Composable
 fun HomeSectionsEditor(
     onDismiss: () -> Unit,
     activeProfile: Profile?,
+    libraryId: Int? = null,
     viewModel: HomeSectionsEditorViewModel = koinViewModel(),
 ) {
     val identities: IdentityTransitionBarrier = koinInject()
     val generation by identities.generation.collectAsState()
     val access = rememberViewerAccessKey(koinInject())
     key(viewModel, activeProfile?.id, generation, access) {
-        SectionPagesDialog(onDismiss, activeProfile, viewModel, generation)
+        SectionPagesDialog(onDismiss, activeProfile, libraryId, viewModel, generation)
     }
 }
 
@@ -129,6 +137,7 @@ fun HomeSectionsEditor(
 private fun SectionPagesDialog(
     onDismiss: () -> Unit,
     activeProfile: Profile?,
+    initialLibraryId: Int?,
     viewModel: HomeSectionsEditorViewModel,
     generation: Long,
 ) {
@@ -137,10 +146,10 @@ private fun SectionPagesDialog(
     val settings: PlayerSettingsStore = koinInject()
     val showAudiobooks by settings.showAudiobooksFlow.collectAsState(initial = false)
     var refresh by remember { mutableIntStateOf(0) }
-    val (libraries, libraryError) = rememberSectionLibraries(showAudiobooks, refresh, koinInject())
-    var selectedId by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(libraries) {
-        if (libraries.none { it.id == selectedId }) selectedId = null
+    val (libraries, libraryError, librariesLoaded) = rememberSectionLibraries(showAudiobooks, refresh, koinInject())
+    var selectedId by remember { mutableStateOf(initialLibraryId) }
+    LaunchedEffect(libraries, librariesLoaded) {
+        if (librariesLoaded && libraries.none { it.id == selectedId }) selectedId = null
     }
 
     val editor = remember(selectedId) { pages.page(selectedId) }
@@ -217,6 +226,7 @@ private fun SectionPagesDialog(
                         TextButton(onClick = { refresh++ }) { Text(stringResource(CommonR.string.common_retry)) }
                     }
                 }
+                val canEdit = !state.isLoading && !state.isResetting && !closeAfterSave
                 key(editor) {
                     PullToRefreshBox(
                         isRefreshing = state.isLoading && rows.isNotEmpty(),
@@ -238,25 +248,34 @@ private fun SectionPagesDialog(
                                 message = state.loadError?.text() ?: stringResource(CommonR.string.home_editor_loadFailed),
                                 onRetry = { editor.load() },
                             )
-                            rows.isEmpty() && selectedId != null -> EmptyStateView(
-                                title = stringResource(CommonR.string.library_noRecommendations),
-                            )
-                            rows.isEmpty() -> EmptyStateView(
-                                title = stringResource(CommonR.string.home_editor_empty),
-                                subtitle = stringResource(CommonR.string.home_editor_emptyBody),
-                            )
+                            // Every row can have been removed from the page on the web.
+                            rows.isEmpty() -> Column(Modifier.widthIn(max = 680.dp).padding(16.dp)) {
+                                val isHome = selectedId == null
+                                EmptyStateView(
+                                    title = stringResource(
+                                        if (isHome) CommonR.string.home_editor_empty else CommonR.string.library_noRecommendations,
+                                    ),
+                                    subtitle = if (isHome) stringResource(CommonR.string.home_editor_emptyBody) else null,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ResetLayoutSection(canEdit, editor::resetToServerDefault)
+                            }
                             else -> HomeSectionReorderList(
                                 rows = rows,
+                                isHome = selectedId == null,
                                 libraryName = libraries.find { it.id == selectedId }?.name,
                                 separateNextUp = state.separateNextUp,
                                 onToggleNextUp = editor::toggleNextUp,
+                                switches = state.switches,
+                                onSetSwitch = editor::setSwitch,
                                 previews = state.previews,
-                                enabled = !state.isLoading && !closeAfterSave,
+                                enabled = canEdit,
                                 saving = state.pendingSaves > 0,
                                 draggingId = draggingId,
                                 onDraggingIdChange = { draggingId = it },
                                 onReorder = editor::setOrder,
                                 onToggleHidden = { row -> editor.setHidden(row.id, !row.hidden) },
+                                onReset = editor::resetToServerDefault,
                             )
                         }
                     }
@@ -312,9 +331,13 @@ private fun SectionPageSwitcher(
 @Composable
 private fun HomeSectionReorderList(
     rows: MutableList<ProfileSectionSetting>,
+    isHome: Boolean,
+    /** Null on Home, and until the list of libraries arrives. */
     libraryName: String?,
     separateNextUp: Boolean?,
     onToggleNextUp: () -> Unit,
+    switches: Map<HomeSwitch, Boolean>,
+    onSetSwitch: (HomeSwitch, Boolean) -> Unit,
     draggingId: String?,
     onDraggingIdChange: (String?) -> Unit,
     onReorder: (List<String>, List<String>) -> Unit,
@@ -322,9 +345,9 @@ private fun HomeSectionReorderList(
     enabled: Boolean,
     saving: Boolean,
     onToggleHidden: (ProfileSectionSetting) -> Unit,
+    onReset: () -> Unit,
 ) {
     val listState = rememberLazyListState()
-    val isHome = libraryName == null
     // Track the finger in list coordinates. Re-centering on every crossed
     // row would turn each half-row of travel into a full move.
     var draggedCenter by remember { mutableFloatStateOf(0f) }
@@ -339,8 +362,8 @@ private fun HomeSectionReorderList(
     ) {
         item {
             Text(
-                text = if (libraryName == null) stringResource(CommonR.string.home_editor_profileInstructions)
-                    else "$libraryName · ${stringResource(CommonR.string.library_recommended)}",
+                text = if (isHome) stringResource(CommonR.string.home_editor_profileInstructions)
+                    else listOfNotNull(libraryName, stringResource(CommonR.string.library_recommended)).joinToString(" · "),
                 style = MaterialTheme.typography.bodySmall,
                 color = TheatreGlassColors.SecondaryText,
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -360,6 +383,22 @@ private fun HomeSectionReorderList(
                         enabled = enabled && !saving && draggingId == null,
                         showDivider = false,
                     )
+                }
+            }
+        }
+        if (switches.isNotEmpty()) {
+            item {
+                SettingsSectionCard {
+                    switches.entries.forEachIndexed { index, (switch, on) ->
+                        SettingsSwitchRow(
+                            label = stringResource(switch.label),
+                            description = stringResource(switch.description),
+                            checked = on,
+                            onCheckedChange = { onSetSwitch(switch, it) },
+                            enabled = enabled && draggingId == null,
+                            showDivider = index > 0,
+                        )
+                    }
                 }
             }
         }
@@ -484,7 +523,37 @@ private fun HomeSectionReorderList(
                 }
             }
         }
-        item { Spacer(Modifier.size(24.dp)) }
+        item {
+            ResetLayoutSection(enabled && draggingId == null, onReset, Modifier.padding(top = 12.dp, bottom = 24.dp))
+        }
+    }
+}
+
+@Composable
+private fun ResetLayoutSection(enabled: Boolean, onReset: () -> Unit, modifier: Modifier = Modifier) {
+    var confirming by remember { mutableStateOf(false) }
+    SettingsSection(
+        title = null,
+        modifier = modifier,
+        footer = stringResource(CommonR.string.home_customize_resetFooter),
+    ) {
+        SettingsDestructiveRow(
+            label = stringResource(CommonR.string.home_customize_resetToDefault),
+            onClick = { confirming = true },
+            enabled = enabled,
+        )
+    }
+    if (confirming) {
+        SiloConfirmDialog(
+            title = stringResource(CommonR.string.home_customize_resetConfirmTitle),
+            body = stringResource(CommonR.string.home_customize_resetConfirmBody),
+            confirmLabel = stringResource(CommonR.string.home_customize_resetConfirmAction),
+            onConfirm = {
+                confirming = false
+                onReset()
+            },
+            onDismiss = { confirming = false },
+        )
     }
 }
 
