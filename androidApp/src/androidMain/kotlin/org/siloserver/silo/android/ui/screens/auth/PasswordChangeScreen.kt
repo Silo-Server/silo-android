@@ -9,6 +9,7 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -64,6 +65,10 @@ fun PasswordChangeScreen(
     val focusManager = LocalFocusManager.current
     val settleAutofill = settlingAutofill()
 
+    DisposableEffect(viewModel) {
+        viewModel.onClosingUnsent = { settleAutofill(false) }
+        onDispose { viewModel.onClosingUnsent = {} }
+    }
     LaunchedEffect(Unit) {
         MarqueeScene.focus = MarqueeScene.Focus.Account
         MarqueeScene.personalTint = null

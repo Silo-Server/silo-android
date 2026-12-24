@@ -93,6 +93,9 @@ class PasswordChangeViewModel(
     private val _uiState = MutableStateFlow(PasswordChangeUiState())
     val uiState: StateFlow<PasswordChangeUiState> = _uiState.asStateFlow()
 
+    /** Set by the screen: runs just before [load] closes a form whose passwords were never sent. */
+    var onClosingUnsent: () -> Unit = {}
+
     init {
         viewModelScope.launch { load() }
     }
@@ -129,6 +132,7 @@ class PasswordChangeViewModel(
         }
         _uiState.update { it.copy(accountName = user?.username, requirements = requirements) }
         if (user?.passwordChangeRequired != false || _uiState.value.phase != PasswordChangePhase.Editing) return
+        onClosingUnsent()
         _uiState.update { it.copy(phase = PasswordChangePhase.RefreshFailed(retrying = true)) }
         continueSignIn()
     }
