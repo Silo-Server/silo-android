@@ -498,6 +498,7 @@ val androidModule = module {
             segmentSkipController = get(),
             sessionLifecycle = get(),
             sleepTimer = get(),
+            remoteDevices = get(),
             subtitlesRepository = get(),
             userItemStatePort = get(),
             finalPlaybackPositionWriter = get(),
@@ -509,9 +510,11 @@ val androidModule = module {
             networkEvidenceProvider = get(),
             throughputMeter = get(),
             seriesTrackChoiceWriter = get(),
+            seriesPlaybackReturns = get(),
             trickplayManifests = get(),
         )
     }
+    single { org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns(get()) }
     viewModel { HomeViewModel(get(), get(), get(), get(), getOrNull(), get(), get(), catalogLanguage = get(), startShown = false, homeLayoutChanges = get(), homeLayouts = get()) }
     viewModel { MainHeaderViewModel(get()) }
     viewModel { ManagementViewModel(get(), get(), get(), get(), get(), get()) }
@@ -554,6 +557,7 @@ val androidModule = module {
             get(), get(), get(), get(), get(), get(), get(), params.get(),
             getOrNull<org.siloserver.silo.repository.port.UserItemStatePort>() ?: org.siloserver.silo.repository.port.NoOpUserItemStatePort,
             seriesTrackChoiceWriter = get(),
+            seriesPlaybackReturns = get(),
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }

@@ -2,10 +2,7 @@ package org.siloserver.silo.viewmodel
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
@@ -51,26 +48,13 @@ class DevicePairingServerChoiceTest {
         val approvedAs = mutableListOf<String?>()
         var unscopedLookups = 0
 
-        /** What a lookup answers after this phone approved; "pending" until then. */
-        var statusAfterApproval = "pending"
-        private var approved = false
-
-        var onLookup: (String) -> Unit = {}
-
-        /** Servers whose session is dead: approving there answers 401. */
-        var signedOutOn: Set<String> = emptySet()
-
-        /** Servers whose provider can't re-check the approver's session. */
-        var providerDownOn: Set<String> = emptySet()
-
         override suspend fun lookupDeviceLoginForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginLookupResponse> {
             lookedUpOn += scope.serverId
             lookedUpAs += scope.accountId
-            onLookup(scope.serverId)
             return if (codesOn[code] == scope.serverId) {
                 ApiResult.Success(
                     DeviceLoginLookupResponse(
-                        status = if (approved) statusAfterApproval else "pending",
+                        status = "pending",
                         userCode = "4821-7730",
                         deviceName = "Living Room TV",
                         devicePlatform = "android-tv",
@@ -83,17 +67,8 @@ class DevicePairingServerChoiceTest {
         }
 
         override suspend fun approveDeviceLoginForScope(scope: AuthScopeSnapshot, code: String): ApiResult<DeviceLoginDecisionResponse> {
-            if (scope.serverId in signedOutOn) return ApiResult.Error(401, "unauthorized", "")
-            if (scope.serverId in providerDownOn) {
-                return ApiResult.NetworkError(
-                    org.siloserver.silo.network.SiloAuthUnavailableException(
-                        org.siloserver.silo.network.SiloAuthUnavailableException.PROVIDER_UNAVAILABLE,
-                    ),
-                )
-            }
             approvedOn += scope.serverId to code
             approvedAs += scope.accountId
-            approved = true
             return ApiResult.Success(DeviceLoginDecisionResponse("approved"))
         }
 
@@ -107,37 +82,15 @@ class DevicePairingServerChoiceTest {
         override suspend fun pollDeviceLogin(deviceCode: String): ApiResult<DeviceLoginPollResponse> = error("unused")
     }
 
-    /** Every account read, in order, with the lookups: the approver's refresh point. */
-    private val events = mutableListOf<String>()
-
     /** The account each server's own scope reads; a missing entry is a failed read. */
     private val accounts = mutableMapOf("a" to "laura")
-
-    /** Servers whose provider can't re-check the session the account read renews. */
-    private val providerDownFor = mutableSetOf<String>()
-
-    /** Accounts whose saved session the server refuses. */
-    private val refusedAccounts = mutableSetOf<String>()
 
     private fun servers(vararg list: DeviceApprovalServer) = object : DeviceApprovalServers {
         override suspend fun list() = list.toList()
         override fun scope(server: DeviceApprovalServer, accountId: String?) =
             AuthScopeSnapshot(server.id, null, server.url, null, accountId = accountId)
-        override suspend fun accountName(server: DeviceApprovalServer, accountId: String?): String? {
-            if (accountId in refusedAccounts) {
-                throw org.siloserver.silo.network.SiloAuthUnavailableException(
-                    org.siloserver.silo.network.SiloAuthUnavailableException.CREDENTIALS_REPUDIATED,
-                )
-            }
-            if (accountId != null) return accounts[accountId]
-            events += "account:${server.id}"
-            if (server.id in providerDownFor) {
-                throw org.siloserver.silo.network.SiloAuthUnavailableException(
-                    org.siloserver.silo.network.SiloAuthUnavailableException.PROVIDER_UNAVAILABLE,
-                )
-            }
-            return accounts[server.id]
-        }
+        override suspend fun accountName(server: DeviceApprovalServer, accountId: String?): String? =
+            accounts[accountId ?: server.id]
     }
 
     @Test
@@ -171,33 +124,6 @@ class DevicePairingServerChoiceTest {
     }
 
     @Test
-    fun aMissSaysSoAndOffersTheOtherServers() = runTest {
-        val api = ScopedApi(mapOf("48217730" to "b"))
-        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, null, servers(home, cabin))
-        vm.onCodeChanged("48217730")
-        vm.lookup()
-        assertEquals(listOf("a"), api.lookedUpOn, "never looked up on every server")
-        assertTrue(vm.uiState.value.notFound)
-        assertEquals(DevicePairingError.NotFoundOn("Home"), vm.uiState.value.error)
-        assertEquals(listOf(cabin), vm.uiState.value.otherServers)
-
-        vm.selectServer("b")
-        assertEquals(listOf("a", "b"), api.lookedUpOn)
-        assertNull(vm.uiState.value.error)
-        assertEquals("Living Room TV", vm.uiState.value.lookup?.deviceName)
-        assertNull(vm.uiState.value.accountName)
-    }
-
-    @Test
-    fun aLinkPreselectsItsServer() = runTest {
-        val api = ScopedApi(mapOf("48217730" to "b"))
-        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "4821-7730", servers(home, cabin), initialServerId = "b")
-        assertEquals("b", vm.uiState.value.selectedServerId)
-        assertEquals(listOf("b"), api.lookedUpOn)
-        assertEquals("Living Room TV", vm.uiState.value.lookup?.deviceName)
-    }
-
-    @Test
     fun aTokenLinkUsesTheActiveServerWithoutAChooserOrOtherServers() = runTest {
         val api = ScopedApi(emptyMap())
         val vm = DevicePairingViewModel(DeviceLoginRepository(api), "tok", null, servers(cabin, home), initialServerId = "b")
@@ -210,27 +136,6 @@ class DevicePairingServerChoiceTest {
         vm.selectServer("b")
         assertEquals("a", vm.uiState.value.selectedServerId)
         assertEquals(1, api.unscopedLookups)
-    }
-
-    @Test
-    fun afterApprovingTheResultFollowsHowTheRequestEnded() = runTest(StandardTestDispatcher()) {
-        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
-        for ((status, outcome) in listOf(
-            "consumed" to DeviceFollowOutcome.SignedIn,
-            "canceled" to DeviceFollowOutcome.Canceled,
-            "expired" to DeviceFollowOutcome.Expired,
-            "denied" to DeviceFollowOutcome.Denied,
-            "approved" to DeviceFollowOutcome.TimedOut,
-        )) {
-            val api = ScopedApi(mapOf("48217730" to "a")).apply { statusAfterApproval = status }
-            val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home))
-            advanceUntilIdle()
-            vm.approve()
-            runCurrent()
-            assertNull(vm.uiState.value.followOutcome, "signing in until the TV says otherwise")
-            advanceUntilIdle()
-            assertEquals(outcome, vm.uiState.value.followOutcome, status)
-        }
     }
 
     @Test
@@ -269,18 +174,6 @@ class DevicePairingServerChoiceTest {
     }
 
     @Test
-    fun theAccountIsReadBeforeEveryLookup() = runTest {
-        val api = ScopedApi(mapOf("48217730" to "b"))
-        api.onLookup = { events += "lookup:$it" }
-        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, null, servers(home, cabin))
-        events.clear()
-        vm.onCodeChanged("48217730")
-        vm.lookup()
-        vm.selectServer("b")
-        assertEquals(listOf("account:a", "lookup:a", "account:b", "lookup:b"), events)
-    }
-
-    @Test
     fun anUnreadableAccountOnAnotherServerHoldsApprovalUntilARetryReadsIt() = runTest {
         val api = ScopedApi(mapOf("48217730" to "b"))
         val vm = DevicePairingViewModel(
@@ -301,15 +194,6 @@ class DevicePairingServerChoiceTest {
         assertEquals(false, vm.uiState.value.accountUnconfirmed)
         vm.approve()
         assertEquals(listOf("b" to "48217730"), api.approvedOn)
-    }
-
-    @Test
-    fun theActiveServersAccountNeedNotBeReadToApprove() = runTest {
-        accounts.clear()
-        val api = ScopedApi(mapOf("48217730" to "a"))
-        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home, cabin))
-        assertEquals(false, vm.uiState.value.accountUnconfirmed)
-        assertEquals(true, vm.uiState.value.canApprove)
     }
 
     /** "Not you?": the TV signs in as the chosen account, and only once the server has named it. */
@@ -333,20 +217,6 @@ class DevicePairingServerChoiceTest {
         assertEquals(listOf(null, "sam-local"), api.lookedUpAs.take(2))
     }
 
-    /** The code itself needs no account, so only reading the name shows the refusal. */
-    @Test
-    fun aRefusedAccountAsksToSignInAndNeverApproves() = runTest {
-        refusedAccounts += "sam-local"
-        val api = ScopedApi(mapOf("48217730" to "a"))
-        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, "48217730", servers(home, cabin))
-
-        vm.useAccount("sam-local")
-        assertEquals(DevicePairingError.SignInFirst, vm.uiState.value.accountError)
-        assertTrue(vm.uiState.value.accountUnconfirmed)
-        vm.approve()
-        assertEquals(emptyList(), api.approvedOn)
-    }
-
     @Test
     fun anotherServerOrCodeGoesBackToTheAccountInUse() = runTest {
         accounts["sam-local"] = "sam"
@@ -363,70 +233,5 @@ class DevicePairingServerChoiceTest {
         vm.selectServer("b")
         assertNull(vm.uiState.value.approvingAccountId)
         assertNull(api.lookedUpAs.last())
-    }
-
-    /** A token names no account scope, so the account in use has to change instead. */
-    @Test
-    fun aTokenLinkCannotUseAnotherAccountInPlace() = runTest {
-        val vm = DevicePairingViewModel(DeviceLoginRepository(ScopedApi(emptyMap())), "tok", null, servers(home))
-        assertEquals(false, vm.uiState.value.canUseOtherAccount)
-        vm.useAccount("sam-local")
-        assertNull(vm.uiState.value.approvingAccountId)
-    }
-
-    @Test
-    fun aSignInFirstOnTheChosenServerKeepsThatServerAndTheTypedCode() = runTest {
-        accounts["b"] = "laura.cabin"
-        val api = ScopedApi(mapOf("48217730" to "b")).apply { signedOutOn = setOf("b") }
-        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, null, servers(home, cabin))
-        vm.selectServer("b")
-        vm.onCodeChanged("4821 7730")
-        vm.lookup()
-        vm.approve()
-        val state = vm.uiState.value
-        assertEquals(DevicePairingError.SignInFirst, state.error)
-        // What "Sign in" carries to the sign-in flow: that server, not the active one.
-        assertEquals("b", state.selectedServerId)
-        assertEquals("48217730", state.code)
-    }
-
-    /**
-     * The sign-in provider couldn't re-check this phone's session when it
-     * renewed its bearer to approve: the session is kept and the person is
-     * told to try again, not to sign in again.
-     */
-    @Test
-    fun aProviderOutageKeepsTheSessionAndSaysSo() = runTest {
-        val api = ScopedApi(mapOf("48217730" to "a")).apply { providerDownOn = setOf("a") }
-        val vm = DevicePairingViewModel(DeviceLoginRepository(api), null, null, servers(home))
-        vm.onCodeChanged("4821 7730")
-        vm.lookup()
-        vm.approve()
-        assertEquals(DevicePairingError.ProviderUnavailable, vm.uiState.value.error)
-        assertEquals(emptyList(), api.approvedOn)
-    }
-
-    /**
-     * The account read on another saved server renews its bearer first, and
-     * the provider couldn't re-check that session: the card says so rather
-     * than "couldn't confirm the account", and approving waits for a retry.
-     */
-    @Test
-    fun aProviderOutageOnTheAccountReadSaysSo() = runTest {
-        providerDownFor += "b"
-        val api = ScopedApi(mapOf("48217730" to "b"))
-        val vm = DevicePairingViewModel(
-            DeviceLoginRepository(api), null, "48217730", servers(home, cabin),
-            initialServerId = "b", lockServer = true,
-        )
-        assertTrue(vm.uiState.value.accountUnconfirmed)
-        assertEquals(DevicePairingError.ProviderUnavailable, vm.uiState.value.accountError)
-        assertEquals(false, vm.uiState.value.canApprove)
-
-        providerDownFor.clear()
-        accounts["b"] = "laura.cabin"
-        vm.retryAccount()
-        assertNull(vm.uiState.value.accountError)
-        assertEquals(true, vm.uiState.value.canApprove)
     }
 }

@@ -83,9 +83,8 @@ internal object TvDetailMetadata {
 
     /** Episode editorial facts used by the combined Series page. These mirror
      * tvOS: the episode's air date and runtime replace the Show facts, while
-     * version choices remain directly beneath the episode carousel. The Show's
-     * [ratings] stay, like its content-rating chip, so focusing an episode
-     * never drops the ratings row. */
+     * version choices remain directly beneath the episode carousel. [ratings]
+     * are the episode's own, never the Show's. */
     fun seriesEpisodeFactsLine(
         resources: Resources,
         episode: EpisodeListItem,

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -54,7 +53,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -85,9 +86,9 @@ import org.siloserver.silo.android.ui.theme.SiloInterFamily
  * The video player's visual language, shared by the controls and every player
  * menu. Monochrome like the Apple clients: smoked panels over the picture,
  * Paper for whatever is selected or focused, Inter with tabular figures for
- * anything that counts time. There is no live blur on Android, so "glass" is a
- * dark wash at a fixed opacity — the same fallback iOS uses over video on
- * devices that cannot afford to re-blur every frame.
+ * anything that counts time. The video is on a surface of its own that nothing
+ * in the app can sample, so "glass" here is iOS's without the blur: a grey wash
+ * that lifts dark video and holds bright video back by as much.
  */
 internal object PlayerChrome {
     val Paper = Color(0xFFEDEDED)
@@ -95,12 +96,25 @@ internal object PlayerChrome {
     val Graphite = Paper.copy(alpha = 0.60f)
     val Faint = Paper.copy(alpha = 0.38f)
 
-    /** Docked panels and sheets over the picture. */
+    /** Sheets over the picture. */
     val Smoke = Color(0xFF131417).copy(alpha = 0.955f)
 
-    /** Resting fill of a disc or pill floating directly on the video. */
-    val Disc = Color(0xFF16171A).copy(alpha = 0.55f)
-    val DiscStroke = Color.White.copy(alpha = 0.13f)
+    /** The panel docked beside the picture in landscape. Denser than iOS's, whose blur keeps text readable. */
+    val PanelGlass = Color(0xFF1C1C1C).copy(alpha = 0.90f)
+
+    /** Resting and selected fill of a disc or pill floating directly on the video. */
+    val Disc = Color(0xFF808080).copy(alpha = 0.24f)
+    val DiscActive = Color(0xFFB4B4B4).copy(alpha = 0.40f)
+
+    /** The resting fill where the picture isn't dimmed: dark enough for Paper to read over a white frame. */
+    val DiscUndimmed = Color(0xFF2C2C2C).copy(alpha = 0.72f)
+
+    /** The edge of the glass, lit from above and below as in the rest of the app. */
+    val DiscRim = Brush.verticalGradient(
+        0f to Color.White.copy(alpha = 0.34f),
+        0.5f to Color.White.copy(alpha = 0.07f),
+        1f to Color.White.copy(alpha = 0.26f),
+    )
     val PanelStroke = Color.White.copy(alpha = 0.09f)
 
     /** Wash behind a selected row, and the resting fill of in-panel controls. */
@@ -112,9 +126,9 @@ internal object PlayerChrome {
     /** The one destructive tint, shared with the rest of the app. */
     val Stop = SiloDestructive
 
-    val DiscSize = 40.dp
+    val DiscSize = 44.dp
     val TouchSize = 48.dp
-    val PanelRadius = 24.dp
+    val PanelRadius = 26.dp
     val PanelWidth = 336.dp
 }
 
@@ -169,9 +183,26 @@ internal object PlayerType {
 // ---------------------------------------------------------------------------
 
 /**
- * A smoked disc on the video. The visual disc is [size]; the touch target is
- * never smaller than 48dp, so a row of discs keeps Android's minimum target
- * without the discs themselves growing.
+ * The glass of a control on the video, outlined in Paper while it is on. Pass
+ * [dimmed] false for anything shown without the controls, which dim the picture.
+ */
+internal fun Modifier.playerGlass(shape: Shape, active: Boolean = false, dimmed: Boolean = true): Modifier = this
+    .clip(shape)
+    .background(
+        when {
+            active -> PlayerChrome.DiscActive
+            dimmed -> PlayerChrome.Disc
+            else -> PlayerChrome.DiscUndimmed
+        },
+    )
+    .then(
+        if (active) Modifier.border(1.5.dp, PlayerChrome.Paper, shape) else Modifier.border(1.dp, PlayerChrome.DiscRim, shape),
+    )
+
+/**
+ * A disc of glass on the video, or of [fill] when set. The visual disc is
+ * [size]; the touch target is never smaller than 48dp, so a row of discs keeps
+ * Android's minimum target without the discs themselves growing.
  */
 @Composable
 internal fun PlayerDisc(
@@ -180,9 +211,9 @@ internal fun PlayerDisc(
     modifier: Modifier = Modifier,
     size: Dp = PlayerChrome.DiscSize,
     enabled: Boolean = true,
-    fill: Color = PlayerChrome.Disc,
+    fill: Color? = null,
     contentColor: Color = PlayerChrome.Paper,
-    stroke: Color = PlayerChrome.DiscStroke,
+    active: Boolean = false,
     // Read after the name, e.g. "Loading" while the spinner fills the play disc.
     stateDescription: String? = null,
     content: @Composable () -> Unit,
@@ -191,9 +222,13 @@ internal fun PlayerDisc(
         modifier = modifier
             .minimumInteractiveComponentSize()
             .size(size)
-            .clip(CircleShape)
-            .background(fill)
-            .border(1.dp, stroke, CircleShape)
+            .then(
+                if (fill == null) {
+                    Modifier.playerGlass(CircleShape, active)
+                } else {
+                    Modifier.clip(CircleShape).background(fill)
+                },
+            )
             // The disc is the control a screen reader names; its glyph says nothing.
             .semantics {
                 this.contentDescription = contentDescription
@@ -247,8 +282,7 @@ internal fun PlayerIconDisc(
         onClick = onClick,
         modifier = modifier,
         size = size,
-        stroke = if (active) PlayerChrome.Paper else PlayerChrome.DiscStroke,
-        fill = if (active) PlayerChrome.Smoke else PlayerChrome.Disc,
+        active = active,
     ) {
         Icon(
             imageVector = icon,
@@ -269,6 +303,7 @@ internal fun PlayerActionPill(
     showIcon: Boolean = true,
     showLabel: Boolean = true,
     active: Boolean = false,
+    dimmed: Boolean = true,
     stateDescription: String? = null,
 ) {
     val shape = RoundedCornerShape(percent = 50)
@@ -276,9 +311,7 @@ internal fun PlayerActionPill(
         modifier = modifier
             .heightIn(min = PlayerChrome.TouchSize)
             .widthIn(min = PlayerChrome.TouchSize)
-            .clip(shape)
-            .background(if (active) PlayerChrome.Smoke else PlayerChrome.Disc)
-            .border(1.dp, if (active) PlayerChrome.Paper else PlayerChrome.DiscStroke, shape)
+            .playerGlass(shape, active, dimmed)
             .clickable(role = Role.Button, onClick = onClick)
             .semantics {
                 if (active) selected = true
@@ -346,7 +379,6 @@ internal fun PlayerPanelHeader(
             onClick = onClose,
             size = 32.dp,
             fill = Color.White.copy(alpha = 0.08f),
-            stroke = Color.Transparent,
         ) {
             Icon(
                 imageVector = Icons.Rounded.Close,
@@ -817,7 +849,6 @@ private fun StepperButton(symbol: String, description: String, enabled: Boolean,
         size = 34.dp,
         enabled = enabled,
         fill = Color.White.copy(alpha = 0.09f),
-        stroke = Color.Transparent,
     ) {
         Text(text = symbol, style = PlayerType.PanelTitle.copy(fontWeight = FontWeight.Medium))
     }

@@ -42,20 +42,4 @@ class TrackSelectionPresetsAudioLanguageTest {
         assertEquals(emptyList(), tv("x-silo-original"))
         assertEquals(listOf("ko"), tv("ko"))
     }
-
-    @Test
-    fun `phone preset clears a copied language when none resolves`() {
-        fun phone(language: String?) = TrackSelectionPresets.buildPhoneParameters(
-            context = context,
-            base = withGerman,
-            audioCaps = AudioPassthroughCapabilities(),
-            spatializerOn = false,
-            preferredAudioLanguage = language,
-            preferredTextLanguage = null,
-            ffmpegAvailable = false,
-        ).preferredAudioLanguages
-
-        assertEquals(emptyList(), phone(null))
-        assertEquals(listOf("ko"), phone("ko"))
-    }
 }

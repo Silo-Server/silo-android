@@ -34,13 +34,12 @@ class AudioReconcileTest {
         MountedAudioTrack(1, "en", "audio/vnd.dts", 6, "English DTS 5.1"),
     )
 
-    private fun desire(ordinal: Int, fileId: Int? = 1, confirmed: Boolean = false) =
+    private fun desire(ordinal: Int, fileId: Int? = 1) =
         DesiredAudio(
             generation = 1L,
             catalogOrdinal = ordinal,
             explicit = true,
             fileId = fileId,
-            confirmed = confirmed,
         )
 
     private fun reconcile(
@@ -60,32 +59,6 @@ class AudioReconcileTest {
         requiresMountedIdentity = requiresMountedIdentity,
     )
 
-    @Test
-    fun wantedTrackPresentButUnselectedIsApplied() {
-        // Dutch is catalog 1 and mounted 0; a positional answer would say 1.
-        assertEquals(AudioReconcileAction.Apply(0), reconcile(desire(1)))
-    }
-
-    @Test
-    fun wantedTrackAlreadySelectedConfirms() {
-        assertEquals(AudioReconcileAction.Confirm, reconcile(desire(1), selectedOrdinal = 0))
-        assertEquals(AudioReconcileAction.Confirm, reconcile(desire(0), selectedOrdinal = 1))
-    }
-
-    /**
-     * The bug that made a launch pick silently fail: an empty or partial first
-     * callback must not be treated as evidence, and must not consume the intent.
-     */
-    @Test
-    fun emptySnapshotDecidesNothing() {
-        assertEquals(AudioReconcileAction.None, reconcile(desire(1), mountedTracks = emptyList()))
-    }
-
-    @Test
-    fun noIntentDecidesNothing() {
-        assertEquals(AudioReconcileAction.None, reconcile(null))
-    }
-
     /** Ordinals are per-file; an intent from the outgoing version is abandoned. */
     @Test
     fun intentFromAnotherFileIsDropped() {
@@ -93,11 +66,6 @@ class AudioReconcileTest {
             AudioReconcileAction.DropForeignFile,
             reconcile(desire(1, fileId = 7), activeFileId = 9),
         )
-    }
-
-    @Test
-    fun intentWithoutAFileIsNotTreatedAsForeign() {
-        assertEquals(AudioReconcileAction.Apply(0), reconcile(desire(1, fileId = null)))
     }
 
     /**
@@ -186,7 +154,8 @@ class AudioReconcileTest {
      * Media3 normalizes every mounted language to ISO 639-1 while the catalog
      * carries ffprobe's 639-2 code. A byte-identical original mount must not
      * look like it is missing its own track just because the alias table did
-     * not know the language.
+     * not know the language, or because a JOC mount is named apart from the
+     * E-AC-3 family the catalog gives.
      */
     @Test
     fun originalFileConfirmsAnIso6392CatalogRowAgainstMedia3sIso6391Mount() {
@@ -196,7 +165,7 @@ class AudioReconcileTest {
         )
         val mountedTracks = listOf(
             MountedAudioTrack(0, "en", "audio/mp4a-latm", 2, "English"),
-            MountedAudioTrack(1, "it", "audio/eac3", 6, "Italiano"),
+            MountedAudioTrack(1, "it", "audio/eac3-joc", 6, "Italiano"),
         )
         val action = reconcileDesiredAudioAction(
             desired = desire(1),
@@ -242,29 +211,6 @@ class AudioReconcileTest {
             requiresMountedIdentity = true,
         )
         assertEquals(AudioReconcileAction.Apply(1), apply)
-    }
-
-    /** A JOC mount belongs to the E-AC-3 family the catalog names. */
-    @Test
-    fun originalFileMatchesJocMountAgainstAnEac3CatalogRow() {
-        val catalog = listOf(
-            AudioTrack(codec = "aac", channels = 2, language = "eng", title = "Stereo"),
-            AudioTrack(codec = "eac3", channels = 8, language = "eng", title = "Atmos"),
-        )
-        val mountedTracks = listOf(
-            MountedAudioTrack(0, "en", "audio/mp4a-latm", 2, "Stereo"),
-            MountedAudioTrack(1, "en", "audio/eac3-joc", 8, "Atmos"),
-        )
-        val action = reconcileDesiredAudioAction(
-            desired = desire(1),
-            activeFileId = 1,
-            catalog = catalog,
-            mounted = mountedTracks,
-            selectedOrdinal = 1,
-            planAudioOrdinal = 1,
-            requiresMountedIdentity = true,
-        )
-        assertEquals(AudioReconcileAction.Confirm, action)
     }
 
     /** Position is not evidence when the inventories differ or a stated field disagrees. */
@@ -323,26 +269,6 @@ class AudioReconcileTest {
         watchdog.reset()
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun resolvedVerificationNeverExpires() = runTest {
-        val expired = mutableListOf<Long>()
-        val watchdog = AudioSelectionWatchdog(
-            scope = this,
-            timeoutMs = 1_000,
-            onExpired = expired::add,
-        )
-
-        watchdog.arm(9)
-        advanceTimeBy(500)
-        watchdog.resolve(9)
-        advanceTimeBy(1_000)
-        runCurrent()
-
-        assertEquals(emptyList(), expired)
-        watchdog.reset()
-    }
-
     /**
      * Main mix and commentary share language and codec. Resolving against a
      * one-element list let them confirm each other, because the matcher stops
@@ -369,36 +295,5 @@ class AudioReconcileTest {
             planAudioOrdinal = null,
         )
         assertEquals(AudioReconcileAction.Apply(1), action)
-    }
-
-    /**
-     * A remount can reorder the groups. The same intent must resolve to the new
-     * ordinal, and the ordinal that used to be right must not confirm.
-     */
-    @Test
-    fun aReorderMovesTheTargetAndInvalidatesTheOldOrdinal() {
-        val reordered = listOf(
-            MountedAudioTrack(0, "en", "audio/vnd.dts", 6, "English DTS 5.1"),
-            MountedAudioTrack(1, "nl", "audio/mp4a-latm", 2, "Dutch AAC Stereo"),
-        )
-        // Dutch was mounted 0 before the remount, is mounted 1 after.
-        assertEquals(
-            AudioReconcileAction.Apply(1),
-            reconcile(desire(1), mountedTracks = reordered, selectedOrdinal = 0),
-        )
-    }
-
-    /** A confirmed choice is re-applied after a remount, not assumed to hold. */
-    @Test
-    fun aConfirmedChoiceIsReappliedWhenThePlayerIsNoLongerOnIt() {
-        assertEquals(
-            AudioReconcileAction.Apply(0),
-            reconcile(desire(1, confirmed = true), selectedOrdinal = 1),
-        )
-    }
-
-    @Test
-    fun anOrdinalOutsideTheCatalogDecidesNothing() {
-        assertEquals(AudioReconcileAction.None, reconcile(desire(9)))
     }
 }

@@ -74,7 +74,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
@@ -87,13 +87,19 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathOperation
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.layer.setOutline
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -140,7 +146,6 @@ import org.siloserver.silo.model.playback.SubtitleIdentity
 import org.siloserver.silo.model.settings.SubtitleAppearance
 import org.siloserver.silo.model.settings.SubtitleBackgroundStylePreset
 import org.siloserver.silo.playback.SubtitleTimingActions
-import org.siloserver.silo.tv.ui.components.tvDialogSurface
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvFocusLog
 import org.siloserver.silo.tv.ui.focus.TvFrameRelocationMaxAttempts
@@ -164,12 +169,12 @@ private val HudPickerWidth = 360.dp
 private val HudStatsWidth = 520.dp
 private val HudInfoWidth = 560.dp
 private val HudInfoTop = 30.dp
-private val HudPanelCorner = 22.dp
+private val HudPanelCorner = 16.dp
 private val HudPanelPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 20.dp, bottom = 18.dp)
 private val HudChapterCardWidth = 128.dp
 private val HudChapterCardHeight = 72.dp
 private val HudRowHeight = 34.dp
-private val HudRowCorner = 10.dp
+private val HudRowCorner = 6.dp
 private val HudRowPadding = 10.dp
 private val HudCheckColumn = 20.dp
 private val HudPaneColumnGap = 26.dp
@@ -291,6 +296,7 @@ internal fun TvPlayerHud(
      * same file's ladder).
      */
     versionAndSpeedControlsVisible: Boolean = true,
+    speedControlsVisible: Boolean = versionAndSpeedControlsVisible,
     modifier: Modifier = Modifier,
 ) {
     // The active picker, shared by every menu. Null = none. It takes the
@@ -534,7 +540,7 @@ internal fun TvPlayerHud(
                             onFillModeChanged = onVideoFillModeChanged,
                             playbackSpeed = playbackSpeed,
                             onPlaybackSpeedChanged = onPlaybackSpeedChanged,
-                            speedRowVisible = versionAndSpeedControlsVisible,
+                            speedRowVisible = speedControlsVisible,
                             sleepTimerState = sleepTimerState,
                             onStartSleepTimer = onStartSleepTimer,
                             onCancelSleepTimer = onCancelSleepTimer,
@@ -634,18 +640,12 @@ private class HudPanelWindow {
 private val LocalHudPanelWindow = staticCompositionLocalOf<HudPanelWindow?> { null }
 
 /**
- * The smoked ground every HUD panel shares: a 22dp radius, a hairline, a
- * shadow outside the clip. Smoked at 95.5%, so the picture shows around a
- * panel rather than through it; the subtitle sample alone cuts a window.
+ * The glass every HUD panel shares, with a hairline and a shadow outside the
+ * clip. The subtitle sample cuts a window in it.
  */
 private fun Modifier.hudPanel(window: HudPanelWindow? = null): Modifier {
     val shape = RoundedCornerShape(HudPanelCorner)
-    return shadow(
-        elevation = 24.dp,
-        shape = shape,
-        ambientColor = Color.Black.copy(alpha = 0.6f),
-        spotColor = Color.Black.copy(alpha = 0.6f),
-    )
+    return outerShadow(shape)
         .clip(shape)
         .then(if (window != null) Modifier.onPlaced { window.panel = it } else Modifier)
         .drawBehind {
@@ -653,13 +653,29 @@ private fun Modifier.hudPanel(window: HudPanelWindow? = null): Modifier {
             val outline = Path().apply { addRoundRect(RoundRect(size.toRect(), corner)) }
             val hole = window?.bounds
             if (hole == null) {
-                drawPath(outline, TvPlayerChrome.Smoke)
+                drawPath(outline, TvPlayerChrome.PanelGlass)
             } else {
                 val cut = Path().apply { addRoundRect(RoundRect(hole, CornerRadius(HudPreviewCorner.toPx()))) }
-                drawPath(Path.combine(PathOperation.Difference, outline, cut), TvPlayerChrome.Smoke)
+                drawPath(Path.combine(PathOperation.Difference, outline, cut), TvPlayerChrome.PanelGlass)
             }
         }
-        .border(width = 1.dp, color = TvPlayerChrome.PanelStroke, shape = shape)
+        .border(width = 1.dp, color = TvPlayerChrome.GlassStroke, shape = shape)
+}
+
+/** A shadow drawn only around [shape]: under see-through glass it would show as a darker frame. */
+private fun Modifier.outerShadow(shape: Shape): Modifier = drawWithCache {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val panel = Path().apply { addOutline(outline) }
+    val shadow = obtainGraphicsLayer().apply {
+        record {}
+        setOutline(outline)
+        shadowElevation = 24.dp.toPx()
+        ambientShadowColor = Color.Black.copy(alpha = 0.6f)
+        spotShadowColor = Color.Black.copy(alpha = 0.6f)
+    }
+    onDrawBehind {
+        clipPath(panel, ClipOp.Difference) { drawLayer(shadow) }
+    }
 }
 
 /**
@@ -690,8 +706,9 @@ private fun HudMenuPanel(
                 // Focus stays in the menu; the transport under it is out of the graph.
                 .focusGroup()
                 .focusProperties { exit = { FocusRequester.Cancel } }
-                .animateContentSize(animationSpec = tween(160))
+                // Outside the resize animation, which clips to its bounds and would square off the shadow.
                 .hudPanel(window)
+                .animateContentSize(animationSpec = tween(160))
                 .hudFadingEdges(scroll)
                 .verticalScroll(scroll)
                 .padding(HudMenuPadding),
@@ -2690,7 +2707,7 @@ private fun hudRowColors(focused: Boolean, current: Boolean = false): HudRowColo
     )
 }
 
-/** The shared row ground: 34dp tall, a 10dp radius, filled by state. */
+/** The shared row ground, filled by state. */
 private fun Modifier.hudRow(background: Color): Modifier =
     heightIn(min = HudRowHeight)
         .clip(RoundedCornerShape(HudRowCorner))
@@ -3071,7 +3088,7 @@ internal fun HudPickerDialog(
             .then(optionFocusModifier)
             .width(HudPickerWidth)
             .heightIn(max = 470.dp)
-            .tvDialogSurface(RoundedCornerShape(HudPanelCorner))
+            .hudPanel()
             .focusGroup()
             .focusProperties { exit = { FocusRequester.Cancel } }
             .padding(start = 14.dp, end = 14.dp, top = 20.dp, bottom = 14.dp),

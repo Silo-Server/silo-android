@@ -307,7 +307,9 @@ class TvVideoPlaybackStarter(
             }
             // A room starts at the room position, including an explicit zero;
             // personal resume never applies.
-            val startRequestPosition = room?.positionSeconds ?: rewound(
+            val startRequestPosition = room?.positionSeconds
+                ?: request.resumePositionOverride?.takeIf { request.remoteAttempt != null }
+                ?: rewound(
                 resolvePlaybackStartRequestPosition(
                     overridePosition = request.resumePositionOverride,
                     detailPosition = watchDetail.userData?.positionSeconds,
@@ -353,6 +355,7 @@ class TvVideoPlaybackStarter(
                     pausedTimeout = true,
                     headerAuthenticatedMedia = true,
                     watchPartyPreparation = room?.preparation,
+                    remoteAttempt = request.remoteAttempt,
                     // A room member's start has no preparation without an up-next
                     // transition; it is a Watch Party start all the same.
                     watchParty = org.siloserver.silo.common.player.video.isWatchPartyStart(room != null, request.roomId),
@@ -405,12 +408,14 @@ class TvVideoPlaybackStarter(
             val effectiveFileId = resolved.mediaFileId.takeIf { it > 0 }
                 ?: readyV3.plan.effectiveMediaFileId
                 ?: version.fileId
-            if (room != null && effectiveFileId != room.fileId) {
+            if ((room != null && effectiveFileId != room.fileId) ||
+                (request.remoteAttempt != null && effectiveFileId != request.preferredFileId)
+            ) {
                 discardUnpublishedSession(unpublishedSessionId, lifecycleAdopted)
                 unpublishedSessionId = null
                 return failure(
                     request.contentId,
-                    TvPlayerErrors.WATCH_PARTY_VERSION_MISMATCH,
+                    if (room != null) TvPlayerErrors.WATCH_PARTY_VERSION_MISMATCH else TvPlayerErrors.REMOTE_VERSION_MISMATCH,
                     diagnosticsCode = PlaybackDiagnosticsCode.START_REQUEST,
                 )
             }

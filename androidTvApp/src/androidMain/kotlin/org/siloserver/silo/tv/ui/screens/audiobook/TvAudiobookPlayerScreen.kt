@@ -190,7 +190,9 @@ fun TvAudiobookPlayerScreen(
         c.setMediaItem(mediaItem, startMs)
         c.prepare()
         if (resume != null && resume > 0) viewModel.consumeResumePosition()
-        c.playWhenReady = true
+        // The view model's pause intent decides, not the mount: a chapter picked
+        // while paused can load another file, and the book stays paused there.
+        c.playWhenReady = !viewModel.uiState.value.isPaused
         preparedUrl = url
     }
 

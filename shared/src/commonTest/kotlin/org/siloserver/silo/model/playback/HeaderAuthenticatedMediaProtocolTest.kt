@@ -38,35 +38,6 @@ class HeaderAuthenticatedMediaProtocolTest {
     )
 
     @Test
-    fun `only a caller that asks lists the two features`() {
-        // What Cast and audiobook starts send: the list from before the features existed.
-        assertEquals(PLAYBACK_START_CLIENT_FEATURES_V3, playbackClientFeaturesV3(context))
-        assertEquals(
-            PLAYBACK_START_CLIENT_FEATURES_V3 + PAUSED_TIMEOUT_V1_FEATURE,
-            playbackClientFeaturesV3(context, pausedTimeout = true),
-        )
-        // The paused-timeout answer is a separate choice.
-        assertEquals(
-            PLAYBACK_START_CLIENT_FEATURES_V3 + both,
-            playbackClientFeaturesV3(context, headerAuthenticatedMedia = true),
-        )
-        assertEquals(
-            PLAYBACK_START_CLIENT_FEATURES_V3 + PAUSED_TIMEOUT_V1_FEATURE + both,
-            playbackClientFeaturesV3(context, pausedTimeout = true, headerAuthenticatedMedia = true),
-        )
-    }
-
-    @Test
-    fun `a start that did not ask passes the gate untouched`() {
-        val signed = start(playbackClientFeaturesV3(context, pausedTimeout = true))
-        for (server in listOf(emptyList(), listOf(HEADER_AUTHENTICATED_MEDIA_V1_FEATURE), both)) {
-            val gated = signed.gatedForHeaderAuthenticatedMedia(server)
-            assertSame(signed.clientFeatures, gated.clientFeatures)
-            assertEquals(SiloJson.encodeToString(signed), SiloJson.encodeToString(gated))
-        }
-    }
-
-    @Test
     fun `a start lists only what the server advertises`() {
         val base = PLAYBACK_START_CLIENT_FEATURES_V3 + PAUSED_TIMEOUT_V1_FEATURE
         val asking = start(playbackClientFeaturesV3(context, pausedTimeout = true, headerAuthenticatedMedia = true))

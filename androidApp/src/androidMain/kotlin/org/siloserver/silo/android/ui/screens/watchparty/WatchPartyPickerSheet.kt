@@ -68,7 +68,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -77,7 +76,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.async
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
 import org.siloserver.silo.android.ui.components.BackdropCard
@@ -102,12 +100,13 @@ import org.siloserver.silo.model.watchtogether.MemberWatchState
 import org.siloserver.silo.model.watchtogether.PickerEntry
 import org.siloserver.silo.model.watchtogether.PickerNextUp
 import org.siloserver.silo.model.watchtogether.RoomMember
-import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.SectionRepository
+import org.siloserver.silo.viewmodel.WatchPartyHomeShelves
 import org.siloserver.silo.viewmodel.WatchPartyItem
 import org.siloserver.silo.viewmodel.WatchPartySpoilers
 import org.siloserver.silo.viewmodel.WatchPartyPickerViewModel
+import org.siloserver.silo.viewmodel.loadHomeShelves
 import org.siloserver.silo.common.i18n.currentNumberLocale
 import org.siloserver.silo.model.catalog.EpisodeLabel
 import org.siloserver.silo.model.catalog.EpisodeCodeStyle
@@ -176,7 +175,9 @@ private fun WatchPartyPickerContent(
     state: WatchPartyPickerViewModel.PickerState,
     membership: Long,
 ) {
-    val shelves by rememberPickerHomeShelves(viewModel, membership)
+    val sections: SectionRepository = koinInject()
+    val catalog: CatalogRepository = koinInject()
+    val shelves by produceState(WatchPartyHomeShelves()) { value = viewModel.loadHomeShelves(membership, sections, catalog) }
     var choice by remember { mutableStateOf<WatchPartyChoice?>(null) }
 
     val scope = rememberCoroutineScope()
@@ -411,69 +412,6 @@ private fun BrowseItem.toSectionItem() = SectionItem(
     overlaySummary = overlaySummary,
 )
 
-private val playableTypes = setOf("movie", "series", "episode")
-
-/** Home's rows for the shelf, loaded once per open. */
-private data class PickerHomeShelves(
-    val loading: Boolean = true,
-    val resume: List<SectionItem> = emptyList(),
-    val discovery: List<Pair<String, List<SectionItem>>> = emptyList(),
-    val recentMovies: List<SectionItem> = emptyList(),
-    val recentSeries: List<SectionItem> = emptyList(),
-)
-
-/**
- * Home rows the shelf skips, as on Apple and the web picker: personal rows are
- * covered by the group rows or would leak one member's history, and
- * per-library recently-added rows are replaced by the shelf's own.
- */
-private val skippedHomeSectionTypes = setOf(
-    "recently_added", "recently_released", "new_to_library", "continue_watching", "in_progress", "next_up",
-    "next_in_series", "watchlist", "favorites", "profile_activity_feed", "because_you_watched",
-    "recommended_for_you", "similar_users_liked", "taste_match", "forgotten_favorites",
-)
-private const val MAX_HOME_SECTIONS = 4
-
-@Composable
-private fun rememberPickerHomeShelves(
-    viewModel: WatchPartyPickerViewModel,
-    membership: Long,
-): androidx.compose.runtime.State<PickerHomeShelves> {
-    val sections: SectionRepository = koinInject()
-    val catalog: CatalogRepository = koinInject()
-    val context = LocalContext.current
-    return produceState(PickerHomeShelves()) {
-        suspend fun recent(type: String): List<SectionItem> =
-            when (val result = catalog.browse(mediaType = type, sort = "added_at", order = "desc", limit = 24)) {
-                is ApiResult.Success -> result.data.items.filter { it.type in playableTypes }.map { it.toSectionItem() }
-                else -> emptyList()
-            }
-        value = viewModel.loadHome(
-            membership, sections.captureHomeAuthority(), sections::isHomeAuthorityCurrent, PickerHomeShelves(loading = false),
-        ) { owner ->
-            val home = async { (sections.getHomeSections(owner) as? ApiResult.Success)?.data?.sections }
-            val movies = async { recent("movie") }
-            val series = async { recent("series") }
-            val homeSections = home.await().orEmpty()
-            PickerHomeShelves(
-                loading = false,
-                resume = homeSections
-                    .firstOrNull { it.sectionType == "continue_watching" || it.sectionType == "in_progress" }
-                    ?.items?.filter { it.type == "movie" || it.type == "episode" }.orEmpty(),
-                discovery = homeSections
-                    .filter { it.sectionType.lowercase() !in skippedHomeSectionTypes }
-                    .mapNotNull { section ->
-                        val items = section.items.filter { it.type == "movie" || it.type == "series" }
-                        if (items.isEmpty()) null else context.sectionTitle(section) to items
-                    }
-                    .take(MAX_HOME_SECTIONS),
-                recentMovies = movies.await(),
-                recentSeries = series.await(),
-            )
-        }
-    }
-}
-
 private data class PickerShelf(
     val id: String,
     val title: String,
@@ -495,7 +433,7 @@ private fun memberNames(entry: PickerEntry): String? {
 private fun PickerShelvesPage(
     mode: WatchPartyPickMode,
     state: WatchPartyPickerViewModel.PickerState,
-    shelves: PickerHomeShelves,
+    shelves: WatchPartyHomeShelves,
     roomMembers: List<RoomMember>,
     onQuery: (String) -> Unit,
     onOpen: (SectionItem, String?) -> Unit,
@@ -520,6 +458,7 @@ private fun PickerShelvesPage(
     val watchlistTitle = stringResource(CommonR.string.watchParty_picker_watchlists)
     val moviesTitle = stringResource(CommonR.string.watchParty_picker_recentMovies)
     val seriesTitle = stringResource(CommonR.string.watchParty_picker_recentSeries)
+    val discoveryTitles = shelves.discovery.map { sectionTitle(it) }
     val list = buildList {
         together.takeIf { it.isNotEmpty() }?.let { entries ->
             add(
@@ -553,9 +492,9 @@ private fun PickerShelvesPage(
                 ),
             )
         }
-        shelves.discovery.forEachIndexed { index, (title, items) -> add(PickerShelf("home-$index", title, items)) }
-        if (shelves.recentMovies.isNotEmpty()) add(PickerShelf("movies", moviesTitle, shelves.recentMovies))
-        if (shelves.recentSeries.isNotEmpty()) add(PickerShelf("series", seriesTitle, shelves.recentSeries))
+        shelves.discovery.forEachIndexed { index, section -> add(PickerShelf("home-$index", discoveryTitles[index], section.items)) }
+        if (shelves.recentMovies.isNotEmpty()) add(PickerShelf("movies", moviesTitle, shelves.recentMovies.map { it.toSectionItem() }))
+        if (shelves.recentSeries.isNotEmpty()) add(PickerShelf("series", seriesTitle, shelves.recentSeries.map { it.toSectionItem() }))
     }
     val searching = state.query.isNotBlank()
 

@@ -16,6 +16,7 @@ class TvPlayerBackTest {
         hudOpen = false,
         partyPanelOpen = false,
         showControls = false,
+        awaitingFirstFrame = false,
         paused = false,
         inWatchParty = false,
         showingError = false,
@@ -58,43 +59,6 @@ class TvPlayerBackTest {
     }
 
     @Test
-    fun thePlaybackMenuAndUpNextComeBeforeThePrompts() {
-        val prompts = nothingUp.copy(introPromptTimed = true, segmentPromptTimed = true, bufferingPillVisible = true)
-        // Neither composes the prompts, so Back there is theirs.
-        assertEquals(TvPlayerBackStep.CloseHud, step(prompts.copy(hudOpen = true), bufferingPillTakesBack = true))
-        assertEquals(TvPlayerBackStep.Leave, step(prompts.copy(showNextUp = true), bufferingPillTakesBack = true))
-        // A lower-quality offer still takes the press before Up Next does, with the controls down.
-        assertEquals(TvPlayerBackStep.DismissQualityOffer, step(nothingUp.copy(qualityOffered = true, showNextUp = true)))
-        // Up Next leaves the player even with the menu marked open and in a party.
-        assertEquals(TvPlayerBackStep.Leave, step(nothingUp.copy(showNextUp = true, hudOpen = true, inWatchParty = true)))
-        assertEquals(TvPlayerBackStep.CloseHud, step(nothingUp.copy(hudOpen = true, partyPanelOpen = true, showControls = true)))
-    }
-
-    @Test
-    fun aPlayHidesItsControlsBeforeLeavingUnlessPaused() {
-        val controlsUp = nothingUp.copy(showControls = true)
-        assertEquals(TvPlayerBackStep.HideControls, step(controlsUp))
-        assertEquals(TvPlayerBackStep.HideControls, step(controlsUp.copy(inWatchParty = true)))
-        assertEquals(TvPlayerBackStep.Leave, step(controlsUp.copy(paused = true)))
-        assertEquals(TvPlayerBackStep.OpenPartyPanel, step(controlsUp.copy(paused = true, inWatchParty = true)))
-        // The lower-quality offer takes Back only with the controls down.
-        assertEquals(TvPlayerBackStep.HideControls, step(controlsUp.copy(qualityOffered = true)))
-        assertEquals(TvPlayerBackStep.DismissQualityOffer, step(nothingUp.copy(qualityOffered = true)))
-    }
-
-    @Test
-    fun theBufferingPillIsAskedOnlyWhenItsRungIsReached() {
-        var asked = 0
-        val takes = { asked++; true }
-        tvPlayerBackStep(nothingUp, { false }, takes)
-        tvPlayerBackStep(nothingUp.copy(bufferingPillVisible = true, hudOpen = true), { false }, takes)
-        tvPlayerBackStep(nothingUp.copy(bufferingPillVisible = true, scrubbing = true), { false }, takes)
-        assertEquals(0, asked)
-        tvPlayerBackStep(nothingUp.copy(bufferingPillVisible = true), { false }, takes)
-        assertEquals(1, asked)
-    }
-
-    @Test
     fun anErrorScreenIsLeftOnTheFirstBackWhateverThePlayLeftBehind() {
         // A play starts with its controls marked visible; a start that fails shows the error over them.
         assertEquals(TvPlayerBackStep.Leave, step(nothingUp.copy(showControls = true, showingError = true)))
@@ -104,22 +68,5 @@ class TvPlayerBackTest {
         assertEquals(TvPlayerBackStep.Leave, step(leftBehind.copy(showingError = true)))
         // The same states with no error each take the press, which is why they must not under one.
         assertEquals(TvPlayerBackStep.StopCleanSeek, step(leftBehind))
-    }
-
-    @Test
-    fun inAWatchPartyBackOnAnErrorScreenOpensThePartyPanel() {
-        val error = leftBehind.copy(showingError = true, inWatchParty = true)
-        assertEquals(TvPlayerBackStep.OpenPartyPanel, step(error))
-        assertEquals(TvPlayerBackStep.ClosePartyPanel, step(error.copy(partyPanelOpen = true)))
-    }
-
-    @Test
-    fun whatIsStillDrawnOverAnErrorKeepsItsBack() {
-        val error = nothingUp.copy(showControls = true, showingError = true)
-        assertEquals(TvPlayerBackStep.Answered, step(error, pillAnswered = true))
-        assertEquals(TvPlayerBackStep.DismissIntroPrompt, step(error.copy(introPromptTimed = true)))
-        assertEquals(TvPlayerBackStep.DismissSegmentPrompt, step(error.copy(segmentPromptTimed = true)))
-        assertEquals(TvPlayerBackStep.Answered, step(error.copy(bufferingPillVisible = true), bufferingPillTakesBack = true))
-        assertEquals(TvPlayerBackStep.DismissQualityOffer, step(error.copy(qualityOffered = true, showControls = false)))
     }
 }

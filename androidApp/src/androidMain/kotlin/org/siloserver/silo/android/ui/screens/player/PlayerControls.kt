@@ -9,7 +9,6 @@ import android.provider.Settings
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,8 +34,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Pause
@@ -67,9 +66,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -92,6 +88,7 @@ import org.siloserver.silo.android.ui.components.SeekIntervalIcon
 import org.siloserver.silo.common.R as CommonR
 import java.util.Locale
 import org.siloserver.silo.common.i18n.text
+import org.siloserver.silo.common.ui.components.RoomsIcon
 import org.siloserver.silo.model.catalog.EpisodeLabel
 
 private val PlayButtonSize = 64.dp
@@ -178,6 +175,8 @@ fun PlayerControls(
     // composable stays test-friendly and decoupled from the Cast SDK. The
     // modifier dresses it as a player disc.
     castSlot: @Composable (Modifier) -> Unit = {},
+    /** Opens the rooms picker. Null while no other screen can play this. */
+    onOpenRooms: (() -> Unit)? = null,
     // The skip pill clears the timeline. Captions also need to clear Play.
     onBottomReachChanged: (timeline: Dp, captions: Dp) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
@@ -189,16 +188,17 @@ fun PlayerControls(
         animationSpec = tween(180),
         label = "playerChromeAlpha",
     )
-    val scrimBoost by animateFloatAsState(
-        targetValue = if (isScrubbing) 0.18f else 0f,
+    // An even dim, as on iOS: the glass is tuned to it, so its glyphs read over any frame.
+    val scrim by animateFloatAsState(
+        targetValue = if (isScrubbing) 0.55f else 0.40f,
         animationSpec = tween(180),
-        label = "playerScrimBoost",
+        label = "playerScrim",
     )
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .playerScrim(boost = scrimBoost),
+            .drawBehind { drawRect(Color.Black.copy(alpha = scrim)) },
     ) {
         // Header, clocks, seek bar, menus, and the extra utility row in tabletop.
         val rowsHeight = PlayerChrome.TouchSize * (if (tabletopMode) 5 else 4) + PlayButtonSize
@@ -331,6 +331,7 @@ fun PlayerControls(
                         subtitlesActive = subtitlesActive,
                         onOpenTracks = onOpenTracks,
                         onOpenSettings = onOpenSettings,
+                        onOpenRooms = onOpenRooms,
                         modifier = Modifier.alpha(chromeAlpha),
                     )
                 }
@@ -355,31 +356,6 @@ fun PlayerControls(
     }
 }
 
-/**
- * Gradients instead of a flat dim: dark enough at the top and bottom edges for
- * the chrome to read over any frame, while a paused picture stays visible in
- * the middle. [boost] adds an even dim while scrubbing.
- */
-private fun Modifier.playerScrim(boost: Float): Modifier = drawBehind {
-    drawRect(Color.Black.copy(alpha = 0.12f + boost))
-    val top = 116.dp.toPx()
-    drawRect(
-        brush = Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.6f), 1f to Color.Transparent, endY = top),
-        size = Size(size.width, top),
-    )
-    val bottom = 200.dp.toPx()
-    drawRect(
-        brush = Brush.verticalGradient(
-            0f to Color.Transparent,
-            1f to Color.Black.copy(alpha = 0.78f),
-            startY = size.height - bottom,
-            endY = size.height,
-        ),
-        topLeft = Offset(0f, size.height - bottom),
-        size = Size(size.width, bottom),
-    )
-}
-
 @Composable
 private fun PlayerTopBar(
     eyebrow: String,
@@ -399,8 +375,8 @@ private fun PlayerTopBar(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         PlayerIconDisc(
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = stringResource(CommonR.string.common_back),
+            icon = Icons.Rounded.Close,
+            contentDescription = stringResource(CommonR.string.player_menu_close),
             onClick = onBack,
         )
         Column(
@@ -449,9 +425,7 @@ private fun PlayerTopBar(
 private fun Modifier.playerDiscSurface(): Modifier = this
     .minimumInteractiveComponentSize()
     .size(PlayerChrome.DiscSize)
-    .clip(CircleShape)
-    .background(PlayerChrome.Disc)
-    .border(1.dp, PlayerChrome.DiscStroke, CircleShape)
+    .playerGlass(CircleShape)
 
 @Composable
 private fun PlayerTransportControls(
@@ -499,7 +473,6 @@ private fun PlayerTransportControls(
                 enabled = playPauseEnabled,
                 fill = if (isLoading) Color.Transparent else PlayerChrome.Paper,
                 contentColor = PlayerChrome.Ink,
-                stroke = Color.Transparent,
                 stateDescription = stringResource(CommonR.string.common_loading).takeIf { isLoading },
             ) {
                 if (isLoading) {
@@ -589,12 +562,19 @@ private fun PlayerActionPillRow(
     subtitlesActive: Boolean,
     onOpenTracks: (TrackPicker) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenRooms: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
+    val rooms = stringResource(CommonR.string.remote_devices_title)
     val audio = stringResource(CommonR.string.player_tracks_audio)
     val subtitles = stringResource(CommonR.string.player_tracks_subtitles)
     val playback = stringResource(CommonR.string.player_hud_playback)
-    val labels = listOfNotNull(audio.takeIf { audioLabel != null }, subtitles.takeIf { subtitleLabel != null }, playback)
+    val labels = listOfNotNull(
+        rooms.takeIf { onOpenRooms != null },
+        audio.takeIf { audioLabel != null },
+        subtitles.takeIf { subtitleLabel != null },
+        playback,
+    )
     val measure = rememberTextMeasurer()
     val density = LocalDensity.current
     LeftToRight {
@@ -607,13 +587,26 @@ private fun PlayerActionPillRow(
             val textOnly = widths.fold(0.dp) { sum, width -> sum + maxOf(width, PlayerChrome.TouchSize) }
             val full = textOnly + 28.dp * labels.size
             val available = maxWidth - gap * (labels.size - 1)
-            val showLabels = textOnly <= available
+            // Play on is known by its icon, so names without icons are no option beside it.
+            val showLabels = (if (onOpenRooms == null) textOnly else full) <= available
             val showIcons = !showLabels || full <= available
+            // Play on keeps its name when the others have only their icons, as on iOS.
+            val showRoomsLabel = showLabels ||
+                onOpenRooms != null && widths.first() + 28.dp + PlayerChrome.TouchSize * (labels.size - 1) <= available
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(gap, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (onOpenRooms != null) {
+                    PlayerActionPill(
+                        icon = RoomsIcon,
+                        label = rooms,
+                        onClick = onOpenRooms,
+                        showIcon = showIcons,
+                        showLabel = showRoomsLabel,
+                    )
+                }
                 if (audioLabel != null) {
                     PlayerActionPill(
                         icon = Icons.AutoMirrored.Rounded.VolumeUp,

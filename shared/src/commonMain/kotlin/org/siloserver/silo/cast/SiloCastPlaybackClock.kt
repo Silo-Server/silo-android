@@ -10,6 +10,14 @@ class SiloCastPlaybackClock(
     private var optimisticTime: OptimisticTime? = null
     private var optimisticPlaying: OptimisticPlaying? = null
 
+    fun rejectPlayPause() {
+        optimisticPlaying = null
+    }
+
+    fun rejectSeek() {
+        optimisticTime = null
+    }
+
     fun ingest(state: SiloCastPlaybackState, nowMs: Long) {
         if (snapshot?.contentId != state.contentId || snapshot?.sessionId != state.sessionId) {
             optimisticPlaying = null

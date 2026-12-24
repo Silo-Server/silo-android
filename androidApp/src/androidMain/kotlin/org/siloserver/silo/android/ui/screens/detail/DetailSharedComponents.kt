@@ -19,8 +19,6 @@ import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.localizedResources
 import android.content.res.Resources
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
@@ -29,7 +27,6 @@ import org.siloserver.silo.android.ui.components.MediaActionMenu
 import org.siloserver.silo.android.ui.components.WatchedActionRow
 import org.siloserver.silo.android.ui.components.MediaActionRow
 import org.siloserver.silo.android.ui.screens.watchparty.DetailPartyAction
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialog
@@ -1521,7 +1518,6 @@ internal fun TitleMenuActions(
         MediaActionRow(
             text = stringResource(CommonR.string.detail_more_downloadOptions),
             icon = Icons.Outlined.FileDownload,
-            accent = SiloAccent.Mint,
             onClick = {
                 dismiss()
                 onDownloadOptions()
@@ -1532,7 +1528,6 @@ internal fun TitleMenuActions(
         MediaActionRow(
             text = stringResource(CommonR.string.detail_more_findTrailers),
             icon = Icons.Outlined.Movie,
-            accent = SiloAccent.Blue,
             enabled = !trailerFetch.isFetching,
             onClick = {
                 dismiss()
@@ -1548,7 +1543,6 @@ internal fun DetailPartyActionRow(action: DetailPartyAction, dismiss: () -> Unit
     MediaActionRow(
         text = action.label,
         icon = Icons.Outlined.Groups,
-        accent = SiloAccent.Violet,
         onClick = {
             dismiss()
             action.onClick()

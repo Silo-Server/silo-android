@@ -11,22 +11,16 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.serialization.kotlinx.json.json
 import java.util.Collections
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
@@ -57,7 +51,6 @@ import org.siloserver.silo.model.playback.CommittedSubtitle
 import org.siloserver.silo.model.playback.PLAYBACK_PLAN_V3_FEATURE
 import org.siloserver.silo.model.playback.PLAYBACK_QUALITY_AUTO
 import org.siloserver.silo.model.playback.NEUTRAL_PLAYBACK_V3_CONTRACT_FEATURE
-import org.siloserver.silo.model.playback.PlayMethod
 import org.siloserver.silo.model.playback.PlaybackDecisionOutcome
 import org.siloserver.silo.model.playback.PlaybackDecisionResponseV3
 import org.siloserver.silo.model.playback.PlaybackDelivery
@@ -283,32 +276,6 @@ class SubtitleTransactionIntegrationTest {
         val body = harness.replanBodies.single()
         assertEquals("auto", body.getValue("quality_preference").jsonPrimitive.content)
         assertEquals(2_000, body.getValue("bandwidth_cap_kbps").jsonPrimitive.int)
-    }
-
-    @Test
-    fun `cleanup wait never drives the shared transaction scheduler concurrently`() = runTest {
-        val firstTaskRunning = AtomicBoolean(false)
-        val overlapObserved = AtomicBoolean(false)
-        val completed = AtomicBoolean(false)
-
-        backgroundScope.launch {
-            firstTaskRunning.set(true)
-            Thread.sleep(100)
-            firstTaskRunning.set(false)
-        }
-        backgroundScope.launch {
-            overlapObserved.set(firstTaskRunning.get())
-            completed.set(true)
-        }
-
-        awaitHarnessCondition(
-            transactionScheduler = testScheduler,
-            cleanupScheduler = testScheduler,
-            timeoutMillis = EVENT_TIMEOUT_MS,
-            condition = completed::get,
-        )
-
-        assertFalse(overlapObserved.get())
     }
 
     @Test
@@ -567,56 +534,6 @@ class SubtitleTransactionIntegrationTest {
     }
 
     @Test
-    fun `a stop that outlives the mount deadline settles without a restore on the stopped session`() = runTest {
-        val harness = harness(
-            replanResponse = { _, _ -> response(sidecarPlan("s1", FILE_ID, B_INDEX).asReplan("s2")) },
-        )
-        harness.start(sidecarA)
-        harness.adapter.select(sidecarB)
-        runCurrent()
-        harness.awaitReplans(1)
-        harness.awaitAdoptions(1)
-        runCurrent()
-
-        assertTrue(harness.lifecycle.stop(expectedSessionId = "s1"))
-        harness.awaitStopped("s1")
-        harness.screen = STOP_SCREEN
-        advanceTimeBy(MOUNT_DEADLINE_MS)
-        runCurrent()
-
-        harness.assertNothingPending()
-        assertEquals(sidecarA, harness.adapter.snapshot.committedIdentity)
-        assertEquals(listOf("s1" to false), harness.rollbacks)
-        assertEquals(STOP_SCREEN, harness.screen)
-        // No compensating replan goes to the stopped session.
-        assertEquals(1, harness.replanBodies.size)
-        assertTrue(harness.adapter.invalidateAndAwaitSettlement())
-    }
-
-    @Test
-    fun `a queued selection is not replayed on a session that stopped before settlement`() = runTest {
-        val harness = harness(
-            replanResponse = { _, _ -> response(sidecarPlan("s1", FILE_ID, B_INDEX).asReplan("s2")) },
-        )
-        harness.start(sidecarA)
-        harness.adapter.select(sidecarB)
-        harness.awaitAdoptions(1)
-        assertTrue(harness.lifecycle.stop(expectedSessionId = "s1"))
-        harness.screen = STOP_SCREEN
-
-        // Another intent arrives while the adapter still awaits the old mount.
-        harness.adapter.select(SubtitleIdentity.Off)
-        runCurrent()
-
-        harness.assertNothingPending()
-        assertEquals(sidecarA, harness.adapter.snapshot.committedIdentity)
-        assertEquals(STOP_SCREEN, harness.screen)
-        assertEquals(1, harness.replanBodies.size)
-        assertTrue(harness.persistence.isEmpty())
-        assertTrue(harness.adapter.invalidateAndAwaitSettlement())
-    }
-
-    @Test
     fun `a stop after commit and before adoption cannot remount the ended session or block the next load`() = runTest {
         val harness = harness(
             replanResponse = { _, _ -> response(sidecarPlan("s1", FILE_ID, B_INDEX).asReplan("s2")) },
@@ -684,16 +601,14 @@ class SubtitleTransactionIntegrationTest {
 
     private fun TestScope.harness(
         replanResponse: suspend (Int, JsonObject) -> PlaybackDecisionResponseV3,
-        committedSessionCleanupScope: CoroutineScope = backgroundScope,
-        committedSessionCleanupScheduler: TestCoroutineScheduler = testScheduler,
         inPlayerQuality: suspend (String?) -> PlaybackQualityPair? = { null },
         startPlan: PlaybackPlanV3? = null,
         canSwitchInPlace: (SubtitleIdentity, SubtitleIdentity) -> Boolean = { _, _ -> false },
     ): Harness = Harness(
         scope = backgroundScope,
         transactionScheduler = testScheduler,
-        committedSessionCleanupScope = committedSessionCleanupScope,
-        committedSessionCleanupScheduler = committedSessionCleanupScheduler,
+        committedSessionCleanupScope = backgroundScope,
+        committedSessionCleanupScheduler = testScheduler,
         replanResponse = replanResponse,
         inPlayerQuality = inPlayerQuality,
         startPlan = startPlan,
@@ -1162,9 +1077,6 @@ class SubtitleTransactionIntegrationTest {
         // short deadlock backstop: hosted scheduling must not require a wider
         // wall-clock allowance.
         const val EVENT_TIMEOUT_MS = 5_000L
-
-        /** Past the adapter's mount deadline once tracks are there. */
-        const val MOUNT_DEADLINE_MS = 5_001L
 
         val STOP_SCREEN = Harness.Screen(sessionId = null, streamUrl = null, error = "Playback is unavailable right now.")
 

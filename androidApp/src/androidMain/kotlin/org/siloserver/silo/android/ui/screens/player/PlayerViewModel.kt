@@ -66,6 +66,7 @@ import org.siloserver.silo.common.player.cast.CastPrepareRequest
 import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SessionState
+import org.siloserver.silo.common.remote.RemoteDevices
 import org.siloserver.silo.common.player.SleepTimerController
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.common.player.StartParams
@@ -171,6 +172,8 @@ import org.siloserver.silo.common.player.MountedSubtitleTrack
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.playback.audioTrackFingerprint
 import org.siloserver.silo.playback.encodeSubtitleIdentityPreference
+import org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturn
+import org.siloserver.silo.android.ui.screens.detail.SeriesPlaybackReturns
 import org.siloserver.silo.playback.nextEpisodeAfter
 import org.siloserver.silo.playback.resolveAudioTrackOrdinal
 import org.siloserver.silo.common.player.video.AudioReconcileAction
@@ -470,8 +473,11 @@ class PlayerViewModel(
     private val throughputMeter: org.siloserver.silo.common.player.PlaybackThroughputMeter? = null,
     /** Remembers a manual audio or subtitle choice for the whole series on the server. */
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
+    /** Tells the series page which episode to land on. Optional for the same reason. */
+    private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     /** The server's seek-bar previews. Optional for the same reason as the others. */
     trickplayManifests: org.siloserver.silo.playback.trickplay.TrickplayManifestSource? = null,
+    private val remoteDevices: RemoteDevices? = null,
 ) : ViewModel() {
 
     // Last load request, replayed by the "Can't reach server" Retry / Try Anyway.
@@ -492,7 +498,10 @@ class PlayerViewModel(
         val initialSubtitleTrackIndex: Int?,
         val resumePositionOverride: Double?,
         val suppressResumeRewind: Boolean,
+        val preservePaused: Boolean?,
         val room: WatchPartyPlaybackContext? = null,
+        val remote: Boolean = false,
+        val streams: Boolean = false,
     )
 
     internal fun currentExternalRouteTarget(): MobilePlayerRouteTarget? =
@@ -1372,6 +1381,12 @@ class PlayerViewModel(
     private val autoPlayGuard = AutoPlayGuard(threshold = { passOutThreshold.value })
     // Once-per-episode guard for the before-end/ended trigger; reset on each load.
     private var autoAdvanceHandled = false
+    // Playback reached the closing credits or end of [finishTrackedContentId].
+    private var reachedCreditsOrEnd = false
+    private var finishTrackedContentId: String? = null
+    // The item is a shuffle's pick. Stop shuffling clears the shuffle just before the player exits; this stays.
+    private var isShufflePick = false
+    private val openedUnderIdentity = seriesPlaybackReturns?.identityGeneration
     // End point fired before the next episode resolved — remember it (and the
     // strongest videoEnded flag seen) so resolveNextEpisode can commit the card.
     private var pendingApproachingEndVideoEnded: Boolean? = null
@@ -1501,6 +1516,10 @@ class PlayerViewModel(
     private var quickSkipOriginMs: Long = 0L
     private var activeSeekTargetSec: Double? = null
     private var activeSeekStartedAtMs: Long = 0L
+    internal val unsettledSeekTarget: Double?
+        get() = activeSeekTargetSec?.takeIf { SystemClock.elapsedRealtime() - activeSeekStartedAtMs < SEEK_SETTLE_DEADLINE_MS }
+    /** A stream the server prepares again for a seek can take longer than the deadline above. */
+    internal val isSeekPending: Boolean get() = roomMediaTransitioning(_uiState.value)
     private var sameRouteSeekRecoveryAttempted = false
     private var seekSequence = 0L
     private var activeSeekId: Long? = null
@@ -1962,16 +1981,17 @@ class PlayerViewModel(
             }
         }
 
-        // When the sleep timer fires, flip user intent to paused. PlayerScreen
-        // mirrors `isPaused` to `mediaController.playWhenReady`, so this is
-        // sufficient to halt playback without going through onPlayPause()
-        // (which is a *toggle* and would inadvertently resume a paused player).
         sleepTimer.configure {
-            playIntentRevision++
-            _uiState.update { it.copy(isPaused = true) }
-            // In a Watch Party the timer pauses only this device; the room
-            // keeps playing and hears nothing until the viewer resumes.
-            if (inRoom) beginRoomSuspension(RoomSuspensionReason.SleepTimer)
+            val group = remoteDevices?.takeIf { !inRoom && it.state.value.isGroupedOn(_uiState.value.contentId) }
+            if (group == null) {
+                remotePause()
+                // In a Watch Party the timer pauses only this device; the room
+                // keeps playing and hears nothing until the viewer resumes.
+                if (inRoom) beginRoomSuspension(RoomSuspensionReason.SleepTimer)
+            } else {
+                // A group pauses on the scheduled command, or this player pauses alone.
+                viewModelScope.launch { if (!group.pauseForSleep()) remotePause() }
+            }
         }
 
         viewModelScope.launch {
@@ -2066,6 +2086,11 @@ class PlayerViewModel(
         // renewal) unless the viewer explicitly changes play/pause intent
         // while the load is in flight or a Watch Party controls playback.
         preservePaused: Boolean? = null,
+        remoteAttempt: String? = null,
+        // Another screen sent this title here. It names the subtitle by the server's index.
+        remote: Boolean = remoteAttempt != null,
+        // Never plays a download. A Remote group knows its screens by their server sessions.
+        streams: Boolean = remote,
         // The viewer's Play or Resume, or an autoplay of the next item (Silo
         // Direct's play intent); retries, renewals and restarts leave it false.
         playIntent: Boolean = false,
@@ -2097,6 +2122,7 @@ class PlayerViewModel(
         submitDownloadRunPosition()
         browseLibraryId = libraryId
         aiPlaybackGeneration++
+        val streamsOnly = streams || remoteDevices?.state?.value?.isGroupedOn(_uiState.value.contentId) == true
         val normalizedPreferredQuality = VideoPlayerRouteArgs.normalizeQuality(preferredQuality)
         routeIntentState.beginLoad(
             contentId = contentId,
@@ -2144,7 +2170,10 @@ class PlayerViewModel(
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             suppressResumeRewind = suppressResumeRewind,
+            preservePaused = preservePaused,
             room = room,
+            remote = remote,
+            streams = streamsOnly,
         )
         // A version switch hands over what plays now; anything else starts
         // from the picks made in this player.
@@ -2169,6 +2198,9 @@ class PlayerViewModel(
         // New item: re-arm the once-per-episode auto-advance trigger. (The
         // AutoPlayGuard streak intentionally PERSISTS across episodes.)
         autoAdvanceHandled = false
+        // A renewed session or another version resumes the same episode, possibly inside its credits.
+        if (contentId != finishTrackedContentId || resumePositionOverride == 0.0) reachedCreditsOrEnd = false
+        finishTrackedContentId = contentId
         pendingApproachingEndVideoEnded = null
         shuffleNextPartFileId = null
         shuffleRefreshedForPostRoll = false
@@ -2204,7 +2236,7 @@ class PlayerViewModel(
                 // Title + duration are best-effort — we attempt the watch
                 // detail fetch but tolerate failure. A Watch Party always
                 // streams the room's file, so it never plays a download.
-                val localPlaybackStarted = room == null && tryLocalPlayback(
+                val localPlaybackStarted = room == null && !streamsOnly && tryLocalPlayback(
                     contentId = contentId,
                     preferredFileId = preferredFileId,
                     resumePositionOverride = resumePositionOverride,
@@ -2230,6 +2262,7 @@ class PlayerViewModel(
                 if (!ownsLoad(loadOwner)) return@launch
                 when (val playbackState = videoPlaybackCoordinator.start(
                     VideoPlaybackStartRequest(
+                        remoteAttempt = remoteAttempt,
                         libraryId = libraryId,
                         contentId = contentId,
                         preferredFileId = preferredFileId,
@@ -2269,6 +2302,7 @@ class PlayerViewModel(
                             initialAudioTrackIndex = initialAudioTrackIndex,
                             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
                             isSessionRenewal = recoveryStartParams != null,
+                            namesServerSubtitle = remote,
                             loadOwner = loadOwner,
                             watchOwner = readyWatchOwner,
                             room = room,
@@ -2378,10 +2412,12 @@ class PlayerViewModel(
             initialSubtitleTrackIndex = args.initialSubtitleTrackIndex,
             resumePositionOverride = args.resumePositionOverride,
             suppressResumeRewind = args.suppressResumeRewind,
+            preservePaused = preservePaused ?: args.preservePaused,
             force = force,
             preserveRouteIntent = true,
             room = args.room?.let(::roomRetryContext),
-            preservePaused = preservePaused,
+            remote = args.remote,
+            streams = args.streams,
         )
     }
 
@@ -2428,6 +2464,8 @@ class PlayerViewModel(
         initialAudioTrackIndex: Int?,
         initialSubtitleTrackIndex: Int?,
         isSessionRenewal: Boolean,
+        /** [initialSubtitleTrackIndex] is the server's index, not a row of the detail screen. */
+        namesServerSubtitle: Boolean,
         loadOwner: MobilePlayerLoadOwner,
         watchOwner: org.siloserver.silo.network.AuthScopeSnapshot?,
         room: WatchPartyPlaybackContext? = null,
@@ -2490,6 +2528,8 @@ class PlayerViewModel(
                 serverIndex = playbackState.playbackPlan?.selectedTracks?.subtitleIndex,
                 playbackTracks = playbackState.subtitleUrls,
             )
+        } else if (namesServerSubtitle) {
+            initialSubtitleTrackIndex?.let { authoritativePlaybackSubtitleOrdinal(it, playbackState.subtitleUrls) }
         } else {
             initialSubtitleTrackIndex?.let { requested ->
                 resolveInitialMobileSubtitleOrdinal(
@@ -2776,6 +2816,8 @@ class PlayerViewModel(
         // to Ask, so the controller only offers the pill and the screen sends
         // its Skip as a room seek (or hides it from members who cannot seek).
         val introMode = if (inRoom) flowOf(IntroSkipMode.ASK) else playerSettingsStore.introSkipModeFlow
+        // Group membership can change while these observers are running.
+        val allowAutoSkip = { remoteDevices?.allowsAutomaticSkip(_uiState.value.sessionId) != false }
         // An episode may have several intros: the prompt follows the one that
         // last started, so an `always` undo survives the seek past its end.
         val introOccurrence = _uiState
@@ -2807,6 +2849,7 @@ class PlayerViewModel(
                 introRange = introOccurrence,
                 mode = introMode,
                 introKey = playbackKey,
+                allowAutoSkip = allowAutoSkip,
                 onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
                 // Let automatic skips run while locked. Once the controller
                 // offers Undo, hold its timer until the viewer can act.
@@ -2834,6 +2877,7 @@ class PlayerViewModel(
             ) { active, intro, upNext -> active && !intro.isVisible && !upNext },
             controlsVisible = skipPillControlsVisible,
             autoSkipRecap = autoSkipRecap,
+            allowAutoSkip = allowAutoSkip,
             onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
         )
     }
@@ -3886,6 +3930,8 @@ class PlayerViewModel(
         bufferedPositionMs: Long = 0L,
         renderedFrames: Int? = null,
         atEnd: Boolean = false,
+        /** The position jumped here: also true for a skip from Picture in Picture or a notification. */
+        fromSeek: Boolean = false,
     ) {
         if (positionMs < 0) return
         // A recovery state update precedes the actual Media3 remount. Ignore
@@ -3919,11 +3965,16 @@ class PlayerViewModel(
         val mappedBufferedSec = (timeline?.sourcePositionForPlayer(rawBufferedSec) ?: rawBufferedSec)
             .let { position -> serverDuration?.let { position.coerceAtMost(it) } ?: position }
         val nowMs = SystemClock.elapsedRealtime()
-        val positionDecision = seekPresentationGuard.onPositionReport(
-            positionMs = (mappedPositionSec * 1_000.0).toLong().coerceAtLeast(0L),
-            nowElapsedRealtimeMs = nowMs,
-        )
-        if (positionDecision is SeekPositionDecision.Suppress) {
+        // Until a burst of skips is over, a report can be from before its first tap or from between two.
+        val positionDecision = if (quickSkipAccumulator.pending != null) {
+            null
+        } else {
+            seekPresentationGuard.onPositionReport(
+                positionMs = (mappedPositionSec * 1_000.0).toLong().coerceAtLeast(0L),
+                nowElapsedRealtimeMs = nowMs,
+            )
+        }
+        if (positionDecision == null || positionDecision is SeekPositionDecision.Suppress) {
             _uiState.update { state ->
                 state.copy(
                     duration = maxOf(state.duration, mappedDurationSec),
@@ -3989,6 +4040,15 @@ class PlayerViewModel(
             )
         ) {
             onApproachingEnd()
+        }
+
+        // Playing into the closing credits finishes the episode for the series
+        // page, though Up Next waits for its own point. Once Play Now has
+        // started the handoff, the outgoing episode no longer decides.
+        if (!fromSeek && !seekWasActive && !nextUpTransitionGate.isActive) {
+            _uiState.value.markerTimeline.finalCreditsStart()?.let { creditsStart ->
+                if (previousPosition < creditsStart && positionSec >= creditsStart) reachedCreditsOrEnd = true
+            }
         }
 
         // Forward to the lifecycle so its 10s reporter has a fresh sample.
@@ -4184,8 +4244,12 @@ class PlayerViewModel(
         beginAndExecuteSeek(position)
     }
 
-    /** Apple-parity quick skip: preview every tap, commit one engine command
-     * after the 200ms trailing edge, and base repeats on the pending target. */
+    /**
+     * Sends the first skip to the player at once, and rapid taps after it as one
+     * seek 200 ms after the last. Every tap is previewed and builds on the one
+     * before. For a remux or transcode the server would start again at every
+     * target, so those wait for the last tap.
+     */
     fun onSkipBy(deltaSeconds: Double) {
         damageRecovery.cancelPending()
         autoPlayGuard.recordUserAction()
@@ -4193,7 +4257,8 @@ class PlayerViewModel(
         if (_uiState.value.showUpNext) dismissUpNext()
         val state = _uiState.value
         val nowMs = SystemClock.elapsedRealtime()
-        if (quickSkipAccumulator.pending == null) {
+        val startsBurst = quickSkipAccumulator.pending == null
+        if (startsBurst) {
             quickSkipOriginMs = (state.position * 1_000.0).toLong().coerceAtLeast(0L)
             activeSeekId = ++seekSequence
             sameRouteSeekRecoveryAttempted = false
@@ -4207,12 +4272,16 @@ class PlayerViewModel(
             ),
             nowElapsedRealtimeMs = nowMs,
         )
+        val targetSec = pending.targetPositionMs / 1_000.0
         armSeekPresentation(
-            originSourceMs = quickSkipOriginMs,
+            originSourceMs = pending.committedPositionMs ?: quickSkipOriginMs,
             targetSourceMs = pending.targetPositionMs,
             nowMs = nowMs,
         )
-        _uiState.update { it.copy(position = pending.targetPositionMs / 1_000.0) }
+        _uiState.update { it.copy(position = targetSec) }
+        if (startsBurst && canSeekAtOnce(targetSec)) {
+            quickSkipAccumulator.commitNow()?.let { commit -> executeSeekTarget(commit.targetPositionMs / 1_000.0) }
+        }
         quickSkipCommitJob?.cancel()
         quickSkipCommitJob = viewModelScope.launch {
             delay((pending.commitAtElapsedRealtimeMs - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
@@ -4223,6 +4292,18 @@ class PlayerViewModel(
                 executeSeekTarget(commit.targetPositionMs / 1_000.0)
             }
         }
+    }
+
+    /** Whether the player has the original file, and [executeSeekTarget] would seek in it right away. */
+    private fun canSeekAtOnce(targetSourceSec: Double): Boolean {
+        if (serverSeekRecoveryInFlight || recoveryJob?.isActive == true ||
+            positionReportsBlockedForPendingLoad || awaitingMediaMountGeneration != null
+        ) {
+            return false
+        }
+        val plan = _uiState.value.playbackPlan ?: return true
+        return plan.delivery == PlaybackDelivery.ORIGINAL_HTTP &&
+            plan.timeline.decideSeek(targetSourceSec) is PlaybackSeekDecision.NativeSeek
     }
 
     /**
@@ -5129,6 +5210,9 @@ class PlayerViewModel(
         return _uiState.value.playbackPlan?.timeline?.sourcePositionForPlayer(playerSec) ?: playerSec
     }
 
+    /** [sourceSecondsForPlayerMs], or null while the position still belongs to outgoing media. */
+    fun groupSourcePosition(positionMs: Long): Double? = if (isRoomMediaMounting()) null else sourceSecondsForPlayerMs(positionMs)
+
     /** True while media is loading or mounting, when Media3 callbacks describe outgoing media. */
     fun isRoomMediaMounting(): Boolean =
         loadJob?.isActive == true || awaitingMediaMountGeneration != null || positionReportsBlockedForPendingLoad
@@ -5464,6 +5548,34 @@ class PlayerViewModel(
         playIntentRevision++
         _uiState.update { it.copy(isPaused = false) }
     }
+
+    /** Play or Pause in a Remote group. Not [byViewer] when this player only catches up with the others. */
+    fun applyGroupPlaying(playing: Boolean, byViewer: Boolean) {
+        if (byViewer) {
+            autoPlayGuard.recordUserAction()
+            if (!playing) cancelUpNextCountdown()
+        }
+        if (playing) remoteUnpause() else remotePause()
+    }
+
+    /** A seek in a Remote group: a person's, or an automatic correction toward the leader. */
+    fun applyGroupSeek(position: Double, byViewer: Boolean) {
+        if (byViewer) {
+            autoPlayGuard.recordUserAction()
+            pendingApproachingEndVideoEnded = null
+            if (_uiState.value.showUpNext) dismissUpNext()
+        }
+        seekImmediate(position)
+    }
+
+    internal val autoAdvances: Int get() = autoPlayGuard.consecutiveAutoAdvances
+
+    /** The Up Next card waits for a viewer, because nobody has touched this player for a while. */
+    internal val asksIfWatching: Boolean get() = _uiState.value.showUpNext && autoPlayGuard.shouldGate()
+
+    /** This player continues what the group played here. Called once, before the route's first load. */
+    fun continueUnattended(autoAdvances: Int) = autoPlayGuard.carryOver(autoAdvances)
+
     fun remoteTogglePlayPause() { onPlayPause() }
     fun remoteSeek(positionSeconds: Double) { seekImmediate(positionSeconds) }
     fun remoteStop(notice: String? = null) { _remoteStopRequests.tryEmit(notice?.let(UiText::Raw)) }
@@ -6834,21 +6946,7 @@ class PlayerViewModel(
         }
     }
 
-    /**
-     * The intro pill's primary action — a tap on it. The controller decides
-     * where it goes: the intro's end for the `ask` offer, its start for
-     * `always`'s undo. A no-op when no pill is showing.
-     */
-    fun onSelectIntroPrompt() {
-        val target = introAutoSkipController.select() ?: return
-        onSeek(target)
-    }
-
-    /**
-     * The intro pill's Select in a Watch Party: resolves the pill and returns
-     * where to go, so the screen can send it as a room seek instead of moving
-     * this player alone.
-     */
+    /** Resolve Skip or Undo. The screen routes the target to the active player, group or room. */
     fun selectIntroPromptTarget(): Double? = introAutoSkipController.select()
 
     /**
@@ -6926,6 +7024,7 @@ class PlayerViewModel(
         viewModelScope.launch {
             val outgoingSession = retainedOwnedSessionId ?: _uiState.value.sessionId
             if (!sessionLifecycle.stop(expectedSessionId = outgoingSession)) return@launch
+            isShufflePick = false
             loadContent(contentId = contentId, libraryId = null, playIntent = true)
         }
     }
@@ -7020,6 +7119,7 @@ class PlayerViewModel(
         if (nextUpTransitionGate.isActive) return
         // Watch Party is authoritative — never auto-advance a room member.
         if (remoteTransportSuppressed) return
+        if (videoEnded) reachedCreditsOrEnd = true
         if (shufflePlayback != null) {
             // A multi-part pick plays its later parts before the shuffle moves on.
             shuffleNextPartFileId?.let { fileId ->
@@ -7243,6 +7343,7 @@ class PlayerViewModel(
         if (shuffleId.isNullOrBlank() || shufflePlayback?.shuffleId == shuffleId) return
         val store = shuffleFeatureStore ?: return
         shufflePlayback = store.playback(shuffleId)
+        isShufflePick = true
         _uiState.update { it.copy(shuffle = ShuffleUiState()) }
     }
 
@@ -7721,6 +7822,7 @@ class PlayerViewModel(
     /** Called when the user exits the player. */
     fun onExit() {
         if (!exitPrepared.compareAndSet(false, true)) return
+        recordSeriesPlaybackReturn()
         nextUpTransitionGate.cancel()
         routeIntentState.clear()
         resetPlaybackRecoveryState()
@@ -7798,6 +7900,30 @@ class PlayerViewModel(
                 isPlaying = false,
             )
         }
+    }
+
+    /** Hands the series page the episode to land on. Runs before [onExit] clears the state it reads. */
+    private fun recordSeriesPlaybackReturn() {
+        val openedUnder = openedUnderIdentity ?: return
+        val state = _uiState.value
+        val seriesId = state.seriesId?.takeIf { it.isNotBlank() && state.contentId.isNotBlank() }
+        val next = state.nextEpisode?.let { SeriesPlaybackReturn.Episode(it.contentId, it.seasonNumber) }
+        // While the next episode loads, the state already names it but still
+        // has the season of the one before.
+        val current = next?.takeIf { it.contentId == state.contentId }
+            ?: SeriesPlaybackReturn.Episode(state.contentId, state.seasonNumber)
+        seriesPlaybackReturns?.record(
+            seriesId?.let {
+                SeriesPlaybackReturn(
+                    seriesId = it,
+                    episode = current,
+                    // A shuffle's or a Watch Party's next pick is not the series' next episode.
+                    finished = reachedCreditsOrEnd && !isShufflePick && !inRoom,
+                    next = next.takeIf { episode -> episode != current },
+                )
+            },
+            openedUnder,
+        )
     }
 
     private fun scheduleControlsHide() {

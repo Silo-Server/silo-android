@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The license and third-party notices of the Silo Direct bundle
-     (org.siloserver:direct-android), copied byte for byte from its 0.1.0
+     (org.siloserver:direct-android), copied byte for byte from its 0.1.1
      release: its Go library redistributes the Go runtime and Go modules
      whose notices must ship with the apps, and the AAR carries none. Nothing
      reads them at run time, so keep them from the release resource shrinker. -->

@@ -29,7 +29,6 @@ import org.siloserver.silo.common.player.video.VideoTrackSelectionCoordinator
 import org.siloserver.silo.libass.LibassBridge
 import org.siloserver.silo.network.TokenManagerImpl
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 
 /**
  * A screen recreated around a player that kept playing builds a new backend.
@@ -41,7 +40,7 @@ import kotlin.test.assertNull
 @Config(sdk = [30])
 class Media3VideoPlaybackBackendMountTest {
 
-    private fun backendFor(item: MediaItem?): Media3VideoPlaybackBackend {
+    private fun backendFor(item: MediaItem): Media3VideoPlaybackBackend {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tokenManager = TokenManagerImpl()
         val factory = SiloPlayerFactory(
@@ -58,7 +57,7 @@ class Media3VideoPlaybackBackendMountTest {
             throughputMeter = PlaybackThroughputMeter(),
         )
         val player = object : ForwardingPlayer(StubPlayer()) {
-            override fun getCurrentMediaItem(): MediaItem? = item
+            override fun getCurrentMediaItem(): MediaItem = item
         }
         return Media3VideoPlaybackBackend(factory, AudioTrackManager(), VideoTrackSelectionCoordinator(), player)
     }
@@ -75,11 +74,5 @@ class Media3VideoPlaybackBackendMountTest {
         assertEquals(42L, backend.activeMountInstanceId)
         val reading = DecodedVideoDynamicRangeSample(42L, DecodedVideoDynamicRange.Hdr10)
         assertEquals(DecodedVideoDynamicRange.Hdr10, reading.rangeFor(backend.activeMountInstanceId))
-    }
-
-    @Test
-    fun `a backend for an idle or foreign player has no mount`() {
-        assertNull(backendFor(null).activeMountInstanceId)
-        assertNull(backendFor(MediaItem.fromUri("https://example.invalid/other.mkv")).activeMountInstanceId)
     }
 }

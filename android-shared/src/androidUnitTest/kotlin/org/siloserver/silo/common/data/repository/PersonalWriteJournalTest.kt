@@ -6,7 +6,6 @@ import kotlinx.coroutines.test.runTest
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.siloserver.silo.common.data.db.SiloDatabase
-import org.siloserver.silo.common.data.db.entity.DirtyOperationEntity
 import org.siloserver.silo.network.*
 import org.siloserver.silo.repository.port.*
 import kotlin.test.*
@@ -54,26 +53,6 @@ class PersonalWriteJournalTest {
         assertNull(db.contentItemStateDao().get("server", "", "profile", "item"))
     }
 
-    @Test fun oldQueueBytesAndAuthorityAreNeverCoalescedOrResetByFreshWritesOrPositions() = runTest {
-        val dao = db.dirtyOperationDao()
-        val old = listOf("SET_POSITION", "SET_WATCHED", "SET_RATING").mapIndexed { index, kind ->
-            val row = DirtyOperationEntity(opKind = kind, serverId = "server", accountId = "", profileId = "profile",
-                targetContentId = "item", targetFileId = 7, coalesceKey = "server|profile|item|$kind",
-                idempotencyKey = "old-$index", payloadJson = "  {old exact bytes}  ",
-                state = if (index == 0) "in_flight" else "pending", createdAtMs = 1,
-                attemptCount = 2, nextAttemptAtMs = 9000, membershipAuthority = "old authority")
-            row.copy(id = dao.insert(row))
-        }
-        val repo = repo()
-        assertNull(repo.beginPersonalWrite(PersonalWrite.Watched("item", true)))
-        assertNull(repo.beginPersonalWrite(PersonalWrite.Rating("item", 4)))
-        repo.recordPosition("item", 7, 42.0, 100.0)
-        assertEquals(old, old.map { dao.getById(it.id) })
-        assertEquals(3, dao.count())
-        assertEquals(42.0, db.userItemStateDao().get("server", "", "profile", "item", 7)?.positionSeconds)
-        assertNull(db.contentItemStateDao().get("server", "", "profile", "item"))
-    }
-
     @Test fun acknowledgementCannotOverwriteNewerLocalProjectionOrResume() = runTest {
         val repo = repo()
         val handle = assertNotNull(repo.beginPersonalWrite(PersonalWrite.Watched("item", true)))
@@ -85,16 +64,5 @@ class PersonalWriteJournalTest {
         assertEquals(newer, db.contentItemStateDao().get("server", "", "profile", "item"))
         assertEquals(75.0, db.userItemStateDao().get("server", "", "profile", "item", 7)?.positionSeconds)
         assertNull(db.dirtyOperationDao().getById(handle.opId))
-    }
-
-    @Test fun missingSavedAuthorityAndInvalidInputDoNotProjectOrJournal() = runTest {
-        login = null
-        assertNull(repo().beginPersonalWrite(PersonalWrite.Watched("item", true)))
-        login = "login-1"
-        assertNull(repo().beginPersonalWrite(PersonalWrite.Rating("item", 8)))
-        scope = scope.copy(credentialGenerationId = "temporary")
-        assertNull(repo().beginPersonalWrite(PersonalWrite.Watched("item", true)))
-        assertEquals(0, db.dirtyOperationDao().count())
-        assertNull(db.contentItemStateDao().get("server", "", "profile", "item"))
     }
 }

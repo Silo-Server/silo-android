@@ -1,5 +1,15 @@
 package org.siloserver.silo.android.ui.screens.player
 
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.remote.RemotePlayer
+import org.siloserver.silo.common.remote.Bind
+import org.siloserver.silo.common.remote.RemoteEngine
+import org.siloserver.silo.common.remote.RemotePlayerBinding
+import org.siloserver.silo.common.remote.RemoteOutput
+import org.siloserver.silo.common.remote.activeRooms
+import org.siloserver.silo.common.remote.isPlayingInGroup
+import org.siloserver.silo.common.remote.isCueing
+
 import org.siloserver.silo.common.player.watchparty.WatchPartyOverlay
 import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.i18n.text
@@ -57,9 +67,11 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.ViewCompat
@@ -267,6 +279,7 @@ private fun SubtitleIdentity.requiresMountedMobileSelection(): Boolean =
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun PlayerScreen(
+    remotePlayback: org.siloserver.silo.network.apiv2.RemoteStart? = null,
     contentId: String,
     libraryId: Int? = null,
     initialFileId: Int? = null,
@@ -285,6 +298,7 @@ fun PlayerScreen(
     viewModel: PlayerViewModel = koinViewModel(),
 ) {
     val context = LocalContext.current
+    val strings = LocalResources.current
     val activity = context as? Activity
     val density = LocalDensity.current
     val tabletopPosture = rememberTabletopPlayerPosture(activity)
@@ -378,7 +392,6 @@ fun PlayerScreen(
     var pictureInPictureSourceRect by remember { mutableStateOf<Rect?>(null) }
     var nextUpVideoBounds by remember { mutableStateOf<Rect?>(null) }
     var playerRootBounds by remember { mutableStateOf<Rect?>(null) }
-    var fastForwardHoldActive by remember { mutableStateOf(false) }
     val originalWindowBrightness = remember(activity) {
         activity?.window?.attributes?.screenBrightness
     }
@@ -501,6 +514,56 @@ fun PlayerScreen(
         if (!navController.popBackStack()) activity?.finish()
     }
 
+    val devices: RemoteDevices = koinInject()
+    val inGroup = devices.isPlayingInGroup(uiState.sessionId)
+    var fastForwardHoldActive by remember(inGroup, uiState.sessionId) { mutableStateOf(false) }
+    val windowInfo = LocalWindowInfo.current
+    val remoteEngine = remember(viewModel) {
+        RemoteEngine(
+            paused = { viewModel.uiState.value.isPaused },
+            grouped = { devices.state.value.isGroupedOn(viewModel.uiState.value.contentId) },
+            watched = { windowInfo.isWindowFocused },
+            sourcePosition = viewModel::groupSourcePosition,
+        )
+    }
+    val remoteOwner = remember(viewModel) {
+        RemotePlayer(
+            position = remoteEngine::position,
+            ready = remoteEngine::ready,
+            ended = remoteEngine::ended,
+            interrupted = remoteEngine::interrupted,
+            visible = { (activity as? LifecycleOwner)?.lifecycle?.currentState?.isAtLeast(Lifecycle.State.STARTED) != false },
+            start = remoteEngine::start,
+            regain = remoteEngine::regain,
+            hold = remoteEngine::hold,
+            speeds = viewModel::setRoomCorrectionRate,
+            speed = remoteEngine::speed,
+            play = { playing, byViewer ->
+                viewModel.applyGroupPlaying(playing, byViewer)
+                if (!playing) remoteEngine.pause()
+            },
+            seek = viewModel::applyGroupSeek,
+            exit = { viewModel.remoteStop() },
+            unsettledSeek = { viewModel.unsettledSeekTarget },
+            seeking = { viewModel.isSeekPending },
+            autoAdvances = { viewModel.autoAdvances },
+            asksIfWatching = { viewModel.asksIfWatching },
+            audio = { viewModel.audioOutput.value },
+        )
+    }
+    RemotePlayerBinding(devices, viewModel.uiState, remoteOwner) { sample ->
+        val version = sample.versions.getOrNull(sample.selectedVersionIndex)
+        RemoteOutput(
+            sample.contentId, sample.mediaFileId, sample.sessionId, sample.position, sample.duration, sample.isPaused,
+            selectedServerAudioTrackIndex(sample.selectedAudioIndex, version?.audioTracks.orEmpty()),
+            selectedServerSubtitleTrackIndex(sample.selectedSubtitleIndex, sample.subtitleTracks),
+            !sample.isLoading && !sample.awaitingFirstFrame, sample.error != null, remotePlayback?.attempt,
+            eligible = !inRoom && !castState.isConnected && shuffleId == null,
+            buffering = sample.isBuffering,
+            advancing = sample.isNextUpTransitioning && sample.error == null,
+        )
+    }
+
     // Replaces the player with the Watch Party hub: after process death (the
     // room token was memory-only, so nothing is re-adopted; the hub offers
     // Rejoin) and when the party ended (the hub explains why).
@@ -556,7 +619,7 @@ fun PlayerScreen(
         }
         if (present == null) {
             if (!exitRequested && party.ended.value == null) {
-                Toast.makeText(context, context.getString(CommonR.string.player_watchParty_unavailable), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, strings.getString(CommonR.string.player_watchParty_unavailable), Toast.LENGTH_SHORT).show()
                 exitPlayer()
             }
             return@LaunchedEffect
@@ -568,7 +631,7 @@ fun PlayerScreen(
                 snapshot == null || snapshot.roomId != id -> if (party.ended.value == null) exitPlayer()
                 snapshot.confirmedLobby -> {
                     if (snapshot.selfRole != MemberRole.Host) {
-                        Toast.makeText(context, context.getString(CommonR.string.player_watchParty_hostStoppedPlayback), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, strings.getString(CommonR.string.player_watchParty_hostStoppedPlayback), Toast.LENGTH_SHORT).show()
                     }
                     exitRequested = true
                     viewModel.onExit()
@@ -628,7 +691,7 @@ fun PlayerScreen(
             val leftBehind = watchPartyLeftBehindNames(previous, next)
             if (leftBehind.isNotEmpty()) {
                 roomEventNotice = SystemClock.elapsedRealtime() to
-                    context.getString(CommonR.string.player_watchParty_continuingWithout, formatWatchPartyNames(leftBehind))
+                    strings.getString(CommonR.string.player_watchParty_continuingWithout, formatWatchPartyNames(leftBehind))
             }
             previous = next
         }
@@ -639,7 +702,7 @@ fun PlayerScreen(
         party.catchingUp.collect { catchingUp ->
             if (catchingUp && !wasCatchingUp) {
                 roomEventNotice = SystemClock.elapsedRealtime() to
-                    context.getString(CommonR.string.player_watchParty_keptPlaying)
+                    strings.getString(CommonR.string.player_watchParty_keptPlaying)
             }
             wasCatchingUp = catchingUp
         }
@@ -768,6 +831,7 @@ fun PlayerScreen(
     // underlying player). Re-binds automatically when the engine swaps.
     val sessionPlayer by activePlayerHolder.player.collectAsState()
     val backendPlayer = sessionPlayer
+    remoteEngine.Bind(sessionPlayer, playWhenReadyReconciliationGate)
     val videoBackend = remember(backendPlayer, backendFactory) {
         backendPlayer?.let { player ->
             backendFactory.create(
@@ -899,8 +963,8 @@ fun PlayerScreen(
     val hdrEnabled by viewModel.hdrEnabled.collectAsState()
     val preferredPlaybackSpeed by viewModel.playbackSpeed.collectAsState()
     // A speed other than 1x plays only on decoded audio (see
-    // PlaybackSpeedAudioPolicy). A party ignores the saved speed.
-    val decodedAudioForSpeed = !inRoom && PlaybackSpeedAudioPolicy.needsDecodedAudio(preferredPlaybackSpeed)
+    // PlaybackSpeedAudioPolicy). Groups and parties ignore the saved speed.
+    val decodedAudioForSpeed = !inRoom && !inGroup && PlaybackSpeedAudioPolicy.needsDecodedAudio(preferredPlaybackSpeed)
     var presetsDecodedAudioForSpeed by remember(videoBackend) { mutableStateOf(false) }
     val presetsSettle = remember(videoBackend) { TrackSelectionSettle(TrackSelectionSettleMs) }
 
@@ -975,11 +1039,12 @@ fun PlayerScreen(
         preferredPlaybackSpeed,
         fastForwardHoldActive,
         inRoom,
+        inGroup,
         roomCorrectionRate,
         audioOutput,
     ) {
         val controller = mediaController ?: return@LaunchedEffect
-        if (inRoom) {
+        if (inRoom || inGroup) {
             controller.setPlaybackSpeed((roomCorrectionRate ?: 1.0).toFloat())
         } else if (fastForwardHoldActive) {
             controller.setPlaybackSpeed(2.0f)
@@ -1003,6 +1068,7 @@ fun PlayerScreen(
         if (inRoom) return@LaunchedEffect
         if (!viewModel.claimInitialRouteLoad()) return@LaunchedEffect
         viewModel.attachShuffle(shuffleId)
+        remotePlayback?.let { viewModel.continueUnattended(it.autoAdvances) }
         viewModel.loadContent(
             libraryId = libraryId,
             contentId = contentId,
@@ -1013,6 +1079,9 @@ fun PlayerScreen(
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             routeResumePositionSeconds = resumePositionOverride,
+            suppressResumeRewind = remotePlayback != null,
+            remoteAttempt = remotePlayback?.attempt,
+            preservePaused = remotePlayback?.paused,
             playIntent = true,
         )
     }
@@ -1165,7 +1234,7 @@ fun PlayerScreen(
             )
         }
         viewModel.onSubtitleMediaMountChanging()
-        backend.mount(mediaSpec, playWhenReady = !viewModel.uiState.value.isPaused)
+        backend.mount(mediaSpec, playWhenReady = remoteEngine.plays())
         viewModel.onSubtitleMediaMountApplied(MobileSubtitleMount(uiState.mediaMountGeneration, uiState.subtitleRefreshNonce))
         viewModel.onSubtitleCuesMounted(uiState.subtitleCueRevisions)
         viewModel.onMediaMountApplied(uiState.mediaMountGeneration)
@@ -1249,7 +1318,7 @@ fun PlayerScreen(
     // programmatic write as a MediaSession/user room command.
     LaunchedEffect(mediaController, uiState.isPaused, playWhenReadyReconciliationGate) {
         val controller = mediaController ?: return@LaunchedEffect
-        val desired = !uiState.isPaused
+        val desired = remoteEngine.plays()
         if (controller.playWhenReady != desired) {
             if (playWhenReadyReconciliationGate.requestProgrammaticChange(desired)) {
                 controller.playWhenReady = desired
@@ -1393,6 +1462,18 @@ fun PlayerScreen(
                     val provenance = playWhenReadyReconciliationGate
                         .onPlayWhenReadyChanged(playWhenReady, reason)
                     provenance.followUpProgrammaticValue?.let { controller.playWhenReady = it }
+                    val pressed = remoteEngine.pressed(playWhenReady)
+                    if (watchParty == null && provenance.shouldReconcile &&
+                        (pressed == null || devices.transport(viewModel.uiState.value.sessionId, pressed))
+                    ) {
+                        // A headset or lock-screen button asks the group. Keep the committed
+                        // state until its scheduled play or pause arrives.
+                        val committed = remoteEngine.plays()
+                        if (controller.playWhenReady != committed &&
+                            playWhenReadyReconciliationGate.requestProgrammaticChange(committed)
+                        ) controller.playWhenReady = committed
+                        return
+                    }
                     val party = watchParty ?: return
                     // Audio focus loss and a noisy route pause this device
                     // only. The room hears nothing until the viewer resumes.
@@ -1474,6 +1555,15 @@ fun PlayerScreen(
                     // synchronously, so a host cannot report the unaccepted
                     // target while the Media3 seek travels back to the service.
                     val party = watchParty
+                    if (party == null && reason == Player.DISCONTINUITY_REASON_SEEK &&
+                        oldPosition.mediaItemIndex == newPosition.mediaItemIndex &&
+                        issuedSeeks.isExternal(newPosition.positionMs)
+                    ) {
+                        devices.transport(
+                            viewModel.uiState.value.sessionId, "seek",
+                            viewModel.sourceSecondsForPlayerMs(newPosition.positionMs),
+                        )
+                    }
                     if (party != null &&
                         reason == Player.DISCONTINUITY_REASON_SEEK &&
                         issuedSeeks.isExternal(newPosition.positionMs) &&
@@ -1494,6 +1584,8 @@ fun PlayerScreen(
                         newPosition.positionMs,
                         controller.duration,
                         controller.bufferedPosition.coerceAtLeast(0L),
+                        fromSeek = reason == Player.DISCONTINUITY_REASON_SEEK ||
+                            reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT,
                     )
                 }
 
@@ -1923,7 +2015,8 @@ fun PlayerScreen(
     val spinnerVisible = rememberPlayerSpinnerVisible(
         uiState.isLoading ||
             uiState.isBuffering ||
-            sessionState is SessionState.Reconnecting,
+            sessionState is SessionState.Reconnecting ||
+            devices.isCueing(remotePlayback?.attempt),
     )
 
     // UI
@@ -2197,11 +2290,13 @@ fun PlayerScreen(
                 }
                 PlayerClockScope(viewModel) { clock ->
                     PlayerOverlay(
-                        state = uiState.withPlaybackClock(clock),
+                        // A player that waits for its group plays as far as its viewer is concerned.
+                        state = uiState.withPlaybackClock(clock).let { if (remoteEngine.held) it.copy(isPlaying = true) else it },
                         viewModel = viewModel,
                         roomSnapshot = roomSnapshot,
                         onRoomMarker = { seconds, kind -> watchParty?.requestSeek(seconds, kind) },
                         inRoom = inRoom,
+                        inGroup = inGroup,
                         roomSuspended = roomSuspended,
                         roomStatus = roomStatus,
                         roomPendingSeekSeconds = roomPendingSeekSeconds,
@@ -2243,6 +2338,10 @@ fun PlayerScreen(
                             }
                         },
                         spinnerVisible = spinnerVisible && activeTabletopPaneLayout == null,
+                        // One Cast session at a time, so the rooms wait until it ends.
+                        onOpenRooms = uiState.sessionId?.takeIf {
+                            !inRoom && !castState.isConnected && devices.activeRooms(it).isNotEmpty()
+                        }?.let { session -> { devices.openPicker(session) } },
                         castSlot = { discModifier ->
                             // No Cast in a party (D7).
                             if (!inRoom) {
@@ -2268,16 +2367,24 @@ fun PlayerScreen(
                             // In a party every play/pause asks the room; the player
                             // changes when the room's command arrives.
                             val party = watchParty
+                            val live = viewModel.uiState.value
                             if (party != null) {
-                                requestRoomPlayPause(party, pause = !viewModel.uiState.value.isPaused)
-                            } else {
+                                requestRoomPlayPause(party, pause = !live.isPaused)
+                            } else if (devices.routeGroupToggle(live.sessionId, live.isPaused) == null) {
                                 viewModel.onPlayPause()
                             }
                         },
                         onSeek = { position ->
                             // Authorized seeks land only through the room's command.
                             val party = watchParty
-                            if (party != null) party.requestSeek(position) else viewModel.onSeek(position)
+                            if (party != null) party.requestSeek(position)
+                            else if (!devices.transport(viewModel.uiState.value.sessionId, "seek", position)) viewModel.onSeek(position)
+                        },
+                        onSkipBy = { delta ->
+                            val live = viewModel.uiState.value
+                            val origin = devices.relativeSeekOrigin(live.sessionId, live.position)
+                            val target = roomSkipTarget(origin, delta, live.duration)
+                            if (!devices.transport(live.sessionId, "seek", target)) viewModel.onSkipBy(delta)
                         },
                         onToggleControls = { viewModel.onToggleControls() },
                         onFastForwardHold = { active -> fastForwardHoldActive = active },

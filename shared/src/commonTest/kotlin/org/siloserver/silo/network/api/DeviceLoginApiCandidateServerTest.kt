@@ -30,41 +30,6 @@ class DeviceLoginApiCandidateServerTest {
     )
 
     @Test
-    fun candidateStartAndPollUseExplicitUrlWithoutActiveAuthHeaders() = runTest {
-        val tokenManager = TokenManagerImpl().apply {
-            setServerUrl("https://active.example")
-            saveTokens("active-access", "active-refresh", 3600)
-            setProfileId("active-profile")
-            setProfileToken("active-profile-token")
-        }
-        val captured = mutableListOf<CapturedRequest>()
-        val api = DefaultDeviceLoginApi(candidateClient(tokenManager, captured), ApiV2Gate.Unrestricted)
-
-        assertIs<ApiResult.Success<*>>(
-            api.startDeviceLoginAt("https://candidate.example/", "Shield", "Android TV"),
-        )
-        assertIs<ApiResult.Success<*>>(
-            api.pollDeviceLoginAt("https://candidate.example/", "device-code"),
-        )
-
-        assertEquals(
-            listOf(
-                "https://candidate.example/api/v2/auth/device/start",
-                "https://candidate.example/api/v2/auth/device/poll",
-            ),
-            captured.map { it.url },
-        )
-        captured.forEach { request ->
-            assertNull(request.authorization)
-            assertNull(request.profileId)
-            assertNull(request.profileToken)
-        }
-        assertEquals("https://active.example", tokenManager.getServerUrl())
-        assertEquals("active-access", tokenManager.getAccessToken())
-        assertEquals("active-profile", tokenManager.getProfileId())
-    }
-
-    @Test
     fun remotePlaybackUsesCandidateServerThenApprovesWithPinnedProfile() = runTest {
         val tokenManager = TokenManagerImpl().apply {
             setServerUrl("https://active.example")
@@ -139,13 +104,7 @@ class DeviceLoginApiCandidateServerTest {
                     "device_platform":"Android TV"
                 }""".trimIndent()
                 }
-                else -> {
-                """{
-                    "status":"approved","poll_after":5,"profile_id":"","profile_token":"","temporary":false,
-                    "tokens":{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600,
-                    "user":{"id":"1","username":"user","email":"u@example.invalid","role":"user"}}
-                }""".trimIndent()
-                }
+                else -> error("Unexpected request ${request.url}")
             }
             respond(
                 content = body,

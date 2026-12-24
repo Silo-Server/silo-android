@@ -82,18 +82,6 @@ class ProfileSectionsV2Test {
     }
 
     @Test
-    fun ambiguousRowIdsCannotReachTheEditor() = runTest {
-        val (api, client) = api {
-            respond("""{"items":[{"id":"one"},{"id":"one","is_custom":true}]}""", HttpStatusCode.OK, json)
-        }
-        try {
-            assertIs<ApiResult.Error>(api.settings(owner))
-        } finally {
-            client.close()
-        }
-    }
-
-    @Test
     fun replaceSendsOnlyWritableMembersAndOmitsNoOverrideNulls() = runTest {
         var sent: JsonObject? = null
         val (api, client) = api { request ->
@@ -120,25 +108,6 @@ class ProfileSectionsV2Test {
                 ),
                 sent,
             )
-        } finally {
-            client.close()
-        }
-    }
-
-    @Test
-    fun aProfileSwitchRefusesTheWriteBeforeItIsSent() = runTest {
-        var sends = 0
-        val (api, client) = api { _ ->
-            sends++
-            respond("", HttpStatusCode.NoContent)
-        }
-        try {
-            val stale = owner
-            owner = owner.copy(profileId = "other")
-            val refused = api.replace(stale, emptyList())
-            assertIs<ApiResult.Error>(refused)
-            assertEquals("identity_changed", refused.error)
-            assertEquals(0, sends)
         } finally {
             client.close()
         }

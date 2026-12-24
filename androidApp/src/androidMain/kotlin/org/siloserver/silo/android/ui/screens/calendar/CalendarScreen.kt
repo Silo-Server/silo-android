@@ -1,21 +1,38 @@
 package org.siloserver.silo.android.ui.screens.calendar
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Today
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import org.siloserver.silo.android.ui.theme.SiloPageBackground
+import org.siloserver.silo.android.ui.components.TopBarRowTopInset
+import org.siloserver.silo.android.ui.components.TopBarEdgeMargin
+import org.siloserver.silo.android.ui.components.TabHeaderRowHeight
+import org.siloserver.silo.android.ui.components.SiloMenuItem
+import org.siloserver.silo.android.ui.components.SiloGlassCapsule
+import org.siloserver.silo.android.ui.components.SectionToolbarMenu
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -57,27 +74,22 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInParent
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.chrisbanes.haze.HazeTint
-import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself
@@ -86,6 +98,9 @@ import org.siloserver.silo.android.ui.theme.siloPageBackdrop
 import org.siloserver.silo.android.ui.components.ErrorView
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.posterRowCardWidth
+import org.siloserver.silo.android.ui.components.LocalTabHeaderCollapse
+import org.siloserver.silo.android.ui.components.slidesAwayWith
+import org.siloserver.silo.android.ui.components.tabHeaderTravelPx
 import org.siloserver.silo.android.ui.navigation.LocalBottomChromeInset
 import org.siloserver.silo.common.calendar.localDisplayAirTime
 import org.siloserver.silo.common.i18n.LocaleFormat
@@ -96,7 +111,6 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.calendar.calendarBadgeLabel
 import org.siloserver.silo.model.calendar.CalendarFilter
 import org.siloserver.silo.model.calendar.CalendarItem
-import org.siloserver.silo.viewmodel.CalendarUiState
 import org.siloserver.silo.viewmodel.CalendarViewModel
 import org.koin.compose.viewmodel.koinViewModel
 import java.time.LocalDate
@@ -112,23 +126,21 @@ private val SmallPadding = 8.dp
 private val LargePadding = 24.dp
 private val SafePadding = 16.dp
 
-// Header card (iOS CalendarView.phoneWeekStrip).
+// Week card (iOS CalendarView.phoneWeekStrip).
 private val CardCornerRadius = 26.dp
 private val CardHorizontalPadding = 14.dp
 private val CardVerticalPadding = 12.dp
-private val CardInnerSpacing = 12.dp
-
-private val CalendarSpring = spring<Dp>(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
 
 /**
  * Phone Calendar tab. Mirrors iOS `CalendarView` (phone):
  *
- * - One floating glass card is the only pinned element — month label, a
- *   "Today" pill when off the current week, the shared search/profile
- *   actions ([headerActions]), and the week strip. There is no separate
- *   title row; the card *is* the header.
- * - Everything else scrolls under the card: the Following / Trending / All
- *   filter bar first, then one shelf per day of the week (empty days too).
+ * - The month is a large title that scrolls away with the page, then shows
+ *   small in the header row.
+ * - Following / Trending / All, and "Today" when off the current week, are in
+ *   a menu that joins the shared header actions ([headerActions]).
+ * - The week card starts under the title, rides up with it and stays pinned
+ *   below the header. One shelf per day of the week scrolls under it (empty
+ *   days too) and fades into the page before reaching the header.
  * - Day taps and "Today" scroll that day's shelf up to the card; opening the
  *   tab does not auto-scroll.
  * - Pull to refresh.
@@ -137,7 +149,7 @@ private val CalendarSpring = spring<Dp>(dampingRatio = 0.85f, stiffness = Spring
 @Composable
 fun CalendarScreen(
     onItemClick: (String) -> Unit,
-    headerActions: @Composable RowScope.() -> Unit = {},
+    headerActions: @Composable (glass: HazeState, pageAction: @Composable () -> Unit) -> Unit = { _, _ -> },
     viewModel: CalendarViewModel = koinViewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -147,11 +159,27 @@ fun CalendarScreen(
     val density = LocalDensity.current
     val locale = currentFormatLocale()
 
-    // The card floats over the agenda; its measured height is the top inset
-    // the list scrolls under. Local blur source so the card can be glass.
-    val haze = rememberHazeState()
+    val glass = rememberHazeState()
+    val headerHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
+        TopBarRowTopInset + TabHeaderRowHeight
+    var titleHeightPx by remember { mutableIntStateOf(0) }
     var cardHeightPx by remember { mutableIntStateOf(0) }
     val cardHeight = with(density) { cardHeightPx.toDp() }
+    // How much of the large title has scrolled away. Read while laying out or
+    // drawing, so scrolling doesn't recompose the page.
+    val titleScrolledPx = {
+        val scrolledPastTitle = listState.firstVisibleItemIndex > 0
+        if (scrolledPastTitle) titleHeightPx else minOf(listState.firstVisibleItemScrollOffset, titleHeightPx)
+    }
+    val collapse = LocalTabHeaderCollapse.current
+    val cardTopPx = {
+        with(density) { headerHeight.roundToPx() - tabHeaderTravelPx(collapse) } + titleHeightPx - titleScrolledPx()
+    }
+    // As on iOS, the header stays until the large title has scrolled into it.
+    DisposableEffect(collapse) {
+        collapse.waitsForPage = { titleScrolledPx() < titleHeightPx }
+        onDispose { collapse.waitsForPage = { false } }
+    }
 
     // Explicit scroll requests only (day tap / Today), never on first
     // composition — iOS opens at the top of the week. Keyed on weekDates and
@@ -162,10 +190,10 @@ fun CalendarScreen(
         val target = scrollTarget ?: return@LaunchedEffect
         val index = state.weekDates.indexOf(target)
         if (index >= 0 && state.hasAnyItems) {
-            // Item 0 is the filter bar; the top content padding keeps the
-            // shelf below the card.
             bottomNavPageMovedItself()
-            listState.animateScrollToItem(index + 1)
+            // The day lands just under the card, wherever the header has left it.
+            val headerTravel = with(density) { tabHeaderTravelPx(collapse) }
+            listState.animateScrollToItem(index + ItemsAboveShelves, scrollOffset = headerTravel - cardHeightPx)
             scrollTarget = null
         }
     }
@@ -182,7 +210,7 @@ fun CalendarScreen(
             state = pullState,
             modifier = Modifier
                 .fillMaxSize()
-                .hazeSource(haze)
+                .hazeSource(glass)
                 .siloPageBackdrop(),
             indicator = {
                 PullToRefreshDefaults.Indicator(
@@ -190,33 +218,29 @@ fun CalendarScreen(
                     isRefreshing = state.isRefreshing,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = cardHeight),
+                        .offset { IntOffset(0, cardTopPx() + cardHeightPx) },
                 )
             },
         ) {
-            if (cardHeightPx > 0) {
-                DeferImagePresentationWhileScrolling(listState) {
+            DeferImagePresentationWhileScrolling(listState) {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .fadeUnderPinnedCard(cardBottomPx = { cardTopPx() + cardHeightPx }, scrolledPx = titleScrolledPx),
                     contentPadding = PaddingValues(
-                        top = cardHeight,
+                        top = headerHeight,
                         bottom = LargePadding + LocalBottomChromeInset.current,
                     ),
                 ) {
-                    // iOS: filter bar scrolls with the content, above the shelves.
-                    item(key = "filter") {
-                        CalendarFilterBar(
-                            selected = state.filter,
-                            onSelect = viewModel::setFilter,
-                            modifier = Modifier.padding(
-                                start = SafePadding,
-                                end = SafePadding,
-                                top = SmallPadding,
-                                bottom = Padding,
-                            ),
+                    item(key = "title") {
+                        CalendarLargeTitle(
+                            month = monthLabel(state.weekDates, locale),
+                            filter = calendarFilterLabel(state.filter),
+                            modifier = Modifier.onSizeChanged { titleHeightPx = it.height },
                         )
                     }
+                    item(key = "week") { Spacer(modifier = Modifier.height(cardHeight)) }
                     when {
                         state.error != null && !state.hasAnyItems -> item(key = "error") {
                             ErrorView(
@@ -244,221 +268,180 @@ fun CalendarScreen(
                         }
                     }
                 }
-                }
             }
         }
 
-        CalendarHeaderCard(
-            state = state,
-            locale = locale,
-            hazeModifier = Modifier.hazeEffect(state = haze) {
-                blurRadius = 20.dp
-                noiseFactor = 0f
-                // iOS Glass.regular on a dark canvas reads as a lifted grey;
-                // a light wash over the blur gives the same lift here.
-                tints = listOf(HazeTint(Color.White.copy(alpha = 0.06f)))
-                fallbackTint = HazeTint(Color(0xFF161616).copy(alpha = 0.96f))
-            },
-            headerActions = headerActions,
-            onSelectDay = { day ->
-                viewModel.selectDay(day)
-                scrollTarget = day
-            },
-            onPrevWeek = viewModel::prevWeek,
-            onNextWeek = viewModel::nextWeek,
-            onToday = {
-                viewModel.goToToday()
-                scrollTarget = state.today
-            },
+        Box(
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .onSizeChanged { cardHeightPx = it.height },
-        )
-    }
-}
-
-// MARK: - Header card
-
-/**
- * The floating glass card: month label · Today · actions on the first row,
- * the week strip on the second. iOS: `siloGlass(in: RoundedRectangle(26))`
- * with a `white 0.08` hairline, h14/v12 inner padding, 12 spacing, and 16/8
- * outer margins under the status bar.
- */
-@Composable
-private fun CalendarHeaderCard(
-    state: CalendarUiState,
-    locale: Locale,
-    hazeModifier: Modifier,
-    headerActions: @Composable RowScope.() -> Unit,
-    onSelectDay: (String) -> Unit,
-    onPrevWeek: () -> Unit,
-    onNextWeek: () -> Unit,
-    onToday: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = SafePadding, vertical = SmallPadding),
-    ) {
-        val shape = RoundedCornerShape(CardCornerRadius)
-        Column(
-            modifier = Modifier
+                .offset { IntOffset(0, cardTopPx()) }
+                // Its place is only known once the title has been measured.
+                .graphicsLayer { alpha = if (titleHeightPx == 0) 0f else 1f }
                 .fillMaxWidth()
-                .clip(shape)
-                .then(hazeModifier)
-                .border(1.dp, Color.White.copy(alpha = 0.08f), shape)
-                .padding(horizontal = CardHorizontalPadding, vertical = CardVerticalPadding),
-            verticalArrangement = Arrangement.spacedBy(CardInnerSpacing),
+                .onSizeChanged { cardHeightPx = it.height }
+                .padding(horizontal = SafePadding)
+                .padding(top = 4.dp, bottom = SmallPadding),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = monthLabel(state.weekDates, locale),
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (!state.isCurrentWeek) {
-                    TodayPill(onClick = onToday)
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                headerActions()
-            }
+            SiloGlassCapsule(glass, Modifier.matchParentSize(), cornerRadius = CardCornerRadius)
             CalendarWeekStrip(
                 weekDates = state.weekDates,
                 locale = locale,
                 today = state.today,
                 selectedDay = state.selectedDay,
                 eventCount = { state.itemsFor(it).size },
-                onSelectDay = onSelectDay,
-                onPrevWeek = onPrevWeek,
-                onNextWeek = onNextWeek,
+                onSelectDay = { day ->
+                    viewModel.selectDay(day)
+                    scrollTarget = day
+                },
+                onPrevWeek = viewModel::prevWeek,
+                onNextWeek = viewModel::nextWeek,
+                modifier = Modifier.padding(horizontal = CardHorizontalPadding, vertical = CardVerticalPadding),
             )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = TopBarRowTopInset)
+                .slidesAwayWith(collapse)
+                .height(TabHeaderRowHeight)
+                .padding(horizontal = TopBarEdgeMargin),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Takes over from the large title. Screen readers skip it while it is transparent.
+            Text(
+                text = monthLabel(state.weekDates, locale),
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { heading() }
+                    .graphicsLayer {
+                        val gone = if (titleHeightPx == 0) 0f else titleScrolledPx() / titleHeightPx.toFloat()
+                        alpha = ((gone - 0.6f) / 0.4f).coerceIn(0f, 1f)
+                    },
+            )
+            headerActions(glass) {
+                CalendarFilterMenu(
+                    selected = state.filter,
+                    onSelect = viewModel::setFilter,
+                    onToday = {
+                        viewModel.goToToday()
+                        scrollTarget = state.today
+                    }.takeUnless { state.isCurrentWeek },
+                )
+            }
         }
     }
 }
 
-/** iOS: 13 semibold, height 30, h-pad 12, glass capsule; a11y "Jump to today". */
+// The title and the room for the week card.
+private const val ItemsAboveShelves = 2
+
+/**
+ * Fades the shelves into the page behind the pinned week card, so nothing shows
+ * between it and the header. Off at rest, and fully on once the page has
+ * scrolled a little, as on iOS.
+ */
+private fun Modifier.fadeUnderPinnedCard(cardBottomPx: () -> Int, scrolledPx: () -> Int): Modifier =
+    drawWithContent {
+        drawContent()
+        val amount = ((scrolledPx() - 4.dp.toPx()) / 36.dp.toPx()).coerceIn(0f, 1f)
+        val bottom = cardBottomPx().toFloat()
+        if (amount == 0f || bottom <= 0f) return@drawWithContent
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to SiloPageBackground,
+                (1f - 92.dp.toPx() / bottom).coerceIn(0f, 1f) to SiloPageBackground,
+                (1f - 44.dp.toPx() / bottom).coerceIn(0f, 1f) to SiloPageBackground.copy(alpha = 0.65f),
+                1f to SiloPageBackground.copy(alpha = 0f),
+                endY = bottom,
+            ),
+            size = Size(size.width, bottom),
+            alpha = amount,
+        )
+    }
+
+// MARK: - Title and filter
+
+/** iOS's large navigation title: the month, with the active filter under it. */
 @Composable
-private fun TodayPill(onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .height(30.dp)
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.10f))
-            .border(1.dp, Color.White.copy(alpha = 0.12f), CircleShape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
+private fun CalendarLargeTitle(month: String, filter: String, modifier: Modifier = Modifier) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = SafePadding, end = SafePadding, top = SmallPadding, bottom = SmallPadding)
+            .semantics(mergeDescendants = true) { heading() },
     ) {
         Text(
-            text = stringResource(CommonR.string.calendar_today),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            text = month,
+            fontSize = 34.sp,
+            lineHeight = 41.sp,
+            fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = filter,
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
 
-// MARK: - Filter bar
-
-/**
- * Following / Trending / All contained segmented control. iOS
- * `CalendarFilterBar` (phone): capsule container `white 0.07` + `white 0.10`
- * stroke, padding 4, spacing 4; segments 13 semibold, height 30, h-pad 16;
- * the selected capsule (`onSurface`, inverted text) slides between segments
- * with a spring.
- */
 @Composable
-private fun CalendarFilterBar(
-    selected: String,
-    onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val presets = listOf(
-        CalendarFilter.Following to stringResource(CommonR.string.calendar_filter_following),
-        CalendarFilter.Trending to stringResource(CommonR.string.calendar_filter_trending),
-        CalendarFilter.Everything to stringResource(CommonR.string.calendar_filter_all),
-    )
-    val selectedIndex = presets.indexOfFirst { (value, _) ->
-        value == selected ||
-            (value == CalendarFilter.Everything &&
-                (selected == CalendarFilter.All || selected == CalendarFilter.Everything))
-    }.coerceAtLeast(0)
-
-    // Segment geometry, measured so the pill can slide to the selected one.
-    // `offset` is start-relative, so x is measured from the start edge.
-    val density = LocalDensity.current
-    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val segmentX = remember { mutableStateOf(List(presets.size) { 0.dp }) }
-    val segmentW = remember { mutableStateOf(List(presets.size) { 0.dp }) }
-    val pillX by animateDpAsState(segmentX.value[selectedIndex], CalendarSpring, label = "filterPillX")
-    val pillW by animateDpAsState(segmentW.value[selectedIndex], CalendarSpring, label = "filterPillW")
-
-    Box(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(Color.White.copy(alpha = 0.07f))
-            .border(1.dp, Color.White.copy(alpha = 0.10f), CircleShape)
-            .padding(4.dp),
-    ) {
-        if (pillW > 0.dp) {
-            Box(
-                modifier = Modifier
-                    .offset(x = pillX)
-                    .width(pillW)
-                    .height(30.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.onSurface),
+private fun CalendarFilterMenu(selected: String, onSelect: (String) -> Unit, onToday: (() -> Unit)?) {
+    val active = canonicalCalendarFilter(selected)
+    SectionToolbarMenu(calendarFilterLabel(selected), calendarFilterIcon(active)) { close ->
+        listOf(CalendarFilter.Following, CalendarFilter.Trending, CalendarFilter.Everything).forEach { filter ->
+            SiloMenuItem(
+                label = calendarFilterLabel(filter),
+                icon = calendarFilterIcon(filter),
+                checked = filter == active,
+                onClick = {
+                    close()
+                    onSelect(filter)
+                },
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            presets.forEachIndexed { index, (value, label) ->
-                val isSelected = index == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .height(30.dp)
-                        .clip(CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onSelect(value) }
-                        .onGloballyPositioned { coords ->
-                            val left = coords.positionInParent().x
-                            val rowWidth = coords.parentLayoutCoordinates?.size?.width ?: 0
-                            val start = if (isRtl) rowWidth - left - coords.size.width else left
-                            val x = with(density) { start.toDp() }
-                            val w = with(density) { coords.size.width.toDp() }
-                            if (segmentX.value[index] != x) {
-                                segmentX.value = segmentX.value.toMutableList().also { it[index] = x }
-                            }
-                            if (segmentW.value[index] != w) {
-                                segmentW.value = segmentW.value.toMutableList().also { it[index] = w }
-                            }
-                        }
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = label,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        color = if (isSelected) MaterialTheme.colorScheme.background
-                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
-                    )
-                }
-            }
+        if (onToday != null) {
+            SiloMenuItem(
+                label = stringResource(CommonR.string.calendar_today),
+                icon = Icons.Outlined.Today,
+                alignWithChoices = true,
+                showDivider = true,
+                onClick = {
+                    close()
+                    onToday()
+                },
+            )
         }
     }
+}
+
+/** The server also calls Everything "all". */
+private fun canonicalCalendarFilter(filter: String): String =
+    if (filter == CalendarFilter.All) CalendarFilter.Everything else filter
+
+@Composable
+private fun calendarFilterLabel(filter: String): String = stringResource(
+    when (canonicalCalendarFilter(filter)) {
+        CalendarFilter.Trending -> CommonR.string.calendar_filter_trending
+        CalendarFilter.Everything -> CommonR.string.calendar_filter_all
+        else -> CommonR.string.calendar_filter_following
+    },
+)
+
+private fun calendarFilterIcon(filter: String): ImageVector = when (filter) {
+    CalendarFilter.Trending -> Icons.Outlined.LocalFireDepartment
+    CalendarFilter.Everything -> Icons.Outlined.Public
+    else -> Icons.Outlined.BookmarkBorder
 }
 
 // MARK: - Week strip
@@ -478,9 +461,10 @@ private fun CalendarWeekStrip(
     onSelectDay: (String) -> Unit,
     onPrevWeek: () -> Unit,
     onNextWeek: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {

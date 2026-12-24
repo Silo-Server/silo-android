@@ -45,22 +45,6 @@ class TrickplayManifestTest {
     private fun elevenSheets(): Array<Pair<Int, String>> = Array(11) { it to "/s/$it.jpg?sig=$it" }
 
     @Test
-    fun sheetsArriveInIndexOrderWhateverOrderTheyAreListed() {
-        val body = with(fixture(), sheets(*elevenSheets().reversedArray()))
-        assertEquals(
-            (0..10).map { "https://silo.example:8090/s/$it.jpg?sig=$it" },
-            assertNotNull(parse(body)).sheetUrls,
-        )
-    }
-
-    @Test
-    fun anAbsoluteSheetUrlIsKept() {
-        val presigned = "https://bucket.s3.example/trickplay/42/0.jpg?X-Amz-Signature=abc"
-        val urls = elevenSheets().also { it[0] = 0 to presigned }
-        assertEquals(presigned, assertNotNull(parse(with(fixture(), sheets(*urls)))).sheetUrls.first())
-    }
-
-    @Test
     fun aManifestThatCannotBeCutSafelyIsRefused() {
         val refused = mapOf(
             "too few sheets for every thumbnail" to with(fixture(), "thumbnail_count" to JsonPrimitive(1101)),

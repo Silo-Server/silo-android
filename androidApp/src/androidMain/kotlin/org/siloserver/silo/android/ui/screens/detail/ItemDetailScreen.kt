@@ -1,8 +1,18 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import org.siloserver.silo.android.ui.components.SiloMenuDivider
+import org.siloserver.silo.android.ui.components.TvRemoteIcon
+import org.siloserver.silo.android.ui.components.TopBarGlassButton
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.ui.detailResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
+import org.siloserver.silo.common.remote.names
+import org.siloserver.silo.common.remote.activeRooms
+import org.siloserver.silo.common.remote.RemoteDevices
+import org.siloserver.silo.common.i18n.stringResourceWithNames
+import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.common.ui.savedPositionMatchesEdition
 import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
@@ -19,37 +29,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.CompositionLocalProvider
-import org.siloserver.silo.android.ui.theme.SiloPageBackground
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.only
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.outlined.SettingsRemote
 import androidx.compose.material3.Icon
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -61,19 +46,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalResources
 import org.siloserver.silo.android.downloads.LEGACY_PUBLIC_DOWNLOAD_PERMISSION
 import org.siloserver.silo.android.downloads.hasLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
-import org.siloserver.silo.android.ui.theme.SiloOverlayPillSurface
-import org.siloserver.silo.android.ui.theme.SiloNavPillSurface
-import org.siloserver.silo.android.ui.theme.SiloNavPillBorder
 import org.siloserver.silo.android.cast.SiloCastController
 import org.siloserver.silo.android.ui.screens.cast.SiloCastTargetPickerSheet
 import org.siloserver.silo.android.ui.screens.downloads.openDownloadTargetInExternalApp
@@ -246,13 +226,19 @@ fun ItemDetailScreen(
     var tvAction by remember(state.detail?.contentId, generation, accessRevision) {
         mutableStateOf<DetailTvAction?>(null)
     }
-    var remoteMenuExpanded by remember { mutableStateOf(false) }
     val remoteStatus = siloCastState.engagedStatus()
+
+    @Composable
+    fun playingOn(tv: SiloCastTarget): String {
+        val rooms = siloCastState.playbackState?.sessionId?.let { koinInject<RemoteDevices>().activeRooms(it).firstOrNull() }
+        return stringResourceWithNames(CommonR.string.cast_playingOn, rooms?.names() ?: tv.pickerTitle)
+    }
 
     LaunchedEffect(state.selectedEpisodeContentId) {
         if (state.selectedEpisodeContentId != null) viewModel.ensureSelectedEpisodeDetailLoaded()
     }
     val context = LocalContext.current
+    val strings = LocalResources.current
     // D5: while this device is in a Watch Party, detail Play, extras, and
     // audiobook play ask to leave the party first (the player is shared).
     val soloGuard = rememberWatchPartySoloGuard()
@@ -389,7 +375,7 @@ fun ItemDetailScreen(
         } else {
             Toast.makeText(
                 context,
-                context.getString(CommonR.string.detail_storagePermissionRequired),
+                strings.getString(CommonR.string.detail_storagePermissionRequired),
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -469,18 +455,21 @@ fun ItemDetailScreen(
             container = version.container,
         )
         if (target == null || !openDownloadTargetInExternalApp(context, target)) {
-            Toast.makeText(context, context.getString(CommonR.string.detail_noAppToOpenFile), Toast.LENGTH_LONG).show()
+            Toast.makeText(context, strings.getString(CommonR.string.detail_noAppToOpenFile), Toast.LENGTH_LONG).show()
         }
     }
 
     val resources = localizedResources()
     val displayDetail = state.detail?.withSeasonDisplayTitle(resources)
     val detailScroll = remember { DetailScrollState() }
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
-    ) {
+    val chromeGlass = rememberHazeState()
+    Box(modifier = modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .hazeSource(chromeGlass)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
         CompositionLocalProvider(
             LocalDetailScrollState provides detailScroll,
             LocalDetailActionsReady provides !state.isProvisional,
@@ -823,6 +812,7 @@ fun ItemDetailScreen(
                         } else {
                             seriesResume
                         }
+                        val seriesTv = siloCastState.playing((selectedEpisode ?: nextEpisode)?.contentId)
                         SeriesDetailContent(
                             trailerFetch = state.trailerFetch,
                             onFindTrailers = viewModel::findTrailers,
@@ -870,7 +860,8 @@ fun ItemDetailScreen(
                                     viewModel.selectSubtitle(index, selectedEpisodeVersion)
                                 }
                             },
-                            onPlayClick = {
+                            playLabel = seriesTv?.let { playingOn(it) },
+                            onPlayClick = if (seriesTv != null) onOpenCastRemote else ({
                                 selectedEpisode?.let {
                                     guardedPlay(
                                         it.contentId,
@@ -890,8 +881,8 @@ fun ItemDetailScreen(
                                     null,
                                     playbackResumePosition(detail.userData),
                                 )
-                            },
-                            primaryProgress = resumeFraction(
+                            }),
+                            primaryProgress = if (seriesTv != null) null else resumeFraction(
                                 activeSeriesResume,
                                 when {
                                     selectedEpisode != null -> selectedEpisode.userData?.durationSeconds
@@ -899,7 +890,7 @@ fun ItemDetailScreen(
                                     else -> detail.userData?.durationSeconds
                                 },
                             ),
-                            onPlayFromBeginning = activeSeriesResume?.let {
+                            onPlayFromBeginning = activeSeriesResume?.takeIf { seriesTv == null }?.let {
                                 {
                                     selectedEpisode?.let { ep ->
                                         guardedPlay(
@@ -1126,6 +1117,7 @@ fun ItemDetailScreen(
                                 },
                             )
                         }
+                        val movieTv = siloCastState.playing(detail.contentId)
                         MovieDetailContent(
                             onDownloadOptions = if (canChooseDownload) ({ choosingDownload = true }) else null,
                             trailerFetch = state.trailerFetch,
@@ -1148,7 +1140,8 @@ fun ItemDetailScreen(
                             preferredQuality = preferredQuality,
                             selectedAudioIndex = explicitAudioIndex,
                             selectedSubtitleIndex = explicitSubtitleIndex,
-                            onPlayClick = {
+                            playLabel = movieTv?.let { playingOn(it) },
+                            onPlayClick = if (movieTv != null) onOpenCastRemote else ({
                                 guardedPlay(
                                     detail.contentId,
                                     playbackFileId,
@@ -1157,9 +1150,9 @@ fun ItemDetailScreen(
                                     explicitSubtitleIndex,
                                     if (savedPositionMatchesEdition(detail.userData, selectedVersion, detail.versions)) movieResume else 0.0,
                                 )
-                            },
-                            primaryProgress = resumeFraction(movieResume, detail.userData?.durationSeconds),
-                            onPlayFromBeginning = movieResume?.let {
+                            }),
+                            primaryProgress = if (movieTv != null) null else resumeFraction(movieResume, detail.userData?.durationSeconds),
+                            onPlayFromBeginning = movieResume?.takeIf { movieTv == null }?.let {
                                 {
                                     guardedPlay(
                                         detail.contentId,
@@ -1306,6 +1299,7 @@ fun ItemDetailScreen(
                 launchRequest = picker.request,
                 onDismiss = { tvAction = null },
                 onLaunched = onOpenCastRemote,
+                onOpenRemote = onOpenCastRemote,
                 controller = siloCastController,
             )
         }
@@ -1326,8 +1320,10 @@ fun ItemDetailScreen(
 
         }
         }
+        }
 
         DetailTopChrome(
+            glass = chromeGlass,
             // An audiobook's title without the series locator, as its hero shows it.
             title = displayDetail
                 ?.let { if (isAudiobookItemType(it.type)) AudiobookText.title(it) else it.title }
@@ -1335,11 +1331,12 @@ fun ItemDetailScreen(
             scroll = detailScroll,
             onBackClick = onBackClick,
             trailing = {
-                IconButton(
+                TopBarGlassButton(
+                    glass = chromeGlass,
                     onClick = {
                         val detail = state.detail
                         when {
-                            siloCastController.state.value.hasActiveSession -> remoteMenuExpanded = true
+                            siloCastController.state.value.hasActiveSession -> tvAction = DetailTvAction.Pick()
                             detail != null && detail.canPlayDirectlyOnTv -> soloGuard.run {
                                 tvAction = DetailTvAction.Play(detail.contentId)
                             }
@@ -1348,62 +1345,21 @@ fun ItemDetailScreen(
                     },
                     // Remote playback needs the fetched detail, not the card.
                     enabled = !state.isProvisional && tvAction !is DetailTvAction.Play,
-                    // Solid pill while a cast session is live, translucent at
-                    // rest, so the fill still reports state.
+                    isActive = siloCastState.hasActiveSession,
                     modifier = Modifier
                         .alpha(if (state.isProvisional) DetailActionDisabledAlpha else 1f)
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (siloCastState.hasActiveSession) {
-                                SiloNavPillSurface
-                            } else {
-                                SiloOverlayPillSurface
-                            },
-                        )
-                        .border(1.dp, SiloNavPillBorder, CircleShape)
                         .semantics { remoteStatus?.let { stateDescription = it } },
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.SettingsRemote,
+                        imageVector = TvRemoteIcon,
                         contentDescription = stringResource(
                             if (!siloCastState.hasActiveSession && state.detail?.canPlayDirectlyOnTv == true) {
-                                CommonR.string.cast_picker_playOnSiloTv
+                                CommonR.string.remote_devices_title
                             } else {
                                 CommonR.string.detail_remoteControl
                             },
                         ),
                         tint = Color.White,
-                    )
-                }
-                SiloDropdownMenu(
-                    expanded = remoteMenuExpanded,
-                    onDismissRequest = { remoteMenuExpanded = false },
-                ) {
-                    remoteStatus?.let { SiloMenuHeader(title = it) }
-                    SiloDropdownMenuItem(
-                        text = { Text(stringResource(CommonR.string.detail_remoteControl)) },
-                        onClick = {
-                            remoteMenuExpanded = false
-                            onOpenCastRemote()
-                        },
-                    )
-                    SiloDropdownMenuItem(
-                        text = { Text(stringResource(CommonR.string.detail_chooseTv)) },
-                        onClick = {
-                            remoteMenuExpanded = false
-                            tvAction = DetailTvAction.Pick()
-                        },
-                    )
-                    HorizontalDivider()
-                    SiloDropdownMenuItem(
-                        text = {
-                            Text(stringResource(CommonR.string.detail_turnOffControlMode), color = MaterialTheme.colorScheme.error)
-                        },
-                        onClick = {
-                            remoteMenuExpanded = false
-                            siloCastController.disconnect()
-                        },
                     )
                 }
             },

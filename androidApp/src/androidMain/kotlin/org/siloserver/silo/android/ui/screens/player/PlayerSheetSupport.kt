@@ -192,7 +192,7 @@ internal fun PlayerModalBottomSheet(
  * the sheet window so every shared player menu behaves like the player.
  */
 @Composable
-private fun KeepPlayerSheetImmersive() {
+internal fun KeepPlayerSheetImmersive() {
     val view = LocalView.current
     LaunchedEffect(view) {
         val sheetWindow = (view as? DialogWindowProvider)?.window

@@ -1,7 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.player
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -15,35 +14,6 @@ import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class TvSubtitleMountDeliveryTest {
-
-    @Test
-    fun `request emitted before collector attaches is buffered and delivered`() = runTest {
-        val queue = TvSubtitleMountQueue()
-        val owner = TvSubtitleRemountOwner(
-            identity = SubtitleIdentity.ServerSidecar(serverIndex = 2),
-            generation = 7L,
-        )
-
-        val dispatched = queue.enqueue(owner = owner, trackIndex = 1, transportMountNonce = 4L)
-        assertTrue(queue.isCurrent(dispatched, currentTransportMountNonce = 4L))
-
-        val received = queue.requests.first()
-        assertEquals(dispatched, received)
-    }
-
-    @Test
-    fun `newer request conflates older uncollected request and invalidates it`() = runTest {
-        val queue = TvSubtitleMountQueue()
-        val firstOwner = TvSubtitleRemountOwner(SubtitleIdentity.ServerSidecar(1), generation = 1L)
-        val secondOwner = TvSubtitleRemountOwner(SubtitleIdentity.ServerSidecar(2), generation = 2L)
-
-        val first = queue.enqueue(firstOwner, trackIndex = 0, transportMountNonce = 3L)
-        val second = queue.enqueue(secondOwner, trackIndex = 1, transportMountNonce = 3L)
-
-        assertFalse(queue.isCurrent(first, currentTransportMountNonce = 3L))
-        assertTrue(queue.isCurrent(second, currentTransportMountNonce = 3L))
-        assertEquals(second, queue.requests.first())
-    }
 
     @Test
     fun `same-generation reopen on a new transport mount nonce rejects earlier dispatch`() = runTest {

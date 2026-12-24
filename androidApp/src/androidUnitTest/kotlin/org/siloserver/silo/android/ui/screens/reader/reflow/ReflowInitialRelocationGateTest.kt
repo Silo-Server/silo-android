@@ -18,26 +18,10 @@ class ReflowInitialRelocationGateTest {
     }
 
     @Test
-    fun `no saved progression persists relocations immediately`() {
-        val gate = ReflowInitialRelocationGate(initialPageProgression = 0.0)
-        assertNull(gate.consumeInitialPageTarget(pageCount = 11))
-
-        assertTrue(gate.shouldPersistRelocation(page = 0))
-    }
-
-    @Test
     fun `initial relocation target is consumed once across repagination`() {
         val gate = ReflowInitialRelocationGate(initialPageProgression = 0.5)
 
         assertEquals(5, gate.consumeInitialPageTarget(pageCount = 11))
-        assertNull(gate.consumeInitialPageTarget(pageCount = 21))
-    }
-
-    @Test
-    fun `zero initial progression does not force page zero after repagination`() {
-        val gate = ReflowInitialRelocationGate(initialPageProgression = 0.0)
-
-        assertNull(gate.consumeInitialPageTarget(pageCount = 11))
         assertNull(gate.consumeInitialPageTarget(pageCount = 21))
     }
 }

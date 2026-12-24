@@ -28,6 +28,8 @@ internal data class TvPlayerBackState(
     val hudOpen: Boolean,
     val partyPanelOpen: Boolean,
     val showControls: Boolean,
+    /** The item is on its first load, which draws no controls whatever [showControls] says. */
+    val awaitingFirstFrame: Boolean,
     val paused: Boolean,
     val inWatchParty: Boolean,
     val showingError: Boolean,
@@ -84,7 +86,8 @@ internal fun tvPlayerBackStep(
         // While PAUSED, hiding controls would just strand a frozen frame,
         // so Back falls through to the exit (or room-leave) flow instead —
         // Apple parity (silo-apple f12a928).
-        playerShown && state.showControls && !state.paused -> TvPlayerBackStep.HideControls
+        // A first load has not drawn them yet, so there is nothing to hide.
+        playerShown && state.showControls && !state.awaitingFirstFrame && !state.paused -> TvPlayerBackStep.HideControls
         // In a party: Back opens the party panel over the retained
         // player (Leave, and for the host Stop and End). Never an exit.
         state.inWatchParty -> TvPlayerBackStep.OpenPartyPanel

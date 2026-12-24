@@ -12,10 +12,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.android.ui.components.MediaActionRow
 import org.siloserver.silo.android.ui.components.WatchedActionRow
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.components.SiloDropdownMenu
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,8 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Shuffle
-import androidx.compose.material.icons.outlined.AudioFile
-import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -95,6 +91,8 @@ fun SeriesDetailContent(
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
+    /** Says what Play does, where that is not to play or resume here. */
+    playLabel: String? = null,
     primaryProgress: Float?,
     onEpisodePlayClick: (String, Double?) -> Unit,
     onEpisodeDetailClick: (String) -> Unit,
@@ -140,8 +138,6 @@ fun SeriesDetailContent(
         thumbhash = detail.backdropThumbhash,
     )
     val addToCollection = rememberCollectionPicker(detail.contentId, detail.title, onCollectionsChanged)
-    var showAudioPicker by remember { mutableStateOf(false) }
-    var showSubtitlePicker by remember { mutableStateOf(false) }
 
     val sourceTokens = HeroMetadata.seriesSourceTokens(detail)
     val factsLine = HeroMetadata.seriesFactsLine(detail, seasons)
@@ -238,9 +234,7 @@ fun SeriesDetailContent(
                             onEditionSelected = onEditionSelected,
                         )
                         PlaybackSelectorDivider()
-                        TrackSelectorRow(
-                            icon = Icons.Outlined.AudioFile,
-                            label = stringResource(CommonR.string.detail_audio),
+                        AudioSelectorRow(
                             value = if (audioTracks.isEmpty()) {
                                 stringResource(CommonR.string.detail_trackUnavailable)
                             } else formatAudioValueLabel(
@@ -249,13 +243,12 @@ fun SeriesDetailContent(
                                 selectedAudioIndex,
                                 selectedVersion?.effectiveAudioTrackIndex,
                             ),
-                            onClick = { showAudioPicker = true },
-                            interactive = audioTracks.size > 1,
+                            tracks = audioTracks,
+                            selectedIndex = selectedAudioIndex,
+                            onSelect = onAudioSelected,
                         )
                         PlaybackSelectorDivider()
-                        TrackSelectorRow(
-                            icon = Icons.Outlined.ClosedCaption,
-                            label = stringResource(CommonR.string.detail_subtitles),
+                        SubtitleSelectorRow(
                             value = if (subtitleTracks.isEmpty()) {
                                 stringResource(CommonR.string.detail_trackUnavailable)
                             } else formatSubtitleValueLabel(
@@ -266,8 +259,9 @@ fun SeriesDetailContent(
                                 seriesOff = loadedSelectedEpisodeDetail.effectiveSubtitleTrackSignature == null &&
                                     loadedSelectedEpisodeDetail.effectiveSubtitleMode.equals("off", ignoreCase = true),
                             ),
-                            onClick = { showSubtitlePicker = true },
-                            interactive = subtitleTracks.size > 1,
+                            tracks = subtitleTracks,
+                            selectedIndex = selectedSubtitleIndex,
+                            onSelect = onSubtitleSelected,
                         )
                     }
                 }
@@ -397,7 +391,7 @@ fun SeriesDetailContent(
                 val markedRow = foldedAnchor ?: selectedEpisode
                 val episodeWatched = markedRow?.userData?.played == true
                 HeroActionStack(
-                    primaryLabel = computePlayLabel(
+                    primaryLabel = playLabel ?: computePlayLabel(
                         resources,
                         detail,
                         nextEpisodeLabel = selectedEpisode?.let {
@@ -443,7 +437,6 @@ fun SeriesDetailContent(
                             MediaActionRow(
                                 text = stringResource(CommonR.string.detail_more_shuffleSeries),
                                 icon = Icons.Filled.Shuffle,
-                                accent = SiloAccent.Blue,
                                 onClick = {
                                     dismiss()
                                     onShuffleSeries()
@@ -457,7 +450,6 @@ fun SeriesDetailContent(
                                     phoneSeasonLabel(resources, shuffleableSelectedSeason),
                                 ),
                                 icon = Icons.Filled.Shuffle,
-                                accent = SiloAccent.Blue,
                                 onClick = {
                                     dismiss()
                                     onShuffleSeason(shuffleableSelectedSeason)
@@ -626,26 +618,6 @@ fun SeriesDetailContent(
         }
     }
     }
-    }
-
-    loadedSelectedEpisodeDetail?.let { episodeDetail ->
-        val version = episodeDetail.versions.getOrNull(selectedVersionIndex)
-        if (showAudioPicker) {
-            AudioPickerSheet(
-                tracks = version?.audioTracks.orEmpty(),
-                selectedIndex = selectedAudioIndex,
-                onSelect = { onAudioSelected(it); showAudioPicker = false },
-                onDismiss = { showAudioPicker = false },
-            )
-        }
-        if (showSubtitlePicker) {
-            SubtitlePickerSheet(
-                tracks = version?.subtitleTracks.orEmpty(),
-                selectedIndex = selectedSubtitleIndex,
-                onSelect = { onSubtitleSelected(it); showSubtitlePicker = false },
-                onDismiss = { showSubtitlePicker = false },
-            )
-        }
     }
     }
 }

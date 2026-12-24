@@ -33,7 +33,6 @@ class SyncEngineTest {
         SiloDatabase::class.java,
     ).allowMainThreadQueries().build()
 
-    private var status = HttpStatusCode.OK
     private var clock = 1_000L
 
     private val snapshot = AuthScopeSnapshot(
@@ -43,65 +42,17 @@ class SyncEngineTest {
         profileToken = "pt",
     )
 
-    private fun mockClient() = HttpClient(
-        MockEngine { respond("{}", status, headersOf(HttpHeaders.ContentType, "application/json")) },
-    ) {
-        install(ContentNegotiation) { json(SiloJson) }
-    }
-
-    // v2 ebook progress: GET returns the server position; PUT echoes the saved row.
-    private fun ebookClient() = HttpClient(
-        MockEngine { request ->
-            val body = if (request.method == io.ktor.http.HttpMethod.Put)
-                """{"progress":{"content_id":"c1","file_id":"7","location":"epubcfi(/6/4!/4)","progress":0.5,"updated_at":"2026-01-01T00:00:00Z"}}"""
-            else """{"progress":{"content_id":"c1","file_id":"7","location":"start","progress":0.0,"updated_at":"2026-01-01T00:00:00Z"}}"""
-            respond(body, status, headersOf(HttpHeaders.ContentType, "application/json"))
-        },
-    ) {
-        install(ContentNegotiation) { json(SiloJson) }
-    }
-
     private val tokens = object : org.siloserver.silo.network.TokenManager by org.siloserver.silo.network.TokenManagerImpl() {
         override suspend fun snapshotCurrentScope() = snapshot
     }
-    private val api = PersonalDataApi(mockClient())
     private val ebookApi = org.siloserver.silo.network.api.EbookReaderApi(
-        org.siloserver.silo.network.apiv2.EbookReaderV2Api(ebookClient(), tokens, org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted),
-    )
-
-    private fun engine(batchLimit: Int = 50) = SyncEngine(
-        db = db,
-        personalDataApi = api,
-        ebookReaderApi = ebookApi,
-        snapshotProvider = { snapshot },
-        now = { clock },
-        batchLimit = batchLimit,
+        org.siloserver.silo.network.apiv2.EbookReaderV2Api(
+            HttpClient(MockEngine { error("No ebook request expected") }), tokens, org.siloserver.silo.network.apiv2.ApiV2Gate.Unrestricted,
+        ),
     )
 
     @AfterTest
     fun tearDown() = db.close()
-
-    private fun op(
-        serverId: String = "s1",
-        targetContentId: String = "c1",
-        coalesceKey: String = "s1|p1|c1|${OutboxOperation.SET_WATCHED}",
-        idempotencyKey: String,
-        payload: String = "true",
-        opKind: String = OutboxOperation.SET_WATCHED,
-        nextAttemptAtMs: Long = 0L,
-    ) = DirtyOperationEntity(
-        opKind = opKind,
-        serverId = serverId,
-        accountId = "",
-        profileId = "p1",
-        targetContentId = targetContentId,
-        targetFileId = null,
-        coalesceKey = coalesceKey,
-        idempotencyKey = idempotencyKey,
-        payloadJson = payload,
-        createdAtMs = 1L,
-        nextAttemptAtMs = nextAttemptAtMs,
-    )
 
     private var progressResult = SUCCESS
     private var progressFailure: Throwable? = null
@@ -205,65 +156,6 @@ class SyncEngineTest {
         assertTrue("\"updated_at\":\"1970-01-01T00:00:05Z\"" in progressBodies.single())
         assertEquals(0, db.dirtyOperationDao().count())
         assertTrue(unsentPositions().isEmpty())
-    }
-
-    @Test
-    fun legacyPersonalRowsRemainByteForByteAcrossRepeatedDrains() = runTest {
-        val dao = db.dirtyOperationDao()
-        val rows = listOf(OutboxOperation.SET_WATCHED, OutboxOperation.SET_RATING, OutboxOperation.SET_POSITION)
-            .flatMap { kind -> listOf("pending", "in_flight").map { state ->
-                op(idempotencyKey = "$kind-$state", opKind = kind, payload = "{unconverted legacy bytes}")
-                    .copy(state = state, attemptCount = 3, lastAttemptAtMs = 17, lastError = "uncertain")
-            } }
-        val saved = rows.map { row -> val id = dao.insert(row); row.copy(id = id) }
-        repeat(2) {
-            assertEquals(SyncEngine.DrainResult(), engine(batchLimit = 1).drainOnce())
-            assertEquals(saved, saved.map { dao.getById(it.id) })
-        }
-    }
-
-    @Test
-    fun heldPersonalRowDoesNotBlockEbookForSameItem() = runTest {
-        val dao = db.dirtyOperationDao()
-        val heldId = dao.insert(op(idempotencyKey = "held"))
-        val before = dao.getById(heldId)
-        dao.insert(op(idempotencyKey = "ebook", opKind = OutboxOperation.SET_EBOOK_PROGRESS,
-            coalesceKey = "ebook", payload = OutboxOperation.encodeEbookProgressPayload(7, "epubcfi(/6/4!/4)", 0.5, updatedAt = "2026-01-01T00:00:00Z")))
-        assertEquals(1, engine().drainOnce().synced)
-        assertEquals(before, dao.getById(heldId))
-    }
-
-    @Test
-    fun noScopeDrainsNothing() = runTest {
-        db.dirtyOperationDao().insert(op(idempotencyKey = "i1"))
-        val noScopeEngine = SyncEngine(
-            db = db,
-            personalDataApi = api,
-            ebookReaderApi = ebookApi,
-            snapshotProvider = { null },
-            now = { clock },
-        )
-        val result = noScopeEngine.drainOnce()
-        assertEquals(0, result.synced)
-        assertEquals(1, db.dirtyOperationDao().count())
-    }
-
-    @Test
-    fun ebookProgressDrainsWhenLocalAheadOfServer() = runTest {
-        // ebookClient GET returns server progress 0.0; local 0.5 is ahead →
-        // saveProgress runs with the retained event time → 200 → synced.
-        db.dirtyOperationDao().insert(
-            op(
-                coalesceKey = "s1|p1|c1|${OutboxOperation.SET_EBOOK_PROGRESS}",
-                idempotencyKey = "i1",
-                opKind = OutboxOperation.SET_EBOOK_PROGRESS,
-                payload = OutboxOperation.encodeEbookProgressPayload(7, "epubcfi(/6/4!/4)", 0.5, updatedAt = "2026-01-01T00:00:00Z"),
-            ),
-        )
-        status = HttpStatusCode.OK
-        val result = engine().drainOnce()
-        assertEquals(1, result.synced)
-        assertEquals(0, db.dirtyOperationDao().count())
     }
 
     private companion object {

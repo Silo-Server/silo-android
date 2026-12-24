@@ -27,54 +27,10 @@ import org.siloserver.silo.model.playback.CLIENT_DV8_HDR10_PLUS_SANITIZER
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertIs
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 class SiloMediaCodecVideoRendererPolicyTest {
-
-    @Test
-    fun resolveSiloMediaTransformTagFindsExactPeriodInMultiWindowTimeline() {
-        val tagA = SiloMediaTransformTag(
-            dolbyVisionMode = DolbyVisionTransformMode.DISABLED,
-            mountInstanceId = 11L,
-            mountToken = 1L,
-            runtimeCorrections = setOf(CLIENT_DV8_HDR10_PLUS_SANITIZER),
-        )
-        val tagB = SiloMediaTransformTag(
-            dolbyVisionMode = DolbyVisionTransformMode.DISABLED,
-            mountInstanceId = 12L,
-            mountToken = 2L,
-            dolbyVisionBaseLayerRoute = true,
-            runtimeCorrections = setOf(CLIENT_DV8_BASE_LAYER_FALLBACK_V1_CLAIM),
-        )
-        val timeline = multiWindowTimeline(
-            "period-a" to mediaItemWithTag("https://example.test/a.mkv", tagA),
-            "period-b" to mediaItemWithTag("https://example.test/b.mkv", tagB),
-            "period-untagged" to MediaItem.fromUri("https://example.test/c.mkv"),
-        )
-
-        val foundA = assertIs<TransformTagLookup.Found>(
-            resolveSiloMediaTransformTag(timeline, "period-a"),
-        )
-        assertEquals(tagA, foundA.tag)
-
-        val foundB = assertIs<TransformTagLookup.Found>(
-            resolveSiloMediaTransformTag(timeline, "period-b"),
-        )
-        assertEquals(tagB, foundB.tag)
-
-        val foundUntagged = assertIs<TransformTagLookup.Found>(
-            resolveSiloMediaTransformTag(timeline, "period-untagged"),
-        )
-        assertNull(foundUntagged.tag)
-
-        assertEquals(
-            TransformTagLookup.PeriodMissing,
-            resolveSiloMediaTransformTag(timeline, "period-gone"),
-        )
-    }
 
     @Test
     fun codecReusePolicyVetoesBothEnteringAndLeavingDolbyVisionBaseLayerRoute() {

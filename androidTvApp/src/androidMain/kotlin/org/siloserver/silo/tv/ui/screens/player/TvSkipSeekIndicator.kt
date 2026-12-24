@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -69,8 +70,9 @@ fun TvSkipSeekIndicator(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Surface(
-                color = Color.Black.copy(alpha = 0.42f),
+                color = TvPlayerChrome.SeekGlass,
                 shape = RoundedCornerShape(percent = 50),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.18f)),
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),

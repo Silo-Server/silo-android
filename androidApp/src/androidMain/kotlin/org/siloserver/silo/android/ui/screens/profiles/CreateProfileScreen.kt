@@ -17,11 +17,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
@@ -119,7 +120,7 @@ fun CreateProfileScreen(
 
             // Preview
             ProfileAvatar(
-                avatar = ProfileAvatarRef(state.selectedAvatar),
+                avatar = ProfileAvatarRef(state.selectedAvatar, state.selectedAvatarUrl),
                 name = state.name.ifBlank { "?" },
                 size = 80.dp,
                 modifier = Modifier.align(Alignment.CenterHorizontally),
@@ -198,6 +199,7 @@ fun CreateProfileScreen(
                     onValueChange = viewModel::onPinChanged,
                     label = stringResource(CommonR.string.profiles_form_pin),
                     keyboardType = KeyboardType.NumberPassword,
+                    isSecure = true,
                 )
             }
 
@@ -318,7 +320,7 @@ internal fun DropdownField(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                .menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
         )
 
         ExposedDropdownMenu(

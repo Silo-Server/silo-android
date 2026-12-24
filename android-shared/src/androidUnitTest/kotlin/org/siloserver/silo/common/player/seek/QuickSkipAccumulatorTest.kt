@@ -6,60 +6,6 @@ import kotlin.test.assertNull
 
 class QuickSkipAccumulatorTest {
     @Test
-    fun rapidSkipsAccumulateFromPendingTargetWhenEnginePositionIsStale() {
-        val accumulator = QuickSkipAccumulator()
-        val bounds = SeekBoundsMs(endPositionMs = 600_000L)
-
-        val first = accumulator.addSkip(
-            deltaMs = 30_000L,
-            enginePositionMs = 100_000L,
-            bounds = bounds,
-            nowElapsedRealtimeMs = 1_000L,
-        )
-        val second = accumulator.addSkip(
-            deltaMs = 30_000L,
-            enginePositionMs = 100_000L,
-            bounds = bounds,
-            nowElapsedRealtimeMs = 1_050L,
-        )
-        val third = accumulator.addSkip(
-            deltaMs = -10_000L,
-            enginePositionMs = 100_000L,
-            bounds = bounds,
-            nowElapsedRealtimeMs = 1_100L,
-        )
-
-        assertEquals(130_000L, first.targetPositionMs)
-        assertEquals(160_000L, second.targetPositionMs)
-        assertEquals(150_000L, third.targetPositionMs)
-        assertEquals(1_300L, third.commitAtElapsedRealtimeMs)
-        assertEquals(third, accumulator.pending)
-    }
-
-    @Test
-    fun targetsAreClampedToTimelineBounds() {
-        val bounds = SeekBoundsMs(startPositionMs = 10_000L, endPositionMs = 120_000L)
-        val accumulator = QuickSkipAccumulator()
-
-        val lower = accumulator.addSkip(
-            deltaMs = Long.MIN_VALUE,
-            enginePositionMs = 15_000L,
-            bounds = bounds,
-            nowElapsedRealtimeMs = 0L,
-        )
-        assertEquals(10_000L, lower.targetPositionMs)
-
-        accumulator.cancel()
-        val upper = accumulator.addSkip(
-            deltaMs = Long.MAX_VALUE,
-            enginePositionMs = 110_000L,
-            bounds = bounds,
-            nowElapsedRealtimeMs = 1L,
-        )
-        assertEquals(120_000L, upper.targetPositionMs)
-    }
-
-    @Test
     fun staleDeadlineCannotCommitNewerGeneration() {
         val accumulator = QuickSkipAccumulator()
         val bounds = SeekBoundsMs(endPositionMs = 600_000L)
@@ -78,30 +24,19 @@ class QuickSkipAccumulatorTest {
     }
 
     @Test
-    fun flushCommitsLatestTargetImmediately() {
+    fun theFirstPressGoesAtOnceAndTheRestOfTheBurstAsOne() {
         val accumulator = QuickSkipAccumulator()
-        val pending = accumulator.addSkip(
-            deltaMs = 10_000L,
-            enginePositionMs = 40_000L,
-            bounds = SeekBoundsMs(),
-            nowElapsedRealtimeMs = 5L,
-        )
-
-        assertEquals(
-            QuickSkipCommit(pending.generation, 50_000L),
-            accumulator.flush(),
-        )
+        val bounds = SeekBoundsMs(endPositionMs = 600_000L)
+        val single = accumulator.addSkip(30_000L, 100_000L, bounds, 1_000L)
+        assertEquals(130_000L, accumulator.commitNow()?.targetPositionMs)
+        assertNull(accumulator.commitIfDue(single.generation, 1_200L), "the same target is not sought twice")
         assertNull(accumulator.pending)
-        assertNull(accumulator.flush())
-    }
 
-    @Test
-    fun cancelDropsPendingTargetWithoutCommitting() {
-        val accumulator = QuickSkipAccumulator()
-        accumulator.addSkip(10_000L, 40_000L, SeekBoundsMs(), 5L)
-
-        accumulator.cancel()
-
-        assertNull(accumulator.pending)
+        accumulator.addSkip(30_000L, 130_000L, bounds, 2_000L)
+        accumulator.commitNow()
+        accumulator.addSkip(30_000L, 130_000L, bounds, 2_100L)
+        val last = accumulator.addSkip(-10_000L, 130_000L, bounds, 2_200L)
+        assertEquals(160_000L, last.committedPositionMs)
+        assertEquals(180_000L, accumulator.commitIfDue(last.generation, 2_400L)?.targetPositionMs)
     }
 }

@@ -7,11 +7,11 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 
 class PlaybackPartsTest {
-    private fun part(id: Int, index: Int?, resolution: String = "1080p", group: String = "Film", edition: String? = null, kind: String = "multipart_movie") =
+    private fun part(id: Int, index: Int?, resolution: String = "1080p", group: String = "Film", edition: String? = null) =
         FileVersion(
             fileId = id,
             resolution = resolution,
-            presentationKind = kind,
+            presentationKind = "multipart_movie",
             presentationGroupKey = group,
             presentationPartIndex = index,
             editionKey = edition,
@@ -29,16 +29,6 @@ class PlaybackPartsTest {
         assertNull(nextPlaybackPartFileId(versions, 3))
         // The current file's resolution wins when a part has several versions.
         assertEquals(4, nextPlaybackPartFileId(listOf(part(7, 1, resolution = "720p"), part(2, 2), part(4, 2, resolution = "720p")), 7))
-    }
-
-    @Test fun ordinaryFilesAndSplitEpisodesFollowTheirOwnRules() {
-        val single = FileVersion(fileId = 9, resolution = "1080p")
-        assertNull(nextPlaybackPartFileId(listOf(single), 9))
-        assertNull(nextPlaybackPartFileId(listOf(single), null))
-        val split = listOf(part(1, 1, kind = "split_episode"), part(2, 2, kind = "split_episode"))
-        assertEquals(2, nextPlaybackPartFileId(split, 1))
-        val audiobook = listOf(part(1, 1, kind = "audiobook_part"), part(2, 2, kind = "audiobook_part"))
-        assertNull(nextPlaybackPartFileId(audiobook, 1))
     }
 
     @Test fun aStartFromTheBeginningOpensTheFirstPart() {

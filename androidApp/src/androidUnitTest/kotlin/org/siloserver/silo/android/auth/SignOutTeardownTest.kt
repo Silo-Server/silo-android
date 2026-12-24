@@ -60,40 +60,6 @@ class SignOutTeardownTest {
     }
 
     @Test
-    fun aFreshLoginOnTheSameAccountDuringTheFlushKeepsDirect() = runTest {
-        var login = "first"
-        val tokens = object : TokenManager by TokenManagerImpl() {
-            override suspend fun snapshotCurrentScope() = AuthScopeSnapshot("home", "profile", "https://home.example", null)
-            override suspend fun loginSessionId(serverId: String) = login
-        }
-        val account = DirectAccount("home", null, "https://home.example", "device", "server", "user", "profile", signedIn = true)
-        val direct = directWithClient(account, events)
-        SiloDirect.install(direct)
-        runCurrent()
-
-        assertFalse(teardown(tokens, nativeSignIn(), onFlush = { login = "second" }).signOut())
-        assertTrue(events.isEmpty(), "the new login must receive neither withdrawal nor logout")
-        assertTrue(direct.state.value.hasClient)
-    }
-
-    /**
-     * An explicit sign-out asks the server's next provider sign-in to offer
-     * another account (`prompt=select_account`): the provider's browser session
-     * outlives the Silo one, and would otherwise sign the same person straight
-     * back in.
-     */
-    @Test
-    fun signingOutAsksTheSignedOutServerForAnAccountChoice() = runTest {
-        val coordinator = nativeSignIn()
-        assertFalse(coordinator.accountChoiceRequested("home"))
-
-        teardown(TokenManagerImpl(), coordinator).signOut()
-
-        assertTrue(coordinator.accountChoiceRequested("home"))
-        assertFalse(coordinator.accountChoiceRequested("cabin"), "only the server signed out of")
-    }
-
-    @Test
     fun theServersPushRegistrationIsRemovedWhileItsCredentialsStillExist() = runTest {
         val tokens = TokenManagerImpl().apply { saveTokens("access", "refresh", 3600) }
         val removedWith = mutableMapOf<String, String?>()

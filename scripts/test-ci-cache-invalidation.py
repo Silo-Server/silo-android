@@ -21,11 +21,11 @@ probes = [
     ),
     (
         "source-comment",
-        ":shared:testDebugUnitTest",
-        "org.siloserver.silo.network.apiv2.ApiV2NoV1TransportSourceTest",
-        "noV1PathLiteralUnderApiV2Package",
-        next((root / "shared/src/commonMain/kotlin/org/siloserver/silo/network/apiv2").glob("*.kt")),
-        lambda text: text + "\n// /api/v1\n",
+        ":android-shared:testDebugUnitTest",
+        "org.siloserver.silo.common.i18n.CatalogSourceTest",
+        "convertedDirectoriesHaveNoHardcodedText",
+        next((root / "androidTvApp/src/androidMain/kotlin/org/siloserver/silo/tv/ui/shell").glob("*.kt")),
+        lambda text: text + '\n// Text("Probe")\n',
     ),
 ]
 

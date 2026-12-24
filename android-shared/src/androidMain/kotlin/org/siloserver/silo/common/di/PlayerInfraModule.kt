@@ -81,6 +81,17 @@ private fun ServerEntry?.signedInServerId(): String? = this?.takeIf { !it.profil
  * lifecycle here is wired but unused until Phase 1+ migrations.
  */
 val playerInfraModule = module {
+    single {
+        org.siloserver.silo.common.remote.RemoteDevices(
+            get(), get(), get(), get(), get(),
+            org.siloserver.silo.common.remote.SyncTimings(
+                androidContext().getSharedPreferences("remote-sync", android.content.Context.MODE_PRIVATE),
+            ),
+            org.siloserver.silo.common.remote.RemotePermissions(
+                androidContext().getSharedPreferences("remote-permissions", android.content.Context.MODE_PRIVATE),
+            ),
+        )
+    }
     single<org.siloserver.silo.repository.NotificationSyncStore> {
         org.siloserver.silo.common.data.sync.AndroidNotificationSyncStore(androidContext())
     }

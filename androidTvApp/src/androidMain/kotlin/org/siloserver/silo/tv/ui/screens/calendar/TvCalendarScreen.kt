@@ -446,12 +446,12 @@ fun TvCalendarScreen(
                     onSelectFilter = viewModel::setFilter,
                     onSelectDay = { date ->
                         viewModel.selectDay(date)
-                        val index = state.weekDates.indexOf(date)
-                        if (index >= 0) {
-                            scope.launch { listState.animateScrollToItem(index + 1) }
-                        }
-                        if (state.itemsFor(date).isNotEmpty()) {
-                            shelfFocusDay = date
+                        // A day with nothing scheduled has no card to focus,
+                        // and the week strip scrolls away with it.
+                        val target = nearestCalendarDay(date, state.weekDates.filter { state.itemsFor(it).isNotEmpty() })
+                        if (target != null) {
+                            scope.launch { listState.animateScrollToItem(state.weekDates.indexOf(target) + 1) }
+                            shelfFocusDay = target
                             // Explicitly zero. Relying on the consume callback
                             // to have reset it makes this depend on the
                             // previous request having run to completion — and a
@@ -960,6 +960,10 @@ private fun monthYearLabel(
     val anchor = LocalDate.parse(weekDates.getOrElse(3) { weekDates.first() })
     return anchor.format(formatter)
 }
+
+/** [day] when it is one of [scheduledDays], otherwise the next of them, otherwise the last before it. */
+internal fun nearestCalendarDay(day: String, scheduledDays: List<String>): String? =
+    scheduledDays.firstOrNull { it >= day } ?: scheduledDays.lastOrNull()
 
 internal fun shouldReturnCalendarFocusToControls(
     focusedShelfIndex: Int?,

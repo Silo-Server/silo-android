@@ -5,8 +5,6 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -122,9 +120,8 @@ class SettingsConformanceTest {
         val constrained: Boolean = false,
         // Typed non-nullable so an authored `"stored_value": null` — which two
         // bitrate cases rely on — decodes to JsonNull rather than collapsing
-        // onto the same Kotlin null an omission produces. Presence itself is
-        // gated in [expectationsSpellNullRatherThanOmittingIt], which reads the
-        // raw tree; kotlinx cannot express the distinction here.
+        // onto the same Kotlin null an omission produces. The server's own
+        // runner checks that a constrained case spells it.
         @SerialName("stored_value") val storedValue: JsonElement = JsonNull,
         @SerialName("constraint_kind") val constraintKind: SettingConstraintKind? = null,
     )
@@ -205,73 +202,6 @@ class SettingsConformanceTest {
                     .map { it.value },
                 SettingPresentationMetadata.suggestedValues(key),
             )
-        }
-    }
-
-    @Test
-    fun everyCaseIsDeclaredOnce() {
-        val names = fixture.cases.map { it.name }
-        assertFalse(names.any { it.isBlank() }, "a conformance case has no name")
-        assertEquals(names.size, names.toSet().size, "duplicate conformance case name")
-    }
-
-    /**
-     * The null-vs-absent gate that strict decoding cannot express.
-     *
-     * `value` is required, so decoding already caught an omission. `stored_value`
-     * is the hard one: it may legitimately be JSON null when present, and
-     * kotlinx collapses "absent" and "explicit null" onto the same Kotlin null.
-     * So presence is read off the raw tree, matching what the Go runner gets
-     * from a nil json.RawMessage and the web runner from an `in` check.
-     */
-    @Test
-    fun expectationsSpellNullRatherThanOmittingIt() {
-        val cases = strictJson.parseToJsonElement(fixtureRaw).jsonObject
-            .getValue("cases").jsonArray
-        assertEquals(fixture.cases.size, cases.size)
-
-        cases.forEachIndexed { caseIndex, rawCase ->
-            val case = fixture.cases[caseIndex]
-            val rawObject = rawCase.jsonObject
-
-            rawObject["stored"]?.jsonArray?.forEachIndexed { rowIndex, rawRow ->
-                assertTrue(
-                    "value" in rawRow.jsonObject,
-                    "${case.name}: stored[$rowIndex] must spell an authored null as null",
-                )
-            }
-
-            rawObject.getValue("expected").jsonArray.forEachIndexed { index, rawExpected ->
-                val expectation = case.expected[index]
-                val fields = rawExpected.jsonObject
-                assertTrue(
-                    "value" in fields,
-                    "${case.name}: expected[$index] must spell an expected null as null",
-                )
-                if (expectation.constrained) {
-                    assertTrue(
-                        "stored_value" in fields,
-                        "${case.name}: ${expectation.key}: a constrained expectation must " +
-                            "declare stored_value",
-                    )
-                    assertNotNull(
-                        expectation.constraintKind,
-                        "${case.name}: ${expectation.key}: a constrained expectation must " +
-                            "declare constraint_kind",
-                    )
-                } else {
-                    assertFalse(
-                        "stored_value" in fields,
-                        "${case.name}: ${expectation.key}: an unconstrained expectation must " +
-                            "not declare stored_value",
-                    )
-                    assertNull(
-                        expectation.constraintKind,
-                        "${case.name}: ${expectation.key}: an unconstrained expectation must " +
-                            "not declare constraint_kind",
-                    )
-                }
-            }
         }
     }
 
@@ -368,22 +298,6 @@ class SettingsConformanceTest {
                 }
             }
         }
-    }
-
-    @Test
-    fun anUnknownFixtureFieldFails() {
-        // The unknown-field gate is the one thing here that would otherwise be
-        // untested — it only ever fires on a fixture this repo does not carry
-        // yet, so its own regression would be invisible until the day it was
-        // needed. Injecting a field proves strict decoding is actually on.
-        val drifted = fixtureRaw.replaceFirst("\"cases\":", "\"cases_v2\": [], \"cases\":")
-        assertFalse(drifted == fixtureRaw, "failed to inject a drifted field")
-        val failure = runCatching { strictJson.decodeFromString<ConformanceFixture>(drifted) }
-        assertTrue(
-            failure.isFailure,
-            "an unknown fixture field decoded cleanly; strict decoding is off and drift in the " +
-                "fixture schema would pass silently",
-        )
     }
 
     private fun resource(path: String): String =

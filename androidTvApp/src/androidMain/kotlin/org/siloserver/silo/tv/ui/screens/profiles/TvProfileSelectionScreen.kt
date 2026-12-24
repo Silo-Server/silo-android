@@ -427,7 +427,9 @@ fun TvProfileSelectionScreen(
         )
     }
 
-    // Delete confirmation — modeled as a two-option dialog (TV-native).
+    // Delete confirmation — modeled as a two-option dialog (TV-native). Focus
+    // starts on Cancel, as for Remove server: a second press of Select must
+    // not delete the profile and its history.
     val deleteCandidate = state.deleteCandidate
     if (deleteCandidate != null) {
         TvOptionDialog(
@@ -436,7 +438,7 @@ fun TvProfileSelectionScreen(
                 TvDialogOption(
                     key = "delete",
                     title = stringResource(CommonR.string.profiles_delete_option),
-                    subtitle = stringResource(CommonR.string.profiles_delete_cannotUndo),
+                    subtitle = stringResource(CommonR.string.profiles_delete_body),
                     onClick = { viewModel.confirmDelete() },
                 ),
                 TvDialogOption(
@@ -446,6 +448,7 @@ fun TvProfileSelectionScreen(
                 ),
             ),
             onDismiss = { viewModel.dismissDelete() },
+            initialFocusKey = "cancel",
         )
     }
 }

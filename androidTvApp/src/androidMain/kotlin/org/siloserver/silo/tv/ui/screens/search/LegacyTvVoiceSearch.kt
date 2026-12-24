@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -38,6 +39,7 @@ internal fun rememberLegacyTvVoiceSearch(
     onUnavailable: () -> Unit,
 ): TvVoiceSearchController {
     val context = LocalContext.current
+    val strings = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnResult by rememberUpdatedState(onResult)
     val currentOnUnavailable by rememberUpdatedState(onUnavailable)
@@ -118,16 +120,16 @@ internal fun rememberLegacyTvVoiceSearch(
                 releaseRecognizer()
                 listeningDialog.setMessage(when (error) {
                     SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                        context.getString(CommonR.string.search_voiceNoMatchTv)
+                        strings.getString(CommonR.string.search_voiceNoMatchTv)
                     SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-                        context.getString(CommonR.string.search_voiceNetworkErrorTv)
+                        strings.getString(CommonR.string.search_voiceNetworkErrorTv)
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
                         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                            context.getString(CommonR.string.search_voiceMicPermissionTv)
+                            strings.getString(CommonR.string.search_voiceMicPermissionTv)
                         } else {
-                            context.getString(CommonR.string.search_voiceServiceMicDeniedTv)
+                            strings.getString(CommonR.string.search_voiceServiceMicDeniedTv)
                         }
-                    else -> context.getString(CommonR.string.search_voiceStartFailedTv)
+                    else -> strings.getString(CommonR.string.search_voiceStartFailedTv)
                 })
             }
         })

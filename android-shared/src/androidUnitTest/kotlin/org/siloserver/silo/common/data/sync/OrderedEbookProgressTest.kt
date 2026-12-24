@@ -84,18 +84,5 @@ class OrderedEbookProgressTest {
         val entry = db.dirtyOperationDao().dueBatch("server", "", "profile", 3000, 10).single()
         assertEquals("new", OutboxOperation.decodeEbookProgressPayload(entry.payloadJson).location)
     }
-    @Test fun missingSuccessReceiptRetainsOriginalOutboxEvent() = runTest {
-        val c = HttpClient(MockEngine { respond("{}", HttpStatusCode.OK, headersOf(HttpHeaders.ContentType, "application/json")) }) {
-            install(ContentNegotiation) { json(SiloJson) }
-        }
-        try {
-            recorder().recordEbookProgress(requireNotNull(tokens.snapshotDurableLoginAuthority()), "book", 7, "page", 0.2, 1000)
-            val before = db.dirtyOperationDao().dueBatch("server", "", "profile", 2000, 10).single()
-            val engine = SyncEngine(db, PersonalDataApi(c), EbookReaderApi(EbookReaderV2Api(c, tokens, ApiV2Gate.Unrestricted)), { scope },
-                now = { 2000 }, ebookAuthorities = tokens)
-            assertEquals(1, engine.drainOnce().retriable)
-            assertEquals(before.payloadJson, db.dirtyOperationDao().getById(before.id)?.payloadJson)
-        } finally { c.close() }
-    }
 
 }

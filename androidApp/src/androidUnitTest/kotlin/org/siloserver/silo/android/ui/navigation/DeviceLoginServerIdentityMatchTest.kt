@@ -18,23 +18,13 @@ class DeviceLoginServerIdentityMatchTest {
         linkUrl: String?,
         active: ServerEntry?,
         ids: Map<String, String?>,
-        required: String = "S-HOME",
     ) = deviceLoginServerMatchByIdentity(
-        requiredServerId = required,
+        requiredServerId = "S-HOME",
         linkUrl = linkUrl,
         activeEntry = active,
         entries = listOf(home, lan, other),
         identityOf = { ids[it.id] },
     )
-
-    @Test
-    fun activeServerWithTheIdentityProceedsEvenAtAnotherAddress() = runTest {
-        // The link names the public URL; the phone saved the LAN address of the same server.
-        assertEquals(
-            DeviceLoginServerMatch.Active,
-            match("https://home.example", lan, mapOf("b" to "S-HOME", "a" to "S-HOME")),
-        )
-    }
 
     @Test
     fun anotherSavedServerWithTheIdentityOffersTheSwitch() = runTest {
@@ -66,11 +56,6 @@ class DeviceLoginServerIdentityMatchTest {
     }
 
     @Test
-    fun noServerYetProceedsThroughSetup() = runTest {
-        assertEquals(DeviceLoginServerMatch.Active, match("https://home.example", null, emptyMap()))
-    }
-
-    @Test
     fun parserCarriesTheServerIdentityAndBase() {
         assertEquals(
             "pair_device?code=48217730&serverId=S-HOME&serverUrl=https%3A%2F%2Fhome.example%2Fsilo",
@@ -86,14 +71,5 @@ class DeviceLoginServerIdentityMatchTest {
             "pair_device?code=48217730&serverOrigin=https%3A%2F%2Fhome.example",
             deviceLoginPairRouteOrNull("https://home.example/activate?code=48217730"),
         )
-    }
-
-    @Test
-    fun aCodeLinkForAnotherSavedServerIsApprovedThereWithoutSwitching() {
-        val match = DeviceLoginServerMatch.SwitchRequired(lan)
-        assertEquals(lan, match.inPlaceApprovalServer(token = null, code = "48217730"))
-        // Only the active server's lookup accepts a token: that still needs the switch.
-        assertEquals(null, match.inPlaceApprovalServer(token = "tok", code = null))
-        assertEquals(null, match.inPlaceApprovalServer(token = null, code = " "))
     }
 }

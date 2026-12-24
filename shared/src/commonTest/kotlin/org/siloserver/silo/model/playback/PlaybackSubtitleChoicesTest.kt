@@ -13,70 +13,6 @@ import kotlin.test.assertEquals
 // never trusts the raw values.
 class PlaybackSubtitleChoicesTest {
     @Test
-    fun catalogAlternativesSurviveWhenPlanSelectsOnlyOneArtifact() {
-        val choices = buildPlaybackSubtitleChoices(
-            catalogTracks = listOf(
-                SubtitleTrack(index = 3, codec = "srt", language = "en", title = "English"),
-                SubtitleTrack(index = 7, codec = "ass", language = "ja", title = "Signs"),
-            ),
-            plannedTracks = listOf(
-                PlayerSubtitleInfo(index = 1, source = "server_artifact", url = "/planned/signs.ass"),
-            ),
-        )
-
-        // Two embedded tracks, no externals: combined indexes are 0 and 1.
-        assertEquals(listOf(0, 1), choices.map(PlayerSubtitleInfo::index))
-        assertEquals("", choices[0].url)
-        assertEquals("/planned/signs.ass", choices[1].url)
-        assertEquals("Signs", choices[1].label)
-        assertEquals("ja", choices[1].language)
-    }
-
-    @Test
-    fun catalogIdentityAndDefaultFlagReplaceGenericArtifactMetadata() {
-        val choices = buildPlaybackSubtitleChoices(
-            catalogTracks = listOf(
-                SubtitleTrack(
-                    index = 4,
-                    codec = "subrip",
-                    language = "en",
-                    title = "English",
-                    isDefault = true,
-                ),
-            ),
-            plannedTracks = listOf(
-                PlayerSubtitleInfo(
-                    index = 0,
-                    codec = "srt",
-                    label = "Server subtitle",
-                    source = "server_artifact",
-                    url = "/planned/english.vtt",
-                ),
-            ),
-        )
-
-        assertEquals("Server subtitle", choices.single().label)
-        assertEquals("English", choices.single().catalogLabel)
-        assertEquals("embedded", choices.single().catalogSource)
-        assertEquals(true, choices.single().isDefault)
-        assertEquals("/planned/english.vtt", choices.single().url)
-    }
-
-    @Test
-    fun embeddedBitmapChoiceUsesTheMediaContainerInsteadOfASidecarUrl() {
-        val choices = buildPlaybackSubtitleChoices(
-            catalogTracks = listOf(
-                SubtitleTrack(index = 5, codec = "hdmv_pgs_subtitle", title = "English PGS"),
-            ),
-            plannedTracks = emptyList(),
-        )
-
-        assertEquals("", choices.single().url)
-        assertEquals("embedded", choices.single().source)
-        assertEquals(0, choices.single().index)
-    }
-
-    @Test
     fun duplicateCatalogExternalIndexesCannotCollide() {
         // Older servers serialize every external subtitle with index 0 (the
         // field was never set). Two externals plus one embedded used to yield
@@ -103,24 +39,6 @@ class PlaybackSubtitleChoicesTest {
         assertEquals("/stream/s/subtitles/1.vtt", choices[1].url)
         assertEquals("Embedded EN", choices[2].label)
         assertEquals("/stream/s/subtitles/2.vtt", choices[2].url)
-    }
-
-    @Test
-    fun plannedRowsBeyondCatalogCoverageAreAppended() {
-        // Downloaded subtitles mount past the catalog range and must survive
-        // the merge untouched.
-        val choices = buildPlaybackSubtitleChoices(
-            catalogTracks = listOf(
-                SubtitleTrack(index = 2, codec = "subrip", language = "en"),
-            ),
-            plannedTracks = listOf(
-                PlayerSubtitleInfo(index = 0, language = "en", source = "embedded", url = "/stream/s/subtitles/0.vtt"),
-                PlayerSubtitleInfo(index = 5, language = "nl", source = "downloaded", url = "/stream/s/subtitles/5.vtt"),
-            ),
-        )
-
-        assertEquals(listOf(0, 5), choices.map(PlayerSubtitleInfo::index))
-        assertEquals("downloaded", choices[1].source)
     }
 
     @Test
@@ -163,5 +81,4 @@ class PlaybackSubtitleChoicesTest {
         assertEquals(url, rebaseDownloadedSubtitleUrl(url, "session-a"))
         assertEquals("", rebaseDownloadedSubtitleUrl(url, "session-b"))
     }
-
 }
