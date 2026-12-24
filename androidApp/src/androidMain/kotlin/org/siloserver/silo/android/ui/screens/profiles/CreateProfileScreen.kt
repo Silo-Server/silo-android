@@ -199,6 +199,7 @@ fun CreateProfileScreen(
                     onValueChange = viewModel::onPinChanged,
                     label = stringResource(CommonR.string.profiles_form_pin),
                     keyboardType = KeyboardType.NumberPassword,
+                    isSecure = true,
                 )
             }
 
