@@ -87,7 +87,7 @@ import org.siloserver.silo.domain.player.MarkerTimeline
  * - **Tap left/right** (timeline scrub): ±10 s nudge of the in-flight preview.
  * - **Hold left/right**: enter timeline auto-seek at 1x on the shared
  *   [TvSeekRateLadder]; tap again to step the rate, as on tvOS.
- * - **OK / Select**: commit an in-flight preview (or enter timeline scrub).
+ * - **OK / Select**: play from an in-flight preview, otherwise toggle play/pause.
  * - **Back / Down**: cancel the preview / move focus to transport.
  *
  * Visual layout follows the spec: 7 dp track unfocused → 12 dp during
@@ -143,8 +143,9 @@ fun TvPlayerScrubber(
      * skip and long-press engages auto-seek.
      */
     onPlayPause: () -> Unit,
-    /** See TvPlayerIdleOverlay.canToggleAfterCommit. */
-    canToggleAfterCommit: Boolean = true,
+    isPaused: Boolean,
+    /** See TvPlayerIdleOverlay.canPlayAfterCommit. */
+    canPlayAfterCommit: Boolean = true,
     /** The current rate, so the wall-clock finish time matches what the viewer will see. */
     playbackSpeed: Double = 1.0,
     onMoveDownToTransport: () -> Unit,
@@ -341,21 +342,23 @@ fun TvPlayerScrubber(
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                             if (isUp) {
                                 stopAutoSeek()
-                                // Center means "here": land any scrub in
-                                // flight, then flip playback. Racing forward at
-                                // 32x it stops on the frame you asked for;
-                                // hunting a spot while paused it plays on from
-                                // it. Entering a scrub MODE here — what this
-                                // used to do — spent the viewer's only
-                                // one-press pause on something Left/Right
-                                // already do, and the Google TV remote has no
-                                // dedicated play/pause key to fall back on.
-                                val committed = isTimelineScrubbing || isScrubbing
-                                if (committed) {
+                                // Center on a preview means "play from here":
+                                // racing forward at 32x it lands on the spot
+                                // you asked for and plays on; hunting a spot
+                                // while paused it starts from it. With no
+                                // preview it toggles playback. Entering a scrub
+                                // MODE here — what this used to do — spent the
+                                // viewer's only one-press pause on something
+                                // Left/Right already do, and the Google TV
+                                // remote has no dedicated play/pause key to
+                                // fall back on.
+                                if (isTimelineScrubbing || isScrubbing) {
                                     isTimelineScrubbing = false
                                     onCommitScrub()
+                                    if (isPaused && canPlayAfterCommit) onPlayPause()
+                                } else {
+                                    onPlayPause()
                                 }
-                                if (!committed || canToggleAfterCommit) onPlayPause()
                                 true
                             } else if (isDown) true else false
                         }

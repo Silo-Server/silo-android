@@ -2892,7 +2892,7 @@ fun TvPlayerScreen(
                         playPauseEnabled = canPlayPauseInRoom || viewModel.isRoomHeld,
                         skipBackSeconds = seekIntervals.backSeconds,
                         skipForwardSeconds = seekIntervals.forwardSeconds,
-                        canToggleAfterCommit = watchParty == null,
+                        canPlayAfterCommit = watchParty == null,
                         playbackSpeed = if (watchParty != null) 1.0 else playbackSpeed,
                         onSkipBack = { overlaySkip(-1) },
                         onSkipForward = { overlaySkip(1) },
@@ -3646,7 +3646,7 @@ private fun TvPlayerIdleOverlay(
     skipBackSeconds: Int = LEGACY_TV_VIDEO_SEEK_INTERVALS.backSeconds,
     skipForwardSeconds: Int = LEGACY_TV_VIDEO_SEEK_INTERVALS.forwardSeconds,
     /**
-     * Whether Center may toggle playback after committing a scrub.
+     * Whether Center may start a paused video after committing a scrub.
      *
      * False in a Watch Together room. There, the commit and the play/pause are
      * two independently launched room requests, and the play/pause carries the
@@ -3654,7 +3654,7 @@ private fun TvPlayerIdleOverlay(
      * seek and pull every participant back to where the scrub started. Solo
      * playback applies both locally and in order, so it keeps the behaviour.
      */
-    canToggleAfterCommit: Boolean = true,
+    canPlayAfterCommit: Boolean = true,
     playbackSpeed: Double = 1.0,
 ) {
     val scrubberFocus = remember { FocusRequester() }
@@ -3849,7 +3849,8 @@ private fun TvPlayerIdleOverlay(
                 onCancelScrub = onCancelScrub,
                 onRequestFocus = scrubberFocus,
                 onPlayPause = onPlayPause,
-                canToggleAfterCommit = canToggleAfterCommit,
+                isPaused = isPaused,
+                canPlayAfterCommit = canPlayAfterCommit,
                 playbackSpeed = playbackSpeed,
                 onMoveDownToTransport = {
                     playPauseFocus.claimFocusOrReport(
