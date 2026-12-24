@@ -1013,6 +1013,7 @@ fun PlayerOverlay(
                 )
             },
             followsSystemCaptions = subtitlesFollowSystemCaptions,
+            followsSystemFont = viewModel.deviceCaptions.collectAsState().value?.style?.typeface != null,
             onDismiss = { subtitleStyleVisible = false },
             onBack = {
                 subtitleStyleVisible = false

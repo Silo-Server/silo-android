@@ -281,6 +281,8 @@ internal fun TvPlayerHud(
     subtitleAppearance: SubtitleAppearance,
     onEditSubtitleAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
     subtitlesFollowSystemCaptions: Boolean,
+    /** Android sets the caption font, which then replaces the profile's. */
+    subtitlesFollowSystemFont: Boolean,
     /** False when the server is known to discard subtitle text opacity. */
     subtitleTextOpacitySupported: Boolean = true,
     /** Null hides the brightness rows (a server older than revision 32). */
@@ -519,6 +521,7 @@ internal fun TvPlayerHud(
                         appearance = subtitleAppearance,
                         onEditAppearance = onEditSubtitleAppearance,
                         followsSystemCaptions = subtitlesFollowSystemCaptions,
+                        followsSystemFont = subtitlesFollowSystemFont,
                         showTextOpacity = subtitleTextOpacitySupported,
                         brightness = subtitleBrightness,
                         onPaneShown = onSubtitlesPaneShown,
@@ -1254,6 +1257,7 @@ private fun HudSubtitlesMenu(
     appearance: SubtitleAppearance,
     onEditAppearance: ((SubtitleAppearance) -> SubtitleAppearance) -> Unit,
     followsSystemCaptions: Boolean,
+    followsSystemFont: Boolean,
     showTextOpacity: Boolean,
     brightness: TvHudSubtitleBrightness?,
     onPaneShown: () -> Unit,
@@ -1273,12 +1277,12 @@ private fun HudSubtitlesMenu(
     // Image (PGS/DVB) and burned-in tracks ignore most of the appearance block —
     // say so instead of offering rows that silently do nothing.
     val applicability = tvSubtitleAppearanceApplicability(presentation.committedIdentity)
-    // Use system captions takes everything but the font and position from the
-    // device, so those are the only two an edit here can change.
+    // Use system captions takes everything but the position from the device,
+    // and the font too when Android sets one, so an edit here can't change them.
     val geometryEnabled = enabled && applicability.geometryApplies
     val sizeApplies = applicability.geometryApplies && !followsSystemCaptions
-    val fontEnabled = enabled && applicability.stylingApplies
-    val stylingEnabled = fontEnabled && !followsSystemCaptions
+    val fontEnabled = enabled && applicability.stylingApplies && !followsSystemFont
+    val stylingEnabled = enabled && applicability.stylingApplies && !followsSystemCaptions
     val styleNote = if (followsSystemCaptions && applicability.geometryApplies) {
         CommonR.string.player_subtitles_systemCaptionsNote
     } else {
@@ -1506,7 +1510,7 @@ private fun HudSubtitlesMenu(
                 // Focus enters on the first row that can take it.
                 val entryRow = when {
                     sizeApplies -> CommonR.string.player_subtitles_style_size
-                    applicability.stylingApplies -> CommonR.string.player_subtitles_style_font
+                    applicability.stylingApplies && !followsSystemFont -> CommonR.string.player_subtitles_style_font
                     else -> CommonR.string.player_subtitles_style_position
                 }
                 fun entryFocus(row: Int) = pageEntryFocus.takeIf { row == entryRow }

@@ -3020,6 +3020,7 @@ fun TvPlayerScreen(
                             subtitleAppearance = subtitleAppearance,
                             onEditSubtitleAppearance = viewModel::onEditSubtitleAppearance,
                             subtitlesFollowSystemCaptions = subtitlesMatchDevice,
+                            subtitlesFollowSystemFont = deviceCaptions?.style?.typeface != null,
                             subtitleTextOpacitySupported = subtitleTextOpacitySupported,
                             subtitleBrightness = if (subtitleBrightnessSupported) {
                                 TvHudSubtitleBrightness(
