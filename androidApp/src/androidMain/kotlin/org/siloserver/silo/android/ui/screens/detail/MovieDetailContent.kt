@@ -84,6 +84,7 @@ fun MovieDetailContent(
     preferredQuality: String?,
     selectedAudioIndex: Int?,
     selectedSubtitleIndex: Int?,
+    preferredSubtitleLanguage: String?,
     onPlayClick: () -> Unit,
     onPlayFromBeginning: (() -> Unit)? = null,
     resumeStoppedAtLabel: String? = null,
@@ -237,6 +238,7 @@ fun MovieDetailContent(
                                     ),
                                     tracks = subtitleTracks,
                                     selectedIndex = selectedSubtitleIndex,
+                                    preferredLanguage = preferredSubtitleLanguage,
                                     onSelect = onSubtitleSelected,
                                 )
                             }

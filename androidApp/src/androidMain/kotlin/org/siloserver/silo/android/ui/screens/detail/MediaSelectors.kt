@@ -64,6 +64,8 @@ import org.siloserver.silo.model.playback.isUnplayableSubtitle
 import org.siloserver.silo.player.isDolbyVision
 import org.siloserver.silo.player.isHdr
 import org.siloserver.silo.player.meaningfulAudioTitle
+import org.siloserver.silo.player.orderTraits
+import org.siloserver.silo.player.subtitleDisplayOrder
 import org.siloserver.silo.player.titleWithoutSdhWords
 import org.siloserver.silo.player.trackLanguageDisplayName
 import org.siloserver.silo.player.trackLanguageEnglishName
@@ -325,9 +327,16 @@ fun SubtitleSelectorRow(
     value: String,
     tracks: List<SubtitleTrack>,
     selectedIndex: Int?,
+    /** The profile's subtitle language, whose tracks lead the list; null when it has none. */
+    preferredLanguage: String?,
     onSelect: (Int?) -> Unit,
 ) {
     val resources = localizedResources()
+    val languageLocale = LocaleFormat.interfaceLocale()
+    // Rows move, but each keeps its place in [tracks]: that is what is selected.
+    val order = remember(tracks, preferredLanguage, languageLocale) {
+        subtitleDisplayOrder(tracks.map(SubtitleTrack::orderTraits), preferredLanguage, languageLocale)
+    }
     val menu: (@Composable ColumnScope.(close: () -> Unit) -> Unit) = { close ->
         SiloMenuItem(
             label = stringResource(CommonR.string.detail_auto),
@@ -347,7 +356,8 @@ fun SubtitleSelectorRow(
                 onSelect(-1)
             },
         )
-        tracks.forEachIndexed { index, track ->
+        order.forEach { index ->
+            val track = tracks[index]
             // A track the server has no way to show stays listed, disabled.
             val unplayable = track.isUnplayableSubtitle()
             SiloMenuItem(
