@@ -112,6 +112,7 @@ import org.siloserver.silo.domain.player.IntroSkipMode
 import org.siloserver.silo.domain.player.settlingFalseEdges
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.catalog.FileVersion
+import org.siloserver.silo.model.catalog.SubtitleTrack
 import org.siloserver.silo.model.catalog.VersionChapter
 import org.siloserver.silo.domain.player.MarkerKind
 import org.siloserver.silo.domain.player.MarkerTimeline
@@ -852,6 +853,10 @@ class PlayerViewModel(
          */
         val mediaFileId: Int?
             get() = versions.getOrNull(selectedVersionIndex)?.fileId
+
+        /** The active version's subtitles in the title page's order, which a start's subtitle pick is a position in. */
+        val catalogSubtitleTracks: List<SubtitleTrack>
+            get() = versions.getOrNull(selectedVersionIndex)?.subtitleTracks.orEmpty()
     }
 
     private val _uiState = MutableStateFlow(PlayerUiState())
@@ -2388,6 +2393,7 @@ class PlayerViewModel(
                         resumePositionOverride = resumePositionOverride,
                         audioTrackIndex = initialAudioTrackIndex,
                         subtitleTrackIndex = initialSubtitleTrackIndex,
+                        namesServerSubtitle = remote,
                         suppressResumeRewind = suppressResumeRewind,
                         force = force,
                         recoveryStartParams = recoveryStartParams,
@@ -2613,6 +2619,8 @@ class PlayerViewModel(
             return
         }
         val versions = watchDetail?.versions?.takeIf { it.isNotEmpty() }
+            // The versions the start chose from. A subtitle pick is a position in one of their lists.
+            ?: playbackState.versions.takeIf { it.isNotEmpty() }
             ?: playbackState.fileId
                 ?.let { fileId ->
                     listOf(
@@ -2637,10 +2645,9 @@ class PlayerViewModel(
         // Resolve the detail screen's explicit pick FIRST: the persisted/auto
         // chain below is suppressed only when the pick actually RESOLVES, so an
         // unmatchable pick falls through to persisted → auto instead of Off.
-        // The pick is an ordinal into the catalog subtitle list — translate it
-        // onto the mounted list before selecting (TV parity); using it raw
-        // either missed range (subtitles stayed off) or selected the wrong
-        // track. resolveInitialMobileSubtitleOrdinal returns null when a real
+        // The pick is a position in the catalog subtitle list, so it is found
+        // in the mounted list before selecting.
+        // resolveInitialMobileSubtitleOrdinal returns null when a real
         // pick can't be matched to the mounted list; it maps an explicit -1
         // (deliberate Off from the detail page) to -1, a resolved pick that is
         // honored and persisted like any other explicit choice.
@@ -3948,7 +3955,8 @@ class PlayerViewModel(
             preferredFileId = params.fileId,
             preferredQuality = params.qualityPreference,
             initialAudioTrackIndex = confirmedAudio ?: params.audioTrackIndex,
-            initialSubtitleTrackIndex = params.subtitleTrackIndex,
+            initialSubtitleTrackIndex = params.subtitleTrackIndex
+                ?.let { state.catalogSubtitleTracks.catalogSubtitlePosition(it) },
             resumePositionOverride = position,
             suppressResumeRewind = true,
             // The server has just answered; the reachability check may still call it away after an outage.
@@ -6216,7 +6224,9 @@ class PlayerViewModel(
                 ?.takeIf { it.explicit && it.fileId == state.mediaFileId }
                 ?.catalogOrdinal
                 ?: state.selectedAudioIndex,
-            initialSubtitleTrackIndex = state.selectedSubtitleIndex,
+            initialSubtitleTrackIndex = state.catalogSubtitleTracks.catalogSubtitlePosition(
+                state.subtitleTracks.getOrNull(state.selectedSubtitleIndex)?.index ?: -1,
+            ),
             resumePositionOverride = state.position,
             suppressResumeRewind = true,
             preserveRouteIntent = true,

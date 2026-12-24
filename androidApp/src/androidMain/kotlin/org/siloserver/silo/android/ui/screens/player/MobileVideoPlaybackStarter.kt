@@ -392,9 +392,18 @@ internal class MobileVideoPlaybackStarter(
                 dolbyVision = dolbyVision,
                 capabilities = capabilities,
             )
+            // A renewal repeats the exact start, and another screen names the
+            // server's own number; anything else names the pick by its position
+            // in this version's list.
+            val renewal = request.recoveryStartParams
+            val explicitSubtitleIndex = when {
+                renewal != null -> renewal.subtitleTrackIndex
+                request.namesServerSubtitle -> request.subtitleTrackIndex
+                else -> request.subtitleTrackIndex?.let { version.subtitleTracks.orEmpty().serverSubtitleIndex(it) }
+            }
             val initialTracks = resolveMobileInitialTrackSelection(
                 explicitAudioTrackIndex = request.audioTrackIndex,
-                explicitSubtitleTrackIndex = request.subtitleTrackIndex ?: restoredSeriesSubtitleIndex,
+                explicitSubtitleTrackIndex = explicitSubtitleIndex ?: restoredSeriesSubtitleIndex,
                 audioTracks = version.audioTracks.orEmpty(),
                 subtitleTracks = version.subtitleTracks.orEmpty(),
                 persisted = persistedTrackSelection,
