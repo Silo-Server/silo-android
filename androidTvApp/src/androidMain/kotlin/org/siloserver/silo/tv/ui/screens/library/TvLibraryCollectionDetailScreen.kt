@@ -194,9 +194,14 @@ fun TvLibraryCollectionDetailScreen(
             gridState = gridState,
             firstItemFocusRequester = firstItemFocusRequester,
             firstItemCardModifier = Modifier.onFocusChanged { firstCardHasFocus = it.isFocused },
-            // Only on a return: the restore requester replaces the first-item
-            // requester on its card, and a first visit needs that one.
-            restoreItemIndex = if (restoration.isReturning) restoration.requesterItemIndex else -1,
+            // Only while returning: the restore requester replaces the first-item
+            // requester on its card, which a first visit needs, and a later sort
+            // or filter puts a different title at this index.
+            restoreItemIndex = if (restoration.isReturning && !restoration.completed) {
+                restoration.requesterItemIndex
+            } else {
+                -1
+            },
             restoreItemFocusRequester = restoreItemFocusRequester,
             onRestoreRequesterAttached = restoration::onRequesterAttached,
             onItemFocusedAtIndex = { item, index, focused ->
