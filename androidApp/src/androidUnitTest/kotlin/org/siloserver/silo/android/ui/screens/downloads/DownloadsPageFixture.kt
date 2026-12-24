@@ -112,6 +112,7 @@ internal class DownloadsPageFixture(
             subscriptionEvaluatorFactory = DownloadSubscriptionEvaluatorFactory(catalog, metadata, enqueuer),
             userItemStatePort = NoOpUserItemStatePort,
             playerSettingsStore = settings,
+            catalogRepository = catalog,
             watchProgress = WatchProgressV2Api(client, TokenManagerImpl(), ApiV2Gate.Unrestricted),
         )
     }

@@ -3,9 +3,6 @@ package org.siloserver.silo.android.ui.screens.downloads
 import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
-import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
-import org.siloserver.silo.android.ui.components.SiloDialogAction
-import org.siloserver.silo.android.ui.components.SiloDialog
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.util.formatBytes
 import android.content.Context
@@ -17,6 +14,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,6 +113,7 @@ fun DownloadsScreen(
     var isSelecting by remember { mutableStateOf(false) }
     var selectedEntryIds by remember { mutableStateOf(emptySet<String>()) }
     var pendingDelete by remember { mutableStateOf<PendingDelete?>(null) }
+    var isReviewingWatched by rememberSaveable { mutableStateOf(false) }
     val topLevelEntries = state.sections.flatMap { it.entries }
     val selectedEntries = topLevelEntries.filter { it.id in selectedEntryIds }
     val selectedBytes = selectedEntries.sumOf { it.totalBytesUsed }
@@ -207,11 +207,21 @@ fun DownloadsScreen(
                         DownloadsActionRow(
                             hasMonitoredDownloads = state.subscriptions.isNotEmpty(),
                             isRunningMonitoredDownloads = state.isRunningMonitoredDownloads,
-                            isReclaiming = state.isReclaiming,
-                            showReclaimWatched = !state.keepWatchedDownloads,
                             onRunMonitoredDownloads = viewModel::runMonitoredDownloadsNow,
-                            onReclaimWatched = viewModel::calculateReclaimWatched,
                         )
+                    }
+
+                    if (!state.keepWatchedDownloads && state.reclaimable.isNotEmpty()) {
+                        item(contentType = "downloads-reclaim") {
+                            ReclaimWatchedCard(
+                                items = state.reclaimable,
+                                enabled = !state.isReclaiming,
+                                onReview = {
+                                    isReviewingWatched = true
+                                    viewModel.refreshReclaimable()
+                                },
+                            )
+                        }
                     }
 
                     item(contentType = "downloads-monitored") {
@@ -333,33 +343,21 @@ fun DownloadsScreen(
         )
     }
 
-    state.reclaimPlan?.let { plan ->
-        SiloDialog(
-            title = stringResource(CommonR.string.downloads_reclaim_watched),
-            message = if (plan.count == 0) {
-                stringResource(CommonR.string.downloads_reclaim_none)
-            } else {
-                pluralStringResource(CommonR.plurals.downloads_reclaim_message, plan.count, plan.count, formatBytes(plan.totalBytes), LocaleFormat.integer(plan.count))
+    if (isReviewingWatched) {
+        // Restored after the app was closed in the background: nothing has been asked yet.
+        // Also when another profile became active under the open sheet: theirs hasn't been asked about.
+        val unasked = state.reviewCheck == null
+        LaunchedEffect(unasked) { if (unasked) viewModel.refreshReclaimable() }
+        DownloadReclaimSheet(
+            items = state.reclaimable,
+            check = state.reviewCheck ?: ReviewCheck.Checking,
+            confirmedIds = state.reviewConfirmedIds,
+            onCheckAgain = viewModel::refreshReclaimable,
+            onDelete = { ids ->
+                isReviewingWatched = false
+                viewModel.reclaimWatched(ids)
             },
-            onDismissRequest = viewModel::clearReclaimPlan,
-            actions = buildList {
-                if (plan.count > 0) {
-                    add(
-                        SiloDialogAction(
-                            label = stringResource(CommonR.string.downloads_reclaim_confirm),
-                            onClick = viewModel::reclaimWatched,
-                            style = SiloDialogActionStyle.Destructive,
-                            enabled = !state.isReclaiming,
-                        ),
-                    )
-                }
-                add(
-                    SiloDialogAction(
-                        stringResource(if (plan.count == 0) CommonR.string.downloads_reclaim_close else CommonR.string.common_cancel),
-                        viewModel::clearReclaimPlan,
-                    ),
-                )
-            },
+            onDismiss = { isReviewingWatched = false },
         )
     }
 }
@@ -496,10 +494,7 @@ private fun DownloadsSelectBar(
 private fun DownloadsActionRow(
     hasMonitoredDownloads: Boolean,
     isRunningMonitoredDownloads: Boolean,
-    isReclaiming: Boolean,
-    showReclaimWatched: Boolean,
     onRunMonitoredDownloads: () -> Unit,
-    onReclaimWatched: () -> Unit,
 ) {
     Row(
         modifier = Modifier
@@ -518,19 +513,37 @@ private fun DownloadsActionRow(
                 ),
             )
         }
-        if (showReclaimWatched) {
-            Button(
-                onClick = onReclaimWatched,
-                enabled = !isReclaiming,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    stringResource(
-                        if (isReclaiming) CommonR.string.downloads_reclaim_reclaiming else CommonR.string.downloads_reclaim_watched,
-                    ),
-                )
-            }
+    }
+}
+
+/** "Free up 5.2 GB / 3 watched", and Review to choose what goes. */
+@Composable
+private fun ReclaimWatchedCard(items: List<DownloadItem>, enabled: Boolean, onReview: () -> Unit) {
+    val reviewHint = pluralStringResource(CommonR.plurals.downloads_reclaim_reviewHint, items.size, items.size, LocaleFormat.integer(items.size))
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f))
+            .clickable(enabled = enabled, onClickLabel = reviewHint, onClick = onReview)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = stringResource(CommonR.string.downloads_reclaim_freeUp, formatBytes(items.sumOf { it.fileSizeBytes }, currentFormatLocale())),
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 16.sp,
+            )
+            Text(
+                text = pluralStringResource(CommonR.plurals.downloads_seriesRow_watchedCount, items.size, items.size, LocaleFormat.integer(items.size)),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+            )
         }
+        TextButton(onClick = onReview, enabled = enabled) { Text(stringResource(CommonR.string.downloads_reclaim_review)) }
     }
 }
 

@@ -251,8 +251,9 @@ interface UserItemStatePort {
     /**
      * Downloads the open profile played to the end here and the server doesn't know about yet.
      * One leaves once the server has the play, or when it's marked watched or unwatched here.
+     * True for one that has been started again since.
      */
-    fun finishedPlaysWaiting(): Flow<Set<String>> = flowOf(emptySet())
+    fun finishedPlaysWaiting(): Flow<Map<String, Boolean>> = flowOf(emptyMap())
 }
 
 /**

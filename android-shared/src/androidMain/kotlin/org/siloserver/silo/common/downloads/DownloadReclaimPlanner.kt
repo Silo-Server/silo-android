@@ -8,6 +8,8 @@ data class DownloadReclaimCandidate(
     val status: String,
     val fileSizeBytes: Long,
     val completed: Boolean,
+    /** Open in a player: deleting it would pull the bytes out from under the playback. */
+    val inUse: Boolean,
     val updatedAtMs: Long,
 )
 
@@ -33,7 +35,7 @@ class DownloadReclaimPlanner {
         val items = rows
             .asSequence()
             .filter { it.status.lowercase() == COMPLETED_STATUS }
-            .filter { it.completed }
+            .filter { it.completed && !it.inUse }
             .sortedByDescending { it.updatedAtMs }
             .drop(keepNewestCompleted.coerceAtLeast(0))
             .map {

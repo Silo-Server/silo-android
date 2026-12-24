@@ -251,7 +251,9 @@ internal data class FileVersionReadV2(
     @SerialName("presentation_kind") val presentationKind: String? = null,
     @SerialName("presentation_group_key") val presentationGroupKey: String? = null,
     @SerialName("presentation_part_index") val presentationPartIndex: Int? = null,
-    @SerialName("presentation_part_total") val presentationPartTotal: Int? = null
+    @SerialName("presentation_part_total") val presentationPartTotal: Int? = null,
+    @SerialName("multi_episode_start") val multiEpisodeStart: Int = 0,
+    @SerialName("multi_episode_end") val multiEpisodeEnd: Int = 0
 ) {
     fun toDomain() = FileVersion(
         fileId = checkedIntId(fileId),
@@ -277,6 +279,8 @@ internal data class FileVersionReadV2(
         presentationGroupKey = presentationGroupKey,
         presentationPartIndex = presentationPartIndex,
         presentationPartTotal = presentationPartTotal,
+        multiEpisodeStart = multiEpisodeStart,
+        multiEpisodeEnd = multiEpisodeEnd,
     )
 }
 
