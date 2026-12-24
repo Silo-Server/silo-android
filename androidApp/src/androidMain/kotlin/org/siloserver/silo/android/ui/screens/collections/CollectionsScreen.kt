@@ -117,8 +117,11 @@ fun CollectionsScreen(
                         contentPadding = PaddingValues(16.dp),
                     ) {
                         for (section in state.sections) {
-                            item(key = "header:${section.groupId ?: "ungrouped"}") {
-                                SectionHeader(section = section)
+                            // "Ungrouped" means nothing until there are groups to be outside of.
+                            if (state.groups.isNotEmpty()) {
+                                item(key = "header:${section.groupId ?: "ungrouped"}") {
+                                    SectionHeader(section = section)
+                                }
                             }
 
                             item(key = "section:${section.groupId ?: "ungrouped"}") {
@@ -224,7 +227,11 @@ private fun CollectionCard(
 
 @Composable
 private fun rowSubtitle(collection: Collection): String {
-    val kind = collection.collectionType.replaceFirstChar { it.uppercase() }
+    val kind = when (collection.collectionType) {
+        "manual" -> stringResource(CommonR.string.collections_type_manual)
+        "smart" -> stringResource(CommonR.string.collections_type_smart)
+        else -> collection.collectionType.replaceFirstChar { it.uppercase() }
+    }
     val count = collection.itemCount
     return if (count != null && count > 0) {
         pluralStringResourceWithNames(CommonR.plurals.collections_rowSubtitle, count, kind)

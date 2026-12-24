@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.collections
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.detailedErrorText
+import org.siloserver.silo.common.i18n.uiText
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -62,6 +63,7 @@ class CollectionDetailViewModel(
     private var dialogJob: kotlinx.coroutines.Job? = null
     private var editor: CollectionEditor<Collection>? = null
     private var draftEdited = false
+    private var unconfirmed = false
     private var collectionId: String = ""
     private val libraryId: Int? = savedStateHandle.get<String>("libraryId")?.toIntOrNull()
     private val collectionSource: String? = savedStateHandle.get<String>("source")
@@ -333,6 +335,9 @@ class CollectionDetailViewModel(
         dialogJob?.cancel()
         editor = null
         _uiState.update { it.copy(dialog = null, editorReady = false, dialogError = null) }
+        // A rename whose answer was lost may have gone through.
+        if (unconfirmed) viewModelScope.launch { loadMetadata() }
+        unconfirmed = false
     }
 
     fun setDraftName(name: String) {
@@ -351,6 +356,7 @@ class CollectionDetailViewModel(
             when {
                 result is ApiResult.Success -> {
                     editor = result.data
+                    unconfirmed = false
                     // It may have been renamed elsewhere. An untouched draft follows, so saving
                     // it can't put the old name back; a typed one stays.
                     val name = result.data.value.name
@@ -393,11 +399,12 @@ class CollectionDetailViewModel(
             val result = send()
             if (result.isGone()) finishDelete()
             if (_uiState.value.dialog == null) return@launch
-            val reload = result.needsFreshRead()
+            unconfirmed = result.mayHaveApplied()
+            val changed = result is ApiResult.Error && result.code == 412
+            val reload = unconfirmed || changed
             if (reload) editor = null
-            _uiState.update {
-                it.copy(isSaving = false, editorReady = !reload, dialogError = result.errorText(fallback))
-            }
+            val error = if (changed) uiText(CommonR.string.error_precondition_failed) else result.errorText(fallback)
+            _uiState.update { it.copy(isSaving = false, editorReady = !reload, dialogError = error) }
         }
     }
 
@@ -423,8 +430,5 @@ class CollectionDetailViewModel(
     }
 }
 
-/** After a conflict or a lost response, the collection must be read again before another write. */
-internal fun ApiResult<*>.needsFreshRead() = this is ApiResult.NetworkError ||
-    (this is ApiResult.Error && (code == 412 || code == 408 || code >= 500 || error == "invalid_response"))
-
-private fun ApiResult<*>.isGone() = this is ApiResult.Error && code == 404
+/** The server's own answer. A proxy's bare 404 during a restart doesn't mean the collection is gone. */
+private fun ApiResult<*>.isGone() = this is ApiResult.Error && code == 404 && error == "not_found"

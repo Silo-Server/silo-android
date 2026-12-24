@@ -30,8 +30,8 @@ that read, and v2 has no request ID to match it by.
 The phone collection page offers Rename and Delete when the active profile made
 the collection. Each dialog fetches a canonical snapshot before it can write. After
 a conflict or a lost response, it keeps the typed name and offers Retry, which
-fetches a new snapshot before another write. A collection that is already gone
-counts as deleted. Collections shared by another profile, server collections, and
+fetches a new snapshot before another write. The server's `not_found` counts as
+deleted; a bare 404, such as a proxy's during a restart, does not. Collections shared by another profile, server collections, and
 collections opened from a library's Collections tab have no management actions.
 The TV collection page stays browse-only: its deletion handler is not wired up.
 Future optional actions must be gated with collection capabilities.
@@ -50,8 +50,8 @@ No mutation adds automatic replay or fallback to v1. The existing authentication
 refresh behavior is unchanged. Successful empty 204 responses are accepted by the
 shared v2 decoder as Unit.
 
-Validation uses `CollectionsV2Test`, plus Kotlin compilation for phone and TV. The
-tests cover a create that is never sent twice, edits kept to the viewer's own manual
+Validation uses `CollectionsV2Test` and the phone's `ManageCollectionTest`, plus Kotlin
+compilation for phone and TV. The tests cover a create that is never sent twice, edits kept to the viewer's own manual
 collections, canonical ETags and conflict preservation, missing validators, oversized
 order refusal and lost-viewer rejection. Live server/device interaction is not verified
 by these mock-transport tests.

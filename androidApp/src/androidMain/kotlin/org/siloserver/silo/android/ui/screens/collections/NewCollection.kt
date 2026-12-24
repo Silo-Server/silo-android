@@ -3,6 +3,7 @@ package org.siloserver.silo.android.ui.screens.collections
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -20,11 +21,9 @@ import kotlinx.coroutines.launch
 import org.siloserver.silo.android.ui.components.SiloDialog
 import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
-import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
-import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.CollectionRepository
@@ -36,6 +35,8 @@ data class NewCollectionUiState(
     val ready: Boolean = false,
     val isSaving: Boolean = false,
     val error: UiText? = null,
+    /** The name of a create whose answer was lost, until the list shows whether it was made. */
+    val unconfirmedName: String? = null,
     /** Goes up each time a collection is made, so the list can reload. */
     val created: Int = 0,
 )
@@ -48,12 +49,10 @@ class NewCollectionViewModel(private val repository: CollectionRepository) : Vie
     private var job: Job? = null
     private var session: CollectionRepository.Picker? = null
     private var knownIds = emptySet<String>()
-    private var unconfirmedName: String? = null
 
     fun open() {
         if (_uiState.value.open) return
         session = null
-        unconfirmedName = null
         _uiState.update { NewCollectionUiState(open = true, created = it.created) }
         load()
     }
@@ -63,9 +62,7 @@ class NewCollectionViewModel(private val repository: CollectionRepository) : Vie
         if (_uiState.value.isSaving) return
         job?.cancel()
         // After a lost response the collection may exist, so the list behind must reload.
-        val reload = if (unconfirmedName != null) 1 else 0
-        unconfirmedName = null
-        _uiState.update { NewCollectionUiState(created = it.created + reload) }
+        _uiState.update { NewCollectionUiState(created = it.created + if (it.unconfirmedName != null) 1 else 0) }
     }
 
     fun setName(name: String) = _uiState.update { it.copy(name = name) }
@@ -83,13 +80,12 @@ class NewCollectionViewModel(private val repository: CollectionRepository) : Vie
             when {
                 result == null -> fail(uiText(CommonR.string.error_permission_denied))
                 result is ApiResult.Success -> {
-                    val lost = unconfirmedName
+                    val lost = _uiState.value.unconfirmedName
                     if (lost != null && result.data.any { it.id !in knownIds && it.name.trim() == lost }) {
                         finish()
                     } else {
-                        unconfirmedName = null
                         knownIds = result.data.mapTo(mutableSetOf()) { it.id }
-                        _uiState.update { it.copy(ready = true) }
+                        _uiState.update { it.copy(ready = true, unconfirmedName = null) }
                     }
                 }
                 else -> fail(
@@ -115,12 +111,16 @@ class NewCollectionViewModel(private val repository: CollectionRepository) : Vie
                 return@launch
             }
             // The server may have made it. Read the list before another create.
-            val lost = result.needsFreshRead()
-            if (lost) unconfirmedName = name
+            val lost = result.mayHaveApplied()
             val changed = result.profileChanged()
             if (changed) forgetProfile()
             _uiState.update {
-                it.copy(isSaving = false, ready = !lost && !changed, error = result.errorText(CommonR.string.catalog_error_unknown))
+                it.copy(
+                    isSaving = false,
+                    ready = !lost && !changed,
+                    error = result.errorText(CommonR.string.catalog_error_unknown),
+                    unconfirmedName = name.takeIf { lost },
+                )
             }
         }
     }
@@ -128,7 +128,7 @@ class NewCollectionViewModel(private val repository: CollectionRepository) : Vie
     /** Another profile is active now. Its list can't show what happened to the old one's create. */
     private fun forgetProfile() {
         session = null
-        unconfirmedName = null
+        _uiState.update { it.copy(unconfirmedName = null) }
     }
 
     private fun fail(error: UiText) = _uiState.update { it.copy(ready = false, error = error) }
@@ -172,11 +172,12 @@ internal fun NewCollectionDialog(state: NewCollectionUiState, viewModel: NewColl
             onValueChange = viewModel::setName,
             modifier = Modifier.fillMaxWidth(),
             label = { Text(stringResource(CommonR.string.collections_create_nameLabel)) },
-            enabled = !state.isSaving,
+            enabled = !state.isSaving && state.unconfirmedName == null,
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (canCreate) viewModel.create() }),
         )
-        state.error?.let { Text(it.text(), color = SiloAccent.Red) }
+        if (state.isSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        CollectionDialogError(state.error)
     }
 }

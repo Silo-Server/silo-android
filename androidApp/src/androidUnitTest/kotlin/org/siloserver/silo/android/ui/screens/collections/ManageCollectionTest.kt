@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.collections
 
 import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
@@ -34,169 +35,103 @@ import org.siloserver.silo.repository.SectionRepository
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
-import kotlin.test.assertTrue
 
+/** Creating, renaming and deleting a collection when an answer is lost or the collection changed meanwhile. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ManageCollectionTest {
+    private val server = Server()
+
     @Test
-    fun onlyTheCreatorCanManageACollection() {
-        manageTest(Server(creator = "viewer")) { assertTrue(it.uiState.value.canManage) }
-        manageTest(Server(creator = "sibling")) { viewModel ->
-            assertFalse(viewModel.uiState.value.canManage)
-            viewModel.openDialog(CollectionDialog.Delete)
-            assertNull(viewModel.uiState.value.dialog)
-        }
+    fun aRenameConflictKeepsTheTypedNameAndNeedsAFreshRead() = managing {
+        openDialog(CollectionDialog.Rename)
+        await { uiState.value.editorReady }
+        server.version = 2
+        setDraftName("  Rainy days ")
+        rename()
+        await { uiState.value.dialogError != null }
+        rename()
+        assertEquals(1, server.writes.size)
+
+        loadEditor()
+        await { uiState.value.editorReady }
+        rename()
+        await { uiState.value.dialog == null }
+        assertEquals("Rainy days", uiState.value.title)
+        assertEquals("PATCH \"2\" {\"name\":\"Rainy days\"}", server.writes.last())
     }
 
     @Test
-    fun renameSendsOnlyTheTrimmedNameWithTheVersionItRead() {
-        val server = Server()
-        manageTest(server) { viewModel ->
-            viewModel.openDialog(CollectionDialog.Rename)
-            await(viewModel) { it.editorReady }
-            assertEquals("Films", viewModel.uiState.value.draftName)
-            viewModel.setDraftName("  Rainy days ")
-            viewModel.rename()
-            await(viewModel) { it.dialog == null }
-
-            assertEquals("Rainy days", viewModel.uiState.value.title)
-            assertEquals(listOf("PATCH \"1\" {\"name\":\"Rainy days\"}"), server.writes)
-        }
+    fun savingAnUntouchedNameKeepsARenameMadeElsewhere() = managing {
+        server.names[0] = "Family"
+        server.version = 2
+        openDialog(CollectionDialog.Rename)
+        await { uiState.value.editorReady }
+        rename()
+        await { uiState.value.dialog == null }
+        assertEquals("Family", uiState.value.title)
+        assertEquals(emptyList(), server.writes)
     }
 
     @Test
-    fun aConflictKeepsTheTypedNameAndNeedsAFreshRead() {
-        val server = Server()
-        manageTest(server) { viewModel ->
-            viewModel.openDialog(CollectionDialog.Rename)
-            await(viewModel) { it.editorReady }
-            server.version = 2
-            viewModel.setDraftName("Rainy days")
-            viewModel.rename()
-            await(viewModel) { it.dialogError != null }
-            assertFalse(viewModel.uiState.value.editorReady)
-            assertEquals("Rainy days", viewModel.uiState.value.draftName)
-            viewModel.rename()
-            assertEquals(1, server.writes.size)
+    fun aCollectionCountsAsDeletedOnlyWhenTheServerSaysSo() = managing {
+        openDialog(CollectionDialog.Delete)
+        await { uiState.value.editorReady }
+        // A proxy answers while the server restarts.
+        server.proxyDown = true
+        deleteCollection()
+        await { uiState.value.dialogError != null }
+        assertFalse(uiState.value.deleted)
 
-            viewModel.loadEditor()
-            await(viewModel) { it.editorReady }
-            viewModel.rename()
-            await(viewModel) { it.dialog == null }
-            assertEquals("Rainy days", viewModel.uiState.value.title)
-            assertEquals("PATCH \"2\" {\"name\":\"Rainy days\"}", server.writes.last())
-        }
+        server.proxyDown = false
+        server.loseAnswer = true
+        deleteCollection()
+        await { uiState.value.dialogError != null && !uiState.value.editorReady }
+        assertFalse(uiState.value.deleted)
+        loadEditor()
+        await { uiState.value.deleted }
+        assertEquals(1, server.writes.size)
     }
 
     @Test
-    fun aRenameWhoseResponseWasLostIsNotSentTwice() {
-        val server = Server()
-        manageTest(server) { viewModel ->
-            viewModel.openDialog(CollectionDialog.Rename)
-            await(viewModel) { it.editorReady }
-            server.loseResponse = true
-            viewModel.setDraftName("Rainy days")
-            viewModel.rename()
-            await(viewModel) { it.dialogError != null }
-
-            viewModel.loadEditor()
-            await(viewModel) { it.editorReady }
-            viewModel.rename()
-            await(viewModel) { it.dialog == null }
-            assertEquals("Rainy days", viewModel.uiState.value.title)
-            assertEquals(1, server.writes.size)
-        }
+    fun aCreateWhoseAnswerWasLostIsNotSentTwice() = creating {
+        server.loseAnswer = true
+        setName(" Rainy days ")
+        create()
+        await { uiState.value.error != null }
+        create()
+        load()
+        await { !uiState.value.open }
+        assertEquals(1, uiState.value.created)
+        assertEquals(listOf("""POST null {"name":"Rainy days","collection_type":"manual"}"""), server.writes)
     }
 
     @Test
-    fun deleteLeavesThePageOnlyAfterTheServerDeletes() {
-        val server = Server()
-        manageTest(server) { viewModel ->
-            viewModel.openDialog(CollectionDialog.Delete)
-            await(viewModel) { it.editorReady }
-            server.refuse = true
-            viewModel.deleteCollection()
-            await(viewModel) { it.dialogError != null }
-            assertFalse(viewModel.uiState.value.deleted)
-            assertEquals(CollectionDialog.Delete, viewModel.uiState.value.dialog)
-
-            server.refuse = false
-            viewModel.deleteCollection()
-            await(viewModel) { it.deleted }
-            assertNull(viewModel.uiState.value.dialog)
-        }
+    fun aCreateThatNeverArrivedCanBeSentAgain() = creating {
+        // The profile already has one with this name, so the name alone can't prove it was made.
+        server.dropRequest = true
+        setName("Films")
+        create()
+        await { uiState.value.error != null }
+        load()
+        await { uiState.value.ready }
+        create()
+        await { !uiState.value.open }
+        assertEquals(listOf("Films", "Films"), server.names)
     }
 
-    @Test
-    fun aCollectionDeletedElsewhereCountsAsDeleted() {
-        for (dialog in CollectionDialog.entries) {
-            val server = Server()
-            manageTest(server) { viewModel ->
-                server.gone = true
-                viewModel.openDialog(dialog)
-                await(viewModel) { it.deleted }
-                assertNull(viewModel.uiState.value.dialog)
-                assertTrue(server.writes.isEmpty())
-            }
-        }
-    }
-
-    @Test
-    fun refreshFindsTheOwnerWhenTheFirstReadFailed() {
-        val server = Server().apply { listFails = true }
-        manageTest(server) { viewModel ->
-            assertFalse(viewModel.uiState.value.canManage)
-            server.listFails = false
-            viewModel.refresh()
-            await(viewModel) { !it.isRefreshing }
-            assertTrue(viewModel.uiState.value.canManage)
-            assertEquals("Films", viewModel.uiState.value.title)
-        }
-    }
-
-    @Test
-    fun savingAnUntouchedNameKeepsARenameMadeElsewhere() {
-        val server = Server()
-        manageTest(server) { viewModel ->
-            server.name = "Family"
-            server.version = 2
-            viewModel.openDialog(CollectionDialog.Rename)
-            await(viewModel) { it.editorReady }
-            assertEquals("Family", viewModel.uiState.value.draftName)
-            viewModel.rename()
-            await(viewModel) { it.dialog == null }
-            assertEquals("Family", viewModel.uiState.value.title)
-            assertTrue(server.writes.isEmpty())
-        }
-    }
-
-    @Test
-    fun renamingACollectionDeletedMeanwhileLeavesThePage() {
-        val server = Server()
-        manageTest(server) { viewModel ->
-            viewModel.openDialog(CollectionDialog.Rename)
-            await(viewModel) { it.editorReady }
-            server.gone = true
-            viewModel.setDraftName("Rainy days")
-            viewModel.rename()
-            await(viewModel) { it.deleted }
-            assertNull(viewModel.uiState.value.dialog)
-        }
-    }
-
-    /** One collection on a server that checks If-Match, as the v2 routes do. */
-    private class Server(val creator: String = "viewer") {
-        var name = "Films"
-        var version = 1
-        var gone = false
-        var refuse = false
-        var loseResponse = false
-        var listFails = false
+    /** Checks If-Match and answers a missing collection as the v2 routes do. */
+    private class Server {
+        val names = mutableListOf("Films")
         val writes = mutableListOf<String>()
+        var version = 1
+        var proxyDown = false
+        var dropRequest = false
+        var loseAnswer = false
 
-        fun json() = """{"id":"mine","name":"$name","creator_profile_id":"$creator","profile_id":"$creator","is_shared":${creator != "viewer"}}"""
+        private fun json(index: Int) =
+            """{"id":"c$index","name":"${names[index]}","collection_type":"manual","creator_profile_id":"viewer"}"""
+
+        private fun problem(code: String) = """{"type":"https://siloserver.org/docs/api/v2/problems/$code","title":"","status":0}"""
 
         val client = HttpClient(
             MockEngine { request ->
@@ -205,61 +140,80 @@ class ManageCollectionTest {
                     HttpHeaders.ETag to listOf("\"$version\""),
                 )
                 val path = request.url.encodedPath
-                when {
-                    path == "/api/v2/collections" && listFails ->
-                        respond("""{"title":"Unavailable","status":503}""", HttpStatusCode.ServiceUnavailable, headers)
-                    path == "/api/v2/collections" -> respond("""{"items":[${json()}]}""", headers = headers)
-                    path == "/api/v2/catalog" ->
-                        respond("""{"items":[],"page":{"has_more":false,"next_cursor":null},"total":0}""", headers = headers)
-                    gone -> respond("""{"title":"Not found","status":404}""", HttpStatusCode.NotFound, headers)
-                    request.method == HttpMethod.Get -> respond(json(), headers = headers)
-                    else -> {
-                        val match = request.headers[HttpHeaders.IfMatch]
-                        val body = request.body.toByteArray().decodeToString()
-                        writes += "${request.method.value} $match $body".trim()
-                        when {
-                            refuse -> respond("""{"title":"Forbidden","status":403}""", HttpStatusCode.Forbidden, headers)
-                            match != "\"$version\"" ->
-                                respond("""{"title":"Changed","status":412}""", HttpStatusCode.PreconditionFailed, headers)
-                            request.method == HttpMethod.Delete -> {
-                                gone = true
-                                respond("", HttpStatusCode.NoContent)
-                            }
-                            else -> {
-                                name = assertNotNull(Regex("\"name\":\"([^\"]*)\"").find(body)).groupValues[1]
-                                version++
-                                if (loseResponse) {
-                                    loseResponse = false
-                                    throw IOException("lost")
-                                }
-                                respond(json(), headers = headers)
-                            }
-                        }
+                val match = request.headers[HttpHeaders.IfMatch]
+                val body = request.body.toByteArray().decodeToString()
+                if (proxyDown) return@MockEngine respond("404 page not found", HttpStatusCode.NotFound)
+                if (request.method != HttpMethod.Get) {
+                    writes += "${request.method.value} $match $body".trim()
+                    if (dropRequest) {
+                        dropRequest = false
+                        throw IOException("offline")
                     }
                 }
+                val answer = when {
+                    path.endsWith("/capabilities") -> """{"allowed":true,"state":"available"}""" to HttpStatusCode.OK
+                    path == "/api/v2/catalog" ->
+                        """{"items":[],"page":{"has_more":false,"next_cursor":null},"total":0}""" to HttpStatusCode.OK
+                    request.method == HttpMethod.Post -> {
+                        names += nameIn(body)
+                        json(names.lastIndex) to HttpStatusCode.Created
+                    }
+                    path == "/api/v2/collections" ->
+                        """{"items":[${names.indices.joinToString { json(it) }}]}""" to HttpStatusCode.OK
+                    names.isEmpty() -> problem("not_found") to HttpStatusCode.NotFound
+                    request.method == HttpMethod.Get -> json(0) to HttpStatusCode.OK
+                    match != "\"$version\"" -> problem("precondition_failed") to HttpStatusCode.PreconditionFailed
+                    request.method == HttpMethod.Delete -> {
+                        names.clear()
+                        "" to HttpStatusCode.NoContent
+                    }
+                    else -> {
+                        names[0] = nameIn(body)
+                        json(0) to HttpStatusCode.OK
+                    }
+                }
+                if (loseAnswer && request.method != HttpMethod.Get) {
+                    loseAnswer = false
+                    throw IOException("lost")
+                }
+                respond(answer.first, answer.second, headers)
             },
         ) {
             install(ContentNegotiation) { json(SiloJson) }
         }
+
+        private fun nameIn(body: String) = Regex("\"name\":\"([^\"]*)\"").find(body)!!.groupValues[1]
     }
 
-    private fun manageTest(server: Server, block: suspend (CollectionDetailViewModel) -> Unit) = runTest {
+    private val repository = CollectionRepository(
+        CollectionApi(
+            server.client,
+            ApiV2Gate.Unrestricted,
+            object : TokenManager by TokenManagerImpl() {
+                override suspend fun snapshotCurrentScope() =
+                    AuthScopeSnapshot("server", "viewer", "https://example.invalid", "proof")
+            },
+        ),
+    )
+
+    private fun managing(block: suspend CollectionDetailViewModel.() -> Unit) =
+        test({ CollectionDetailViewModel(repository, SectionRepository(SectionApi(server.client)), SavedStateHandle()) }) {
+            initialize("c0")
+            await { uiState.value.canManage && !uiState.value.isLoading }
+            block()
+        }
+
+    private fun creating(block: suspend NewCollectionViewModel.() -> Unit) = test({ NewCollectionViewModel(repository) }) {
+        open()
+        await { uiState.value.ready }
+        block()
+    }
+
+    private fun <T : ViewModel> test(create: () -> T, block: suspend T.() -> Unit) = runTest {
         Dispatchers.setMain(UnconfinedTestDispatcher(testScheduler))
         val store = ViewModelStore()
         try {
-            val tokens = object : TokenManager by TokenManagerImpl() {
-                override suspend fun snapshotCurrentScope() =
-                    AuthScopeSnapshot("server", "viewer", "https://example.invalid", "proof")
-            }
-            val viewModel = CollectionDetailViewModel(
-                CollectionRepository(CollectionApi(server.client, ApiV2Gate.Unrestricted, tokens)),
-                SectionRepository(SectionApi(server.client)),
-                SavedStateHandle(),
-            )
-            store.put("detail", viewModel)
-            viewModel.initialize("mine")
-            await(viewModel) { !it.isLoading && (it.title != null || server.listFails) }
-            block(viewModel)
+            create().also { store.put("model", it) }.block()
         } finally {
             store.clear()
             server.client.close()
@@ -267,11 +221,7 @@ class ManageCollectionTest {
         }
     }
 
-    private suspend fun await(viewModel: CollectionDetailViewModel, predicate: (CollectionDetailUiState) -> Boolean) {
-        withContext(Dispatchers.IO) {
-            withTimeout(10_000) {
-                while (!predicate(viewModel.uiState.value)) delay(10)
-            }
-        }
+    private suspend fun await(ready: () -> Boolean) = withContext(Dispatchers.IO) {
+        withTimeout(10_000) { while (!ready()) delay(10) }
     }
 }

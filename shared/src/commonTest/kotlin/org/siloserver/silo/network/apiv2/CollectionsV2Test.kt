@@ -99,6 +99,7 @@ class CollectionsV2Test {
             val picker = assertNotNull(repository.picker("movie:1"))
             val row = assertNotNull(picker.load().getOrNull()).single()
             assertEquals("mine", row.id)
+            assertEquals(listOf(true, false), listOf("viewer", "other").map { repository.isOwn(row.copy(creatorProfileId = it)) })
             assertEquals(true, row.contains)
             assertIs<ApiResult.Success<Unit>>(picker.setMembership(row, false))
             assertIs<ApiResult.Success<Unit>>(picker.setMembership(row, true))

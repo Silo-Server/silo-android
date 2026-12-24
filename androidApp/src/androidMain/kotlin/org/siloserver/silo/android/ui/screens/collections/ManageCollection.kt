@@ -10,6 +10,7 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,6 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import org.siloserver.silo.android.ui.components.SiloDialog
 import org.siloserver.silo.android.ui.components.SiloDialogAction
@@ -28,6 +32,7 @@ import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
 import org.siloserver.silo.android.ui.theme.SiloAccent
 import org.siloserver.silo.android.ui.theme.SiloDestructive
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.text
 
 /** Rename and Delete, for a collection the active profile made. */
@@ -100,13 +105,18 @@ internal fun ManageCollectionDialog(state: CollectionDetailUiState, viewModel: C
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { if (canRename) viewModel.rename() }),
                 )
-                state.dialogError?.let { Text(it.text(), color = SiloAccent.Red) }
+                if (state.isSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                CollectionDialogError(state.dialogError)
             }
         }
         CollectionDialog.Delete -> SiloDialog(
             // The named "Delete X?" strings say "profile" in some languages.
             title = stringResource(CommonR.string.profiles_delete_action),
-            message = listOfNotNull(state.title, state.dialogError?.text()).joinToString("\n\n"),
+            message = listOfNotNull(
+                state.title,
+                stringResource(CommonR.string.profiles_delete_cannotUndo),
+                state.dialogError?.text(),
+            ).joinToString("\n\n"),
             onDismissRequest = viewModel::closeDialog,
             icon = Icons.Outlined.Delete,
             iconTint = SiloDestructive,
@@ -121,4 +131,15 @@ internal fun ManageCollectionDialog(state: CollectionDetailUiState, viewModel: C
             ),
         )
     }
+}
+
+/** Red error text under a dialog's name field. TalkBack reads it out when it appears. */
+@Composable
+internal fun CollectionDialogError(error: UiText?) {
+    if (error == null) return
+    Text(
+        text = error.text(),
+        color = SiloAccent.Red,
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }
