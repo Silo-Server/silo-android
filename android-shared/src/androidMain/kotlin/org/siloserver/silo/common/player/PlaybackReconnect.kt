@@ -87,9 +87,14 @@ class PlaybackReconnect(
     /** The player gave up on its media requests, and the app now waits for the server. */
     fun onOutage() = begin()
 
-    /** A new load gets the whole budget. */
+    /**
+     * A new load gets the whole budget, and the old stream's trouble isn't its own.
+     * A device that is still offline is announced again with the new stream.
+     */
     fun reset() {
         end()
+        waiting = false
+        trouble = false
         settling?.cancel()
         remainingMs = BUDGET_MS
     }
