@@ -64,8 +64,12 @@ class ProfileSwitcherViewModel(
     /** Bumped when a PIN check starts or its prompt closes, so an answer nobody waits for is dropped. */
     private var pinAttempt = 0
 
+    /** The identity the listed profiles belong to. A failed account switch can move it under the sheet. */
+    private var listScope: AuthScopeSnapshot? = null
+
     init {
         viewModelScope.launch {
+            listScope = profileRepository.captureIdentityScope()
             _uiState.update { it.copy(openProfileId = profileRepository.getActiveProfileId()) }
             loadProfiles()
         }
@@ -85,6 +89,7 @@ class ProfileSwitcherViewModel(
         when (result) {
             is ApiResult.Success -> {
                 profilesRefresher?.let { runCatching { it.recordActive(accountId, result.data) } }
+                listScope = scope
                 _uiState.update { it.copy(profiles = result.data) }
             }
             is ApiResult.Error -> if (result.isPasswordChangeRequired()) {
@@ -107,11 +112,15 @@ class ProfileSwitcherViewModel(
         }
         _uiState.update { it.copy(isBusy = true) }
         viewModelScope.launch {
-            val scope = profileRepository.captureIdentityScope()
             // The server isn't asked again before a profile without a PIN
             // opens, so a PIN added since the list was read must show here.
             // Offline, or when the server takes too long, the saved list still opens it.
             withTimeoutOrNull(RECHECK_LIMIT_MS) { loadProfiles() }
+            if (!profileRepository.identityScopeUnchanged(listScope)) {
+                // Another account is active and its list could not be read: these profiles are not its.
+                _uiState.update { it.copy(profiles = emptyList(), isBusy = false) }
+                return@launch
+            }
             val latest = _uiState.value
             val current = latest.profiles.firstOrNull { it.id == profile.id }
             when {
@@ -121,7 +130,7 @@ class ProfileSwitcherViewModel(
                     _uiState.update { it.copy(isBusy = false) }
                     askForPin(current)
                 }
-                else -> _uiState.update { it.copy(choice = ProfileChoice(current, token = null, scope = scope)) }
+                else -> _uiState.update { it.copy(choice = ProfileChoice(current, token = null, scope = listScope)) }
             }
         }
     }

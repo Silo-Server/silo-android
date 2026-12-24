@@ -2829,17 +2829,28 @@ fun AppNavigation(
         if (switcherOpenOver != null && switcherOpenOver == currentEntry?.id) {
             val close = { switcherOpenOver = null }
             // An account switch that failed can have moved the account already: then only its picker may open.
-            val closeThen: (() -> Unit) -> Unit = { next ->
-                close()
+            val unlessMoved: (() -> Unit) -> Unit = { next ->
                 val account = serverRegistry.activeServerId.value to serverRegistry.activeAccountId.value
-                if (switcherAccount != null && switcherAccount != account) leaveForActiveAccount() else next()
+                if (switcherAccount != null && switcherAccount != account) {
+                    close()
+                    leaveForActiveAccount()
+                } else {
+                    next()
+                }
+            }
+            val closeThen: (() -> Unit) -> Unit = { next ->
+                unlessMoved {
+                    close()
+                    next()
+                }
             }
             // Its view models last as long as the sheet, not the activity.
             CompositionLocalProvider(LocalViewModelStoreOwner provides rememberViewModelStoreOwner()) {
                 ProfileSwitcherSheet(
                     onDismiss = { closeThen {} },
                     onBusyChange = { switcherBusy = it },
-                    onOpenProfile = ::openChosenProfile,
+                    // Closes the sheet itself, once the cover hides the app.
+                    onOpenProfile = { choice -> unlessMoved { openChosenProfile(choice) } },
                     onAddProfile = { closeThen(addProfile) },
                     onManageProfiles = { closeThen { openPicker(startsManaging = true) } },
                     onAccountDestination = { destination ->

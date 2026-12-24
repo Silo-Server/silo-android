@@ -22,6 +22,8 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.AuthScopeSnapshot
+import org.siloserver.silo.network.TokenManager
 import org.siloserver.silo.network.TokenManagerImpl
 import org.siloserver.silo.network.api.ProfileApi
 import org.siloserver.silo.network.apiv2.ApiV2Gate
@@ -87,10 +89,33 @@ class ProfileSwitcherChoiceTest {
         assertNotNull(switcher.uiState.value.choice?.token)
     }
 
+    /** A failed account switch can leave another account active under the sheet. */
+    @Test
+    fun `a profile is not opened under an account it was not listed for`() = runTest {
+        val listed = Profile(id = "kids", name = "Kids")
+        val tokens = MovableTokens()
+        val switcher = ProfileSwitcherViewModel(repository(lists = listOf(listOf(listed), null), tokens = tokens))
+        advanceUntilIdle()
+
+        tokens.serverId = "other"
+        switcher.choose(listed)
+        advanceUntilIdle()
+
+        assertNull(switcher.uiState.value.choice)
+    }
+
+    private class MovableTokens(private val tokens: TokenManager = TokenManagerImpl()) : TokenManager by tokens {
+        var serverId = "home"
+
+        override suspend fun snapshotCurrentScope() =
+            AuthScopeSnapshot(serverId = serverId, profileId = null, serverUrl = "https://$serverId", profileToken = null)
+    }
+
     /** Answers each list read in turn; null is a server that can't be reached. */
     private fun TestScope.repository(
         lists: List<List<Profile>?>,
         beforePinAnswer: CompletableDeferred<Unit> = CompletableDeferred(Unit),
+        tokens: TokenManager = TokenManagerImpl(),
     ): ProfileRepository {
         // On the test's scheduler, so advanceUntilIdle also waits for the server's answer.
         val engine = MockEngineConfig().apply {
@@ -105,7 +130,7 @@ class ProfileSwitcherChoiceTest {
         }
         val http = HttpClient(MockEngine(engine)) { install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) } }
         val answers = ArrayDeque(lists)
-        return object : ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), TokenManagerImpl()) {
+        return object : ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), tokens) {
             override suspend fun listProfiles(): ApiResult<List<Profile>> =
                 answers.removeFirst()?.let { ApiResult.Success(it) } ?: ApiResult.NetworkError(Exception("offline"))
         }
