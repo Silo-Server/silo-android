@@ -139,7 +139,7 @@ class HomeDismissalSeriesDropTest {
     private class MemoryHomeCache : HomeCachePort {
         var sections: List<ResolvedSection>? = null
 
-        override suspend fun cacheHomeV2(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?, stillCurrent: () -> Boolean) {
+        override suspend fun cacheHomeV2(sections: List<ResolvedSection>, owner: AuthScopeSnapshot, artworkFingerprint: String?, readAtMs: Long, stillCurrent: () -> Boolean) {
             if (stillCurrent()) this.sections = sections
         }
 

@@ -48,6 +48,7 @@ import org.siloserver.silo.android.ui.components.SiloDialog
 import org.siloserver.silo.android.ui.components.SiloDialogAction
 import org.siloserver.silo.android.ui.components.SiloDialogActionStyle
 import org.siloserver.silo.common.R as CommonR
+import org.siloserver.silo.common.collections.AddToCollectionState
 import org.siloserver.silo.common.i18n.pluralStringResourceWithNames
 import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.model.personal.Collection

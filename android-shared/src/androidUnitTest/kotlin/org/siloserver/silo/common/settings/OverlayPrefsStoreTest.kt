@@ -15,6 +15,7 @@ import org.siloserver.silo.repository.SettingsRepository
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -53,6 +54,29 @@ class OverlayPrefsStoreTest {
         assertEquals(2, api.effectiveRequests.size)
         assertEquals(secondUser, store.prefs.value)
         assertTrue(store.hasUserOverride)
+    }
+
+    @Test
+    fun `another profile's badges replace the last one's without a sign-out`() = runTest {
+        val changes = MutableSharedFlow<Boolean>()
+        val api = RecordingOverlaySettingsApi(
+            storedValue = Json.parseToJsonElement(OverlaySchema.serialize(prefs(PresetId.Vibrant))),
+        )
+        val store = DefaultOverlayPrefsStore(SettingsRepository(api), backgroundScope, changes)
+        store.hydrateIfNeeded()
+        assertEquals(prefs(PresetId.Vibrant), store.prefs.value)
+
+        // Add Server: signed in to the new server, but no profile chosen yet.
+        runCurrent()
+        changes.emit(false)
+        runCurrent()
+        assertEquals(OverlaySchema.buildDefaults(), store.prefs.value)
+        assertEquals(1, api.effectiveRequests.size)
+
+        api.storedValue = Json.parseToJsonElement(OverlaySchema.serialize(prefs(PresetId.Pill)))
+        changes.emit(true)
+        runCurrent()
+        assertEquals(prefs(PresetId.Pill), store.prefs.value)
     }
 
     private fun prefs(preset: PresetId): CardOverlayPrefs =

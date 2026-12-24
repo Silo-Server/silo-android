@@ -10,10 +10,12 @@ import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.repository.port.LocalContentState
 import org.siloserver.silo.repository.port.LocalPlaybackProgress
 
+/** [readAtMs] is when the read that returned [sections] started; see [withLocalContentState]. */
 fun applyLocalStateOverlay(
     sections: List<ResolvedSection>,
     contentStates: Map<String, LocalContentState>,
     progressStates: Map<String, LocalPlaybackProgress>,
+    readAtMs: Long,
 ): List<ResolvedSection> {
     if (contentStates.isEmpty() && progressStates.isEmpty()) return sections
     return sections.map { section ->
@@ -22,7 +24,7 @@ fun applyLocalStateOverlay(
                 val state = contentStates[item.contentId]
                 val progress = progressStates[item.contentId]
                 item
-                    .withLocalContentState(state)
+                    .withLocalContentState(state, readAtMs)
                     .let { applyLocalPlaybackProgress(it, progress) }
             },
         )
@@ -64,27 +66,25 @@ fun applyLocalPlaybackProgress(
     return episode.copy(userData = updated)
 }
 
-private fun SectionItem.withLocalContentState(state: LocalContentState?): SectionItem {
+private fun SectionItem.withLocalContentState(state: LocalContentState?, readAtMs: Long): SectionItem {
     if (state == null) return this
-    return copy(userState = userState.withLocalContentState(state))
+    return copy(userState = userState.withLocalContentState(state, readAtMs))
 }
 
 /**
  * [this] server state with the local projection laid over it. A local
- * `watched` value replaces `played`, as it always has. The episode counts are
- * dropped only while that watched change is still unacknowledged
- * ([LocalContentState.watchedPending]): until then they describe the state
- * before the change. Once the server has it, its counts are the newer answer
- * and stay, so a series marked unwatched and then partly rewatched shows its
- * episodes left.
+ * `watched` value replaces `played` until the server has it and has been read
+ * since ([readAtMs], when the read that returned this state started): the title
+ * may have been played after it was marked, here or on another device, and the
+ * stored mark never learns of that. While the mark stands, the episode counts
+ * describe the state before it and are dropped. Afterwards they are the newer
+ * answer and stay, so a series marked unwatched and then partly rewatched shows
+ * its episodes left.
  */
-fun MediaItemUserState?.withLocalContentState(state: LocalContentState): MediaItemUserState {
+fun MediaItemUserState?.withLocalContentState(state: LocalContentState, readAtMs: Long): MediaItemUserState {
     val base = this ?: MediaItemUserState()
-    val watched = when {
-        state.watched == null -> base
-        state.watchedPending -> base.withPlayed(state.watched)
-        else -> base.copy(played = state.watched)
-    }
+    val stands = state.watchedPending || (state.watchedAtMs ?: 0L) >= readAtMs
+    val watched = if (state.watched != null && stands) base.withPlayed(state.watched) else base
     return watched.copy(isFavorite = state.favorite ?: base.isFavorite)
 }
 

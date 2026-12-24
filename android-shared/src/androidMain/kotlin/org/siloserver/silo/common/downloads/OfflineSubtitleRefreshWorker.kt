@@ -72,6 +72,11 @@ class OfflineSubtitleRefreshWorker(
                 null
             } ?: continue
             try {
+                // Read before the identity lock: sign-out holds the login's lock
+                // while it waits for the identity lock, so reading the login
+                // inside it could stop both for good. The generation check below
+                // still refuses a login that changes after this.
+                if (authorities.snapshotDurableLoginAuthority() != authority) return Result.success()
                 // Replace the saved files and record their revisions only while
                 // the owner and the download are the ones the refresh read: a
                 // replaced or deleted download keeps whatever it has now. The
@@ -80,7 +85,6 @@ class OfflineSubtitleRefreshWorker(
                 // replacement download enqueued meanwhile from being overwritten.
                 DownloadSlotLocks.of(scope.serverId, accountId, profileId, fileId).withLock {
                     transitions.withCurrentGeneration(scope.identityGeneration) {
-                        if (authorities.snapshotDurableLoginAuthority() != authority) return@withCurrentGeneration false
                         metadataStore.updateSidecarIf(
                             scope.serverId,
                             accountId,

@@ -1500,8 +1500,6 @@ class PlayerViewModel(
     // second by an uncancelled, message-equality-gated coroutine).
     private var versionSwitchMessageJob: Job? = null
 
-    /** The session a version switch left pinned its file; a failed switch's restart keeps that. */
-    private var versionPinnedBeforeSwitch = false
     // Runtime recovery is a single protocol-v3 replan flight. A transient
     // network failure gets one same-route reopen before server replanning.
     private var transientNetworkRetries = 0
@@ -2224,6 +2222,10 @@ class PlayerViewModel(
         // The viewer's Play or Resume, or an autoplay of the next item (Silo
         // Direct's play intent); retries, renewals and restarts leave it false.
         playIntent: Boolean = false,
+        // Takes a start that failed for this file instead of the error screen.
+        // An unreachable server, a Direct-only stop, another viewer and a start
+        // that something newer replaced keep their own.
+        onStartRefused: ((PlayerMessage) -> Unit)? = null,
     ) {
         if (room != null &&
             (contentId != room.contentId || preferredFileId != room.fileId || libraryId != room.libraryId)
@@ -2475,15 +2477,21 @@ class PlayerViewModel(
                     is VideoPlayerUiState.Error -> {
                         loadOwners.runIfOwned(loadOwner) {
                             nextUpTransitionGate.cancel()
-                            // A refused start: Switch to Automatic asks for what it asked, never the clock.
-                            if (playbackState.directUnavailable) {
-                                directStopRestartAt = directStopRestartPosition(stoppedAt = null, requested = resumePositionOverride)
-                            }
                             val message = if (playbackState.directUnavailable) {
                                 directUnavailableMessage()
                             } else {
                                 playbackState.messageRes?.let { PlayerMessage.Res(it) }
                                     ?: MobilePlayerStartErrors.message(playbackState.message)
+                            }
+                            if (onStartRefused != null && !playbackState.directUnavailable &&
+                                !MobilePlayerStartErrors.concernsViewer(playbackState.message)
+                            ) {
+                                onStartRefused(message)
+                                return@runIfOwned
+                            }
+                            // A refused start: Switch to Automatic asks for what it asked, never the clock.
+                            if (playbackState.directUnavailable) {
+                                directStopRestartAt = directStopRestartPosition(stoppedAt = null, requested = resumePositionOverride)
                             }
                             _uiState.update {
                                 it.copy(
@@ -2526,6 +2534,10 @@ class PlayerViewModel(
                 Log.e(TAG, "Error loading content", e)
                 loadOwners.runIfOwned(loadOwner) {
                     nextUpTransitionGate.cancel()
+                    if (onStartRefused != null) {
+                        onStartRefused(PLAYBACK_FAILED_MESSAGE)
+                        return@runIfOwned
+                    }
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -4672,6 +4684,8 @@ class PlayerViewModel(
         immediate: Boolean = false,
         mountedSeekableSourceRange: ClosedRange<Double>? = null,
     ) {
+        // A room moves its members itself once a new stream is mounted.
+        if (!inRoom) mobileSubtitleTransactions.moveTo(targetSourceSec)
         val state = _uiState.value
         val mountPending = positionReportsBlockedForPendingLoad || awaitingMediaMountGeneration != null
         if (mountPending && (state.sessionId == null || state.playbackPlan == null)) {
@@ -5088,6 +5102,8 @@ class PlayerViewModel(
             sameRouteSeekRecoveryAttempted = false
             seekRecoveryRollbackInvalidated = false
             positionReportsBlockedForPendingLoad = false
+            // A change still being made starts where the viewer is again.
+            if (!inRoom) mobileSubtitleTransactions.moveTo(rollback)
             Log.w(TAG, "seek_recovery action=rollback message=${message.debugText}")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -8032,36 +8048,42 @@ class PlayerViewModel(
      */
     fun onSelectVersion(index: Int) = startVersionPlayback(index)
 
-    /**
-     * Starts playback of [versions][index]. [isRecovery] marks a re-start of the
-     * previously-playing version after a failed switch: it skips the "already on
-     * this version" dedupe (recovery re-selects the version the failed attempt
-     * had already written into selectedVersionIndex) and tells
-     * [failVersionSwitch] that a further failure is terminal. Recovery never
-     * writes an invalid selectedVersionIndex — the dedupe is bypassed by the
-     * flag, not by a sentinel.
-     */
-    private fun startVersionPlayback(index: Int, isRecovery: Boolean = false) {
+    /** What played before a version switch, to go back to when the picked version can't start. */
+    private class PlayingVersion(
+        val state: PlayerUiState,
+        val fileId: Int,
+        val pinned: Boolean,
+        val qualityOverride: String?,
+        val pickedQuality: PickedQuality?,
+        val playIntentRevision: Long,
+    )
+
+    private fun startVersionPlayback(index: Int) {
         // A Watch Party plays exactly the room's file; switching versions is refused.
         if (inRoom) return
         val state = _uiState.value
         val version = state.versions.getOrNull(index) ?: return
-        if (!isRecovery && index == state.selectedVersionIndex) return
-        if (isRecovery) {
-            routeIntentState.recoverVersionSelection(state.contentId)
-        } else {
-            versionPinnedBeforeSwitch = sessionLifecycle.sessionPinsVersion
-            routeIntentState.beginVersionSelection(state.contentId, version.fileId)
-            // Choosing a file drops a picked quality: a quality served by
-            // another version would move playback straight off this one.
-            clearSessionQualityOverride()
-            // A pick: once its plan plays, it is a quality change (adoptBufferingQualityPlan).
-            cancelBufferingRestore()
-            lastVersionPick = bufferingPicks.sent(
-                matches = { it.fileId == version.fileId },
-                outstanding = { loadJob?.isActive == true || _uiState.value.isLoading },
+        if (index == state.selectedVersionIndex) return
+        val playing = state.versions.getOrNull(state.selectedVersionIndex)?.let { current ->
+            PlayingVersion(
+                state = state,
+                fileId = current.fileId,
+                pinned = sessionLifecycle.sessionPinsVersion,
+                qualityOverride = sessionQualityOverride,
+                pickedQuality = sessionPickedQuality,
+                playIntentRevision = playIntentRevision,
             )
         }
+        routeIntentState.beginVersionSelection(state.contentId, version.fileId)
+        // Choosing a file drops a picked quality: a quality served by
+        // another version would move playback straight off this one.
+        clearSessionQualityOverride()
+        // A pick: once its plan plays, it is a quality change (adoptBufferingQualityPlan).
+        cancelBufferingRestore()
+        lastVersionPick = bufferingPicks.sent(
+            matches = { it.fileId == version.fileId },
+            outstanding = { loadJob?.isActive == true || _uiState.value.isLoading },
+        )
         pendingVersionSwitchCarry = versionSwitchTrackChoices(state)
         val currentVersion = state.versions.getOrNull(state.selectedVersionIndex)
         val carriedAudioIndex = desiredAudio
@@ -8081,8 +8103,7 @@ class PlayerViewModel(
             loadContent(
                 contentId = state.contentId,
                 preferredFileId = version.fileId,
-                // The viewer's pick; the file it was switching from only as pinned as it was.
-                versionChosen = !isRecovery || versionPinnedBeforeSwitch,
+                versionChosen = true,
                 // A catalog ordinal belongs to one file. Carry only an
                 // explicit choice that semantically resolves on the target;
                 // otherwise let that file's persisted/language/default chain
@@ -8096,43 +8117,35 @@ class PlayerViewModel(
                 resumePositionOverride = state.position,
                 suppressResumeRewind = true,
                 preserveRouteIntent = true,
+                onStartRefused = playing?.let { { reason: PlayerMessage -> restorePlayingVersion(it, reason) } },
             )
         }
     }
 
     /**
-     * Handles a failed quality/version switch. The requested version's session
-     * was already stopped.
-     *
-     * On the FIRST failure ([isRecovery] false) we surface a dismissable pill
-     * and restart the version that was playing via
-     * [startVersionPlayback]`(previousIndex, isRecovery = true)`. If that
-     * recovery restart ALSO fails ([isRecovery] true) the player is genuinely
-     * dead — no session, stale streamUrl — so we raise a persistent error
-     * screen (pre-PR behavior) rather than a transient pill that leaves a
-     * black player behind.
+     * The picked version could not start, and [playing] has already been stopped
+     * for it: say why and start that one again as it was. If it can't start
+     * either, its load shows the error screen as any other does.
      */
-    private fun failVersionSwitch(previousIndex: Int, rawReason: String, isRecovery: Boolean) {
-        if (isRecovery) {
-            versionSwitchMessageJob?.cancel()
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    versionSwitchMessage = null,
-                    error = PlayerMessage.Res(CommonR.string.player_error_versionSwitchFailed, listOf(rawReason)),
-                )
-            }
-            return
-        }
-        showVersionSwitchMessage(humanizeVersionSwitchFailure(rawReason))
-        // The pick failed; the restart below plays the version that was playing.
+    private fun restorePlayingVersion(playing: PlayingVersion, reason: PlayerMessage) {
+        val state = playing.state
+        showVersionSwitchMessage(reason)
         bufferingPicks.refused(lastVersionPick)
-        val versions = _uiState.value.versions
-        if (previousIndex in versions.indices) {
-            startVersionPlayback(previousIndex, isRecovery = true)
-        } else {
-            _uiState.update { it.copy(isLoading = false) }
-        }
+        routeIntentState.recoverVersionSelection(state.contentId)
+        sessionQualityOverride = playing.qualityOverride
+        sessionPickedQuality = playing.pickedQuality
+        pendingVersionSwitchCarry = versionSwitchTrackChoices(state)
+        loadContent(
+            contentId = state.contentId,
+            preferredFileId = playing.fileId,
+            versionChosen = playing.pinned,
+            // The same file, so the track that played is named by its own index.
+            initialAudioTrackIndex = selectedServerAudioTrackIndex(state.selectedAudioIndex, state.audioTracks),
+            resumePositionOverride = state.position,
+            suppressResumeRewind = true,
+            preserveRouteIntent = true,
+            preservePaused = if (playIntentRevision == playing.playIntentRevision) state.isPaused else _uiState.value.isPaused,
+        )
     }
 
     /**
@@ -8148,15 +8161,6 @@ class PlayerViewModel(
             kotlinx.coroutines.delay(4000)
             _uiState.update { it.copy(versionSwitchMessage = null) }
         }
-    }
-
-    private fun humanizeVersionSwitchFailure(raw: String): PlayerMessage = when {
-        raw.contains("No lower resolution version", ignoreCase = true) ->
-            PlayerMessage.Res(CommonR.string.player_notice_qualityUnavailable)
-        raw.contains("transcod", ignoreCase = true) ->
-            PlayerMessage.Res(CommonR.string.player_notice_qualityNoTranscoding)
-        raw.isBlank() -> PlayerMessage.Res(CommonR.string.player_notice_qualitySwitchFailed)
-        else -> PlayerMessage.Res(CommonR.string.player_notice_qualitySwitchFailedReason, listOf(raw))
     }
 
     /** Dismisses the transient version-switch message. */

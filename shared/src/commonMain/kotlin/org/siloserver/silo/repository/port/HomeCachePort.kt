@@ -2,7 +2,7 @@ package org.siloserver.silo.repository.port
 
 import org.siloserver.silo.model.section.ResolvedSection
 
-/** A cached home layout plus when it was captured (for an optional "offline" hint). */
+/** A cached home layout plus when the server read it came from started. */
 data class HomeCacheSnapshot(
     val sections: List<ResolvedSection>,
     val cachedAtMs: Long,
@@ -33,10 +33,11 @@ interface HomeCachePort {
 
     /** Startup may fill an empty scoped cache, never replace a screen result. */
     suspend fun cacheHomeV2IfAbsent(sections: List<ResolvedSection>, owner: org.siloserver.silo.network.AuthScopeSnapshot,
-        artworkFingerprint: String? = null, stillCurrent: () -> Boolean = { true }) {}
+        artworkFingerprint: String? = null, readAtMs: Long, stillCurrent: () -> Boolean = { true }) {}
 
+    /** [readAtMs] is when the server read behind [sections] started; an edit of a saved Home keeps its time. */
     suspend fun cacheHomeV2(sections: List<ResolvedSection>, owner: org.siloserver.silo.network.AuthScopeSnapshot,
-        artworkFingerprint: String? = null, stillCurrent: () -> Boolean = { true }) {}
+        artworkFingerprint: String? = null, readAtMs: Long, stillCurrent: () -> Boolean = { true }) {}
     suspend fun getCachedHomeV2(owner: org.siloserver.silo.network.AuthScopeSnapshot): HomeCacheSnapshot? = null
 
     /** Forgets every saved Home of this owner's profile: any artwork width, any earlier identity generation. */

@@ -2788,15 +2788,18 @@ class TvPlayerViewModel(
         val dolbyVision = playerSettingsStore.dolbyVisionPolicySnapshot()
         val forceHdrPassthrough = playerSettingsStore.forceHdrPassthroughFlow.first()
         val capabilities = capabilityDetector.detect(dolbyVision = dolbyVision, forceHdrPassthrough = forceHdrPassthrough)
-        return subtitlePlaybackContext(
-            state = state,
+        val clientPlaybackContext = capabilityDetector.detectPlaybackContext(
+            formFactor = "tv",
+            appVersion = BuildConfig.VERSION_NAME,
+            dolbyVision = dolbyVision,
             capabilities = capabilities,
-            clientPlaybackContext = capabilityDetector.detectPlaybackContext(
-                formFactor = "tv",
-                appVersion = BuildConfig.VERSION_NAME,
-                dolbyVision = dolbyVision,
-                capabilities = capabilities,
-            ),
+        )
+        // Read last: the viewer may have moved while the settings were read.
+        val live = _uiState.value
+        return subtitlePlaybackContext(
+            state = if (live.sessionId == state.sessionId) state.copy(position = live.position) else state,
+            capabilities = capabilities,
+            clientPlaybackContext = clientPlaybackContext,
         )
     }
 
@@ -2888,6 +2891,9 @@ class TvPlayerViewModel(
         // A Watch Party plays exactly the room's file; never adopt another.
         if (roomContext?.fileId?.let { it != fileId } == true) return TvSubtitleAdoptionResult.Superseded
         val version = before.fileVersions.firstOrNull { it.fileId == fileId }
+        val remountPosition = ready.plan.timeline.replanMountPositionForSource(
+            adoption.requestedSourcePositionSeconds,
+        )
         val adopted = sessionLifecycle.adoptActiveSessionIfCurrent(
             replanOf = lastAdoptedSessionId ?: before.sessionId,
             params = StartParams(
@@ -2897,7 +2903,7 @@ class TvPlayerViewModel(
                 audioTrackIndex = adoption.committed.audioTrackIndex,
                 subtitleTrackIndex = adoption.committed.identity.serverTrackIndexForTv(),
                 qualityPreference = adoption.committed.qualityPreference,
-                startPosition = ready.session.position,
+                startPosition = remountPosition.sourcePositionSeconds,
                 clientPlaybackContext = ready.clientPlaybackContext,
             ),
             session = ready.session,
@@ -2959,9 +2965,6 @@ class TvPlayerViewModel(
             return TvSubtitleAdoptionResult.Adopted
         }
         val duration = ready.session.durationSeconds ?: 0.0
-        val remountPosition = ready.plan.timeline.replanMountPositionForSource(
-            adoption.requestedSourcePositionSeconds,
-        )
         val mountNonce = nextTypedSubtitleMountNonce(adoption.committed.identity)
         unpublishedSubtitleMounts[ready.session.sessionId] = mountNonce
         unpublishedInPlaceSubtitles -= ready.session.sessionId
@@ -3165,12 +3168,7 @@ class TvPlayerViewModel(
             adoptBufferingQualityPlan(nonce)
             roomMountAppliedAtMs = SystemClock.elapsedRealtime()
             roomMountGeneration++
-            pendingNativeSeekAfterMount?.let { targetSeconds ->
-                pendingNativeSeekAfterMount = null
-                // Re-evaluate against the plan that actually won the load;
-                // source/player time may no longer be identical.
-                executeSeekTarget(targetSeconds)
-            }
+            runHeldSeek()
             publishRoomObservation()
         } else if (nonce == _uiState.value.transportMountNonce && !transportMountGate.suppressPositionReports) {
             // A backend swap re-ran backend.mount() for the already-applied
@@ -3179,6 +3177,22 @@ class TvPlayerViewModel(
             // and re-arm any unconfirmed owner to resolve fresh by identity.
             rearmSubtitlesAfterInPlaceRemount()
         }
+    }
+
+    /**
+     * Runs the seek held in [pendingNativeSeekAfterMount] once nothing is left
+     * to replace the player under it: the mount it waited for has landed, or
+     * the recovery ended without one.
+     */
+    private fun runHeldSeek() {
+        if (recoveryJob?.isActive == true || transportMountGate.suppressPositionReports) return
+        val targetSeconds = pendingNativeSeekAfterMount ?: return
+        pendingNativeSeekAfterMount = null
+        val state = _uiState.value
+        if (state.streamUrl == null || state.error != null) return
+        // Re-evaluate against the plan that actually won the load;
+        // source/player time may no longer be identical.
+        executeSeekTarget(targetSeconds)
     }
 
     /**
@@ -4282,7 +4296,7 @@ class TvPlayerViewModel(
                                     if (effectiveFileId == fileId) state.chapters else emptyList()
                                 },
                                 startPosition = remountPosition.playerPositionSeconds,
-                                position = remountPosition.sourcePositionSeconds,
+                                position = pendingNativeSeekAfterMount ?: remountPosition.sourcePositionSeconds,
                             )
                         }
                         val recoveredState = _uiState.value
@@ -4396,7 +4410,10 @@ class TvPlayerViewModel(
             // Cancellation means a content change / reset already cleared the
             // queue; only a completed flight re-drives a queued user selection.
             job.invokeOnCompletion { cause ->
-                if (cause == null) redriveQueuedRecoveryReplan()
+                if (cause == null) {
+                    redriveQueuedRecoveryReplan()
+                    runHeldSeek()
+                }
             }
         }
     }
@@ -4587,6 +4604,8 @@ class TvPlayerViewModel(
         // matching backend.mount effect. Reports from the old MediaItem must not be interpreted
         // through that new timeline during this handoff window.
         if (transportMountGate.suppressPositionReports) return
+        // The bar is at the held seek's target. The old player goes on behind it.
+        if (pendingNativeSeekAfterMount != null) return
 
         val currentState = _uiState.value
         // The error screen keeps the place it failed at: it has emptied the
@@ -5272,13 +5291,18 @@ class TvPlayerViewModel(
      *
      * Routing ladder: with no session/plan yet the target parks in
      * [pendingNativeSeekAfterMount] until the mount wins; with seek recovery
-     * or a mount in flight it queues as a reanchor; otherwise
+     * or a mount in flight it queues as a reanchor; with a recovery replan in
+     * flight it parks until that settles; otherwise
      * [decideSeek][org.siloserver.silo.common.player.seek.decideSeek] picks
      * between a native `Player.seekTo` (fed the mounted transport's proven
      * extent from [mountedSeekableSourceRange]) and a protocol-V3 server
      * reanchor. A missing plan timeline falls through to a raw player seek.
      */
     private fun executeSeekTarget(targetSourceSec: Double) {
+        // The newest seek replaces one still held for a mount.
+        pendingNativeSeekAfterMount = null
+        // A room moves its members itself once a new stream is mounted.
+        if (roomId == null) subtitleTransactions.moveTo(targetSourceSec)
         val state = _uiState.value
         if (transportMountGate.suppressPositionReports &&
             (state.sessionId == null || state.playbackPlan == null)
@@ -5305,6 +5329,19 @@ class TvPlayerViewModel(
                     reason = "recovery_or_mount_pending",
                 ),
             )
+            return
+        }
+        if (recoveryJob?.isActive == true) {
+            // The recovery mounts at the position it started from, so a seek
+            // made on the player it replaces would be undone.
+            pendingNativeSeekAfterMount = targetSourceSec
+            Log.i(
+                TAG,
+                "seek_commit seek_id=$activeSeekId action=hold_for_recovery " +
+                    "target_source_seconds=$targetSourceSec",
+            )
+            DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.QueuedBehindRecovery)
+            _uiState.update { it.copy(isBuffering = true) }
             return
         }
         val mountedSeekableSourceRange = mountedSeekableSourceRange(state)
@@ -5759,6 +5796,8 @@ class TvPlayerViewModel(
             sameRouteSeekRecoveryAttempted = false
             seekRecoveryRollbackInvalidated = false
             transportMountGate.reset()
+            // A change still being made starts where the viewer is again.
+            if (roomId == null) subtitleTransactions.moveTo(rollback)
             Log.w(TAG, "seek_recovery action=rollback message=$message")
             DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.RolledBack)
             _uiState.update {
@@ -6050,6 +6089,7 @@ class TvPlayerViewModel(
      */
     private fun leaveServerEndedSession(end: PlaybackServerEnd) {
         Log.i(TAG, "The server ended this playback session ($end); leaving playback")
+        pendingNativeSeekAfterMount = null
         _remoteStopRequests.tryEmit(end.exitNotice)
     }
     fun showRemoteNotice(notice: RemoteCommandNotice) {
@@ -8763,20 +8803,23 @@ class TvPlayerViewModel(
         val subtitlePersistenceReservation =
             subtitleTransactions.reserveDurableFinalPersistence()
         val state = _uiState.value
-        TvDetailTrackSelectionSession.rememberPlaybackReturn(
-            contentId = contentId,
-            fileId = state.selectedFileId ?: state.mediaFileId,
-            audio = null,
-            // A subtitle Auto chose isn't the viewer's: the page would show it
-            // ticked as a pick and start every later play with it.
-            subtitle = selectedSubtitleTrackIndex(state).takeUnless { playsAutomaticSubtitle(state) },
-            positionSeconds = state.position,
-            durationSeconds = state.duration.takeIf { it > 0.0 },
-        )
         // Recorded only while the launching identity is still current, so a
         // player left over from an earlier identity never replaces a newer return.
         val identityGeneration = launchIdentityGeneration
             ?.takeIf { it == identityTransitions?.generation?.value }
+        if (identityGeneration != null) {
+            TvDetailTrackSelectionSession.rememberPlaybackReturn(
+                identityGeneration = identityGeneration,
+                contentId = contentId,
+                fileId = state.selectedFileId ?: state.mediaFileId,
+                audio = null,
+                // A subtitle Auto chose isn't the viewer's: the page would show it
+                // ticked as a pick and start every later play with it.
+                subtitle = selectedSubtitleTrackIndex(state).takeUnless { playsAutomaticSubtitle(state) },
+                positionSeconds = state.position,
+                durationSeconds = state.duration.takeIf { it > 0.0 },
+            )
+        }
         state.seriesId?.takeIf {
             it.isNotBlank() && contentId.isNotBlank() && identityGeneration != null
         }?.let { seriesId ->

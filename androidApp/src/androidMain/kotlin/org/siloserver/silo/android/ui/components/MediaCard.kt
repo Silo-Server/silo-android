@@ -264,6 +264,16 @@ fun MediaCard(
                 )
             }
             DownloadedMark(menuActions.metadata?.id, clearsProgressBar = hasProgressBar)
+
+            // In the artwork box: an open menu adds an empty child, which the spaced Column would add a gap for.
+            MediaCardContextMenu(
+                menu = menu,
+                actions = menuActions,
+                isPlayed = userState?.played == true,
+                isFavorite = userState?.isFavorite == true,
+                isNotInterested = userState?.notInterested,
+                isInWatchlist = userState?.inWatchlist == true,
+            )
         }
 
         val caption = subtitle ?: year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) }
@@ -278,15 +288,6 @@ fun MediaCard(
         } else {
             MediaCardTitleAndCaption(title, caption, captionMaxLines = if (subtitle != null) subtitleMaxLines else Int.MAX_VALUE)
         }
-
-        MediaCardContextMenu(
-            menu = menu,
-            actions = menuActions,
-            isPlayed = userState?.played == true,
-            isFavorite = userState?.isFavorite == true,
-            isNotInterested = userState?.notInterested,
-            isInWatchlist = userState?.inWatchlist == true,
-        )
     }
 }
 

@@ -10,9 +10,12 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.SiloDeviceMetadata
 import org.siloserver.silo.repository.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -107,6 +110,8 @@ class DefaultCardPresentationStore(
     private val getDeviceMetadata: suspend () -> SiloDeviceMetadata?,
     private val captureAuthority: suspend () -> org.siloserver.silo.network.AuthScopeSnapshot?,
     private val getActiveAccountId: suspend () -> String? = { null },
+    /** As in [DefaultOverlayPrefsStore]: each change of the open profile starts the store over. */
+    openProfileChanges: Flow<Boolean> = emptyFlow(),
 ) : CardPresentationStore {
 
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -154,6 +159,15 @@ class DefaultCardPresentationStore(
 
     // Serializes PUT/DELETE drains so the wire order matches user intent.
     private val mutationMutex = Mutex()
+
+    init {
+        scope.launch {
+            openProfileChanges.collectLatest { open ->
+                clear()
+                if (open) hydrateIfNeeded()
+            }
+        }
+    }
 
     override suspend fun hydrateIfNeeded() {
         if (hasHydrated || _isLoading.value) return

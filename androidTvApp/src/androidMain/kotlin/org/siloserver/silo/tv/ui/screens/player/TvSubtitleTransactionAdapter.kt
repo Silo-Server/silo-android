@@ -28,12 +28,14 @@ import org.siloserver.silo.common.player.PlaybackTrackSelectionWriteCoordinator
 import org.siloserver.silo.common.player.StagedVideoReplan
 import org.siloserver.silo.common.player.VideoSessionStartV3
 import org.siloserver.silo.common.player.SubDiag
+import org.siloserver.silo.common.player.seek.reaches
 import org.siloserver.silo.domain.player.BufferingQualityReplan
 import org.siloserver.silo.model.catalog.AudioTrack
 import org.siloserver.silo.model.playback.ClientCodecCapabilities
 import org.siloserver.silo.model.playback.ClientPlaybackContext
 import org.siloserver.silo.model.playback.CommittedSubtitle
 import org.siloserver.silo.model.playback.PlaybackSubtitleModeV3
+import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.PendingSubtitle
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SelectSubtitle
@@ -161,6 +163,8 @@ internal data class TvStagedSubtitleCandidate(
     val selectedSubtitleIdentity: SubtitleIdentity? = null,
     val qualityPreference: String? = null,
     val outputRouteGeneration: Long = 0L,
+    /** The prepared stream's timeline; null when the answer keeps the stream that is playing. */
+    val timeline: PlaybackTimeline? = null,
     internal val managerHandle: StagedVideoReplan? = null,
 )
 
@@ -464,6 +468,9 @@ internal class TvSubtitleTransactionAdapter(
     private val queuedMutations = mutableListOf<SubtitleTransitionEvent>()
     private var commitInFlight = false
     private var resetDuringCommit = false
+
+    /** The viewer moved after the request being staged was built. */
+    private var movedSinceStaged = false
     private var adoptionGeneration = 0L
     private var committedOutputRouteGeneration = 0L
     private var desiredOutputRouteGeneration = 0L
@@ -669,6 +676,15 @@ internal class TvSubtitleTransactionAdapter(
         ).state.copy(committed = transition.committed)
         failureMessage = null
         publish()
+    }
+
+    /**
+     * Notes where the viewer went. A change being made then starts its stream
+     * there, not where the change was asked for.
+     */
+    fun moveTo(positionSeconds: Double) {
+        context = context?.copy(positionSeconds = positionSeconds)
+        movedSinceStaged = true
     }
 
     fun updatePlaybackContext(updated: TvSubtitlePlaybackContext) {
@@ -1470,6 +1486,7 @@ internal class TvSubtitleTransactionAdapter(
                     requested.qualityPreference == it.replan.qualityPreference
             }
             ?.also { it.generation = requested.generation }
+        movedSinceStaged = false
         val request = TvSubtitleStageRequest(
             generation = requested.generation,
             contentId = requestContext.contentId,
@@ -1553,14 +1570,20 @@ internal class TvSubtitleTransactionAdapter(
                 candidate = StagedSubtitleCandidate(candidate.id),
             ),
         )
-        if (validated.state == transition) {
-            // Superseded. A buffering lowering on this request has already
-            // reported its observation, so a later request that merges it
-            // repeats the estimate as a kept one, without the source.
+        // The viewer went where this stream can't start. The old one plays on
+        // while the server prepares another from there.
+        val outOfReach = movedSinceStaged &&
+            context?.let { candidate.timeline?.reaches(it.positionSeconds) } == false
+        if (validated.state == transition || outOfReach) {
+            // Superseded, or asked for again. A buffering lowering on this
+            // request has already reported its observation, so a later request
+            // that merges it repeats the estimate as a kept one, without the
+            // source.
             bufferingQualityIntent?.takeIf { it.generation == requested.generation }?.let {
                 it.replan = it.replan.copy(bandwidthEstimateSource = null)
             }
             discardCandidateBestEffort(candidate)
+            if (outOfReach) transition.pending?.let(stagedRequests::trySend)
             return
         }
         val validatedState = candidate.authoritativeValidatedState(
@@ -2164,7 +2187,10 @@ internal class TvSubtitleTransactionAdapter(
     }
 
     private fun restoreRollbackOwner(owner: PendingLocalSelection) {
-        context = owner.rollbackContext
+        // Everything but the position goes back: the viewer may have moved since.
+        context = owner.rollbackContext.copy(
+            positionSeconds = context?.positionSeconds ?: owner.rollbackContext.positionSeconds,
+        )
         transition = owner.rollbackState
         committedOutputRouteGeneration = owner.rollbackOutputRouteGeneration
         desiredOutputRouteGeneration = owner.rollbackContext.outputRouteGeneration
@@ -2843,6 +2869,7 @@ internal class PlaybackSessionManagerTvSubtitleStagedReplanPort(
                         // is an opaque equality token and must never be parsed
                         // or used as a local counter.
                         outputRouteGeneration = input.outputRouteGeneration,
+                        timeline = ready.session.playbackPlan?.timeline.takeUnless { ready.inPlace },
                         managerHandle = handle,
                     ),
                 )

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -22,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import org.siloserver.silo.tv.ui.focus.rememberTvFlatReturnRestoration
 import org.siloserver.silo.tv.ui.focus.requestFocusUntilObserved
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import androidx.compose.ui.focus.FocusRequester
@@ -98,6 +100,31 @@ fun TvLibraryCollectionDetailScreen(
 
     var openPanel by remember { mutableStateOf<TvCollectionPanel?>(null) }
 
+    // Coming back from a title lands on the card the viewer opened. A first
+    // visit is left to the effect below.
+    val gridState = rememberLazyGridState()
+    val restoreItemFocusRequester = remember { FocusRequester() }
+    val restoration = rememberTvFlatReturnRestoration(
+        itemIds = state.items.map { it.contentId },
+        hasMore = state.hasMore,
+        isLoadingMore = state.isLoadingMore,
+        errorMessage = state.error?.text(),
+        surfaceKey = "library-collection-$libraryId-$collectionId-$libraryType-$collectionSource-${mediaScope.orEmpty()}",
+        onLoadMore = viewModel::loadMore,
+        scrollToItem = { itemIndex ->
+            // The grid keeps its scroll position, so the card is normally on
+            // screen already; scrolling to it would push the header or the
+            // rows above it away. The header is one slot ahead of the cards.
+            val gridIndex = itemIndex + 1
+            if (gridState.layoutInfo.visibleItemsInfo.none { it.index == gridIndex }) {
+                gridState.scrollToItem(gridIndex)
+            }
+        },
+        requestFocus = restoreItemFocusRequester::requestFocus,
+        onRestored = {},
+        focusFirstItemWithoutTarget = false,
+    )
+
     // Without an explicit focus target, the user lands on this screen with
     // nothing focused and has to mash D-pad before anything responds. This
     // fires once per visit: a sort/filter reload replaces the items, and
@@ -112,6 +139,7 @@ fun TvLibraryCollectionDetailScreen(
     var initialFocusRequested by remember { mutableStateOf(false) }
     LaunchedEffect(state.items.isNotEmpty()) {
         if (initialFocusRequested || state.items.isEmpty()) return@LaunchedEffect
+        if (restoration.isReturning) return@LaunchedEffect
         requestFocusUntilObserved(
             maxAttempts = TvContentInitialFocusMaxAttempts,
             awaitAttempt = { withFrameNanos { } },
@@ -147,7 +175,13 @@ fun TvLibraryCollectionDetailScreen(
             playLibraryId = libraryId,
             isLoading = state.isLoading || state.isLoadingMore,
             hasMore = state.hasMore,
-            onItemClick = onItemClick,
+            onItemClick = { contentId ->
+                restoration.onItemClicked(
+                    itemId = contentId,
+                    index = state.items.indexOfFirst { it.contentId == contentId },
+                )
+                onItemClick(contentId)
+            },
             onLoadMore = viewModel::loadMore,
             fixedColumnCount = tvPresetGridColumns(6),
             contentPadding = PaddingValues(
@@ -158,8 +192,26 @@ fun TvLibraryCollectionDetailScreen(
             ),
             horizontalSpacing = 20.dp,
             verticalSpacing = 30.dp,
+            gridState = gridState,
             firstItemFocusRequester = firstItemFocusRequester,
             firstItemCardModifier = Modifier.onFocusChanged { firstCardHasFocus = it.isFocused },
+            // Only while returning: the restore requester replaces the first-item
+            // requester on its card, which a first visit needs, and a later sort
+            // or filter puts a different title at this index.
+            restoreItemIndex = if (restoration.isReturning && !restoration.completed) {
+                restoration.requesterItemIndex
+            } else {
+                -1
+            },
+            restoreItemFocusRequester = restoreItemFocusRequester,
+            onRestoreRequesterAttached = restoration::onRequesterAttached,
+            onItemFocusedAtIndex = { item, index, focused ->
+                if (focused) {
+                    restoration.onItemFocused(item.contentId, index)
+                } else {
+                    restoration.onItemFocusLost(item.contentId)
+                }
+            },
             header = {
                 CollectionHeader(
                     title = viewModel.title.ifBlank { title },

@@ -1283,10 +1283,12 @@ class TvSiloCastReceiver(
     private suspend fun isPlayingUnderProfile(offer: SiloCastHandoffOffer): Boolean {
         identityManager.activeIdentity?.let { identity ->
             return identity.profileId == offer.profileId &&
+                RemotePlaybackOwnIdentityPolicy.canBeSameAccount(identity.userId, offer.userId) &&
                 AndroidServerRegistry.serversMatch(identity.serverId, identity.serverIdentity, offer.serverId, offer.serverIdentity)
         }
         val server = serverRegistry.activeEntry.value ?: return false
         return tokenManager.getProfileId() == offer.profileId &&
+            RemotePlaybackOwnIdentityPolicy.canBeSameAccount(serverRegistry.activeAccount.value?.serverUserId, offer.userId) &&
             AndroidServerRegistry.serversMatch(server.id, server.verifiedServerId, offer.serverId, offer.serverIdentity)
     }
 
@@ -1669,6 +1671,9 @@ class TvSiloCastReceiver(
                 offerServerId = offer.serverId,
                 offerServerIdentity = offer.serverIdentity,
                 offerProfileId = offer.profileId,
+                ownUserId = serverRegistry.activeAccount.value
+                    ?.takeIf { it.localAccountId == own.accountId }?.serverUserId,
+                offerUserId = offer.userId,
             )
             if (!accepts) return@withCurrentGeneration false
             synchronized(this@TvSiloCastReceiver) {

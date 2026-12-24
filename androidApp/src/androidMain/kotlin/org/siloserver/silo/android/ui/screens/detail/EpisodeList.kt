@@ -307,6 +307,25 @@ private fun EpisodeRailCard(
             }
 
             if (progress != null) WatchProgressBar(progress)
+
+            // In the artwork box: an open menu adds an empty child, which the spaced Column would add a gap for.
+            CardActionMenu(menu) {
+                val part = partTabs?.selected
+                val code = episodeCode(localizedResources(), episode.seasonNumber, part?.episodeNumber ?: episode.episodeNumber)
+                val title = listOfNotNull(code, part?.title ?: episode.title).joinToString(" · ")
+                if (partyAction != null) DetailPartyActionRow(partyAction, menu::dismiss)
+                if (onWatchedChange != null) WatchedActionRow(
+                    text = stringResource(
+                        if (isWatched) CommonR.string.detail_more_markUnwatched else CommonR.string.detail_more_markWatched,
+                    ),
+                    isWatched = isWatched,
+                    onClick = {
+                        menu.dismiss()
+                        onWatchedChange?.invoke(!isWatched)
+                    },
+                )
+                ManageRow(MetadataTarget(part?.contentId ?: episode.contentId, "episode", title, series = LocalSeries.current)) { menu.dismiss() }
+            }
         }
 
         // The iOS card's caption: NOW VIEWING, "S01E02 · Title", air date and
@@ -401,23 +420,6 @@ private fun EpisodeRailCard(
                 )
             }
             if (partTabs == null && reservesPartTabs && reservesLines) EpisodePartTabsSpace()
-        }
-        CardActionMenu(menu) {
-            val part = partTabs?.selected
-            val code = episodeCode(localizedResources(), episode.seasonNumber, part?.episodeNumber ?: episode.episodeNumber)
-            val title = listOfNotNull(code, part?.title ?: episode.title).joinToString(" · ")
-            if (partyAction != null) DetailPartyActionRow(partyAction, menu::dismiss)
-            if (onWatchedChange != null) WatchedActionRow(
-                text = stringResource(
-                    if (isWatched) CommonR.string.detail_more_markUnwatched else CommonR.string.detail_more_markWatched,
-                ),
-                isWatched = isWatched,
-                onClick = {
-                    menu.dismiss()
-                    onWatchedChange?.invoke(!isWatched)
-                },
-            )
-            ManageRow(MetadataTarget(part?.contentId ?: episode.contentId, "episode", title, series = LocalSeries.current)) { menu.dismiss() }
         }
     }
 }

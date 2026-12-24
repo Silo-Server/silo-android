@@ -21,6 +21,7 @@ import org.siloserver.silo.common.i18n.text
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.EpisodeListItem
+import org.siloserver.silo.model.profile.ActiveProfileStore
 import org.siloserver.silo.model.catalog.parentPoster
 import org.siloserver.silo.android.ui.navigation.DetailLifecycleEffect
 import org.siloserver.silo.android.ui.components.SiloDropdownMenuItem
@@ -392,6 +393,11 @@ fun ItemDetailScreen(
         playerSettingsStore.networkPreferredQualityFlow(playbackNetwork.updates)
     }.collectAsState(initial = null)
     LaunchedEffect(preferredQuality) { viewModel.onPreferredQualityChanged(preferredQuality) }
+    // The subtitle preferences the Subtitles row previews Auto from. A page
+    // opened from a link has no header that already loaded the profile.
+    val activeProfileStore: ActiveProfileStore = koinInject()
+    val activeProfile by activeProfileStore.activeProfile.collectAsState()
+    LaunchedEffect(activeProfileStore) { activeProfileStore.refresh() }
     (tvAction as? DetailTvAction.Play)?.let { play ->
         val catalog: CatalogRepository = koinInject()
         LaunchedEffect(play) {
@@ -860,7 +866,7 @@ fun ItemDetailScreen(
                         val selectedEpisodeFileId = detailPlaybackFileId(
                             displayed = selectedEpisodeDisplayed,
                             pinned = state.hasExplicitVersionSelection,
-                            tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = selectedEpisode?.userData?.lastFileId,
                         )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
@@ -942,6 +948,7 @@ fun ItemDetailScreen(
                             selectedAudioIndex = state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
                             selectedSubtitleIndex = state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
                             preferredSubtitleLanguage = state.preferredSubtitleLanguage,
+                            activeProfile = selectedEpisodeDetail?.let { state.autoSubtitleProfile(it, activeProfile) },
                             onVersionSelected = { index ->
                                 if (index == null) viewModel.selectAutoVersion() else viewModel.selectVersion(index)
                             },
@@ -968,7 +975,7 @@ fun ItemDetailScreen(
                                         selectedEpisodeFileId,
                                         state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                         state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
-                                        state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
+                                        state.pickedSubtitleIndex,
                                         if (episodeMatchesEdition) selectedEpisodeResume else 0.0,
                                     )
                                 } ?: nextEpisode?.let {
@@ -998,7 +1005,7 @@ fun ItemDetailScreen(
                                             selectedEpisodeFileId,
                                             state.hasExplicitVersionSelection && selectedEpisodeFileId != null,
                                             state.selectedAudioIndex.takeIf { state.hasExplicitAudioSelection },
-                                            state.selectedSubtitleIndex.takeIf { state.hasExplicitSubtitleSelection },
+                                            state.pickedSubtitleIndex,
                                             fromBeginning = true,
                                         )
                                     } ?: nextEpisode?.let { ep ->
@@ -1165,7 +1172,7 @@ fun ItemDetailScreen(
                         val playbackFileId = detailPlaybackFileId(
                             displayed = selectedVersion,
                             pinned = state.hasExplicitVersionSelection,
-                            tracksPicked = state.hasExplicitAudioSelection || state.hasExplicitSubtitleSelection,
+                            tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = detail.userData?.lastFileId,
                         )
                         val selectedLocalDownload = selectedVersion?.let { version ->
@@ -1228,6 +1235,7 @@ fun ItemDetailScreen(
                             selectedAudioIndex = explicitAudioIndex,
                             selectedSubtitleIndex = explicitSubtitleIndex,
                             preferredSubtitleLanguage = state.preferredSubtitleLanguage,
+                            activeProfile = state.autoSubtitleProfile(detail, activeProfile),
                             playLabel = movieTv?.let { playingOn(it) },
                             onPlayClick = if (movieTv != null) onOpenCastRemote else ({
                                 guardedPlay(
@@ -1235,7 +1243,7 @@ fun ItemDetailScreen(
                                     playbackFileId,
                                     state.hasExplicitVersionSelection && playbackFileId != null,
                                     explicitAudioIndex,
-                                    explicitSubtitleIndex,
+                                    state.pickedSubtitleIndex,
                                     if (savedPositionMatchesEdition(detail.userData, selectedVersion, detail.versions)) movieResume else 0.0,
                                 )
                             }),
@@ -1247,7 +1255,7 @@ fun ItemDetailScreen(
                                         playbackFileId,
                                         state.hasExplicitVersionSelection && playbackFileId != null,
                                         explicitAudioIndex,
-                                        explicitSubtitleIndex,
+                                        state.pickedSubtitleIndex,
                                         fromBeginning = true,
                                     )
                                 }

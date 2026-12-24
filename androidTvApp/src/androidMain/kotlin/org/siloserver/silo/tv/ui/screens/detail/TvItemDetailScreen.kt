@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.rounded.CheckCircleOutline
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.HeartBroken
@@ -185,6 +186,7 @@ import org.siloserver.silo.playback.detailPlaybackFileId
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.i18n.stringResourceWithNames
@@ -2117,6 +2119,12 @@ private fun HeroActionRow(
 ) {
     val resources = localizedResources()
     val watchPartyEntry = rememberTvWatchPartyDetailEntry()
+    val openCollectionPicker = rememberTvCollectionPicker(
+        contentId = detail.contentId,
+        scope = viewModel.viewModelScope,
+        onChanged = viewModel::refreshCollections,
+        picker = viewModel.collectionPicker,
+    )
     var moreOpen by remember(detail.contentId) { mutableStateOf(false) }
     var playLaunchPending by remember(detail.contentId) { mutableStateOf(false) }
     LaunchedEffect(playLaunchPending) {
@@ -2556,6 +2564,19 @@ private fun HeroActionRow(
                         onClick = {
                             moreOpen = false
                             viewModel.onSetSeasonWatched(season, !seasonWatched)
+                        },
+                    ),
+                )
+            }
+            if (detail.type == "movie" || detail.type == "series") {
+                add(
+                    TvDialogOption(
+                        key = "add-to-collection",
+                        title = resources.getString(CommonR.string.collections_addTo_menuAction),
+                        icon = Icons.Rounded.CreateNewFolder,
+                        onClick = {
+                            moreOpen = false
+                            openCollectionPicker()
                         },
                     ),
                 )

@@ -12,6 +12,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.TestScope
 import org.siloserver.silo.model.playback.CommittedSubtitle
 import org.siloserver.silo.model.playback.PlaybackSubtitleModeV3
+import org.siloserver.silo.model.playback.PlaybackTimeline
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SubtitleHlsRendition
 import org.siloserver.silo.model.playback.SubtitleIdentity
@@ -772,6 +773,44 @@ class MobileSubtitleTransactionAdapterTest {
         assertTrue(harness.committedPlaybacks.isEmpty())
     }
 
+    @Test
+    fun `a stream prepared before a seek starts at the seek`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+        harness.adapter.moveTo(600.0)
+        harness.port.completeStage(candidate("whole", 4, timeline = PlaybackTimeline()))
+        runCurrent()
+
+        assertEquals(listOf(42.0), harness.port.requests.map { it.positionSeconds })
+        assertEquals(listOf(600.0), harness.adoptedPositions)
+    }
+
+    @Test
+    fun `a seek the prepared stream cannot reach prepares another from there`() = runTest {
+        val harness = harness(backgroundScope)
+
+        harness.adapter.select(sidecar(4))
+        runCurrent()
+        harness.adapter.moveTo(600.0)
+        val growing = PlaybackTimeline(
+            canSeekAnywhere = false,
+            seekWindowStartSeconds = 40.0,
+            seekRestoration = "source_position",
+        )
+        harness.port.completeStage(candidate("short", 4, timeline = growing))
+        runCurrent()
+        assertEquals(listOf("short"), harness.port.discarded)
+        assertEquals(listOf(42.0, 600.0), harness.port.requests.map { it.positionSeconds })
+
+        // Nothing moved since this one was asked for, so its open end doesn't matter.
+        harness.port.completeStage(candidate("moved", 4, timeline = growing.copy(seekWindowStartSeconds = 598.0)))
+        runCurrent()
+        assertEquals(listOf("moved"), harness.port.committed)
+        assertEquals(listOf(600.0), harness.adoptedPositions)
+    }
+
     private fun harness(
         scope: CoroutineScope,
         sessionId: String? = "s1",
@@ -785,6 +824,7 @@ class MobileSubtitleTransactionAdapterTest {
         val port = FakeStagedPort()
         val persistence = RecordingPersistence()
         val committedPlaybacks = mutableListOf<MobileSubtitleCommittedPlayback>()
+        val adoptedPositions = mutableListOf<Double>()
         val adapter = MobileSubtitleTransactionAdapter(
             scope = scope,
             stagedPort = port,
@@ -801,6 +841,7 @@ class MobileSubtitleTransactionAdapterTest {
                     MobileSubtitleAdoptionResult.Superseded
                 } else {
                     committedPlaybacks += adoptionRequest.playback
+                    adoptedPositions += adoptionRequest.requestedSourcePositionSeconds
                     MobileSubtitleAdoptionResult.Adopted
                 }
             },
@@ -809,7 +850,7 @@ class MobileSubtitleTransactionAdapterTest {
             context(sessionId = sessionId, tracks = tracks),
             committedIdentity = sidecar(3),
         )
-        return Harness(adapter, port, persistence, committedPlaybacks)
+        return Harness(adapter, port, persistence, committedPlaybacks, adoptedPositions)
     }
 
     private suspend fun TestScope.prepareEarlyMountedLocalAudioTransaction(
@@ -875,6 +916,7 @@ class MobileSubtitleTransactionAdapterTest {
         sessionId: String = "s-$id",
         effectiveMediaFileId: Int? = null,
         selectedSubtitleIdentity: SubtitleIdentity? = null,
+        timeline: PlaybackTimeline? = null,
     ): MobileStagedSubtitleCandidate = MobileStagedSubtitleCandidate(
         id = id,
         sessionId = sessionId,
@@ -885,6 +927,7 @@ class MobileSubtitleTransactionAdapterTest {
         subtitleTracks = emptyList(),
         effectiveMediaFileId = effectiveMediaFileId,
         selectedSubtitleIdentity = selectedSubtitleIdentity,
+        timeline = timeline,
     )
 
     private fun clientOwnedCandidate(
@@ -941,6 +984,7 @@ class MobileSubtitleTransactionAdapterTest {
         val port: FakeStagedPort,
         val persistence: RecordingPersistence,
         val committedPlaybacks: MutableList<MobileSubtitleCommittedPlayback>,
+        val adoptedPositions: List<Double>,
     )
 
     private class FakeStagedPort : MobileSubtitleStagedReplanPort {
