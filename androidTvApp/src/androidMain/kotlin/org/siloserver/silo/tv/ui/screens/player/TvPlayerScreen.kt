@@ -182,6 +182,7 @@ import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.common.player.SiloPlaybackService
 import org.siloserver.silo.common.player.stopSessionPlayerOnScreenExit
 import org.siloserver.silo.common.player.SleepTimerState
+import org.siloserver.silo.common.player.SubtitleFontsNotice
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
 import org.siloserver.silo.common.player.plannedProgressiveBitrateBps
@@ -2852,6 +2853,8 @@ fun TvPlayerScreen(
                         )
                     }
                 }
+
+                if (!isInPictureInPictureMode && !hideCues) videoBackend?.let { SubtitleFontsNotice(it, cueReachPx) }
 
                 // The first load shows only the spinner; the controls arrive
                 // with the item's first frame. A player menu opens above the

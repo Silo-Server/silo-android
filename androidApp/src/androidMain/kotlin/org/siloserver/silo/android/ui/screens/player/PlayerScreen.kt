@@ -119,6 +119,7 @@ import org.siloserver.silo.common.player.playerErrorMountAttribution
 import org.siloserver.silo.common.player.RefreshRateMatcher
 import org.siloserver.silo.common.player.rememberPlayerSpinnerVisible
 import org.siloserver.silo.common.player.SessionState
+import org.siloserver.silo.common.player.SubtitleFontsNotice
 import org.siloserver.silo.common.player.SubtitleManager
 import org.siloserver.silo.common.player.videoPlayerViewport
 import org.siloserver.silo.common.player.VideoPlayerMediaSpec
@@ -2288,6 +2289,10 @@ fun PlayerScreen(
                             },
                     )
                 }
+            }
+
+            if (!isInPictureInPictureMode) {
+                Box(videoSurfaceModifier) { videoBackend?.let { SubtitleFontsNotice(it, controlsReach) } }
             }
 
             // In tabletop posture the regular PlayerOverlay is deliberately
