@@ -84,12 +84,17 @@ class SubtitleSimultaneousCueTest {
             over(6, 12, BackgroundColorSpan(Color.BLACK))
         }
 
-        val drawn = keepAuthoredTextStyle(subripCue(text), brightness = 100).text as Spanned
+        fun drawnOn(viewerBox: Int?) =
+            keepAuthoredTextStyle(subripCue(text), brightness = 100, viewerBox = viewerBox).text as Spanned
+        val drawn = drawnOn(null)
 
-        fun coloursAt(i: Int) = drawn.getSpans(i, i + 1, ForegroundColorSpan::class.java).map { it.foregroundColor }
+        fun coloursAt(i: Int, on: Spanned = drawn) = on.getSpans(i, i + 1, ForegroundColorSpan::class.java).map { it.foregroundColor }
         assertEquals(emptyList(), coloursAt(0))
         assertEquals(listOf(Color.BLACK), coloursAt(3))
         assertEquals(listOf(Color.YELLOW), coloursAt(6))
+        // Without an authored background, black still vanishes on the viewer's own black box.
+        assertEquals(emptyList(), coloursAt(3, drawnOn(Color.BLACK)))
+        assertEquals(listOf(Color.YELLOW), coloursAt(6, drawnOn(Color.BLACK)))
         assertEquals(12, drawn.getSpanEnd(drawn.getSpans(0, 12, StyleSpan::class.java).single()))
     }
 }

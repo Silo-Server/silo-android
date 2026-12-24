@@ -1313,10 +1313,11 @@ internal fun remapBitmapCues(
  * opacity, and is dimmed by [brightness] like the viewer's own colour. A fully
  * transparent one is how a file leaves the colour unset, so it is dropped. So is
  * one on a lighter authored background, which is not drawn: black text meant for
- * a white box would vanish on the viewer's black one.
+ * a white box would vanish on the viewer's black one. So is one too close to
+ * [viewerBox], the box the viewer's own style draws, if any.
  */
 @UnstableApi
-internal fun keepAuthoredTextStyle(cue: Cue, brightness: Int): Cue {
+internal fun keepAuthoredTextStyle(cue: Cue, brightness: Int, viewerBox: Int?): Cue {
     val text = cue.text ?: return cue
     if (text !is Spanned && !cue.windowColorSet) return cue
     val styled = SpannableString(text.toString())
@@ -1327,6 +1328,7 @@ internal fun keepAuthoredTextStyle(cue: Cue, brightness: Int): Cue {
                 is ForegroundColorSpan -> {
                     if (Color.alpha(span.foregroundColor) == 0) continue
                     val opaque = span.foregroundColor or Color.BLACK
+                    if (viewerBox != null && !isReadableOn(opaque, viewerBox)) continue
                     val drawn = scaleSubtitleColorBrightness(opaque, brightness)
                     // The background can change part way through the colour.
                     val end = text.getSpanEnd(span)
@@ -1356,12 +1358,27 @@ private fun authoredBackground(cue: Cue, text: Spanned, from: Int, to: Int): Int
         .lastOrNull { Color.alpha(it.backgroundColor) != 0 }?.backgroundColor
         ?: cue.windowColor.takeIf { cue.windowColorSet && Color.alpha(it) != 0 }
 
+/** The colour of the box this style draws behind text; null when it draws none. */
+private fun SubtitleAppearance.boxColor(): Int? =
+    if (backgroundStyle == SubtitleBackgroundStylePreset.Box && backgroundOpacity > 0) {
+        Color.BLACK or backgroundColor.removePrefix("#").toInt(16)
+    } else {
+        null
+    }
+
+/** Whether [text] stands out from [box]. Pure blue on black, a common speaker colour, still does (2.4). */
+private fun isReadableOn(text: Int, box: Int): Boolean {
+    val a = Color.luminance(text) + 0.05f
+    val b = Color.luminance(box) + 0.05f
+    return maxOf(a, b) / minOf(a, b) >= 2f
+}
+
 @UnstableApi
-internal fun keepAuthoredTextStyles(cueGroup: CueGroup, brightness: Int): CueGroup {
+internal fun keepAuthoredTextStyles(cueGroup: CueGroup, brightness: Int, viewerBox: Int?): CueGroup {
     if (cueGroup.cues.isEmpty()) return cueGroup
     var changed = false
     val mapped = cueGroup.cues.map { original ->
-        val next = keepAuthoredTextStyle(original, brightness)
+        val next = keepAuthoredTextStyle(original, brightness, viewerBox)
         if (next !== original) changed = true
         next
     }
@@ -1664,7 +1681,7 @@ private class SubtitleVideoRectSync(
         val cues = remapBitmapCues(
             cueGroup = remapDefaultTextCuePlacements(
                 cueGroup = cueStacker.stack(
-                    neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness)),
+                    neutralizeFullWidthCueSizes(keepAuthoredTextStyles(cueGroup, brightness, appearance.boxColor())),
                 ),
                 position = appearance.position,
             ),
