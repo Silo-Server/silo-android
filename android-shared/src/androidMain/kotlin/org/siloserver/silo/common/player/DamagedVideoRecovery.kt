@@ -35,9 +35,8 @@ class DamagedVideoRecovery {
     // service player's current, ended replacement can exhaust a pending skip.
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun replacementEnded(player: Player?): Boolean {
-        if (player?.playbackState != Player.STATE_ENDED) return false
-        val tag = player.currentMediaItem?.localConfiguration?.tag as? SiloMediaTransformTag ?: return false
-        return pendingMount != null && tag.mountToken == pendingMount
+        val mount = pendingMount ?: return false
+        return player?.hasEnded(mount) == true
     }
 
     fun nextStart(
@@ -115,3 +114,8 @@ fun PlaybackException.failedDamageSkip(): Boolean = when (errorCode) {
     PlaybackException.ERROR_CODE_DECODING_FAILED -> failedRendererTrackType() == C.TRACK_TYPE_VIDEO
     else -> failureClassification() == DolbyVisionTransformQuarantine.STUCK_PLAYBACK_CLASSIFICATION
 }
+
+/** Whether the video mounted as [mountToken] is at its end; a skip since then takes it away from there. */
+fun Player.hasEnded(mountToken: Long): Boolean =
+    playbackState == Player.STATE_ENDED &&
+        (currentMediaItem?.localConfiguration?.tag as? SiloMediaTransformTag)?.mountToken == mountToken

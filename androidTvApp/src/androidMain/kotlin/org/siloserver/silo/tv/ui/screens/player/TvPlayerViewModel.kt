@@ -67,6 +67,8 @@ import org.siloserver.silo.common.player.FinalPlaybackPosition
 import org.siloserver.silo.common.player.FinalPlaybackPositionWriter
 import org.siloserver.silo.common.player.serverTrackedExitTime
 import org.siloserver.silo.common.player.VideoSessionStartV3
+import org.siloserver.silo.common.player.EarlyEndReason
+import org.siloserver.silo.common.player.hasEnded
 import org.siloserver.silo.common.player.PlayerNotice
 import org.siloserver.silo.common.player.PlayerStatsSnapshot
 import org.siloserver.silo.common.player.SessionState
@@ -140,6 +142,8 @@ import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.domain.player.MarkerKind
 import org.siloserver.silo.domain.player.MarkerTimeline
 import org.siloserver.silo.domain.player.NextUpPrompt
+import org.siloserver.silo.domain.player.PlaybackEnd
+import org.siloserver.silo.domain.player.isMadeByServer
 import org.siloserver.silo.model.catalog.MarkerSegment
 import org.siloserver.silo.model.catalog.Season
 import org.siloserver.silo.model.catalog.TimeRange
@@ -1256,6 +1260,7 @@ class TvPlayerViewModel(
      */
     private val seekRecoveryQueue = TvSeekRecoveryQueue()
     private val transportMountGate = TvTransportMountGate()
+    private var endedWhileBlocked: androidx.media3.common.Player? = null
 
     /**
      * The transport nonce last mounted into the player, set when the screen
@@ -1626,6 +1631,8 @@ class TvPlayerViewModel(
         val nextUpOverCredits: Boolean = false,
         /** [nextEpisode] did not start. Up Next came back to let the viewer choose. */
         val nextUpStartFailure: TvNextUpStartFailure? = null,
+        /** Playback stopped before the title's end; [nextUpVideoEnded] stays false. */
+        val nextUpEarlyEnd: EarlyEndReason? = null,
         val nextUpCountdownSeconds: Int? = null,
         val nextUpCountdownTotalSeconds: Int = NEXT_UP_COUNTDOWN_SECONDS,
         val shuffle: TvShuffleUiState? = null,
@@ -1647,9 +1654,10 @@ class TvPlayerViewModel(
             get() = startedContentId != contentId
 
         /**
-         * Up Next stands over an item that is over for good: the next one did
+         * Up Next stands over an item whose playback is over: the next one did
          * not start, or is being tried again. Its stream can still be mounted,
-         * on a session the server has closed, and must not play.
+         * on a session the server has closed, and must not play. After an early
+         * end Keep Watching starts the item again.
          */
         val finishedBehindNextUp: Boolean
             get() = showNextUp && streamUrl == null
@@ -2347,6 +2355,7 @@ class TvPlayerViewModel(
     private var reachedCreditsOrEnd = false
     // The identity generation this player was launched under.
     private val launchIdentityGeneration: Long? = identityTransitions?.generation?.value
+    private val playbackEnd = PlaybackEnd()
     private val nextUpTransitionGate = NextUpTransitionGate()
 
     /** What playback moved on from, and the track choices it took along; see [returnToNextUp]. */
@@ -2355,6 +2364,7 @@ class TvPlayerViewModel(
         val targetContentId: String,
         val handoff: org.siloserver.silo.common.player.video.EpisodeSelectionHandoff,
         val reachedCreditsOrEnd: Boolean,
+        val versionChosen: Boolean,
     )
     private var nextUpReturn: NextUpReturn? = null
     private var nextUpDeadlineJob: Job? = null
@@ -3308,6 +3318,7 @@ class TvPlayerViewModel(
         // into the next one (phone parity: resetPlaybackRecoveryState).
         transientNetworkRetries = 0
         reopenedAfterOutage = false
+        playbackEnd.reset()
         seekRecoveryQueue.reset()
         cancelPendingQuickSkip()
         seekPresentationGuard.cancel()
@@ -3779,6 +3790,7 @@ class TvPlayerViewModel(
                                 isNextUpTransitioning = preservesNextUp,
                                 nextUpVideoEnded = it.nextUpVideoEnded && preservesNextUp,
                                 nextUpOverCredits = false,
+                                nextUpEarlyEnd = null,
                                 nextUpCountdownSeconds = null,
                                 nextUpCountdownTotalSeconds = NEXT_UP_COUNTDOWN_SECONDS,
                                 // T11: clear the subtitle-refresh nonce on every
@@ -3954,6 +3966,9 @@ class TvPlayerViewModel(
     private fun failReplacementLoad(message: String, @StringRes messageRes: Int? = null) {
         _uiState.update { failTvReplacementLoad(it, message, messageRes) }
         bufferingPicks.refused(lastVersionPick)
+        // The current version's reports count again, unless a seek still replaces its stream.
+        if (!seekRecoveryQueue.hasInFlight) transportMountGate.reset()
+        lookAtEndAgain()
     }
 
     private fun startIntroAutoSkipObserver() {
@@ -4716,8 +4731,7 @@ class TvPlayerViewModel(
         val serverDuration = currentState.serverDuration.takeIf { it > 0.0 }
         val rawPositionSec = positionMs / 1000.0
         val rawDurationSec = durationMs / 1000.0
-        val mappedPositionSec = (timeline?.sourcePositionForPlayer(rawPositionSec) ?: rawPositionSec)
-            .let { position -> serverDuration?.let { position.coerceAtMost(it) } ?: position }
+        val mappedPositionSec = currentState.titlePosition(rawPositionSec)
         val mappedDurationSec = if (currentState.playbackPlan != null) {
             // V3 forbids substituting a stream-local engine duration when the
             // plan omitted source.duration_seconds.
@@ -4801,6 +4815,12 @@ class TvPlayerViewModel(
             isPaused = _uiState.value.isPaused,
             expectedSessionId = _uiState.value.sessionId,
         )
+    }
+
+    /** The title's time at the mounted player's [playerSeconds], never past the length the server gave. */
+    private fun UiState.titlePosition(playerSeconds: Double): Double {
+        val position = playbackPlan?.timeline?.sourcePositionForPlayer(playerSeconds) ?: playerSeconds
+        return if (serverDuration > 0.0) position.coerceAtMost(serverDuration) else position
     }
 
     fun onPlayingChanged(isPlaying: Boolean) {
@@ -5273,6 +5293,9 @@ class TvPlayerViewModel(
     /** Explicit play or pause from a viewer: a cast phone or a remote control command. */
     fun setPausedByViewer(paused: Boolean) {
         resetPassOutStreak()
+        val state = _uiState.value
+        // An item that stopped early isn't over: resuming it is Keep Watching.
+        if (!paused && state.finishedBehindNextUp && state.nextUpEarlyEnd != null) return dismissNextUp()
         setPausedWithoutViewerAction(paused)
     }
 
@@ -5915,6 +5938,7 @@ class TvPlayerViewModel(
                     error = null,
                 )
             }
+            lookAtEndAgain()
             return
         }
         DiagnosticsPlaybackLogger.seek(DiagnosticsSeekEvent.Failed)
@@ -6505,6 +6529,10 @@ class TvPlayerViewModel(
             }
         }
         if (nextUpTransitionGate.isActive) return
+        if (videoEnded) {
+            if (servicePlayer != null && !settleAtEnd(servicePlayer)) return
+            if (handleEarlyEnd()) return
+        }
         // Watch Together is authoritative — never auto-advance a room member
         // (it would silently leave/desync the room). Mirrors the remote-control
         // transport gate.
@@ -6632,6 +6660,73 @@ class TvPlayerViewModel(
         return true
     }
 
+    /**
+     * Takes the place where the player itself stopped. The last report is a
+     * little older, and a skip shows its target before the player gets there.
+     * False when the end is not the playing video's: another one has replaced
+     * it, or a load or skip on its way decides what plays next.
+     */
+    private fun settleAtEnd(player: androidx.media3.common.Player): Boolean {
+        if (!player.hasEnded(_uiState.value.transportMountNonce)) return false
+        if (transportMountGate.suppressPositionReports || pendingNativeSeekAfterMount != null) {
+            endedWhileBlocked = player
+            return false
+        }
+        seekPresentationGuard.cancel()
+        activeSeekTargetSec = null
+        _uiState.update { it.copy(position = it.titlePosition(player.currentPosition / 1000.0)) }
+        val state = _uiState.value
+        sessionLifecycle.reportPosition(
+            positionSec = state.position,
+            durationSec = state.duration,
+            isPaused = state.isPaused,
+            expectedSessionId = state.sessionId,
+        )
+        return true
+    }
+
+    /** For a load or seek that failed: a video that ended behind it sends no new end event. */
+    private fun lookAtEndAgain() {
+        endedWhileBlocked?.let { onApproachingEnd(videoEnded = true, servicePlayer = it) }
+    }
+
+    /**
+     * The player ended before the title did: true once that is taken care of. A
+     * stream the server makes opens again where it stopped, and so does any
+     * stream in a Watch Party, which plays on. Anything else has nothing left
+     * to play, so Up Next opens with the reason, also when it is turned off,
+     * and waits. The title does not count as finished.
+     */
+    private fun handleEarlyEnd(): Boolean {
+        val state = _uiState.value
+        val outcome = playbackEnd.outcome(
+            position = state.position,
+            duration = state.serverDuration,
+            endCreditsStart = state.markerTimeline
+                .endCreditsStart(state.serverDuration, isEpisode = state.contentType == "episode"),
+            canReopen = state.playbackPlan?.delivery.isMadeByServer() || roomId != null,
+        )
+        when (outcome) {
+            PlaybackEnd.Outcome.FINISHED -> return false
+            PlaybackEnd.Outcome.REOPEN -> {
+                Log.w(TAG, "the stream ended at ${state.position} of ${state.serverDuration}; reopening it there")
+                reopenSameRoute(state, "client_retry=early_end")
+            }
+            PlaybackEnd.Outcome.STOPPED_EARLY -> {
+                Log.w(TAG, "playback ended at ${state.position} of ${state.serverDuration}")
+                // The room decides what follows for a member.
+                if (roomId != null) return true
+                cancelNextUpCountdown()
+                // A next episode found from now on only fills the card.
+                pendingApproachingEndVideoEnded = null
+                _uiState.update {
+                    it.copy(showNextUp = true, hudOpen = false, nextUpEarlyEnd = EarlyEndReason.CONNECTION_LOST)
+                }
+            }
+        }
+        return true
+    }
+
     private fun skipAutomaticNextUp(videoEnded: Boolean): Boolean {
         if (_uiState.value.shuffle != null) return false
         val contentType = _uiState.value.contentType
@@ -6689,7 +6784,7 @@ class TvPlayerViewModel(
     private fun startNextUpCountdownOnCard() {
         val state = _uiState.value
         if (!state.showNextUp || state.nextEpisode == null || nextUpCountdownJob?.isActive == true) return
-        if (state.nextUpStartFailure != null) return
+        if (state.nextUpStartFailure != null || state.nextUpEarlyEnd != null) return
         if (roomId != null || nextUpTransitionGate.isActive || shuffleAdvanceJob?.isActive == true) return
         if (passOutGated()) return
         // An overlay the viewer opened by hand counts down from here on, so the
@@ -6863,7 +6958,9 @@ class TvPlayerViewModel(
             audioPicked = audioPickedThisEpisode,
             subtitlePicked = subtitlePickedThisEpisode,
         )
-        val left = NextUpReturn(state, targetContentId, handoff, reachedCreditsOrEnd)
+        // A version picked in the player pins its session only.
+        val pinned = versionChosen || sessionLifecycle.sessionPinsVersion
+        val left = NextUpReturn(state, targetContentId, handoff, reachedCreditsOrEnd, pinned)
         nextUpReturn = left
         nextUpDeadlineJob?.cancel()
         if (showCard) {
@@ -6946,6 +7043,13 @@ class TvPlayerViewModel(
         }
         lastAdoptedSessionId = null
         contentId = finished.contentId
+        preferredFileId = finished.selectedFileId ?: finished.mediaFileId
+        versionChosen = left.versionChosen
+        // What the next item's load resolved so far is not the finished item's.
+        pendingInitialSubtitleIndex = null
+        pendingInitialSubtitleAutoResolved = false
+        pendingInitialSubtitleAttempts = 0
+        episodeSelectionHandoffSlot.invalidate()
         autoAdvanceHandled = true
         reachedCreditsOrEnd = left.reachedCreditsOrEnd
         _uiState.update { current ->
@@ -7186,23 +7290,36 @@ class TvPlayerViewModel(
     internal fun keepWatchingFromRemote(): Boolean {
         val current = _uiState.value
         if (nextUpTransitionGate.isActive || current.isNextUpTransitioning || !current.showNextUp || current.nextUpVideoEnded) return false
-        if (current.nextUpStartFailure != null) return false
+        if (current.nextUpStartFailure != null && current.nextUpEarlyEnd == null) return false
         dismissNextUp()
         return true
     }
 
-    /** Up-Next "Keep Watching" — dismiss the overlay and stay on the current episode. */
+    /**
+     * Up-Next "Keep Watching" — dismiss the overlay and stay on the current episode.
+     * After an early end the stream opens again where it stopped, and Up Next
+     * still has its turn.
+     */
     fun dismissNextUp() {
-        // After a failed start nothing plays behind the card.
-        if (nextUpTransitionGate.isActive || _uiState.value.nextUpStartFailure != null) return
-        autoAdvanceHandled = true
+        if (nextUpTransitionGate.isActive) return
+        val state = _uiState.value
+        val stoppedEarly = state.nextUpEarlyEnd != null
+        // After a failed start nothing plays behind the card, but an early end leaves more to watch.
+        if (state.nextUpStartFailure != null && !stoppedEarly) return
+        if (!stoppedEarly) autoAdvanceHandled = true
         // Staying wins over a shuffle advance still waiting for the server:
         // its late answer must not switch playback.
         shuffleAdvanceJob?.cancel()
         segmentSkipController.keepCurrentRange()
         nextUpCountdownJob?.cancel()
         nextUpCountdownJob = null
-        _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null) }
+        _uiState.update { it.copy(showNextUp = false, nextUpCountdownSeconds = null, nextUpEarlyEnd = null) }
+        when {
+            !stoppedEarly -> Unit
+            // Moving on had ended this item's playback, so it starts again where it stopped.
+            state.nextUpStartFailure != null -> retry()
+            else -> reopenSameRoute(state, "client_retry=early_end")
+        }
     }
 
     /**

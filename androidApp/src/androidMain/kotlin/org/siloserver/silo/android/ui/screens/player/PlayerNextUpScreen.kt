@@ -62,6 +62,7 @@ import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.stringResourceWithNames
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.ui.seasonLabel
+import org.siloserver.silo.common.player.EarlyEndReason
 import org.siloserver.silo.common.player.videoViewportBounds
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.cards.LocalEpisodeSpoilerPrefs
@@ -103,6 +104,8 @@ fun PlayerNextUpScreen(
     shuffle: PlayerViewModel.ShuffleUiState? = null,
     // Why [nextEpisode] did not start when playback moved on to it.
     startFailure: PlayerMessage? = null,
+    // Why this item stopped before its end.
+    earlyEnd: EarlyEndReason? = null,
     onPickAnother: () -> Unit = {},
     onStopShuffling: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -146,6 +149,7 @@ fun PlayerNextUpScreen(
                     // The heading is shown in capitals, as before.
                     text = stringResource(
                         when {
+                            nextEpisode == null && !lookingUp && earlyEnd != null -> CommonR.string.upNext_headingNothing
                             nextEpisode == null && !lookingUp -> CommonR.string.upNext_headingFinished
                             shuffle != null -> CommonR.string.upNext_headingShuffle
                             videoEnded && startFailure == null -> CommonR.string.upNext_headingEnded
@@ -212,7 +216,7 @@ fun PlayerNextUpScreen(
                             fontSize = 17.sp,
                         )
                     }
-                } else {
+                } else if (earlyEnd == null) {
                     Text(
                         text = finishedTitle?.let { stringResourceWithNames(CommonR.string.upNext_finishedTitle, it) }
                             ?: stringResource(CommonR.string.upNext_endOfPlayback),
@@ -225,6 +229,21 @@ fun PlayerNextUpScreen(
                         Text(stringResource(message), color = Color.White.copy(alpha = 0.62f), fontSize = 13.sp)
                     }
                 }
+                // A failed start is the newer news, and it says what to do now.
+                earlyEnd?.takeIf { startFailure == null }?.let { reason ->
+                    Column(
+                        modifier = Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite },
+                        horizontalAlignment = panelAlignment,
+                    ) {
+                        Text(
+                            text = stringResource(reason.titleRes),
+                            color = Color(0xFFFFB4AB),
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(stringResource(reason.textRes), color = Color(0xFFFFB4AB), fontSize = 13.sp)
+                    }
+                }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, panelAlignment),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -232,8 +251,8 @@ fun PlayerNextUpScreen(
                     NextUpActionButtons(
                         hasNextEpisode = nextEpisode != null,
                         starting = starting,
-                        // Moving on ended the stream behind this card.
-                        videoEnded = videoEnded || startFailure != null,
+                        // Moving on ended the stream behind this card; only an early end leaves more to watch.
+                        videoEnded = videoEnded || (startFailure != null && earlyEnd == null),
                         onPlayNow = onPlayNow,
                         onKeepWatching = onKeepWatching,
                         onBack = onBack,
@@ -358,8 +377,12 @@ private fun startFailureText(reason: PlayerMessage, shuffling: Boolean, hasOnDec
     shuffling -> stringResource(CommonR.string.upNext_nextPickFailed)
     // This reason says no more than the sentence around it.
     reason == PlayerMessage.Res(CommonR.string.player_error_playbackFailed) -> stringResource(CommonR.string.upNext_startFailed)
-    hasOnDeck -> stringResource(CommonR.string.upNext_startFailedWithErrorOnDeck, reason.text())
-    else -> stringResource(CommonR.string.upNext_startFailedWithError, reason.text())
+    else -> stringResource(
+        if (hasOnDeck) CommonR.string.upNext_startFailedWithErrorOnDeck else CommonR.string.upNext_startFailedWithError,
+        // "Failed to start playback: " would say the same twice.
+        (reason as? PlayerMessage.Res)?.takeIf { it.id == CommonR.string.player_error_startFailed }?.args?.singleOrNull()
+            ?: reason.text(),
+    )
 }
 
 private class PickAnotherAction(val enabled: Boolean, val onClick: () -> Unit)
