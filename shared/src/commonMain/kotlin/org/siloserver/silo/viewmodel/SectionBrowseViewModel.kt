@@ -16,6 +16,7 @@ import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
+import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.repository.PinnableCollection
 import org.siloserver.silo.repository.ProfileHomeLayoutRepository
 import org.siloserver.silo.repository.SectionRepository
@@ -101,8 +102,9 @@ class SectionBrowseViewModel(
     private fun findCollection(scope: AuthScopeSnapshot) {
         if (!args.isCollection || args.mediaScope != null) return
         collectionJob = viewModelScope.launch {
-            val found = layout.rowCollection(scope, args.libraryId, args.sectionId)
-            if (found is ApiResult.Success) state.update { it.copy(collection = found.data) }
+            // The row may show another collection by now, so a failed read drops the old one.
+            val found = layout.rowCollection(scope, args.libraryId, args.sectionId).getOrNull()
+            state.update { it.copy(collection = found) }
         }
     }
 

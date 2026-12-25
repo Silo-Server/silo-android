@@ -2482,10 +2482,12 @@ fun AppNavigation(
                 onBackClick = { navController.popBackStack() },
                 // Unscoped, as on the collection's own page.
                 onShuffleStarted = { shuffle ->
-                    soloPlayer.open(
-                        context,
-                        org.siloserver.silo.android.ui.screens.shuffle.shufflePlayerRoute(shuffle),
-                    )
+                    externalSoloGuard.run {
+                        soloPlayer.open(
+                            context,
+                            org.siloserver.silo.android.ui.screens.shuffle.shufflePlayerRoute(shuffle),
+                        )
+                    }
                 },
                 onItemClick = { item -> navController.navigate(sectionBrowseDetailRoute(item, libraryId)) },
             )

@@ -259,9 +259,9 @@ class ProfileHomeLayoutRepository(
 
     private fun layoutChanged() = ApiResult.Error(0, "layout_changed", "")
 
-    /** The collection that row [sectionId] of Home, or of [libraryId]'s page, shows; null for any other row. */
+    /** The collection that row [sectionId] of Home, or of [libraryId]'s page, shows; null for a hidden or any other row. */
     suspend fun rowCollection(owner: AuthScopeSnapshot, libraryId: Int?, sectionId: String): ApiResult<PinnableCollection?> =
-        api.settings(owner, libraryId).map { rows -> rows.firstOrNull { it.id == sectionId }?.rowCollection() }
+        api.settings(owner, libraryId).map { rows -> rows.firstOrNull { it.id == sectionId && !it.hidden }?.rowCollection() }
 
     /** Whether Home, or [libraryId]'s page, shows a row of [collection]. */
     suspend fun showsCollection(owner: AuthScopeSnapshot, libraryId: Int?, collection: PinnableCollection): ApiResult<Boolean> =

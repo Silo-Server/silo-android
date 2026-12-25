@@ -2415,7 +2415,9 @@ fun TvAppNavigation(
                     isCollection = backStack.arguments?.getBoolean(TvRoute.SectionBrowse.ARG_COLLECTION) == true,
                 ),
                 onShuffleStarted = { shuffle ->
-                    navController.navigateToTvShufflePlayback(shuffle, null, lastPlaybackNavigation)
+                    cardPlayGuard.requestPlay {
+                        navController.navigateToTvShufflePlayback(shuffle, null, lastPlaybackNavigation)
+                    }
                 },
                 // An episode opens its series at that episode, as Home's rows do.
                 onItemClick = { item ->
