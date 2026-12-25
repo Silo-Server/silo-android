@@ -100,6 +100,7 @@ import org.siloserver.silo.tv.ui.components.TvSkylineRowBandMaxFraction
 import org.siloserver.silo.tv.ui.components.TvSkylineRowCardVerticalPadding
 import org.siloserver.silo.tv.ui.components.TvSkylineRowPreviewSpacing
 import org.siloserver.silo.tv.ui.components.rememberAmbientBackdropTintState
+import org.siloserver.silo.tv.ui.components.rememberTvOpeningPressGuard
 import org.siloserver.silo.tv.ui.components.tvSkylineRowBandHeight
 import org.siloserver.silo.tv.ui.focus.TvContentInitialFocusMaxAttempts
 import org.siloserver.silo.tv.ui.focus.TvObservedFocusResult
@@ -821,6 +822,7 @@ private fun TvRequestActionDialog(
         title = record.title,
         message = RequestProgress.of(record).longText.text(),
         onDismissRequest = onDismiss,
+        modifier = rememberTvOpeningPressGuard(),
         actions = listOf(TvDialogAction(label = stringResource(CommonR.string.requests_actionDialog_close), onClick = onDismiss)) + actions.map { action ->
             TvDialogAction(
                 label = action.title(),

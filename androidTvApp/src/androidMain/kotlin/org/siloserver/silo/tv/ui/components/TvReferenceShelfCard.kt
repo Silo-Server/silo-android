@@ -69,6 +69,8 @@ fun TvReferenceShelfCard(
     val focus = siloCardDefaults(shape = shape, focusedScale = 1f)
 
     var menuExpanded by remember(contentKey) { mutableStateOf(false) }
+    val openMenu = onLongClick ?: if (actions.isEmpty) null else { { menuExpanded = true } }
+    val press = remember(contentKey) { TvSelectPress() }
 
     Box(
         modifier = modifier
@@ -76,14 +78,15 @@ fun TvReferenceShelfCard(
             .aspectRatio(16f / 9f),
     ) {
         Card(
-            onClick = onClick,
-            onLongClick = onLongClick ?: if (actions.isEmpty) null else { { menuExpanded = true } },
+            onClick = { press.click(onClick) },
+            onLongClick = openMenu,
             shape = CardDefaults.shape(shape = shape),
             scale = focus.scale,
             border = focus.border,
             glow = focus.glow,
             modifier = cardModifier
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                .tvHeldSelect(enabled = openMenu != null, press = press)
                 .fillMaxSize(),
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
