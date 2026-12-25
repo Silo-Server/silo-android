@@ -100,7 +100,6 @@ class SectionBrowseViewModel(
      */
     private fun findCollection(scope: AuthScopeSnapshot) {
         if (!args.isCollection || args.mediaScope != null) return
-        collectionJob?.cancel()
         collectionJob = viewModelScope.launch {
             val found = layout.rowCollection(scope, args.libraryId, args.sectionId)
             if (found is ApiResult.Success) state.update { it.copy(collection = found.data) }
@@ -111,6 +110,7 @@ class SectionBrowseViewModel(
         if (reset) {
             generation++
             job?.cancel()
+            collectionJob?.cancel()
             if (keepTitles) {
                 state.update { it.copy(isRefreshing = true, isLoadingMore = false) }
             } else {
@@ -164,9 +164,10 @@ class SectionBrowseViewModel(
                     is ApiResult.Error, is ApiResult.NetworkError -> {
                         val notFound = result is ApiResult.Error && result.code == 404
                         val message = result.errorText(SharedString.RowLoadFailed)
+                        if (notFound) collectionJob?.cancel()
                         state.update { current ->
                             when {
-                                notFound -> current.copy(isLoading = false, isLoadingMore = false, isRefreshing = false, hasMore = false, unavailable = true)
+                                notFound -> current.copy(isLoading = false, isLoadingMore = false, isRefreshing = false, hasMore = false, unavailable = true, collection = null)
                                 keepTitles -> current.copy(isRefreshing = false)
                                 reset -> current.copy(isLoading = false, error = message)
                                 else -> current.copy(isLoadingMore = false, loadMoreError = message)
