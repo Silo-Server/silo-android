@@ -100,7 +100,7 @@ fun SearchScreen(
         viewModel.setAvailableMediaTypes(availableMediaTypes)
     }
 
-    LaunchedEffect(initialMediaType, state.availableMediaTypes) {
+    LaunchedEffect(initialMediaType, state.offeredMediaTypes) {
         viewModel.selectInitialMediaType(initialMediaType)
     }
 
@@ -136,7 +136,7 @@ fun SearchScreen(
                 )
             }
 
-            if (state.query.isNotBlank() && state.availableMediaTypes.size > 1) {
+            if (state.query.isNotBlank() && state.offeredMediaTypes.size > 1) {
                 // Scrolls sideways when the filters don't fit, as at large text sizes.
                 Row(
                     modifier = Modifier
@@ -146,7 +146,7 @@ fun SearchScreen(
                         .padding(horizontal = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    state.availableMediaTypes.forEach { type ->
+                    state.offeredMediaTypes.forEach { type ->
                         val selected = state.mediaType == type
                         FilterChip(
                             selected = selected,
@@ -235,11 +235,14 @@ fun SearchScreen(
                 !state.hasSearched && state.query.isBlank() -> {
                     SearchEmptyState(
                         text = stringResource(CommonR.string.search_initial),
-                        subtitle = if (voiceAvailable) {
-                            stringResource(CommonR.string.search_initialBodyVoice)
-                        } else {
-                            stringResource(CommonR.string.search_initialBodyPhone)
-                        },
+                        subtitle = stringResource(
+                            when {
+                                state.showAudiobooks && voiceAvailable -> CommonR.string.search_initialBodyVoice
+                                state.showAudiobooks -> CommonR.string.search_initialBodyPhone
+                                voiceAvailable -> CommonR.string.search_initialBodyPeopleVoice
+                                else -> CommonR.string.search_initialBodyPeople
+                            },
+                        ),
                     )
                 }
                 state.error != null -> {
