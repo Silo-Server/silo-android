@@ -576,6 +576,9 @@ class PlayerViewModel(
         private const val BUFFERING_RESTORE_POLL_MS = 250L
         // Up-next auto-play countdown length (matches TV's NEXT_UP_COUNTDOWN_SECONDS).
         const val UP_NEXT_COUNTDOWN_SECONDS = 10
+
+        /** Credits that end this close to the end of the file run to its end. */
+        private const val CREDITS_TO_END_TOLERANCE_SECONDS = 0.5
         val SHUFFLE_CONTINUE_FAILED = CommonR.string.upNext_shuffleContinueFailed
         val SHUFFLE_PICK_FAILED = CommonR.string.upNext_pickAnotherFailed
         /** iOS resolveOnDeckItems: section pools feeding the On Deck carousel. */
@@ -790,6 +793,8 @@ class PlayerViewModel(
         val isNextUpTransitioning: Boolean = false,
         /** True once the stream has actually ended (STATE_ENDED) while the card shows. */
         val upNextVideoEnded: Boolean = false,
+        /** Skip Credits opened the card over credits the viewer won't sit through. */
+        val upNextOverCredits: Boolean = false,
         /** Remaining auto-play countdown seconds; null = no countdown (gated / auto-play off). */
         val upNextCountdownSeconds: Int? = null,
         val shuffle: ShuffleUiState? = null,
@@ -2162,6 +2167,7 @@ class PlayerViewModel(
                 showUpNext = it.showUpNext && preservesNextUp,
                 isNextUpTransitioning = preservesNextUp,
                 upNextVideoEnded = it.upNextVideoEnded && preservesNextUp,
+                upNextOverCredits = false,
                 upNextCountdownSeconds = null,
                 stats = PlayerStatsSnapshot(),
                 offlineAudioByPosition = false,
@@ -2967,6 +2973,7 @@ class PlayerViewModel(
                 showUpNext = it.showUpNext && preservesNextUp,
                 isNextUpTransitioning = preservesNextUp,
                 upNextVideoEnded = it.upNextVideoEnded && preservesNextUp,
+                upNextOverCredits = false,
                 upNextCountdownSeconds = null,
                 // T11: clear the subtitle-refresh nonce on every fresh mount.
                 // It is bumped once per post-download refresh; without this
@@ -3102,12 +3109,18 @@ class PlayerViewModel(
         // The recap and credits pill freezes, or waits to start, while the
         // intro pill or Up Next covers it, so it shows with the time it had.
         val autoSkipRecap = if (inRoom) flowOf(false) else playerSettingsStore.autoSkipRecapFlow
+        val autoSkipCredits = if (inRoom) flowOf(false) else playerSettingsStore.autoSkipCreditsFlow
+        // Keyed by the file, not the session, so a replan can't skip a range
+        // again that the viewer went back to watch.
+        val segmentKey = _uiState
+            .map { state -> "${state.contentId}:${state.versions.getOrNull(state.selectedVersionIndex)?.fileId}" }
+            .distinctUntilChanged()
         segmentObserverJob?.cancel()
         segmentObserverJob = segmentSkipController.observeSegmentPill(
             // A quick skip burst previews several targets before committing one.
             position = position.filter { quickSkipAccumulator.pending == null },
             markers = _uiState.map { it.markerTimeline }.distinctUntilChanged(),
-            playbackKey = playbackKey,
+            playbackKey = segmentKey,
             playbackActive = combine(
                 playbackActive,
                 introAutoSkipController.state,
@@ -3115,8 +3128,9 @@ class PlayerViewModel(
             ) { active, intro, upNext -> active && !intro.isVisible && !upNext },
             controlsVisible = skipPillControlsVisible,
             autoSkipRecap = autoSkipRecap,
+            autoSkipCredits = autoSkipCredits,
             allowAutoSkip = allowAutoSkip,
-            onSeek = { seekToSec -> seekWithoutViewerAction(seekToSec) },
+            onSeek = { seekToSec -> if (!showUpNextOverCredits(seekToSec)) seekWithoutViewerAction(seekToSec) },
         )
     }
 
@@ -4493,6 +4507,7 @@ class PlayerViewModel(
                     showUpNext = false,
                     isNextUpTransitioning = false,
                     upNextVideoEnded = false,
+                    upNextOverCredits = false,
                     upNextCountdownSeconds = null,
                 )
             }
@@ -5969,7 +5984,11 @@ class PlayerViewModel(
     fun continueUnattended(autoAdvances: Int) = autoPlayGuard.carryOver(autoAdvances)
 
     fun remoteTogglePlayPause() { onPlayPause() }
-    fun remoteSeek(positionSeconds: Double) { seekImmediate(positionSeconds) }
+    fun remoteSeek(positionSeconds: Double) {
+        // The fixed countdown over skipped credits would cut off what they went back to.
+        if (_uiState.value.showUpNext && _uiState.value.upNextOverCredits) dismissUpNext()
+        seekImmediate(positionSeconds)
+    }
     fun remoteStop(notice: UiText? = null) { _remoteStopRequests.tryEmit(notice) }
 
     /**
@@ -7601,6 +7620,24 @@ class PlayerViewModel(
         commitApproachingEnd(next, videoEnded)
     }
 
+    /**
+     * Skip Credits is about to jump to [skipToSeconds]. Credits that run to
+     * the end of the file leave nothing to seek to: with a next episode, Up
+     * Next opens now over the credits instead. False when the caller should
+     * seek, which at the end finishes the item.
+     */
+    private fun showUpNextOverCredits(skipToSeconds: Double): Boolean {
+        val state = _uiState.value
+        if (state.duration <= 0.0 || skipToSeconds < state.duration - CREDITS_TO_END_TOLERANCE_SECONDS) return false
+        // A shuffle picks its next title when the file ends, and a card the
+        // viewer already dismissed comes back only then.
+        if (shufflePlayback != null || nextUpTransitionGate.isActive || autoAdvanceHandled) return false
+        val next = state.nextEpisode ?: return false
+        if (skipAutomaticNextUp(videoEnded = false)) return false
+        commitApproachingEnd(next, videoEnded = false, overCredits = true)
+        return true
+    }
+
     private fun skipAutomaticNextUp(videoEnded: Boolean): Boolean {
         if (shufflePlayback != null) return false
         val contentType = _uiState.value.contentType
@@ -7614,7 +7651,7 @@ class PlayerViewModel(
         return true
     }
 
-    private fun commitApproachingEnd(next: NextEpisodeInfo, videoEnded: Boolean) {
+    private fun commitApproachingEnd(next: NextEpisodeInfo, videoEnded: Boolean, overCredits: Boolean = false) {
         // The next episode may have resolved after the end event.
         if (skipAutomaticNextUp(videoEnded)) return
         autoAdvanceHandled = true
@@ -7628,18 +7665,23 @@ class PlayerViewModel(
             it.copy(
                 showUpNext = true,
                 upNextVideoEnded = videoEnded,
-                upNextCountdownSeconds = if (autoCountdown) it.upNextCountdownStart(videoEnded) else null,
-            )
+                upNextOverCredits = overCredits,
+            ).withUpNextCountdown(running = autoCountdown)
         }
         if (autoCountdown) startUpNextCountdown()
     }
 
-    /**
-     * Where a countdown starts. Before the end it is the remaining playback
-     * time (see [startUpNextCountdown]); only at the end is it a fixed wait.
-     */
-    private fun PlayerUiState.upNextCountdownStart(videoEnded: Boolean): Int =
-        if (videoEnded) UP_NEXT_COUNTDOWN_SECONDS else kotlin.math.ceil((duration - position).coerceAtLeast(0.0)).toInt()
+    /** The countdown is a fixed wait at the end or over skipped credits, else the playback time left. */
+    private val PlayerUiState.upNextOnWallClock: Boolean get() = upNextVideoEnded || upNextOverCredits
+
+    /** The state a countdown starts from (see [startUpNextCountdown]). */
+    private fun PlayerUiState.withUpNextCountdown(running: Boolean): PlayerUiState = copy(
+        upNextCountdownSeconds = when {
+            !running -> null
+            upNextOnWallClock -> UP_NEXT_COUNTDOWN_SECONDS
+            else -> kotlin.math.ceil((duration - position).coerceAtLeast(0.0)).toInt()
+        },
+    )
 
     /** Auto-play was turned on: start the countdown if Up Next is showing something to play. */
     private fun startUpNextCountdownOnCard() {
@@ -7647,7 +7689,7 @@ class PlayerViewModel(
         if (!state.showUpNext || state.nextEpisode == null || upNextCountdownJob?.isActive == true) return
         if (remoteTransportSuppressed || nextUpTransitionGate.isActive || shuffleAdvanceJob?.isActive == true) return
         if (autoPlayGuard.shouldGate()) return
-        _uiState.update { it.copy(upNextCountdownSeconds = it.upNextCountdownStart(it.upNextVideoEnded)) }
+        _uiState.update { it.withUpNextCountdown(running = true) }
         startUpNextCountdown()
     }
 
@@ -7665,14 +7707,36 @@ class PlayerViewModel(
             //  - Card committed AT the end (STATE_ENDED with no earlier crossing):
             //    there is no playback left to anchor to, so a short wall-clock
             //    countdown gives the user a window to cancel before auto-play.
-            val startedAtEnd = _uiState.value.upNextVideoEnded
+            //    Credits the viewer skips count the same way: waiting out the
+            //    playback time left would play them after all.
+            var onWallClock = _uiState.value.upNextOnWallClock
             var wallRemaining = UP_NEXT_COUNTDOWN_SECONDS
+            var lastPosition = _uiState.value.position
             while (true) {
                 delay(1_000)
                 val state = _uiState.value
                 // Bail if something dismissed the card underneath us.
                 if (!state.showUpNext) return@launch
-                val remaining = if (startedAtEnd) {
+                // Another screen joined: a group skips nothing on its own, and moving
+                // on early here would take every screen along. Count the playback left.
+                if (state.upNextOverCredits && !state.upNextVideoEnded &&
+                    remoteDevices?.allowsAutomaticSkip(state.sessionId) == false
+                ) {
+                    onWallClock = false
+                    lastPosition = state.position
+                    _uiState.update { it.copy(upNextOverCredits = false).withUpNextCountdown(running = true) }
+                    continue
+                }
+                // The notification, lock screen and headset rewind the player itself,
+                // so only the position tells. A seek may settle a little early.
+                if (state.upNextOverCredits && state.position < lastPosition - 1.0) {
+                    dismissUpNext()
+                    continue
+                }
+                lastPosition = state.position
+                // Over credits that still have time left, a pause holds the clock.
+                if (state.upNextOverCredits && !state.upNextVideoEnded && !state.isPlaying) continue
+                val remaining = if (onWallClock) {
                     wallRemaining -= 1
                     wallRemaining.coerceAtLeast(0)
                 } else {
@@ -7683,7 +7747,7 @@ class PlayerViewModel(
                 }
                 if (!_uiState.value.showUpNext) return@launch
                 val playbackEnded =
-                    if (startedAtEnd) wallRemaining <= 0 else _uiState.value.upNextVideoEnded
+                    if (onWallClock) wallRemaining <= 0 else _uiState.value.upNextVideoEnded
                 if (!playbackEnded) continue
                 // Unattended countdown-expiry advance: increment the pass-out streak
                 // so a long unattended binge eventually trips the gate. An explicit
@@ -7708,6 +7772,7 @@ class PlayerViewModel(
     fun dismissUpNext() {
         if (nextUpTransitionGate.isActive) return
         autoAdvanceHandled = true
+        segmentSkipController.keepCurrentRange()
         upNextCountdownJob?.cancel()
         upNextCountdownJob = null
         _uiState.update { it.copy(showUpNext = false, upNextCountdownSeconds = null) }
@@ -7851,12 +7916,12 @@ class PlayerViewModel(
                 shuffle = it.shuffle?.copy(scopeLabel = shuffle.scopeLabel ?: it.shuffle.scopeLabel),
             )
         }
-        val countingDownAtEnd = upNextCountdownJob?.isActive == true && _uiState.value.upNextVideoEnded
+        val countingDownOnClock = upNextCountdownJob?.isActive == true && _uiState.value.upNextOnWallClock
         when {
             info == null -> cancelUpNextCountdown()
             // A different pick, such as Pick Another, gets the full countdown
             // rather than whatever was left of the previous one.
-            previous != null && previous.contentId != info.contentId && countingDownAtEnd -> {
+            previous != null && previous.contentId != info.contentId && countingDownOnClock -> {
                 _uiState.update { it.copy(upNextCountdownSeconds = UP_NEXT_COUNTDOWN_SECONDS) }
                 startUpNextCountdown()
             }
@@ -8640,6 +8705,7 @@ class PlayerViewModel(
                 showUpNext = it.showUpNext && preservesNextUp,
                 isNextUpTransitioning = preservesNextUp,
                 upNextVideoEnded = it.upNextVideoEnded && preservesNextUp,
+                upNextOverCredits = false,
                 upNextCountdownSeconds = null,
                 preferredAudioLanguage = null,
                 preferredTextLanguage = null,
