@@ -141,7 +141,6 @@ import org.siloserver.silo.model.catalog.isEpisodeDescriptionTranslating
 import org.siloserver.silo.model.catalog.hasMachineTranslatedOverview
 import org.siloserver.silo.model.catalog.EpisodeRange
 import org.siloserver.silo.model.catalog.pendingEpisodeTranslationLanguage
-import org.siloserver.silo.model.audiobook.AudiobookNarration
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -854,7 +853,6 @@ private fun TvDetailContent(
         }
     }
     val audiobookSeries = detail.audiobook?.series
-    val audiobookOtherNarrations = detail.audiobook?.otherNarrations.orEmpty()
     val audiobookAlsoByAuthor = detail.audiobook?.related?.alsoByAuthor.orEmpty()
     val audiobookRelated = detail.audiobook?.related?.similar.orEmpty()
     val audiobookFallbackRelated = remember(isAudiobook, audiobookRelated, state.moreLikeThis) {
@@ -1459,16 +1457,6 @@ private fun TvDetailContent(
                                 items = audiobookSeries.entries,
                                 onItemDetail = onItemDetail,
                                 upFocusRequester = playFocus,
-                                onDirectionUp = returnToHero,
-                                modifier = Modifier.padding(horizontal = Spacing.safeArea),
-                            )
-                        }
-
-                        if (isAudiobook && audiobookOtherNarrations.isNotEmpty()) {
-                            TvAudiobookNarrationsSection(
-                                narrations = audiobookOtherNarrations,
-                                onNarrationSelected = { narration -> onItemDetail(narration.contentId) },
-                                firstRowUpFocusRequester = playFocus,
                                 onDirectionUp = returnToHero,
                                 modifier = Modifier.padding(horizontal = Spacing.safeArea),
                             )
@@ -3310,34 +3298,6 @@ private fun TvAudiobookAboutSection(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun TvAudiobookNarrationsSection(
-    narrations: List<AudiobookNarration>,
-    onNarrationSelected: (AudiobookNarration) -> Unit,
-    firstRowUpFocusRequester: FocusRequester?,
-    onDirectionUp: (() -> Boolean)?,
-    modifier: Modifier = Modifier,
-) {
-    Column(
-        modifier = modifier.widthIn(max = 720.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        TvDetailSectionHeader(title = stringResource(CommonR.string.detail_audiobook_alternateNarrations))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            narrations.forEachIndexed { index, narration ->
-                TvAudiobookDetailActionRow(
-                    title = narration.title,
-                    subtitle = narration.narrators.joinToString(", ").takeIf { it.isNotBlank() },
-                    trailing = narration.year?.takeIf { it > 0 }?.let { LocaleFormat.integer(it, currentNumberLocale()) },
-                    onClick = { onNarrationSelected(narration) },
-                    upFocusRequester = if (index == 0) firstRowUpFocusRequester else null,
-                    onDirectionUp = if (index == 0) onDirectionUp else null,
-                )
             }
         }
     }

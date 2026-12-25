@@ -22,12 +22,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -87,7 +85,6 @@ import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrol
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.eligibleResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
-import org.siloserver.silo.model.audiobook.AudiobookNarration
 import org.siloserver.silo.model.catalog.CastMember
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -132,7 +129,7 @@ fun AudiobookDetailContent(
     onWatchlistClick: () -> Unit,
     onToggleFinished: () -> Unit = {},
     onPersonClick: (String) -> Unit = {},
-    /** Opens another book: a series entry, another narration, or a related title. */
+    /** Opens another book: a series entry or a related title. */
     onItemClick: (String) -> Unit = {},
     onDownloadClick: (() -> Unit)? = null,
     downloadOffer: DetailDownloadOffer = DetailDownloadOffer.Available,
@@ -177,7 +174,6 @@ fun AudiobookDetailContent(
         }.sortedBy { it.startSeconds }
     }
     val parts = timeline?.tracks.orEmpty().takeIf { timeline?.isSingle == false }.orEmpty()
-    val otherNarrations = meta?.otherNarrations.orEmpty().filter { it.title.isNotBlank() }
     val credits = remember(detail, resources) { creditMembers(resources, detail) }
 
     val hasBackdrop = !detail.backdropUrl.isNullOrBlank()
@@ -330,16 +326,6 @@ fun AudiobookDetailContent(
                                 onPlayFromStartClick()
                             },
                         )
-                        otherNarrations.forEach { narration ->
-                            SiloDropdownMenuItem(
-                                text = { Text(narrationLabel(narration)) },
-                                leadingIcon = { Icon(Icons.Filled.RecordVoiceOver, contentDescription = null) },
-                                onClick = {
-                                    dismiss()
-                                    onItemClick(narration.contentId)
-                                },
-                            )
-                        }
                     },
                 )
             }
@@ -391,23 +377,6 @@ fun AudiobookDetailContent(
                     items = series.entries,
                     onSelect = onItemClick,
                 )
-            }
-        }
-
-        if (otherNarrations.isNotEmpty()) {
-            item(contentType = "audiobook-narrations") {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    SectionHeader(title = stringResource(CommonR.string.audiobook_detail_otherNarrations))
-                    Column(modifier = Modifier.padding(horizontal = SafePadding)) {
-                        otherNarrations.forEachIndexed { index, narration ->
-                            NarrationRow(
-                                narration = narration,
-                                showsDivider = index > 0,
-                                onClick = { onItemClick(narration.contentId) },
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -608,45 +577,6 @@ private fun TimelineRow(
 }
 
 @Composable
-private fun NarrationRow(narration: AudiobookNarration, showsDivider: Boolean, onClick: () -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        if (showsDivider) RowDivider()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(13.dp),
-        ) {
-            GlyphCircle { Icon(Icons.Filled.RecordVoiceOver, contentDescription = null, modifier = Modifier.size(14.dp)) }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = narrationLabel(narration),
-                    fontSize = 15.sp,
-                    color = SiloOnSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                narration.year?.let { year ->
-                    Text(
-                        text = LocaleFormat.integer(year, currentNumberLocale()),
-                        fontSize = 13.sp,
-                        color = SiloOnSurface.copy(alpha = 0.6f),
-                    )
-                }
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                contentDescription = null,
-                tint = SiloOnSurface.copy(alpha = 0.4f),
-                modifier = Modifier.size(18.dp),
-            )
-        }
-    }
-}
-
-@Composable
 private fun GlyphCircle(icon: @Composable () -> Unit) {
     Box(
         modifier = Modifier
@@ -796,9 +726,6 @@ private fun moreByAuthorTitle(detail: ItemDetail): String {
         stringResource(CommonR.string.detail_audiobook_moreByTheseAuthors)
     }
 }
-
-private fun narrationLabel(narration: AudiobookNarration): String =
-    narration.narrators.filter { it.isNotBlank() }.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: narration.title
 
 /** Part row label: the file name when present, else "Part {index}", as Apple's `partTitle`. */
 @Composable

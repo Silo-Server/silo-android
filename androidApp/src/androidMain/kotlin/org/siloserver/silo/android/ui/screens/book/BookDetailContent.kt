@@ -49,6 +49,7 @@ import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.ui.components.DefaultArtworkKind
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.book.BookFormat
+import org.siloserver.silo.model.book.edition
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.ebook.bookFormatFromEbookVersion
@@ -137,7 +138,6 @@ fun BookDetailContent(
     onOpenExternalClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val meta = detail.book
     val ebook = detail.ebook
     val selectedVersion = detail.versions.getOrNull(selectedVersionIndex)
     val canDownloadSelectedVersion = selectedVersion?.isSupportedEbookVersion() == true && onDownloadClick != null
@@ -149,10 +149,9 @@ fun BookDetailContent(
         canOpenExternal = onOpenExternalClick != null,
     )
     val format = selectedVersion?.bookFormatFromEbookVersion()
-        ?: meta?.formatEnum()
         ?: BookFormat.Unknown
-    val author = ebook?.authorNames ?: meta?.author
-    val publisher = ebook?.publisher ?: meta?.publisher
+    val author = ebook?.authorNames
+    val publisher = ebook?.publisher
     // Clear the status bar / camera cutout so the cover + title aren't tucked
     // under it (matches the audiobook detail).
     val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -226,7 +225,7 @@ fun BookDetailContent(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     FormatBadge(format)
-                    meta?.pageCount?.let {
+                    detail.edition(detail.contentId)?.pageCount?.let {
                         Text(
                             "· " + pluralStringResource(CommonR.plurals.reader_book_pageCount, it, it, LocaleFormat.integer(it)),
                             style = MaterialTheme.typography.labelMedium,

@@ -87,7 +87,7 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSurface
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.ui.components.avatarRef
-import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.book.openTarget
 import org.siloserver.silo.model.profile.Profile
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
@@ -443,11 +443,13 @@ fun HomeScreen(
                                         // has no callback reaching Route.AudiobookPlayer (that
                                         // route needs a fileId SectionItem doesn't carry), so
                                         // send audiobooks to their detail page, which dispatches
-                                        // audiobook playback correctly.
-                                        if (isAudiobookItemType(item.type)) {
-                                            onItemClick(item.contentId, libraryId)
+                                        // audiobook playback correctly. So do books, whose
+                                        // own ID must never reach a player.
+                                        val target = item.openTarget
+                                        if (target?.isVideo == true) {
+                                            onPlayClick(target.contentId, item.positionSeconds, libraryId)
                                         } else {
-                                            onPlayClick(item.contentId, item.positionSeconds, libraryId)
+                                            onItemClick(item.contentId, libraryId)
                                         }
                                     },
                                     onSetWatched = viewModel::setWatched,

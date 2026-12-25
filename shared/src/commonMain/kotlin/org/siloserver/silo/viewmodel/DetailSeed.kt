@@ -3,6 +3,7 @@ package org.siloserver.silo.viewmodel
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
 import org.siloserver.silo.model.catalog.isEpisodeItemType
 import org.siloserver.silo.model.section.SectionItem
@@ -161,7 +162,7 @@ private fun seedType(cardType: String): String? {
     val type = cardType.trim().lowercase()
     return when {
         type == "movie" || type == "series" -> type
-        isAudiobookItemType(type) || isBookLikeItemType(type) -> type
+        isBookItemType(type) || isAudiobookItemType(type) || isBookLikeItemType(type) -> type
         else -> null
     }
 }

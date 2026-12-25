@@ -10,7 +10,7 @@ import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.model.catalog.CatalogQueryGroup
 import org.siloserver.silo.model.catalog.CatalogResponse
-import org.siloserver.silo.model.catalog.AudiobookGroupsResponse
+import org.siloserver.silo.model.catalog.BookGroupsResponse
 import org.siloserver.silo.model.catalog.EpisodesResponse
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -308,8 +308,8 @@ class CatalogRepository(
             collectionId = collectionId,
         )
 
-    /** Groups audiobook libraries by author, narrator, or series for book-native browsing. */
-    suspend fun getAudiobookGroups(
+    /** The authors, narrators or series of a books library, each counting its books. */
+    suspend fun getBookGroups(
         libraryId: Int,
         groupBy: String,
         sort: String = "name",
@@ -317,8 +317,8 @@ class CatalogRepository(
         limit: Int? = null,
         query: String? = null,
         includeTotal: Boolean? = null,
-    ): ApiResult<AudiobookGroupsResponse> =
-        catalogApi.getAudiobookGroups(
+    ): ApiResult<BookGroupsResponse> =
+        catalogApi.getBookGroups(
             libraryId = libraryId,
             groupBy = groupBy,
             sort = sort,

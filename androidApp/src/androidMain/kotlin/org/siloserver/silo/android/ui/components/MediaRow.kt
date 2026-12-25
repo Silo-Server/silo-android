@@ -38,7 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.PlayArrow
 import org.siloserver.silo.model.catalog.cardYears
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
-import org.siloserver.silo.model.catalog.isBookLikeItemType
+import org.siloserver.silo.model.book.openTarget
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -119,7 +119,8 @@ fun MediaRow(
     items: List<SectionItem>,
     onItemClick: (String) -> Unit,
     /** Direct-resume action for the backdrop card's center play glyph;
-     *  null keeps the glyph decorative. Never applied to book items. */
+     *  null keeps the glyph decorative. Never applied to an ebook, or to a
+     *  book that names no edition to open. */
     onItemPlay: ((SectionItem) -> Unit)? = null,
     /** Opens the row's full page: the title gains a chevron and the row ends
      *  with an "Explore all" card. Null shows neither. */
@@ -176,7 +177,7 @@ fun MediaRow(
                 backdropUrl = imageUrl,
                 backdropThumbhash = imageThumbhash,
                 overlay = OverlayDataExtractor.fromSectionItem(item),
-                isBook = isBookLikeItemType(item.type),
+                isBook = item.openTarget?.isReading ?: true,
                 contentType = "${cardStyle.name}:${item.type}",
                 hidesArtwork = hidesEpisodeArtwork(item, spoilerPrefs),
             )

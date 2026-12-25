@@ -16,6 +16,7 @@ import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.repository.SectionRepository
 import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.withMembership
+import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.repository.port.NoOpHomeCachePort
@@ -127,7 +128,7 @@ class HomeViewModel(
         actions.values.filter { it.baseline != null && it.baseline !in state.membershipReadWitnesses && mediaActions.memberships.current(it.intent) }.forEach { action ->
             val kind = action.intent.key.kind
             val present = action.baseline!!.present
-            sections = sections.mapItem(action.intent.key.itemId) {
+            sections = sections.mapItems({ it.stateId == action.intent.key.itemId }) {
                 it.copy(userState = (it.userState ?: MediaItemUserState()).withMembership(kind, present))
             }
             // A title the server marked leaves the rows that suggest it at once.
@@ -403,7 +404,7 @@ class HomeViewModel(
      * an offline replay never makes the visible resume point move backwards.
      */
     private suspend fun overlayLocalState(sections: List<ResolvedSection>, readAtMs: Long): List<ResolvedSection> {
-        val ids = sections.flatMap { section -> section.items.map { it.contentId } }.distinct()
+        val ids = sections.flatMap { section -> section.items.flatMap { it.localStateIds() } }.distinct()
         if (ids.isEmpty()) return sections
         return applyLocalStateOverlay(
             sections = sections,
@@ -593,7 +594,7 @@ class HomeViewModel(
         val writeIntent = mediaActions.beginWatched(itemId, watched)
         val generation = fetchGeneration
         val previous = _uiState.value.sections
-        _uiState.update { state -> state.copy(sections = state.sections.mapItem(itemId) { it.withPlayed(watched) }) }
+        _uiState.update { state -> state.copy(sections = state.sections.mapItems({ it.contentId == itemId }) { it.withPlayed(watched) }) }
         viewModelScope.launch {
             val result = mediaActions.performPersonalWrite(writeIntent)
             if (!mediaActions.isCurrent(writeIntent)) return@launch
@@ -715,7 +716,7 @@ internal fun List<ResolvedSection>.removingFromProgressRows(isRemoved: (SectionI
 internal fun List<ResolvedSection>.removingNotInterested(contentId: String): List<ResolvedSection> =
     mapNotNull { section ->
         if (section.sectionType.lowercase() !in NotInterested.hidingSectionTypes) return@mapNotNull section
-        section.withRemainingCards(section.items.filterNot { it.contentId == contentId })
+        section.withRemainingCards(section.items.filterNot { it.stateId == contentId })
     }
 
 internal fun ResolvedSection.withRemainingCards(kept: List<SectionItem>): ResolvedSection? {
@@ -733,14 +734,14 @@ private fun List<ResolvedSection>.duplicateSectionKeyCount(): Int =
 private fun List<ResolvedSection>.duplicateItemRowCount(): Int =
     count { section -> section.items.size != section.items.distinctBy(SectionItem::contentId).size }
 
-private fun List<ResolvedSection>.mapItem(
-    itemId: String,
+private fun List<ResolvedSection>.mapItems(
+    matches: (SectionItem) -> Boolean,
     transform: (SectionItem) -> SectionItem,
 ): List<ResolvedSection> = map { section ->
-    if (section.items.none { it.contentId == itemId }) section
-    else section.copy(items = section.items.map { if (it.contentId == itemId) transform(it) else it })
+    if (section.items.none(matches)) section
+    else section.copy(items = section.items.map { if (matches(it)) transform(it) else it })
 }
 
 /** Watched and unwatched both reset resume progress, as the server does. */
 private fun SectionItem.withPlayed(played: Boolean): SectionItem =
-    copy(userState = (userState ?: MediaItemUserState()).withPlayed(played), positionSeconds = 0.0)
+    copy(userState = (userState ?: MediaItemUserState()).withPlayed(played), positionSeconds = 0.0, book = book?.copy(progressRatio = null))

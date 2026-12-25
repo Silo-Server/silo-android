@@ -1,5 +1,7 @@
 package org.siloserver.silo.viewmodel
 
+import org.siloserver.silo.model.book.openTarget
+import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.model.catalog.EpisodeListItem
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.LeafItemUserData
@@ -21,14 +23,28 @@ fun applyLocalStateOverlay(
     return sections.map { section ->
         section.copy(
             items = section.items.map { item ->
-                val state = contentStates[item.contentId]
-                val progress = progressStates[item.contentId]
+                val state = item.localContentState(contentStates)
+                val progress = progressStates[item.progressId]
                 item
                     .withLocalContentState(state, readAtMs)
                     .let { applyLocalPlaybackProgress(it, progress) }
             },
         )
     }
+}
+
+/** Every ID this card's local state can be kept under; see model/book/BookIds.kt. */
+fun SectionItem.localStateIds(): List<String> = listOf(contentId, stateId, progressId).distinct()
+
+/** Progress belongs to what opens: for a book, its edition. */
+private val SectionItem.progressId: String get() = openTarget?.contentId ?: contentId
+
+/** The watched mark of the card itself, and the favorite of the title it stands for. */
+private fun SectionItem.localContentState(states: Map<String, LocalContentState>): LocalContentState? {
+    val own = states[contentId]
+    if (stateId == contentId) return own
+    val title = states[stateId]
+    return if (own == null) title?.copy(watched = null) else own.copy(favorite = title?.favorite)
 }
 
 // Local progress is a downloaded playback position still waiting to reach the
@@ -40,9 +56,15 @@ fun applyLocalPlaybackProgress(
     progress: LocalPlaybackProgress?,
 ): SectionItem {
     val local = progress ?: return item
+    val duration = local.durationSeconds ?: item.durationSeconds
     return item.copy(
         positionSeconds = local.positionSeconds,
-        durationSeconds = local.durationSeconds ?: item.durationSeconds,
+        durationSeconds = duration,
+        book = item.book?.let { book ->
+            val length = duration ?: book.durationSeconds?.toDouble()
+            if (length == null || length <= 0) book
+            else book.copy(progressRatio = (local.positionSeconds / length).coerceIn(0.0, 1.0))
+        },
     )
 }
 

@@ -11,7 +11,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import org.siloserver.silo.model.catalog.AudiobookGroup
+import org.siloserver.silo.model.catalog.BookGroup
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogBoxSet
 import org.siloserver.silo.model.catalog.CatalogBoxSetDetail
@@ -85,7 +85,6 @@ class CatalogV2Api(
                 parameter("q", query.q)
                 parameter("name_prefix", query.namePrefix)
                 parameter("match", query.match)
-                parameter("group", query.group)
                 parameter("query_limit", query.queryLimit)
                 parameter("skip_total", query.skipTotal)
                 parameter("limit", query.limit)
@@ -130,18 +129,18 @@ class CatalogV2Api(
         return if (result is ApiResult.Error && result.code in LETTERS_UNSUPPORTED_STATUSES) ApiResult.Success(null) else result
     }
 
-    suspend fun audiobookGroups(
+    suspend fun bookGroups(
         libraryId: String, groupBy: String, sort: String = "name", q: String? = null,
         limit: Int = 50, skipTotal: Boolean = false, continuation: CatalogContinuationV2? = null,
-    ): ApiResult<CatalogPageV2<AudiobookGroup>> {
+    ): ApiResult<CatalogPageV2<BookGroup>> {
         if (limit !in 1..100) return invalid("Page size must be between 1 and 100.")
         val params = linkedMapOf("library_id" to libraryId, "group_by" to groupBy, "sort" to sort,
             "q" to q, "limit" to limit.toString(), "skip_total" to skipTotal.toString())
-        val key = "GET/catalog/audiobook-groups:${SiloJson.encodeToString(params)}"
+        val key = "GET/catalog/book-groups:${SiloJson.encodeToString(params)}"
         val scope = continuation?.scope ?: tokenManager?.snapshotCurrentScope()
         if (continuation != null && continuation.requestKey != key) return invalid("The query changed. Reload from the first page.")
-        val result = ownedV2Call<AudiobookGroupsWireV2, AudiobookGroupsWireV2>(gate, tokenManager, scope, OwnerPolicy.IDENTITY, null, { _ ->
-            client.get("/api/v2/catalog/audiobook-groups") {
+        val result = ownedV2Call<BookGroupsWireV2, BookGroupsWireV2>(gate, tokenManager, scope, OwnerPolicy.IDENTITY, null, { _ ->
+            client.get("/api/v2/catalog/book-groups") {
                 scope?.let { authScope(it) }
                 params.forEach { (name, value) -> parameter(name, value) }
                 continuation?.let { parameter("cursor", it.cursor) }

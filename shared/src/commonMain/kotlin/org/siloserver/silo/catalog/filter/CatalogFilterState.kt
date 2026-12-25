@@ -13,7 +13,12 @@ import org.siloserver.silo.model.catalog.CatalogQueryRule
  * authoritative and the wire contract is pinned against silo-server's
  * catalog_parser.go.
  */
-enum class BrowseFacetMediaType { Video, Audiobook }
+enum class BrowseFacetMediaType {
+    Video,
+    /** Books with or without an ebook: they have narrators. */
+    Audiobook,
+    Ebook,
+}
 
 /**
  * One filter dimension. [WatchStatus] is single-select; everything else is
@@ -52,6 +57,7 @@ enum class CatalogFacet(val label: String) {
             BrowseFacetMediaType.Audiobook -> listOf(
                 Genre, Author, Narrator, SeriesName, Decade, WatchStatus,
             )
+            BrowseFacetMediaType.Ebook -> listOf(Genre, Author, SeriesName, Decade, WatchStatus)
         }
 
         /** iOS `CatalogFacets.decadeLadder`. */

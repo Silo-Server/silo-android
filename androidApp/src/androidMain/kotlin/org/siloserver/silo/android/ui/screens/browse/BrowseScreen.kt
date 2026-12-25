@@ -341,6 +341,8 @@ internal fun browseSortRelevance(
     org.siloserver.silo.catalog.filter.BrowseFacetMediaType.Video -> CatalogSortRelevance.Any
     org.siloserver.silo.catalog.filter.BrowseFacetMediaType.Audiobook ->
         CatalogSortRelevance.Only(CatalogSortScope.Audiobook)
+    org.siloserver.silo.catalog.filter.BrowseFacetMediaType.Ebook ->
+        CatalogSortRelevance.Only(CatalogSortScope.Ebook)
 }
 
 /** Sort fields per media type, in the web client's order. [current] stays listed while it is the active sort. */

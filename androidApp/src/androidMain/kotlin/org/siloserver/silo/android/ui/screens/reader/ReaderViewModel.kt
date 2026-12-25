@@ -155,7 +155,7 @@ class ReaderViewModel(
                             it.copy(
                                 isLoading = false,
                                 title = d.title,
-                                author = d.ebook?.authorNames ?: d.book?.author,
+                                author = d.ebook?.authorNames,
                                 error = ReaderErrors.NO_SUPPORTED_FILE,
                             )
                         }
@@ -202,7 +202,7 @@ class ReaderViewModel(
                         it.copy(
                             isLoading = false,
                             title = d.title,
-                            author = d.ebook?.authorNames ?: d.book?.author,
+                            author = d.ebook?.authorNames,
                             format = format,
                             readMode = target.support.readMode,
                             formatDisplayName = target.support.displayName,
@@ -211,7 +211,6 @@ class ReaderViewModel(
                             localUri = offlineMedia?.uriString,
                             localDisplayName = offlineMedia?.displayName ?: version.fileName,
                             fileId = version.fileId,
-                            pageCount = d.book?.pageCount,
                             capabilities = ReaderCapabilities.forFormat(format),
                             currentPage = readerState.currentPage ?: it.currentPage,
                             progressLocation = readerState.progressLocation,

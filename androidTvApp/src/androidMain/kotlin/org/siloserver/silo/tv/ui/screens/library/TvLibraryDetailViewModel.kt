@@ -15,7 +15,7 @@ import org.siloserver.silo.common.catalog.labelRes
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.settings.BrowsePrefsStore
 import org.siloserver.silo.domain.MediaActionsCoordinator
-import org.siloserver.silo.model.catalog.AudiobookGroup
+import org.siloserver.silo.model.catalog.BookGroup
 import org.siloserver.silo.model.catalog.MediaItemUserState
 import org.siloserver.silo.model.catalog.isEpisodeItemType
 import org.siloserver.silo.model.catalog.BrowseItem
@@ -273,13 +273,13 @@ class TvLibraryDetailViewModel(
         /** A later Browse page failed; the titles stay and paging can be retried. */
         val browseLoadMoreError: UiText? = null,
         val browseFilter: TvLibraryBrowseFilter = TvLibraryBrowseFilter(),
-        val audiobookGroups: List<AudiobookGroup> = emptyList(),
+        val audiobookGroups: List<BookGroup> = emptyList(),
         val audiobookGroupsHasMore: Boolean = false,
         val audiobookGroupsLoading: Boolean = false,
         val audiobookGroupsLoadingMore: Boolean = false,
         val audiobookGroupsError: UiText? = null,
         val audiobookGroupsLoadMoreError: UiText? = null,
-        val selectedAudiobookGroup: AudiobookGroup? = null,
+        val selectedAudiobookGroup: BookGroup? = null,
         val collections: List<LibraryCollection> = emptyList(),
         val collectionSections: List<TvCollectionSection> = emptyList(),
         val collectionsLoading: Boolean = false,
@@ -480,7 +480,7 @@ class TvLibraryDetailViewModel(
         loadAudiobookGroups(groupBy = groupBy, reset = audiobookContinuation == null)
     }
 
-    fun onAudiobookGroupSelected(group: AudiobookGroup) {
+    fun onAudiobookGroupSelected(group: BookGroup) {
         val field = _uiState.value.selectedTab.audiobookCatalogField ?: return
         val queryGroup = CatalogQueryGroup(
             match = "all",
@@ -1039,7 +1039,7 @@ class TvLibraryDetailViewModel(
             }
 
             when (
-                val result = catalogRepository.getAudiobookGroups(
+                val result = catalogRepository.getBookGroups(
                     libraryId = libraryId,
                     groupBy = groupBy,
                     sort = "name",

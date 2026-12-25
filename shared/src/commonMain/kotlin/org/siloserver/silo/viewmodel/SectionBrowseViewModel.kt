@@ -83,7 +83,7 @@ class SectionBrowseViewModel(
     }
 
     private fun keep(item: BrowseItem) =
-        matchesLibraryMediaScope(item.type, args.mediaScope) && itemFilter(item)
+        item.matchesLibraryMediaScope(args.mediaScope) && itemFilter(item)
 
     private fun load(reset: Boolean, keepTitles: Boolean = false) {
         if (reset) {

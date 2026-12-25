@@ -75,7 +75,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import org.siloserver.silo.common.ui.components.ThumbhashImage
-import org.siloserver.silo.model.catalog.AudiobookGroup
+import org.siloserver.silo.model.catalog.BookGroup
 import org.siloserver.silo.tv.ui.components.TvAlphabetRail
 import org.siloserver.silo.tv.ui.components.TvCardWidth
 import org.siloserver.silo.tv.ui.components.TvCatalogEmptyState
@@ -875,7 +875,7 @@ private fun AudiobookGroupsTab(
     state: TvLibraryDetailViewModel.UiState,
     /** What the grid says when there are no groups, e.g. no audiobook authors. */
     @StringRes emptyMessage: Int,
-    onGroupClick: (AudiobookGroup) -> Unit,
+    onGroupClick: (BookGroup) -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
     onInitialContentFocus: () -> Unit,
@@ -999,7 +999,7 @@ private fun AudiobookGroupsTab(
 @Composable
 private fun AudiobookGroupDrillInHeader(
     tab: TvLibraryTab,
-    group: AudiobookGroup,
+    group: BookGroup,
     onClear: () -> Unit,
 ) {
     Row(
@@ -1040,7 +1040,7 @@ private fun AudiobookGroupDrillInHeader(
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun TvAudiobookGroupCard(
-    group: AudiobookGroup,
+    group: BookGroup,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
@@ -1331,7 +1331,7 @@ private fun CollectionsGroupHeader(name: String) {
 private val CollectionsGroupHeaderNudge = 10.dp
 
 @Composable
-private fun audiobookGroupSubtitle(group: AudiobookGroup): String? {
+private fun audiobookGroupSubtitle(group: BookGroup): String? {
     val parts = mutableListOf<String>()
     if (group.itemCount > 0) {
         parts += pluralStringResource(CommonR.plurals.library_audiobookGroup_books, group.itemCount, group.itemCount, LocaleFormat.integer(group.itemCount))

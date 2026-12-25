@@ -61,6 +61,7 @@ data class OverlaySummary(
 fun BrowseItem.withWatched(watched: Boolean): BrowseItem = copy(
     userState = (userState ?: MediaItemUserState()).withPlayed(watched),
     positionSeconds = 0.0,
+    book = book?.copy(progressRatio = null),
 )
 
 @Serializable
@@ -117,6 +118,14 @@ data class BrowseItem(
     @SerialName("machine_translated_fields") val machineTranslatedFields: List<String> = emptyList(),
     /** The box set a [BOX_SET_TYPE] search card stands for. */
     @SerialName("box_set") val boxSet: CatalogBoxSet? = null,
+    /** A book's edition to open; see model/book/BookIds.kt. */
+    @SerialName("play_content_id") val playContentId: String? = null,
+    /** An audiobook's or ebook's book. */
+    @SerialName("work_id") val workId: String? = null,
+    /** Present on a book. */
+    val book: org.siloserver.silo.model.book.BookCard? = null,
+    /** Up to three names in credit order, on books in catalog lists and search. */
+    val authors: List<String> = emptyList(),
 )
 
 @Serializable
@@ -169,8 +178,9 @@ data class CatalogQueryGroup(
     val rules: List<CatalogQueryRule> = emptyList(),
 )
 
+/** An author, narrator or series of a books library. It counts books. */
 @Serializable
-data class AudiobookGroup(
+data class BookGroup(
     val name: String,
     @SerialName("item_count") val itemCount: Int = 0,
     @SerialName("total_duration_seconds") val totalDurationSeconds: Long? = null,
@@ -180,11 +190,11 @@ data class AudiobookGroup(
 )
 
 @Serializable
-data class AudiobookGroupsResponse(
+data class BookGroupsResponse(
     val total: Int = 0,
     @SerialName("total_exact") val totalExact: Boolean? = null,
     @SerialName("has_more") val hasMore: Boolean = false,
-    val groups: List<AudiobookGroup> = emptyList(),
+    val groups: List<BookGroup> = emptyList(),
     @Transient val continuation: CatalogContinuationV2? = null,
 )
 
@@ -303,8 +313,8 @@ data class ItemDetail(
      *  server may stop returning it once a dedicated /api/v2/audiobooks
      *  endpoint lands; until then it rides on ItemDetail. */
     val audiobook: org.siloserver.silo.model.audiobook.AudiobookMetadata? = null,
-    /** Legacy fallback for older servers that emitted book-like metadata. */
-    val book: org.siloserver.silo.model.book.BookMetadata? = null,
+    /** Populated only when [type] is "book": its editions, people and related books. */
+    val book: org.siloserver.silo.model.book.BookDetail? = null,
     /** Populated only when [type] is "ebook" on current servers. */
     val ebook: org.siloserver.silo.model.ebook.EbookMetadata? = null,
     /** Remote provider trailers/teasers, pre-ordered by the server. */
@@ -318,6 +328,10 @@ data class ItemDetail(
      * predates themes or its theme lookup failed.
      */
     val themes: ThemeSelection? = null,
+    /** A book's edition that its main button opens; see model/book/BookIds.kt. */
+    @SerialName("play_content_id") val playContentId: String? = null,
+    /** An audiobook's or ebook's book. */
+    @SerialName("work_id") val workId: String? = null,
 ) {
     /** Formatted advisory age chip label (e.g., "Common Sense 13+"), or null if absent. */
     fun advisoryAgeBadgeLabel(): String? =

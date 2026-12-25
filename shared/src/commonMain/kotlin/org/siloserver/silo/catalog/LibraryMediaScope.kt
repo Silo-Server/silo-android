@@ -1,18 +1,32 @@
 package org.siloserver.silo.catalog
 
 import kotlinx.serialization.encodeToString
+import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.CatalogResponse
+import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.SiloJson
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 
-fun matchesLibraryMediaScope(type: String, scope: String?): Boolean = when (scope) {
+/**
+ * Whether a title belongs to what its library is narrowed to: a mixed
+ * library's `movie` or `series` side, or the `audiobook` or `ebook` format of a
+ * books library, where a book counts for each format it has ([bookFormats]).
+ */
+private fun matchesLibraryMediaScope(type: String, scope: String?, bookFormats: List<String>): Boolean = when (scope) {
     "movie" -> type.trim().lowercase() in setOf("movie", "movies", "film")
     "series" -> type.trim().lowercase() in setOf("series", "show", "shows", "tv", "episode")
+    "audiobook", "ebook" -> type.trim().lowercase() == scope || isBookItemType(type) && scope in bookFormats
     else -> true
 }
+
+fun SectionItem.matchesLibraryMediaScope(scope: String?): Boolean =
+    matchesLibraryMediaScope(type, scope, book?.formats.orEmpty())
+
+fun BrowseItem.matchesLibraryMediaScope(scope: String?): Boolean =
+    matchesLibraryMediaScope(type, scope, book?.formats.orEmpty())
 
 data class ScopedLibrarySection(
     val section: ResolvedSection,
@@ -32,7 +46,7 @@ suspend fun scopeLibrarySection(
 ): ScopedLibrarySection {
     // A row of collections has no titles to scope: its cards are collections.
     if (mediaScope == null || section.isCollectionRow) return ScopedLibrarySection(section)
-    val initial = section.items.filter { matchesLibraryMediaScope(it.type, mediaScope) }
+    val initial = section.items.filter { it.matchesLibraryMediaScope(mediaScope) }
     val target = (section.itemLimit.takeIf { it > 0 } ?: section.items.size.coerceAtLeast(20)).coerceAtMost(100)
     // An incomplete slice never learned how long the scoped list is, so it keeps the server's count
     // rather than claim its own cards are the whole list (which would drop a playback row's "Explore all").
@@ -56,7 +70,7 @@ suspend fun scopeLibrarySection(
     repeat(8) {
         when (val page = loadPage(continuation)) {
             is ApiResult.Success -> {
-                page.data.items.filter { matchesLibraryMediaScope(it.type, mediaScope) }.forEach { item ->
+                page.data.items.filter { it.matchesLibraryMediaScope(mediaScope) }.forEach { item ->
                     visible.putIfAbsent(item.contentId, originals[item.contentId]
                         ?: SiloJson.decodeFromString<SectionItem>(SiloJson.encodeToString(item)))
                 }

@@ -5,6 +5,10 @@ ref=main
 snapshot=committed
 api_major=2
 
+get_catalog_item_book and list_catalog_items_books come from commit
+f5c238e38499bf89246ba08527d0bc8f930c3ad9, which has the books contract. The next
+full re-vendor removes this exception.
+
 snapshot=uncommitted means the bodies were copied from a server checkout with
 uncommitted fixture changes on top of that commit, so the commit alone does
 not reproduce them. Re-vendor from a server commit that contains them before

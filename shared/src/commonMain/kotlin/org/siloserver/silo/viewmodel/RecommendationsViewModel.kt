@@ -14,6 +14,7 @@ import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.RecommendationRepository
 import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.withMembership
+import org.siloserver.silo.model.book.stateId
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -61,7 +62,7 @@ data class RecommendationMembershipRead(
             // Discover recommends every row. Libraries use Home's section types.
             val hide = discover || section.sectionType.lowercase() in NotInterested.hidingSectionTypes
             val cards = section.items.mapNotNull { item ->
-                val changed = changes[item.contentId].orEmpty()
+                val changed = changes[item.stateId].orEmpty()
                 val marked = changed.find { it.key.kind == MembershipPort.Kind.NOT_INTERESTED }?.present
                     ?: item.userState?.notInterested
                 when {
@@ -244,7 +245,7 @@ fun List<ResolvedSection>.withWatched(changes: List<Pair<String, Boolean>>): Lis
 
 private fun SectionItem.withWatched(watched: Boolean?): SectionItem =
     if (watched == null) this
-    else copy(userState = (userState ?: MediaItemUserState()).withPlayed(watched), positionSeconds = 0.0)
+    else copy(userState = (userState ?: MediaItemUserState()).withPlayed(watched), positionSeconds = 0.0, book = book?.copy(progressRatio = null))
 
 internal fun List<DiscoverRow>.toResolvedSections(): List<ResolvedSection> =
     map(DiscoverRow::toResolvedSection)

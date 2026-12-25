@@ -7,7 +7,6 @@ package org.siloserver.silo.model.catalog
  * model/navigation/MediaMode.kt.
  */
 private val bookLikeItemTypes = setOf(
-    "book",
     "ebook",
     "comic",
     "manga",
@@ -18,6 +17,14 @@ private fun normalizedItemType(type: String?): String? =
 
 fun isAudiobookItemType(type: String?): Boolean =
     normalizedItemType(type) == "audiobook"
+
+/**
+ * A book: one title whose audiobooks and ebooks are its editions, items of
+ * their own. It has no files, so it is neither an audiobook nor something to
+ * read, and its ID never goes to a player (model/book/BookIds.kt).
+ */
+fun isBookItemType(type: String?): Boolean =
+    normalizedItemType(type) == "book"
 
 fun isEpisodeItemType(type: String?): Boolean =
     normalizedItemType(type) == "episode"
@@ -35,6 +42,7 @@ private val tvItemTypes = setOf(
 fun isTvItemType(type: String?): Boolean =
     normalizedItemType(type) in tvItemTypes
 
+/** Something the reader opens. A book is not: its ebook edition is. */
 fun isBookLikeItemType(type: String?): Boolean =
     normalizedItemType(type) in bookLikeItemTypes
 
@@ -44,6 +52,8 @@ fun isBookLikeItemType(type: String?): Boolean =
  * [isBookLikeItemType], which takes the singular catalog types.
  */
 private val bookDisplayTypes = bookLikeItemTypes + setOf(
+    "book",
+    "books",
     "ebooks",
     "comics",
 )
