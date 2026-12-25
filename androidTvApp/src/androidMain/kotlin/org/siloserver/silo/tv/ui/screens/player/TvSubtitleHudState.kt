@@ -37,6 +37,14 @@ internal data class TvSubtitleHudOption(
             sourceTrackId != null &&
             committed is SubtitleIdentity.LocalMedia3 &&
             trackIdDenotes(committed.media.trackId, sourceTrackId)
+
+    /**
+     * What picking this row plays. While the player track it stands for is
+     * what plays, that keeps the track rather than switching it to the
+     * server's copy.
+     */
+    fun picked(committed: SubtitleIdentity): SubtitleIdentity =
+        if (committed is SubtitleIdentity.LocalMedia3 && plays(committed)) committed else identity
 }
 
 internal data class TvSubtitleHudRow(
@@ -177,11 +185,7 @@ internal fun buildTvSubtitleHudPresentation(
         focusTrapActive = hudOpen,
         committedIdentity = committedIdentity,
         onSelect = { identity ->
-            // The row stands for the player track that already plays: picking
-            // it keeps that track rather than switching it to the server's copy.
-            val keepsPlayerTrack = committedIdentity is SubtitleIdentity.LocalMedia3 &&
-                options.any { it.identity == identity && it.plays(committedIdentity) }
-            onSelect(if (keepsPlayerTrack) committedIdentity else identity)
+            onSelect(options.firstOrNull { it.identity == identity }?.picked(committedIdentity) ?: identity)
         },
         onFocused = onFocused,
     )

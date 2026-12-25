@@ -844,7 +844,7 @@ object TvPlaybackFormatting {
         return text.sizeMb(String.format(LocaleFormat.locale(), "%.1f", mb))
     }
 
-    private fun compactAudioLayout(track: AudioTrack, text: TvPlaybackText): String? {
+    internal fun compactAudioLayout(track: AudioTrack, text: TvPlaybackText): String? {
         nonEmpty(track.channelLayout)?.let { layout ->
             val lowered = layout.lowercase(Locale.US)
             return when {

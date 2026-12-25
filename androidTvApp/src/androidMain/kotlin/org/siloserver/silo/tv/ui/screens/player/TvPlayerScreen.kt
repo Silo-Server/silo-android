@@ -23,6 +23,7 @@ import org.siloserver.silo.common.i18n.text
 import org.siloserver.silo.playback.SubtitleSyncNotice
 import android.app.Activity
 import android.content.ComponentName
+import android.content.res.Resources
 import android.graphics.Rect
 import android.os.SystemClock
 import android.util.Log
@@ -150,7 +151,6 @@ import org.koin.core.parameter.parametersOf
 import org.siloserver.silo.cast.SiloCastControlCommand
 import org.siloserver.silo.cast.SiloCastPlaybackState
 import org.siloserver.silo.cast.SiloCastQualityOption
-import org.siloserver.silo.cast.SiloCastTrack
 import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
 import org.siloserver.silo.common.pip.SiloPictureInPicturePlaybackState
 import org.siloserver.silo.common.pip.SiloPictureInPictureSurface
@@ -3545,6 +3545,8 @@ private fun TvSiloCastPlayerRegistration(
     val latestSiloCastHdrEnabled by rememberUpdatedState(hdrEnabled)
     val latestSiloCastSubtitleAppearance by rememberUpdatedState(subtitleAppearance)
     val latestSiloCastMediaController by rememberUpdatedState(mediaController)
+    val castTracks = remember(viewModel) { TvSiloCastTracks() }
+    val latestLabelResources by rememberUpdatedState(tvLabelResources())
     DisposableEffect(siloCastReceiver, viewModel, contentId, castLaunchId) {
         // In a Watch Party a phone's transport is one more input: the TV
         // membership's permissions decide, so a host's phone controls the
@@ -3580,8 +3582,13 @@ private fun TvSiloCastPlayerRegistration(
                 watchParty?.leave()
                 viewModel.remoteStop()
             },
-            selectAudio = { index -> viewModel.remoteSelectAudio(index.toInt()) },
-            selectSubtitle = { index -> viewModel.remoteSelectSubtitle(index?.toInt() ?: -1) },
+            selectAudio = { id ->
+                castTracks.pickedAudio(viewModel.uiState.value, id)?.let(viewModel::remoteSelectAudio) != null
+            },
+            selectSubtitle = { id ->
+                castTracks.pickedSubtitle(viewModel.uiState.value, id, latestLabelResources)
+                    ?.let { viewModel.selectSubtitleOption(it) } != null
+            },
             setPlaybackSpeed = { speed ->
                 tvSiloCastPlaybackSpeed(inWatchParty = speedLocked(), requested = speed)?.let { applied ->
                     viewModel.onSetPlaybackSpeed(applied)
@@ -3656,6 +3663,8 @@ private fun TvSiloCastPlayerRegistration(
                 subtitleDelayMs = latestSiloCastSubtitleDelayMs,
                 subtitleAppearance = latestSiloCastSubtitleAppearance,
                 volumeState = volumeState,
+                tracks = castTracks,
+                labelResources = latestLabelResources,
             ).copy(contextActions = actions.visible(current.contentId, current.sessionId))
         }
         onDispose { registration.close() }
@@ -4848,6 +4857,8 @@ private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
     subtitleDelayMs: Int,
     subtitleAppearance: SubtitleAppearance,
     volumeState: SiloCastVolumeState,
+    tracks: TvSiloCastTracks,
+    labelResources: Resources,
 ): SiloCastPlaybackState {
     // tvOS shape: "Series · S1 · E2", so remotes read the same for either TV.
     // A date-labeled series (sports) sends the air date for both numbers.
@@ -4866,10 +4877,10 @@ private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
         isBuffering = isBuffering || (awaitingFirstFrame && error == null),
         currentTime = position,
         duration = duration,
-        audioTracks = audioTracks.map { it.toSiloCastTrack(kind = "audio") },
-        subtitleTracks = subtitleTracks.map { it.toSiloCastTrack(kind = "subtitle") },
-        selectedAudioTrackId = audioTracks.firstOrNull { it.isSelected }?.index?.toLong(),
-        selectedSubtitleTrackId = subtitleTracks.firstOrNull { it.isSelected }?.index?.toLong(),
+        audioTracks = tracks.audio(this),
+        subtitleTracks = tracks.subtitles(this, labelResources),
+        selectedAudioTrackId = tracks.selectedAudioId(this),
+        selectedSubtitleTrackId = tracks.selectedSubtitleId(this, labelResources),
         qualityOptions = videoQualities.map { it.toSiloCastQualityOption() },
         activeQualityId = siloCastActiveQualityId(videoQualities),
         isQualitySwitching = false,
@@ -4897,14 +4908,6 @@ private fun TvPlayerViewModel.UiState.toSiloCastPlaybackState(
         error = error,
     )
 }
-
-private fun PlayerTrackEntry.toSiloCastTrack(kind: String): SiloCastTrack =
-    SiloCastTrack(
-        kind = kind,
-        trackId = index.toLong(),
-        title = displayLabel.ifBlank { label },
-        detail = language,
-    )
 
 private fun VideoQualityOption.toSiloCastQualityOption(): SiloCastQualityOption =
     SiloCastQualityOption(
