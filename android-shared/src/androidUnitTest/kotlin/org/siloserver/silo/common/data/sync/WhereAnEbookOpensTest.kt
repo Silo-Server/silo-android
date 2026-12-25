@@ -25,7 +25,6 @@ import org.siloserver.silo.network.apiv2.ApiV2Gate
 import org.siloserver.silo.network.apiv2.EbookReaderV2Api
 import org.siloserver.silo.repository.EbookPlaces
 import org.siloserver.silo.repository.EbookReaderRepository
-import org.siloserver.silo.repository.LastEbookPlace
 import org.siloserver.silo.repository.port.PersonalWrite
 import java.time.Instant
 import kotlin.test.*
@@ -81,7 +80,7 @@ class WhereAnEbookOpensTest {
     /** Whose place the ebook opens on, and which. */
     private suspend fun opensOn(sendAtMostMs: Long = 10_000): Pair<String, String?> {
         val sender = WaitingEbookSender(db, { scope }, { engine.drainOnce() }, { true }, sends, sendAtMostMs, { nowMs })
-        val last: LastEbookPlace = EbookPlaces(device, EbookReaderRepository(EbookReaderApi(api), api), sender::send).last("ebook")
+        val last = assertNotNull(EbookPlaces(device, EbookReaderRepository(EbookReaderApi(api), api), { scope }, sender::send).last("ebook"))
         return (if (last.byServer) "server" else "device") to last.place?.location
     }
 
@@ -149,6 +148,17 @@ class WhereAnEbookOpensTest {
         saved = Saved("8", "elsewhere", 2_000)
         answersReads = { false }
         assertEquals("device" to "here", opensOn())
+    }
+
+    @Test fun afterAChangeOfProfileThereIsNoAnswer() = runBlocking<Unit> {
+        var active = scope
+        val shared = RoomUserItemStateRepository(db, { active })
+        val other = scope.copy(profileId = "other")
+        active = other
+        shared.recordEbookProgress("ebook", 7, "theirs", 0.4)
+        active = scope
+        answersReads = { active = other; true }
+        assertNull(EbookPlaces(shared, EbookReaderRepository(EbookReaderApi(api), api), { active }).last("ebook"))
     }
 
     /** By itself, or as the ebook that the card of its book opens. */

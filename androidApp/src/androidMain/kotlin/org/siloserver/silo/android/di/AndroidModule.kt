@@ -246,7 +246,12 @@ val androidModule = module {
             hasNetwork = { network.snapshot().connected },
             scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
         )
-        org.siloserver.silo.repository.EbookPlaces(here = get(), server = get(), sendWaiting = sender::send)
+        org.siloserver.silo.repository.EbookPlaces(
+            here = get(),
+            server = get(),
+            currentOwner = { tokenManager.snapshotCurrentScope() },
+            sendWaiting = sender::send,
+        )
     }
 
     // App-wide services

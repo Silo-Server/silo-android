@@ -177,6 +177,41 @@ class ReaderViewModelReaderTargetSourceTest {
         assertEquals(listOf("page:6"), saved)
     }
 
+    /** The page of the file read last still waits. Only a reader without the server has to do with another file it has. */
+    @Test
+    fun aDownloadTakesThePlaceOfTheFileReadLastOnlyWithoutTheServer() = runTest(dispatcher) {
+        val scope = org.siloserver.silo.network.AuthScopeSnapshot(SERVER_ID, PROFILE_ID, "https://reader.example", null)
+        val tokens = object : TokenManager by org.siloserver.silo.network.TokenManagerImpl() {
+            override suspend fun snapshotCurrentScope() = scope
+        }
+        var reachable = true
+        val client = HttpClient(MockEngine {
+            if (reachable) respond("{}", HttpStatusCode.OK, jsonHeaders) else throw java.io.IOException("unreachable")
+        }) { install(ContentNegotiation) { json(SiloJson) } }
+        val v2 = org.siloserver.silo.network.apiv2.EbookReaderV2Api(client, tokens, ApiV2Gate.Unrestricted)
+        val here = RoomUserItemStateRepository(db, { scope })
+        here.recordEbookProgress(CONTENT_ID, FILE_ID, "page:1", 0.1)
+        val storage = DownloadStorage(tmp.newFolder())
+        storage.writeCompletedDownload(fileId = 8, fileName = "book.pdf")
+        suspend fun openedFile() = viewModel(
+            catalogRepository = catalogRepository(
+                responseBody = itemDetailJson(fileName = "book.epub", container = "epub")
+                    .replace("\"versions\": [", """"versions": [{"file_id":"8","file_name":"book.pdf","container":"pdf"},"""),
+            ),
+            downloadStorage = storage,
+            requestedFileId = null,
+            readerRepository = EbookReaderRepository(EbookReaderApi(v2), v2),
+            readerStore = EbookLocalStateStore(tmp.newFolder()),
+            userItemStatePort = here,
+        ).also { advanceUntilIdle() }.awaitLoaded().fileId
+
+        try {
+            assertEquals(FILE_ID, openedFile())
+            reachable = false
+            assertEquals(8, openedFile())
+        } finally { client.close() }
+    }
+
     /** An ebook opens on the file read last, whichever device that was on, and on its first page once it was marked unread. */
     @Test
     fun withoutAFileNamedTheReaderOpensWhereTheEbookWasReadLast() = runTest(dispatcher) {

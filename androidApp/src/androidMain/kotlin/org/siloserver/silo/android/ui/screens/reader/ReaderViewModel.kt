@@ -156,14 +156,15 @@ class ReaderViewModel(
                 is ApiResult.Success -> {
                     val d = r.data
                     val (serverId, accountId, profileId) = resolveScope()
-                    val last = ebookPlaces.last(contentId, readerAuthority?.scope)
-                    // Without the server only a downloaded file opens, so one goes before the file read last.
+                    val last = ebookPlaces.last(contentId, readerAuthority?.scope) ?: return@launch
                     val downloaded = if (requestedFileId == null && !last.byServer) {
                         offlineMediaResolver.listLocalMedia(serverId, accountId.orEmpty(), profileId, d.contentId).map { it.fileId }
                     } else {
                         emptyList()
                     }
-                    val versions = d.versions.filter { it.fileId in downloaded }.ifEmpty { d.versions }
+                    // Without the server only a downloaded file opens, so one goes before the file read last.
+                    val onlyDownloads = downloaded.isNotEmpty() && last.place?.fileId !in downloaded && !reachesServer(last)
+                    val versions = if (onlyDownloads) d.versions.filter { it.fileId in downloaded }.ifEmpty { d.versions } else d.versions
                     val chosen = chooseReaderVersion(versions, last.fileToOpen(versions))
                     if (chosen == null) {
                         _uiState.update {
@@ -295,6 +296,9 @@ class ReaderViewModel(
             )
         }
     }
+
+    private suspend fun reachesServer(last: LastEbookPlace): Boolean =
+        last.reached ?: (ebookReaderRepository.getProgress(contentId, readerAuthority?.scope) !is ApiResult.NetworkError)
 
     /** The file to open: the one that was asked for, unless it is gone, or else the one read last. */
     private fun LastEbookPlace.fileToOpen(versions: List<FileVersion>): Int? =

@@ -16,6 +16,7 @@ import org.siloserver.silo.model.book.edition
 import org.siloserver.silo.model.book.asEdition
 import org.siloserver.silo.model.book.BookEdition
 import android.util.Log
+import org.siloserver.silo.repository.port.EbookPlace
 import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.withMembership
 import org.siloserver.silo.model.catalog.withoutNotInterested
@@ -321,6 +322,7 @@ class ItemDetailViewModel(
     private var detailLoadJob: Job? = null
     private var quietDetailJob: Job? = null
     private var notInterestedJob: Job? = null
+    private var ebookPlacesJob: Job? = null
     private var subtitleLanguageJob: Job? = null
     /** Whether [quietDetailJob] clears the page on a refusal (an access-change refresh). */
     private var quietDetailShowsRefusal = false
@@ -916,6 +918,7 @@ class ItemDetailViewModel(
                             error = null,
                         )
                     }
+                    loadEbookPlaces(detail)
                     trailers.checkAvailability(detail, detailOwner)
                     // Restore a persisted audio/subtitle override for this item.
                     seedPersistedTrackSelection()
@@ -1163,6 +1166,7 @@ class ItemDetailViewModel(
                     val detail = withLocalProgress(result.data)
                     ratings.read(detail.titleId, ratingStamp, detail.userRating)
                     _uiState.update { it.copy(detail = trailers.keepNewerRail(detail, railRevision)) }
+                    loadEbookPlaces(detail)
                     trailers.checkAvailability(detail, detailOwner)
                 }
                 is ApiResult.Error -> if (showRefusal && dropsDetailOn(result)) {
@@ -2003,9 +2007,9 @@ class ItemDetailViewModel(
         }
 
     /**
-     * A book with each edition where it opens. For an audiobook that is where
-     * this device last left it, when that is newer than the server's answer: the
-     * player has just closed, or the person listened offline.
+     * A book with each edition where this device last left it, when that is newer
+     * than the server's answer: the player or the reader has just closed, or
+     * the person listened or read offline.
      */
     private suspend fun withLocalEditionProgress(book: ItemDetail, live: Boolean): ItemDetail {
         val editions = book.book?.editions.orEmpty()
@@ -2015,25 +2019,41 @@ class ItemDetailViewModel(
                 val newest = personalDataRepository.audiobookUserData(edition.contentId, shown, live)
                 if (newest == shown) page else page.withEdition(edition.contentId) { it.withUserData(newest) }
             } else {
-                val newest = withPlace(edition, live)
+                val newest = withWaitingPage(edition)
                 if (newest == edition) page else page.withEdition(edition.contentId) { newest }
             }
         }
     }
 
-    /** An ebook where the reader will open it, and on that file. */
-    private suspend fun withPlace(ebook: BookEdition, live: Boolean): BookEdition {
-        val turn = userItemState.lastEbookTurn(ebook.contentId)
-        val place = when {
-            // Nobody has read it.
-            turn == null && ebook.lastUsedAt == null -> return ebook
-            live -> ebookPlaces.last(ebook.contentId).place
-            // A saved page, or the one on screen, until the server answers: only a page that still waits is newer.
-            turn?.waits == true -> turn.place
-            else -> return ebook
-        }
-        return ebook.withReadProgress(place?.progress ?: 0.0).copy(lastReadFileId = place?.fileId)
+    /** An ebook with a page turned to here that still waits to be sent. Where any other opens, [loadEbookPlaces] asks. */
+    private suspend fun withWaitingPage(ebook: BookEdition): BookEdition {
+        val turn = userItemState.lastEbookTurn(ebook.contentId)?.takeIf { it.waits }
+        if (turn != null) return ebook.openingAt(turn.place)
+        // The server's answer doesn't name the file: the page keeps the one it shows until that is known again.
+        val shownFileId = _uiState.value.detail?.edition(ebook.contentId)?.lastReadFileId
+        return ebook.copy(lastReadFileId = ebook.lastReadFileId ?: shownFileId)
     }
+
+    /**
+     * Asks where the ebooks of this book open, all at once. The page is on
+     * screen already: only what its Read button says waits for this.
+     */
+    private fun loadEbookPlaces(book: ItemDetail) {
+        ebookPlacesJob?.cancel()
+        ebookPlacesJob = viewModelScope.launch {
+            for (ebook in book.book?.editions.orEmpty().filter { it.isEbook }) launch {
+                val wasRead = ebook.lastUsedAt != null || userItemState.lastEbookTurn(ebook.contentId) != null
+                if (!wasRead) return@launch
+                val last = ebookPlaces.last(ebook.contentId) ?: return@launch
+                _uiState.update { state ->
+                    state.copy(detail = state.detail?.withEdition(ebook.contentId) { it.openingAt(last.place) })
+                }
+            }
+        }
+    }
+
+    private fun BookEdition.openingAt(place: EbookPlace?): BookEdition =
+        withReadProgress(place?.progress ?: 0.0).copy(lastReadFileId = place?.fileId)
 
     private suspend fun withLocalProgress(episodes: List<EpisodeListItem>): List<EpisodeListItem> {
         if (episodes.isEmpty()) return episodes
