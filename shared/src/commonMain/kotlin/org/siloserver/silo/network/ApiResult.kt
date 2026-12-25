@@ -40,6 +40,14 @@ data class ApiErrorBody(
     val message: String = ""
 )
 
+/**
+ * This list's paging cursor can't be used again: the server refuses it, or the
+ * identity it was read under was replaced, as when a phone casts to a TV and
+ * the same profile returns. Drop it and read from the first page.
+ */
+val ApiResult<*>.isExpiredCursor: Boolean
+    get() = this is ApiResult.Error && (error == "invalid_cursor" || error == "identity_changed")
+
 fun <T> ApiResult<T>.getOrNull(): T? = when (this) {
     is ApiResult.Success -> data
     else -> null

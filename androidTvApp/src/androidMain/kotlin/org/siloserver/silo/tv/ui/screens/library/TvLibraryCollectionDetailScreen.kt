@@ -110,7 +110,7 @@ fun TvLibraryCollectionDetailScreen(
         itemIds = state.items.map { it.contentId },
         hasMore = state.hasMore,
         isLoadingMore = state.isLoadingMore,
-        errorMessage = state.error?.text(),
+        errorMessage = (state.error ?: state.loadMoreError)?.text(),
         surfaceKey = "library-collection-$libraryId-$collectionId-$libraryType-$collectionSource-${mediaScope.orEmpty()}",
         onLoadMore = viewModel::loadMore,
         scrollToItem = { itemIndex ->
@@ -177,6 +177,7 @@ fun TvLibraryCollectionDetailScreen(
             playLibraryId = libraryId,
             isLoading = state.isLoading || state.isLoadingMore,
             hasMore = state.hasMore,
+            loadMoreFailed = state.loadMoreError != null,
             onItemClick = { contentId ->
                 restoration.onItemClicked(
                     itemId = contentId,

@@ -131,6 +131,8 @@ import org.siloserver.silo.android.ui.components.rememberTabHeaderScrim
 import androidx.compose.material.icons.filled.Cancel
 import org.siloserver.silo.common.settings.BrowsePrefsStore
 import org.siloserver.silo.android.ui.screens.browse.CatalogGrid
+import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBar
+import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBarInset
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.android.ui.screens.browse.CatalogViewDensity
 import org.siloserver.silo.android.ui.screens.browse.FilterSheet
@@ -173,6 +175,7 @@ import org.siloserver.silo.model.section.LibraryCollection
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.HomeRealtimeCoordinator
@@ -249,6 +252,8 @@ data class LibrariesUiState(
     val catalogDensity: CatalogViewDensity = CatalogViewDensity.Normal,
     val browseSort: CatalogSortField = DefaultLibraryBrowseSort,
     val catalogError: UiText? = null,
+    /** A later Browse page failed; the titles stay and paging can be retried. */
+    val catalogLoadMoreError: UiText? = null,
     val isLoadingCollections: Boolean = false,
     val collectionSections: List<LibraryCollectionSection> = emptyList(),
     val collectionsError: UiText? = null,
@@ -844,6 +849,7 @@ class LibrariesViewModel(
                 availableFilters = null,
                 preserveFilters = libraryId?.let { id -> browsePrefs?.preserveEnabled(id, mediaScope) } ?: true,
                 catalogError = null,
+                catalogLoadMoreError = null,
                 collectionSections = emptyList(),
                 collectionsError = null,
                 isLoadingCollections = false,
@@ -949,7 +955,7 @@ class LibrariesViewModel(
         if (state.catalogError != null || state.isLoadingCatalog || state.isLoadingMoreCatalog || !state.catalogHasMore) return
         // The next page follows on from the list the refresh is about to show; the grid asks again then.
         if (state.isRefreshingCatalog) return
-        loadCatalog(libraryId, reset = false, force = true)
+        loadCatalog(libraryId, reset = catalogContinuation == null, force = true)
     }
 
     private fun loadCurrentTab(libraryId: Int, force: Boolean) {
@@ -1133,9 +1139,9 @@ class LibrariesViewModel(
                 if (!isCatalogRequestCurrent(requestGeneration, requestIdentity, it)) {
                     it
                 } else if (reset) {
-                    it.copy(isLoadingCatalog = true, isLoadingMoreCatalog = false, catalogError = null, catalogLibraryHasItems = null)
+                    it.copy(isLoadingCatalog = true, isLoadingMoreCatalog = false, catalogError = null, catalogLoadMoreError = null, catalogLibraryHasItems = null)
                 } else {
-                    it.copy(isLoadingMoreCatalog = true, catalogError = null)
+                    it.copy(isLoadingMoreCatalog = true, catalogLoadMoreError = null)
                 }
             }
 
@@ -1179,28 +1185,21 @@ class LibrariesViewModel(
                         }
                     }
                 }
-                is ApiResult.Error -> {
+                is ApiResult.Error, is ApiResult.NetworkError -> {
                     if (!isCatalogRequestCurrent(requestGeneration, requestIdentity)) return@launch
-                    _uiState.update {
-                        if (isCatalogRequestCurrent(requestGeneration, requestIdentity, it)) {
-                            it.copy(
-                                isLoadingCatalog = false,
-                                isLoadingMoreCatalog = false,
-                                catalogError = result.errorText(CommonR.string.library_error_loadCatalog),
-                            )
-                        } else {
-                            it
-                        }
+                    if (result.isExpiredCursor) catalogContinuation = null
+                    val message = if (result is ApiResult.NetworkError) {
+                        result.detailedErrorText()
+                    } else {
+                        result.errorText(CommonR.string.library_error_loadCatalog)
                     }
-                }
-                is ApiResult.NetworkError -> {
-                    if (!isCatalogRequestCurrent(requestGeneration, requestIdentity)) return@launch
                     _uiState.update {
                         if (isCatalogRequestCurrent(requestGeneration, requestIdentity, it)) {
                             it.copy(
                                 isLoadingCatalog = false,
                                 isLoadingMoreCatalog = false,
-                                catalogError = result.detailedErrorText(),
+                                catalogError = if (reset) message else it.catalogError,
+                                catalogLoadMoreError = message.takeUnless { reset },
                             )
                         } else {
                             it
@@ -1265,6 +1264,7 @@ class LibrariesViewModel(
                 catalogLibraryHasItems = libraryHasItems,
                 browseMediaType = facetMediaType(fresh) ?: it.browseMediaType,
                 catalogError = null,
+                catalogLoadMoreError = null,
             )
         }
     }
@@ -2005,6 +2005,8 @@ private fun BrowseTabContent(
             }
             else -> {
                 val dateLocale = currentFormatLocale()
+                // The letter index can arrive after a page failed; its grid reads by position.
+                val showRetry = state.catalogLoadMoreError != null && letterJump == null
                 CatalogGrid(
                     items = state.catalogItems,
                     // A re-sort keeps the old page up while it reloads, and
@@ -2012,7 +2014,8 @@ private fun BrowseTabContent(
                     // that reload as loading so the grid asks again once it
                     // ends, even if the new page equals the old one.
                     isLoadingMore = state.isLoadingMoreCatalog || state.isLoadingCatalog,
-                    hasMore = state.catalogHasMore && !state.isRefreshingCatalog,
+                    // A failed page waits for Retry instead of re-firing as the grid settles.
+                    hasMore = state.catalogHasMore && state.catalogLoadMoreError == null && !state.isRefreshingCatalog,
                     onItemClick = onItemClick,
                     onLoadMore = onLoadMore,
                     // Date sorts surface the sorted-by date under each card
@@ -2028,12 +2031,24 @@ private fun BrowseTabContent(
                     onPrepareLetterJump = onPrepareLetterJump,
                     letterJumpPosition = letterJumpPosition,
                     viewDensity = state.catalogDensity,
-                    bottomContentInset = LocalBottomChromeInset.current,
+                    bottomContentInset = LocalBottomChromeInset.current +
+                        if (showRetry) LoadMoreRetryBarInset else 0.dp,
                     topContentInset = topInset,
                     header = controlsHeader,
                     gridState = gridState,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (showRetry) {
+                    LoadMoreRetryBar(
+                        onRetry = onLoadMore,
+                        // A list being read again takes no next page; see loadMoreCatalog.
+                        enabled = !state.isRefreshingCatalog,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = LocalBottomChromeInset.current)
+                            .padding(16.dp),
+                    )
+                }
             }
         }
     }

@@ -89,6 +89,7 @@ fun TvSectionBrowseScreen(
                 playLibraryId = args.libraryId,
                 isLoading = state.isLoadingMore,
                 hasMore = state.hasMore,
+                loadMoreFailed = state.loadMoreError != null,
                 onItemClick = { contentId ->
                     val index = state.items.indexOfFirst { it.contentId == contentId }
                     if (index >= 0) {
