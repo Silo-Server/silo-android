@@ -275,9 +275,9 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         buildSiloImageLoader(context, cacheDir)
 
     /**
-     * Channel for offline download progress / completion notifications.
-     * Required on API 26+ before any notification can be posted. Low
-     * importance so the user isn't interrupted while we silently
+     * Channels for offline download progress and for how downloads ended.
+     * Required on API 26+ before any notification can be posted. Progress has
+     * low importance so the user isn't interrupted while we silently
      * download bytes in the background.
      */
     private fun registerDownloadsNotificationChannel() {
@@ -290,9 +290,10 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
             text.getString(org.siloserver.silo.common.R.string.downloads_notification_channelName),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = text.getString(org.siloserver.silo.common.R.string.downloads_notification_channelDescription)
+            description = text.getString(org.siloserver.silo.common.R.string.downloads_notification_progressChannelDescription)
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
+        org.siloserver.silo.android.downloads.DownloadNotifier.createChannel(this)
     }
 }

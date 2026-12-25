@@ -11,9 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
@@ -21,6 +20,7 @@ import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadSubscriptionWorker
 import org.siloserver.silo.common.downloads.SeriesMonitors
 import org.siloserver.silo.common.downloads.downloadOwner
+import org.siloserver.silo.common.downloads.mayNameDownloads
 import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.network.ServerRegistry
 
@@ -32,7 +32,7 @@ class SeriesMonitorSyncStarter(
     private val context: Context,
     private val monitors: SeriesMonitors,
     private val registry: ServerRegistry,
-    private val notifier: NewEpisodesNotifier,
+    private val notifier: DownloadNotifier,
     private val settings: PlayerSettingsStore,
 ) {
     private var lastOwner: DownloadEnqueuer.CancelScope? = null
@@ -47,8 +47,18 @@ class SeriesMonitorSyncStarter(
                 .collect()
         }
         owner.lifecycleScope.launch(Dispatchers.Default) {
-            // The first one is who used the app last time; anyone after them must not read what was posted.
-            registry.activeEntry.map { it.downloadOwner() }.distinctUntilChanged().dropWhile { it == null }.drop(1).collect { notifier.clear() }
+            // The first owner is who used the app last time. Anyone after them must not read what
+            // was posted, and neither must anyone once the owner has a PIN.
+            var shownTo: DownloadEnqueuer.CancelScope? = null
+            var wasNamed = false
+            combine(registry.activeEntry, registry.accounts) { entry, _ -> entry.downloadOwner() }.collect { active ->
+                val named = active != null && registry.mayNameDownloads(active)
+                // The server can also have ended the session while the app was closed.
+                val signedOut = registry.accounts.value.any { it.localAccountId == active?.accountId && it.needsSignIn }
+                if (signedOut || shownTo != null && (active != shownTo || wasNamed && !named)) notifier.clear()
+                shownTo = active
+                wasNamed = named
+            }
         }
         owner.lifecycleScope.launch(Dispatchers.IO) {
             owner.repeatOnLifecycle(Lifecycle.State.STARTED) {

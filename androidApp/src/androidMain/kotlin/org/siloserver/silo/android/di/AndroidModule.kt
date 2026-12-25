@@ -422,7 +422,7 @@ val androidModule = module {
     single { org.siloserver.silo.common.downloads.LegacyDownloadImporter(androidContext().filesDir, get()) }
     single { OfflineMediaResolver(get(), get(), get()) }
     single { DownloadEnqueuer(androidContext(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { org.siloserver.silo.android.downloads.NewEpisodesNotifier(androidContext()) }
+    single { org.siloserver.silo.android.downloads.DownloadNotifier(androidContext(), get()) }
     single {
         org.siloserver.silo.common.downloads.SeriesMonitors(
             api = get(),
@@ -436,7 +436,8 @@ val androidModule = module {
             authorities = get(),
             transitions = get(),
             isMetered = androidContext().getSystemService(android.net.ConnectivityManager::class.java)::isActiveNetworkMetered,
-            onEpisodesQueued = get<org.siloserver.silo.android.downloads.NewEpisodesNotifier>()::episodesQueued,
+            onEpisodesQueued = get<org.siloserver.silo.android.downloads.DownloadNotifier>()::episodesQueued,
+            onFailed = get<org.siloserver.silo.android.downloads.DownloadNotifier>()::ended,
             requestSync = { onWifi -> DownloadSubscriptionWorker.syncSoon(androidContext(), onWifi) },
         )
     }
@@ -478,6 +479,7 @@ val androidModule = module {
             gate = get(),
             settings = get(),
             mayName = get<org.siloserver.silo.network.ServerRegistry>()::mayNameDownloads,
+            onEnded = get<org.siloserver.silo.android.downloads.DownloadNotifier>()::ended,
         )
     }
     worker {

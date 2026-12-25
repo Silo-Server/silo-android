@@ -27,6 +27,7 @@ import androidx.work.OutOfQuotaPolicy
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.workDataOf
+import org.siloserver.silo.model.download.DownloadSidecar
 import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadStatusEvent
@@ -109,6 +110,8 @@ class DownloadWorker(
     private val settings: PlayerSettingsStore,
     /** Whether a notification may name this owner's downloads ([mayNameDownloads]). */
     private val mayName: (DownloadEnqueuer.CancelScope) -> Boolean = { false },
+    /** Tells its owner that a download finished, or why it failed. */
+    private val onEnded: (DownloadEnqueuer.CancelScope, DownloadSidecar, DownloadFailure?) -> Unit = { _, _, _ -> },
 ) : CoroutineWorker(appContext, params) {
 
     /**
@@ -265,6 +268,7 @@ class DownloadWorker(
                 if (existing.offlineTracks == null) {
                     captureOfflineTracks(downloadId, serverId, profileId, fileId, mediaType)
                 }
+                notifyEnded(downloadId, serverId, profileId, fileId, failure = null)
                 return@untilWifiOnly Result.success()
             }
             // Old WorkManager jobs have no revision input. Resolve it as their owner
@@ -501,6 +505,7 @@ class DownloadWorker(
             // The v2 file route never marks the entry completed; this report does.
             reportStatus(downloadId, DownloadStatus.Completed, completedAtMs, revision, serverId, profileId)
             captureOfflineTracks(downloadId, serverId, profileId, fileId, mediaType)
+            notifyEnded(downloadId, serverId, profileId, fileId, failure = null)
             Result.success(workDataOf(KEY_BYTES_WRITTEN to finalBytes, KEY_TOTAL_BYTES to finalBytes))
         } } catch (_: StorageLimitReached) {
             // Keep the validator and the partial, just like a recoverable connection loss.
@@ -721,8 +726,9 @@ class DownloadWorker(
         val failure = if (signedInAgain) DownloadFailure.Unauthorized else DownloadFailure.Generic
         val jobRevision = inputData.getInt(KEY_REVISION, 0)
         Log.w(TAG, "doWork owner left id=$downloadId signedInAgain=$signedInAgain")
+        var marked = false
         val markFailed: suspend () -> Boolean = {
-            metadataStore.updateSidecarIf(
+            marked = metadataStore.updateSidecarIf(
                 serverId, accountId, profileId, fileId,
                 matches = {
                     it.record.id == downloadId && !it.record.statusEnum().hasEnded() &&
@@ -738,8 +744,10 @@ class DownloadWorker(
             true
         }
         return try {
-            if (transitions == null) markFailed()
-            else transitions.withCurrentGeneration(current.scope.identityGeneration) { markFailed() } ?: false
+            val settled = if (transitions == null) markFailed()
+                else transitions.withCurrentGeneration(current.scope.identityGeneration) { markFailed() } ?: false
+            if (marked) notifyEnded(downloadId, serverId, profileId, fileId, failure)
+            settled
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -781,7 +789,20 @@ class DownloadWorker(
             localUri = activeUri,
             failure = failure,
         )
+        notifyEnded(downloadId, serverId, profileId, fileId, failure)
         return Result.failure()
+    }
+
+    /** A download removed or replaced meanwhile has no saved row, and says nothing. */
+    private suspend fun notifyEnded(downloadId: String, serverId: String, profileId: String, fileId: Int, failure: DownloadFailure?) {
+        try {
+            val saved = metadataStore.readSidecar(serverId, accountId, profileId, fileId)?.takeIf { it.record.id == downloadId } ?: return
+            onEnded(DownloadEnqueuer.CancelScope(serverId, profileId, accountId), saved, failure)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "result notification failed", e)
+        }
     }
 
     /**
