@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.withLock
 import org.siloserver.silo.common.i18n.SharedString
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
+import org.siloserver.silo.model.section.NewRow
 import org.siloserver.silo.model.section.ProfileSectionSetting
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.repository.port.HomeCachePort
@@ -32,6 +33,7 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.HomeSectionEdit
 import org.siloserver.silo.repository.ProfileHomeLayout
 import org.siloserver.silo.repository.ProfileHomeLayoutRepository
+import org.siloserver.silo.repository.ids
 import org.siloserver.silo.repository.sameHomeLayout
 
 /** An on/off choice for the profile's Home. Without one, the server's default applies; an administrator can turn New Releases First on there. */
@@ -139,6 +141,9 @@ class SectionPageEditor internal constructor(
     // Accessed under the shared lock. A queued edit carries an earlier
     // failure, but must never replay a choice that already landed.
     private var pending = HomeSectionEdit()
+
+    /** New rows the server turned down. Changes made to them before its answer have nothing left to change. */
+    private val refused = mutableSetOf<String>()
     private var loadJob: Job? = null
 
     /** Counts edits and reloads, so a failed save can tell whether something later owns the rows on screen. */
@@ -247,6 +252,39 @@ class SectionPageEditor internal constructor(
         commit(rows, HomeSectionEdit(hidden = mapOf(id to hidden)))
     }
 
+    /**
+     * Adds [row] below the others, or shows its hidden twin again instead of
+     * adding a second. Returns the id of the row shown.
+     */
+    fun addRow(row: NewRow): String {
+        val rows = _state.value.rows
+        val hidden = row.hiddenTwin(rows.filterNot { it.id in _state.value.excludedIds })
+        if (hidden != null) {
+            setHidden(hidden.id, false)
+            return hidden.id
+        }
+        val added = ProfileSectionSetting(
+            id = repository.newId(),
+            sectionType = row.sectionType,
+            // Never ends in half of an emoji.
+            title = row.title.take(NewRow.MAX_TITLE_LENGTH).trimEnd { it.isHighSurrogate() },
+            featured = row.featured,
+            itemLimit = row.itemLimit,
+            isCustom = true,
+            position = (rows.maxOfOrNull { it.position } ?: -1) + 1,
+            config = row.config.takeIf { it.isNotEmpty() },
+        )
+        commit(rows + added, HomeSectionEdit(added = listOf(added)))
+        return added.id
+    }
+
+    /** Deletes a row the profile added. The server's own rows can only be hidden. */
+    fun deleteRow(id: String) {
+        val rows = _state.value.rows
+        val row = rows.firstOrNull { it.id == id && it.isCustom } ?: return
+        commit(rows - row, HomeSectionEdit(removed = listOf(row)))
+    }
+
     /** Deletes the profile's choices for this page once its queued edits are saved. */
     fun resetToServerDefault() {
         val current = layout ?: return
@@ -275,8 +313,8 @@ class SectionPageEditor internal constructor(
         _state.update { it.copy(rows = next, saveError = null) }
         val edit = ++rowsGeneration
         enqueue {
-            val baseline = if (pending.order != null) layout.copy(rows = confirmed) else layout
-            pending = pending.followedBy(change)
+            val baseline = layout.copy(rows = if (pending.order != null) confirmed else layout.rows.filterNot { it.id in refused })
+            pending = pending.followedBy(change.without(refused))
             val (result, putAttempted) = repository.save(baseline, pending)
             if (result is ApiResult.Success) {
                 pending = HomeSectionEdit()
@@ -298,13 +336,16 @@ class SectionPageEditor internal constructor(
                 (result is ApiResult.Error && (result.code == 408 || result.code in 500..599))
             val changed = serverRows != null && !serverRows.sameHomeLayout(confirmed)
             val discarded = conflict || changed || (putAttempted && (serverRows == null || ambiguous))
-            if (latest || landed || discarded) pending = HomeSectionEdit()
+            // Sending a new row again after a definite no would sink the later edit with it.
+            val turnedDown = if (putAttempted && !ambiguous && !landed) pending.added.ids() else emptySet()
+            refused += turnedDown
+            pending = if (latest || landed || discarded) HomeSectionEdit() else pending.without(turnedDown)
             if (serverRows != null) confirmed = serverRows
             _state.update { state ->
-                state.withRows(if (latest) confirmed else state.rows).copy(
+                state.withRows(if (latest) confirmed else state.rows.filterNot { it.id in turnedDown }).copy(
                     saveError = when {
                         landed || state.isLoading -> state.saveError
-                        !latest && !discarded -> state.saveError
+                        !latest && !discarded && turnedDown.isEmpty() -> state.saveError
                         else -> result.errorText(saveFailed)
                     },
                 )

@@ -121,6 +121,7 @@ val repositoryModule = module {
     single { RecommendationRepository(get(), get()) }
     single { org.siloserver.silo.repository.HomeLayoutChanges(get()) }
     single { org.siloserver.silo.repository.ProfileHomeLayoutRepository(get(), get(), legacy = getOrNull(), sections = get()) }
+    single { org.siloserver.silo.repository.RowSources(get(), get(), get()) }
     single {
         RequestsRepository(
             api = get(),

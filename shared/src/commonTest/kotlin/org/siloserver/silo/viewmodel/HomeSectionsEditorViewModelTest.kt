@@ -10,6 +10,7 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.*
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.json.*
+import org.siloserver.silo.model.section.NewRow
 import org.siloserver.silo.network.*
 import org.siloserver.silo.network.api.SectionApi
 import org.siloserver.silo.network.api.SettingsApi
@@ -417,4 +418,60 @@ class HomeSectionsEditorViewModelTest {
         assertTrue(requests.isEmpty())
         assertNotNull(library.state.value.saveError)
     }
+
+    @Test
+    fun deletingAndAddingARowLeavesTheRestOfThePageAlone() {
+        val mine = """{"id":"mine","section_type":"hidden_gems","title":"Mine","is_custom":true,"position":2}"""
+        val saved = """{"id":"mine","section_id":"","is_user_added":true,"user_section_type":"hidden_gems","user_title":"Mine","position":2}"""
+        for (scoped in listOf(true, false)) {
+            flags = """{"scoped_override_replace":$scoped}"""
+            settingsBody = settings.replace("]}", ",$mine]}")
+            overrides = """{"items":[{"id":"ov-gone","section_id":"gone","removed":true},$saved]}"""
+            scenario { vm ->
+                runCurrent()
+                vm.deleteRow("recent") // a server row
+                vm.deleteRow("mine")
+                runCurrent()
+                val delete = puts.single().jsonObject
+                assertEquals(if (scoped) emptyList() else listOf("ov-gone"), delete.ids())
+                assertEquals(if (scoped) listOf("mine") else null, delete["listed_ids"]?.jsonArray?.map { it.jsonPrimitive.content })
+
+                settingsBody = settings
+                vm.addRow(NewRow("hidden_gems", "Gems", buildJsonObject { put("max_play_count", 2) }))
+                runCurrent()
+                val add = puts.last().jsonObject
+                assertEquals(if (scoped) listOf("new-continue") else listOf("ov-gone", "new-continue"), add.ids())
+                val row = add.getValue("overrides").jsonArray.last().jsonObject
+                assertEquals(listOf("", "true", "hidden_gems", "Gems"),
+                    listOf("section_id", "is_user_added", "user_section_type", "user_title").map { row.getValue(it).jsonPrimitive.content })
+                assertEquals(buildJsonObject { put("max_play_count", 2) }, row["user_config"])
+            }
+            puts.clear()
+        }
+    }
+
+    @Test
+    fun aRowMadeIntoAnotherOneElsewhereIsNotDeleted() {
+        fun page(type: String, title: String) = settings.replace("]}",
+            """,{"id":"mine","section_type":"$type","title":"$title","is_custom":true,"position":2}]}""")
+        settingsBody = page("hidden_gems", "Mine")
+        overrides = """{"items":[{"id":"mine","is_user_added":true,"user_section_type":"hidden_gems","user_title":"Mine","position":2}]}"""
+        scenario { vm ->
+            runCurrent()
+            settingsBody = page("collection", "New")
+            vm.deleteRow("mine")
+            runCurrent()
+            assertTrue(puts.isEmpty(), "the viewer never saw this row")
+            assertNotNull(vm.state.value.saveError)
+            assertEquals("New", vm.state.value.rows.last().title)
+
+            settingsBody = settings // now hidden from the page, but still stored
+            vm.deleteRow("mine")
+            runCurrent()
+            assertTrue(puts.isEmpty())
+            assertEquals(listOf("recent", "continue"), vm.state.value.rows.map { it.id })
+        }
+    }
+
+    private fun JsonObject.ids() = getValue("overrides").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.content }
 }
