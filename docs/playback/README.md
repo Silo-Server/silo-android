@@ -97,7 +97,14 @@ The position is sampled there as well, so the ten-second progress report, a
 download's saved position, Up Next and automatic skips follow the sound. Leaving
 the app also sends one report right away, since its process may end there.
 
-The player screens connect to the same session. They read position and buffer
+An audiobook can be in several files, played one at a time. Each file's media
+item carries where it starts in the book and the book's length
+(`AudiobookPlayerUiState.mediaMetadata`), so the same offset gives the system
+the whole book, and its seeks go through `AudiobookSeekRouter` to the audiobook
+view model, which loads another file when needed. When the chapter changes, only
+the item's metadata is replaced; the engine keeps its stream.
+
+The player screens, audiobooks included, connect to the same session. They read position and buffer
 from the in-process player (`ActivePlayerHolder`), or remove the offset, and
 never seek through their MediaController: that seek would come back to them as
 one from outside.

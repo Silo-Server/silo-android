@@ -194,6 +194,8 @@ class SiloPlaybackService : MediaSessionService() {
         val sessionPlayer = SeekIntervalForwardingPlayer(
             player = player,
             audiobookSeek = audiobookSeekRouter::seek,
+            audiobookSkip = audiobookSeekRouter::skip,
+            audiobookSeekTo = audiobookSeekRouter::seekTo,
             videoSeek = videoSeekRouter::seek,
             videoSkip = videoSeekRouter::skip,
         ) { seekIntervalStore.state.value }
