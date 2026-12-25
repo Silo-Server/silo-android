@@ -46,6 +46,14 @@ sealed class Route(val route: String) {
     data object Setup : Route("setup")
     data object Signup : Route("signup")
 
+    /** "Forgot password?" from sign-in on [serverId], starting from what its username field held. */
+    data class ForgotPassword(val login: String, val serverId: String, val serverUrl: String) :
+        Route("forgot_password?login=${Uri.encode(login)}&serverId=${Uri.encode(serverId)}&serverUrl=${Uri.encode(serverUrl)}") {
+        companion object {
+            const val ROUTE = "forgot_password?login={login}&serverId={serverId}&serverUrl={serverUrl}"
+        }
+    }
+
     /**
      * Emailed-invitation claim. The deep link carries the server URL and the
      * single-use token, so the app skips its "which server?" step entirely.

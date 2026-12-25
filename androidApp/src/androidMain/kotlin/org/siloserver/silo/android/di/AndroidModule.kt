@@ -72,6 +72,7 @@ import org.siloserver.silo.android.ui.screens.people.PersonDetailViewModel
 import org.siloserver.silo.android.ui.screens.auth.LoginViewModel
 import org.siloserver.silo.android.ui.screens.auth.ServerSetupViewModel
 import org.siloserver.silo.android.ui.screens.auth.SetupViewModel
+import org.siloserver.silo.android.ui.screens.auth.ForgotPasswordViewModel
 import org.siloserver.silo.android.ui.screens.auth.InviteClaimViewModel
 import org.siloserver.silo.android.ui.screens.auth.SignupViewModel
 import org.siloserver.silo.android.ui.screens.onboarding.OnboardingTourViewModel
@@ -685,6 +686,9 @@ val androidModule = module {
     }
     viewModel { SetupViewModel(get()) }
     viewModel { SignupViewModel(get()) }
+    viewModel { (login: String, serverId: String, serverUrl: String) ->
+        ForgotPasswordViewModel(login, serverId, serverUrl, get(), get())
+    }
     viewModel { InviteClaimViewModel(get(), get()) }
     viewModel { OnboardingTourViewModel(get(), get(), get(), get(), get()) }
     viewModel {

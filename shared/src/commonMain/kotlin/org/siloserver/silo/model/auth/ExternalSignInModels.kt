@@ -117,6 +117,8 @@ data class SignInOptions(
     val selectAccount: Boolean = false,
     /** A network provider (such as Tailscale) that signs in this device's owner, with its sign-in path. */
     val networkProvider: SignInProvider? = null,
+    /** The form takes a Silo password, not only a directory's: the only kind the server can reset. */
+    val takesLocalPassword: Boolean = true,
 ) {
     companion object {
         /** A server that predates provider discovery: the password form alone. */
@@ -144,6 +146,7 @@ data class SignInOptions(
                 networkProvider = providers.providers.firstOrNull {
                     it.mode == SignInProvider.Mode.Network && !it.networkSignInPath.isNullOrBlank()
                 },
+                takesLocalPassword = credentials.isEmpty() || credentials.any { it.id == LOCAL_PROVIDER_ID },
             )
         }
 

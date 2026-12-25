@@ -89,6 +89,7 @@ import org.siloserver.silo.common.ui.marquee.SignInHandoff
 import org.siloserver.silo.common.ui.marquee.rememberReduceMotion
 import org.siloserver.silo.common.ui.marquee.rememberSignInServer
 import org.siloserver.silo.model.auth.SignInProvider
+import org.siloserver.silo.model.server.ServerEntry
 import org.siloserver.silo.network.ServerRegistry
 
 /**
@@ -104,6 +105,8 @@ import org.siloserver.silo.network.ServerRegistry
  *
  * @param signupEnabled Whether "Create account" is shown.
  * @param onNavigateToSignup Tapped "Create account".
+ * @param onForgotPassword Tapped "Forgot password?", with what the username
+ * field holds and the server that offered it.
  * @param onNavigateToProfiles Called after a successful sign-in.
  * @param onChangeServer Back, or "Use a different server" from the server chip.
  */
@@ -113,6 +116,7 @@ fun LoginScreen(
     /** The saved account to sign in again, when the server turned it down; its username is filled in. */
     signInAgainAccountId: String? = null,
     onNavigateToSignup: () -> Unit,
+    onForgotPassword: (login: String, server: ServerEntry) -> Unit,
     onNavigateToProfiles: () -> Unit,
     onChangeServer: () -> Unit = {},
     viewModel: LoginViewModel = koinViewModel(),
@@ -134,6 +138,7 @@ fun LoginScreen(
     var passwordFailures by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
+        viewModel.loadPasswordReset()
         MarqueeScene.focus = MarqueeScene.Focus.Account
         MarqueeScene.personalTint = null
     }
@@ -326,7 +331,13 @@ fun LoginScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     MarqueeErrorText(stringResource(CommonR.string.signIn_error_optionsUnavailable), Modifier.weight(1f).then(announced))
-                    TextButton(onClick = discardingAutofill(viewModel::loadOptions), enabled = !state.signInBusy) {
+                    TextButton(
+                        onClick = discardingAutofill {
+                            viewModel.loadOptions()
+                            viewModel.loadPasswordReset()
+                        },
+                        enabled = !state.signInBusy,
+                    ) {
                         Text(stringResource(CommonR.string.common_retry), color = MarqueeColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
@@ -379,6 +390,20 @@ fun LoginScreen(
                         )
                     }
                     state.error?.let { MarqueeErrorText(it.text(), Modifier.padding(top = 10.dp, start = 4.dp).then(announced)) }
+                    state.forgotPasswordServer?.let { resetServer ->
+                        TextButton(
+                            onClick = discardingAutofill { onForgotPassword(state.username, resetServer) },
+                            enabled = !state.signInBusy,
+                            modifier = Modifier.align(Alignment.End),
+                        ) {
+                            Text(
+                                stringResource(CommonR.string.signIn_forgot_link),
+                                color = MarqueeColors.InkSecondary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
                     MarqueeButton(
                         text = stringResource(if (state.isLoading) CommonR.string.tvSignIn_form_submitting else CommonR.string.tvSignIn_form_submit),
                         onClick = {
@@ -388,7 +413,7 @@ fun LoginScreen(
                         isLoading = state.isLoading,
                         // Any sign-in under way: the view model takes no password until it ends.
                         enabled = !state.signInBusy,
-                        modifier = Modifier.padding(top = 14.dp),
+                        modifier = Modifier.padding(top = if (state.forgotPasswordServer != null) 4.dp else 14.dp),
                     )
                 }
             } else {
@@ -435,6 +460,7 @@ private fun NetworkSignInLabel(provider: SignInProvider) {
 private fun Footnote(state: LoginUiState) {
     val options = state.options ?: return
     val text = when {
+        state.forgotPasswordServer != null && options.showPasswordForm -> return
         options.oauthProviders.isEmpty() && options.showPasswordForm -> stringResource(CommonR.string.signIn_forgotPassword)
         options.oauthProviders.isNotEmpty() && !options.showPasswordForm -> stringResource(CommonR.string.signIn_error_passwordOff)
         else -> return

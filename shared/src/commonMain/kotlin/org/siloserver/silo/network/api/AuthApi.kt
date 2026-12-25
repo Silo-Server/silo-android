@@ -100,6 +100,29 @@ class AuthApi(
     }
 
     /**
+     * `getPasswordResetCapability` at [serverUrl]: true while the server emails
+     * reset links on request. Addressed by URL, so not gated, like
+     * [getSignupStatus].
+     */
+    suspend fun passwordResetAvailable(serverUrl: String): ApiResult<Boolean> =
+        safeApiV2Call<PasswordResetCapabilityV2>(ApiV2Gate.Unrestricted) {
+            client.get("${serverUrl.trimEnd('/')}/api/v2/capabilities/password-reset") { skipSiloAuth() }
+        }.map { it.state == "available" }
+
+    /**
+     * `requestPasswordReset` (202): emails a reset link to the account [login]
+     * names by username or email. The answer is the same whether or not an
+     * account matched. Sent once, without credentials.
+     */
+    suspend fun requestPasswordReset(login: String, serverUrl: String): ApiResult<Unit> = safeApiV2Call(apiV2Gate) {
+        nonReplayingClient.post("${serverUrl.trimEnd('/')}/api/v2/password-resets") {
+            skipSiloAuth(); singleAttempt()
+            contentType(ContentType.Application.Json)
+            setBody(buildJsonObject { put("login", login) })
+        }.requireAuthStatus(202)
+    }
+
+    /**
      * Resolves an emailed-invitation claim token against the given server.
      * Unauthenticated: this runs before any account exists. With [tokenInBody]
      * the token goes in the request body, so proxies in front of the server
