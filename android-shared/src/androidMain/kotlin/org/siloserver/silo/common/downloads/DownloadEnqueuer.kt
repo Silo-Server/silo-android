@@ -3,6 +3,7 @@ package org.siloserver.silo.common.downloads
 import android.content.Context
 import android.util.Log
 import java.util.UUID
+import java.util.concurrent.TimeoutException
 import org.siloserver.silo.common.R
 import androidx.work.Operation
 import androidx.work.WorkInfo
@@ -32,6 +33,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -342,7 +344,13 @@ class DownloadEnqueuer(
         val profileId = profileRepository.getActiveProfileId() ?: DEFAULT_PROFILE_ID
         val existing = runCatching { metadataStore.readSidecar(serverId, accountId, profileId, fileId) }.getOrNull()
             ?: return false
-        val claimsActive = when (existing.record.statusEnum()) {
+        val status = existing.record.statusEnum()
+        // Paused by the viewer: it has no job, and only Resume starts it again.
+        if (status == DownloadStatus.Paused) {
+            metadataStore.clearBatch(serverId, accountId, profileId, fileId)
+            return true
+        }
+        val claimsActive = when (status) {
             DownloadStatus.Queued, DownloadStatus.Downloading -> true
             else -> false
         }
@@ -618,12 +626,7 @@ class DownloadEnqueuer(
      */
     suspend fun retry(recordId: String, fileId: Int, scope: CancelScope): ApiResult<Unit> {
         val authority = authorities?.snapshotDurableLoginAuthority()
-        if (authorities != null && authority == null) return clientError(0, "identity_changed", R.string.downloads_error_needsLogin, "Downloads need a saved login.")
-        // The profile can change between the tap and this request. The new one must
-        // not start, or take over, a download saved for the one that tapped.
-        if (authority != null && !downloadBelongsToScope(scope.serverId, scope.accountId, scope.profileId, authority)) {
-            return clientError(0, "identity_changed", R.string.downloads_error_ownerChanged, "The download owner changed.")
-        }
+        ownerError(authority, scope)?.let { return it }
         val slot = metadataStore.readSidecar(scope.serverId, scope.accountId, scope.profileId, fileId)
             ?.takeIf { it.record.id == recordId }
             ?: return ApiResult.Success(Unit)
@@ -670,37 +673,143 @@ class DownloadEnqueuer(
         // The server may still say `downloading` from the attempt that failed.
         val restarted = if (record.statusEnum() == DownloadStatus.Preparing) record
             else record.withWorkerStatus(DownloadStatus.Ready.wire, bytesSent = if (continues) saved.record.bytesSent else 0)
-        return try {
-            // The old job can still be waiting to ask again about an entry the server
-            // gave up on, and the new one would be dropped behind it.
-            if (hasLiveWork(recordId)) DownloadWorker.stopForRestart(context, recordId)
-            finalizeAndEnqueue(
-                restarted,
-                saved.copy(
-                    record = restarted,
-                    localUri = saved.localUri.takeIf { continues },
-                    resumeValidator = saved.resumeValidator.takeIf { continues },
-                    failureCode = null,
+        return startAgain(
+            saved,
+            saved.copy(
+                record = restarted,
+                localUri = saved.localUri.takeIf { continues },
+                resumeValidator = saved.resumeValidator.takeIf { continues },
+                failureCode = null,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
+            authority,
+        )
+    }
+
+    /** Queues [saved] again as [sidecar], in place of the job it had. */
+    private suspend fun startAgain(
+        saved: DownloadSidecar,
+        sidecar: DownloadSidecar,
+        authority: org.siloserver.silo.network.DurableLoginAuthority?,
+    ): ApiResult<Unit> = try {
+        // The old job can still be waiting to ask again about an entry the server
+        // gave up on, or the process ended before a pause stopped it. The new job
+        // would be dropped behind it.
+        if (hasLiveWork(saved.record.id)) DownloadWorker.stopForRestart(context, saved.record.id)
+        finalizeAndEnqueue(sidecar.record, sidecar, sidecar.notificationTitle(), authority, restartOf = saved)
+        ApiResult.Success(Unit)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        // The old job didn't stop in time, or the profile changed while it did.
+        Log.w(TAG, "start again: not started", e)
+        retryNotStarted()
+    }
+
+    /**
+     * Stops the transfer of [fileId] and keeps the bytes it saved, until [resume].
+     * The pause is saved before the job is stopped: the worker reads it to keep
+     * the partial, and a process that ends in between leaves a paused download.
+     * An episode its series' limit holds back stays as it is: it has no job, and
+     * [resume] would start it past that limit.
+     */
+    suspend fun pause(recordId: String, fileId: Int, scope: CancelScope): ApiResult<Unit> {
+        val authority = authorities?.snapshotDurableLoginAuthority()
+        ownerError(authority, scope)?.let { return it }
+        if (recordId in DownloadStorageLimit.waitingForSeries.value) return ApiResult.Success(Unit)
+        val listed = repository.record(recordId)?.takeIf { it.statusEnum() in PAUSABLE }
+        // A prepared file's size is only known to the running transfer.
+        val knownSize = listed?.fileSize?.takeIf { it > 0 }
+        // The saved row says so until the transfer starts, also once the server lists the file as ready.
+        fun DownloadRecord.savedAsPreparing() = statusEnum() == DownloadStatus.Preparing && listed != null
+        val saved = whileOwner(authority) {
+            metadataStore.updateSidecarIf(
+                scope.serverId, scope.accountId, scope.profileId, fileId,
+                matches = { it.record.id == recordId && (it.record.statusEnum() in PAUSABLE || it.record.savedAsPreparing()) },
+            ) {
+                // The server can have raised the revision with the prepared file.
+                val revision = if (it.record.savedAsPreparing()) listed?.revision else it.record.revision
+                it.copy(
+                    record = it.record.withWorkerStatus(DownloadStatus.Paused.wire, fileSize = knownSize).copy(revision = revision),
                     updatedAtMs = System.currentTimeMillis(),
-                ),
-                saved.notificationTitle(),
-                authority,
-                restartOf = saved,
-            )
-            ApiResult.Success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            // The old job didn't stop in time, or the profile changed while it did.
-            Log.w(TAG, "retry: not started", e)
+                )
+            }
+        }
+        if (saved != true) return ApiResult.Success(Unit)
+        DownloadStorageLimit.markWaiting(recordId, false)
+        try {
+            DownloadWorker.stopForRestart(context, recordId)
+        } catch (e: TimeoutException) {
+            // The job was told to stop and will find the saved pause.
+            Log.w(TAG, "pause: the job is slow to stop", e)
+        }
+        // The transfer may have finished or failed before it stopped, which stands.
+        whileOwner(authority) {
+            val paused = metadataStore.readSidecar(scope.serverId, scope.accountId, scope.profileId, fileId)
+                ?.takeIf { it.record.id == recordId && it.record.statusEnum() == DownloadStatus.Paused }
+            if (paused != null) {
+                val record = paused.record.copy(bytesSent = paused.localUri?.let(storage::partialSize) ?: 0)
+                metadataStore.writeSidecar(scope.serverId, scope.accountId, scope.profileId, paused.copy(record = record))
+                repository.upsertLocal(record)
+            }
+            true
+        }
+        return ApiResult.Success(Unit)
+    }
+
+    /**
+     * Queues a paused download again. The same entry, revision and partial go
+     * back to the worker, which asks for the missing bytes only. The server isn't
+     * asked first, so a resume made offline waits for a connection. An episode
+     * its series' limit no longer has room for waits without a job, as a new one does.
+     */
+    suspend fun resume(recordId: String, fileId: Int, scope: CancelScope): ApiResult<Unit> {
+        val authority = authorities?.snapshotDurableLoginAuthority()
+        ownerError(authority, scope)?.let { return it }
+        val saved = metadataStore.readSidecar(scope.serverId, scope.accountId, scope.profileId, fileId)
+            ?.takeIf { it.record.id == recordId && it.record.statusEnum() == DownloadStatus.Paused }
+            ?: return ApiResult.Success(Unit)
+        val queued = saved.record.withWorkerStatus(DownloadStatus.Queued.wire)
+        val sidecar = saved.copy(record = queued, updatedAtMs = System.currentTimeMillis())
+        if (metadataStore.fitsSeriesLimit(scope.serverId, scope.accountId, scope.profileId, saved)) return startAgain(saved, sidecar, authority)
+        return try {
+            // Stopped while the row still says paused, which is what keeps the partial.
+            if (hasLiveWork(recordId)) DownloadWorker.stopForRestart(context, recordId)
+            val waits = whileOwner(authority) {
+                metadataStore.updateSidecarIf(
+                    scope.serverId, scope.accountId, scope.profileId, fileId, matches = { it == saved }, update = { sidecar },
+                ).also {
+                    if (it) {
+                        DownloadStorageLimit.waitingForSeries.update { ids -> ids + recordId }
+                        repository.upsertLocal(queued)
+                    }
+                }
+            }
+            if (waits == null) retryNotStarted() else ApiResult.Success(Unit)
+        } catch (e: TimeoutException) {
+            Log.w(TAG, "resume: the job is slow to stop", e)
             retryNotStarted()
         }
+    }
+
+    /**
+     * Why a tap on a download saved in [scope] can't act now. The profile can
+     * change between the tap and the request, and the new one must not start,
+     * or take over, a download saved for the one that tapped.
+     */
+    private fun ownerError(authority: org.siloserver.silo.network.DurableLoginAuthority?, scope: CancelScope): ApiResult<Unit>? = when {
+        authorities == null -> null
+        authority == null ->
+            clientError(0, "identity_changed", R.string.downloads_error_needsLogin, "Downloads need a saved login.")
+        !downloadBelongsToScope(scope.serverId, scope.accountId, scope.profileId, authority) ->
+            clientError(0, "identity_changed", R.string.downloads_error_ownerChanged, "The download owner changed.")
+        else -> null
     }
 
     private fun retryNotStarted(): ApiResult<Unit> =
         clientError(0, "retry_not_started", R.string.detail_error_downloadStart, "The download could not be started again.")
 
-    /** Runs [block] unless someone other than [authority] is using the app by now; null then. */
+    /** Runs [block] unless someone other than [authority] is using the app by now; null then. A worker's own row writes can't interleave. */
     private suspend fun <T : Any> whileOwner(authority: org.siloserver.silo.network.DurableLoginAuthority?, block: suspend () -> T): T? =
         if (authority == null) block() else transitions?.withCurrentGeneration(authority.scope.identityGeneration) { block() }
 
@@ -830,5 +939,8 @@ class DownloadEnqueuer(
         const val UNKNOWN_EPISODE_SUBTITLE = "Series episode"
 
         private const val WORK_VISIBILITY_GRACE_MS = 5_000L
+
+        /** What a transfer that runs, or waits to, can be saved as. A file still being prepared has nothing to pause. */
+        val PAUSABLE = setOf(DownloadStatus.Ready, DownloadStatus.Queued, DownloadStatus.Downloading)
     }
 }

@@ -27,6 +27,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
@@ -160,6 +162,7 @@ internal fun LazyListScope.renderSection(
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
     onDeleteEntry: (DownloadEntry) -> Unit,
+    transfers: DownloadTransferActions,
     onDeleteSection: (DownloadTypeSection) -> Unit,
     bytesPerSecond: (String) -> Long,
     selecting: Boolean = false,
@@ -194,6 +197,7 @@ internal fun LazyListScope.renderSection(
                     onDeleteSingle = onDeleteSingle,
                     onDeleteEntry = onDeleteEntry,
                     bytesPerSecond = bytesPerSecond,
+                    transfers = transfers,
                 )
             }
             if (selecting) {
@@ -216,7 +220,7 @@ internal fun LazyListScope.renderSection(
  */
 internal fun LazyListScope.renderNeedsAttention(
     items: List<DownloadItem>,
-    retryingIds: Set<String>,
+    busyIds: Set<String>,
     onRetry: (DownloadItem) -> Unit,
     onDelete: (DownloadItem) -> Unit,
 ) {
@@ -253,7 +257,7 @@ internal fun LazyListScope.renderNeedsAttention(
             onOpenExternalDownload = {},
             onDeleteClick = { onDelete(item) },
             onRetryClick = { onRetry(item) },
-            retrying = item.id in retryingIds,
+            busy = item.id in busyIds,
         )
     }
 }
@@ -314,6 +318,7 @@ private fun renderEntry(
     onDeleteEntry: (DownloadEntry) -> Unit,
     /** Only a top-level row can be running. */
     bytesPerSecond: (String) -> Long = { 0 },
+    transfers: DownloadTransferActions,
 ) {
     val leftInset = (depth * 12).dp
     when (entry) {
@@ -325,6 +330,9 @@ private fun renderEntry(
             onOpenExternalDownload = { onOpenExternalDownload(entry.item) },
             onDeleteClick = { onDeleteSingle(entry.item) },
             bytesPerSecond = bytesPerSecond,
+            onPauseClick = { transfers.onPause(entry.item) },
+            onResumeClick = { transfers.onResume(entry.item) },
+            busy = entry.item.id in transfers.busyIds,
         )
 
         is DownloadEntry.Series -> ExpandableAggregateRow(
@@ -340,6 +348,7 @@ private fun renderEntry(
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
             onDeleteEntry = onDeleteEntry,
+            transfers = transfers,
             depth = depth,
         )
 
@@ -352,6 +361,7 @@ private fun renderEntry(
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
             onDeleteEntry = onDeleteEntry,
+            transfers = transfers,
             depth = depth,
         )
 
@@ -364,6 +374,7 @@ private fun renderEntry(
             onOpenExternalDownload = onOpenExternalDownload,
             onDeleteSingle = onDeleteSingle,
             onDeleteEntry = onDeleteEntry,
+            transfers = transfers,
             depth = depth,
         )
     }
@@ -421,8 +432,10 @@ private fun SingleRow(
     onOpenExternalDownload: () -> Unit,
     onDeleteClick: () -> Unit,
     onRetryClick: (() -> Unit)? = null,
-    retrying: Boolean = false,
     bytesPerSecond: (String) -> Long = { 0 },
+    onPauseClick: () -> Unit = {},
+    onResumeClick: () -> Unit = {},
+    busy: Boolean = false,
 ) {
     val ebookDetail = if (item.mediaType == DownloadMediaType.Ebook) {
         listOfNotNull(item.displayName, item.container?.uppercase()).joinToString(" · ")
@@ -434,6 +447,8 @@ private fun SingleRow(
     val canOpenExternally = downloadExternalOpenAvailable(item)
     val showPrimaryAction = rowAction != DownloadRowAction.None
     val showExternalAction = canOpenExternally && rowAction != DownloadRowAction.OpenExternally
+    val waits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
+    val wait = waits[item.id]?.takeIf { downloadShowsWait(item, it) }
 
     Row(
         modifier = modifier
@@ -478,8 +493,6 @@ private fun SingleRow(
                 )
             }
             Spacer(modifier = Modifier.height(4.dp))
-            val waits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
-            val wait = waits[item.id]?.takeIf { downloadShowsWait(item, it) }
             // A reason needs the row's width, and a failed download has no size to show.
             item.failure?.let { failure ->
                 Text(
@@ -500,7 +513,7 @@ private fun SingleRow(
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = formatBytes(item.fileSizeBytes, currentFormatLocale()),
+                    text = downloadSizeText(item),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -555,14 +568,29 @@ private fun SingleRow(
             }
         }
         onRetryClick?.let { retry ->
-            IconButton(onClick = retry, enabled = !retrying) {
+            IconButton(onClick = retry, enabled = !busy) {
                 Icon(
                     imageVector = Icons.Default.Refresh,
                     contentDescription = stringResource(CommonR.string.common_retry),
                 )
             }
         }
-        IconButton(onClick = onDeleteClick, enabled = !retrying) {
+        when (downloadTransferAction(item, wait)) {
+            DownloadTransferAction.Pause -> IconButton(onClick = onPauseClick, enabled = !busy) {
+                Icon(
+                    imageVector = Icons.Default.Pause,
+                    contentDescription = stringResource(CommonR.string.downloads_activeRow_pauseDownload),
+                )
+            }
+            DownloadTransferAction.Resume -> IconButton(onClick = onResumeClick, enabled = !busy) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = stringResource(CommonR.string.downloads_activeRow_resumeDownload),
+                )
+            }
+            null -> Unit
+        }
+        IconButton(onClick = onDeleteClick, enabled = !busy) {
             Icon(
                 imageVector = Icons.Default.Delete,
                 contentDescription = stringResource(CommonR.string.downloads_entry_remove),
@@ -588,6 +616,7 @@ private fun ExpandableAggregateRow(
     onOpenExternalDownload: (DownloadItem) -> Unit,
     onDeleteSingle: (DownloadItem) -> Unit,
     onDeleteEntry: (DownloadEntry) -> Unit,
+    transfers: DownloadTransferActions,
     depth: Int,
     monitored: Boolean = false,
 ) {
@@ -618,6 +647,7 @@ private fun ExpandableAggregateRow(
                         onOpenExternalDownload = onOpenExternalDownload,
                         onDeleteSingle = onDeleteSingle,
                         onDeleteEntry = onDeleteEntry,
+                        transfers = transfers,
                     )
                 }
             }
@@ -884,6 +914,36 @@ private fun downloadTimeLeft(seconds: Long): String {
     }
 }
 
+/** What the Pause and Resume buttons do, and the downloads they can't act on yet. */
+internal class DownloadTransferActions(
+    val busyIds: Set<String>,
+    val onPause: (DownloadItem) -> Unit,
+    val onResume: (DownloadItem) -> Unit,
+)
+
+/** The button beside Remove on a download that isn't finished. */
+internal enum class DownloadTransferAction { Pause, Resume }
+
+internal fun downloadTransferAction(item: DownloadItem, wait: DownloadWaitReason?): DownloadTransferAction? = when {
+    item.status == DownloadStatus.Paused -> DownloadTransferAction.Resume
+    // It has no transfer to pause, and starts once its series has room.
+    wait == DownloadWaitReason.SeriesStorageLimit -> null
+    item.status in DownloadEnqueuer.PAUSABLE -> DownloadTransferAction.Pause
+    else -> null
+}
+
+/** What a download holds on this device. A paused one also says of how much. */
+@Composable
+private fun downloadSizeText(item: DownloadItem): String {
+    val locale = currentFormatLocale()
+    val saved = isolated(formatBytes(item.fileSizeBytes, locale))
+    return if (item.status == DownloadStatus.Paused && item.expectedBytes > 0) {
+        stringResource(CommonR.string.downloads_activity_bytes, saved, isolated(formatBytes(item.expectedBytes, locale)))
+    } else {
+        saved
+    }
+}
+
 /** A download row's status wording; [downloadStatusLabels] gives the catalog's. */
 internal class DownloadStatusLabels(
     val missingFile: String,
@@ -895,6 +955,7 @@ internal class DownloadStatusLabels(
     val ready: String,
     val failed: String,
     val cancelled: String,
+    val paused: String,
     val needsAttention: String,
 )
 
@@ -911,16 +972,18 @@ internal fun downloadStatusLabels(): DownloadStatusLabels {
         ready = resources.getString(CommonR.string.downloads_status_ready),
         failed = resources.getString(CommonR.string.downloads_status_failed),
         cancelled = resources.getString(CommonR.string.downloads_status_cancelled),
+        paused = resources.getString(CommonR.string.downloads_activeRow_paused),
         needsAttention = resources.getString(CommonR.string.downloads_status_needsAttention),
     ) }
 }
 
 /**
- * Whether [item]'s row names [reason]. While the server prepares its file, the server is what it waits for.
+ * Whether [item]'s row names [reason]. While the server prepares its file, the server is what it waits for,
+ * and a paused one waits for the viewer.
  * The storage limit is only reached once the file is ready, so a row still at Preparing then is out of date.
  */
 internal fun downloadShowsWait(item: DownloadItem, reason: DownloadWaitReason): Boolean =
-    !item.isComplete && !item.isFailed &&
+    !item.isComplete && !item.isFailed && item.status != DownloadStatus.Paused &&
         (item.status != DownloadStatus.Preparing || reason == DownloadWaitReason.StorageLimit)
 
 /** "Waiting for Wi-Fi", with how far it got once it had started: "Waiting for Wi-Fi · 42%". */
@@ -950,6 +1013,10 @@ internal fun downloadStatusLabel(
         DownloadStatus.Completed -> labels.ready
         DownloadStatus.Failed -> labels.failed
         DownloadStatus.Cancelled -> labels.cancelled
+        DownloadStatus.Paused -> {
+            val percent = (progress.coerceIn(0f, 1f) * 100).toInt()
+            if (percent > 0) "${labels.paused} · ${LocaleFormat.percent(percent)}" else labels.paused
+        }
         DownloadStatus.Unknown -> labels.needsAttention
     }
 

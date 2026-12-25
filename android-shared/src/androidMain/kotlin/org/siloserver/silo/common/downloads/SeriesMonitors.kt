@@ -477,7 +477,8 @@ class SeriesMonitors(
 
     /** Deletes what a monitor still had to download; finished episodes stay. */
     private suspend fun endEpisodes(run: Run, monitorId: String) {
-        fun DownloadSidecar?.isUnfinished() = this != null && record.batchId == monitorId && !record.statusEnum().hasEnded()
+        fun DownloadSidecar?.isUnfinished() = this != null && record.batchId == monitorId &&
+            (!record.statusEnum().hasEnded() || record.statusEnum() == DownloadStatus.Paused)
         for (episode in savedEpisodes(run).filter { it.isUnfinished() }) {
             val id = episode.record.id
             val fileId = episode.record.mediaFileId

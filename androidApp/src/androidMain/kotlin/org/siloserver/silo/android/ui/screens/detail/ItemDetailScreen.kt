@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import org.siloserver.silo.android.downloads.rememberLegacyPublicDownloadPermission
 import org.siloserver.silo.android.ui.components.ErrorView
@@ -81,6 +82,8 @@ import org.siloserver.silo.android.ui.util.playbackResumePosition
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
 import org.siloserver.silo.common.downloads.DownloadOpenTarget
 import org.siloserver.silo.common.downloads.DownloadStorage
+import org.siloserver.silo.common.downloads.DownloadWaitReason
+import org.siloserver.silo.common.downloads.DownloadWaitReasons
 import org.siloserver.silo.common.network.ServerReachabilityMonitor
 import org.siloserver.silo.model.catalog.FileVersion
 import org.siloserver.silo.model.catalog.ItemDetail
@@ -394,6 +397,7 @@ fun ItemDetailScreen(
     }
 
     val downloadStorage: DownloadStorage = koinInject()
+    val downloadWaits by koinInject<DownloadWaitReasons>().byId.collectAsStateWithLifecycle()
     val serverRegistry: ServerRegistry = koinInject()
     // The auto-version PREVIEW must name the version playback will actually
     // pick, which depends on the preferred quality for the current network
@@ -517,6 +521,8 @@ fun ItemDetailScreen(
         val offersQualities = savedForThisTitle && allowedQualities.size > 1
         return DetailDownloadActions(
             onCancel = { pendingCancelDownloadAction = { viewModel.cancelDownload(record) } },
+            onPause = { viewModel.pauseDownload(record) }.takeUnless { downloadWaits[record.id] == DownloadWaitReason.SeriesStorageLimit },
+            onResume = { runDownloadAction { viewModel.resumeDownload(record) } },
             onDelete = { pendingDownloadDelete = record },
             onRetry = {
                 if (offersQualities) {

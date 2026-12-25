@@ -250,6 +250,12 @@ class DownloadWorker(
 
         try { untilWifiOnly {
             var existing = runCatching { metadataStore.readSidecar(serverId, accountId, profileId, fileId) }.getOrNull()
+            // The process ended between saving the pause and stopping this job. Ask again
+            // under the lock: a resume holds it from before its job is saved until the
+            // pause is cleared.
+            if (existing.isPaused(downloadId) &&
+                ownedWrite { metadataStore.readSidecar(serverId, accountId, profileId, fileId).isPaused(downloadId) }
+            ) return@untilWifiOnly Result.failure()
             // A stopped capture resumes from the completed local file, including
             // legacy rows whose original transfer revision is unknown.
             if (existing != null && existing.record.id == downloadId &&
@@ -520,7 +526,8 @@ class DownloadWorker(
             // repo record + sidecar status alone. A system stop keeps
             // "downloading" state and the partial so the WorkManager retry
             // resumes it (a refused foreground promotion leaves the transfer
-            // subject to the background time limit); a user cancel drops the
+            // subject to the background time limit), and a pause keeps it for
+            // DownloadEnqueuer.resume; a user cancel drops the
             // bytes and is finalized by the record-delete path. Writing
             // Failed here is what used to paint cancelled / paused
             // downloads with a red badge and delete-then-fail them.
@@ -528,7 +535,10 @@ class DownloadWorker(
             // @RequiresApi(31) only covers the JobScheduler values it relays.
             @SuppressLint("NewApi")
             val reason = stopReason
-            val keepPartial = downloadStopKeepsPartial(reason)
+            val paused = withContext(NonCancellable) {
+                runCatching { metadataStore.readSidecar(serverId, accountId, profileId, fileId) }.getOrNull().isPaused(downloadId)
+            }
+            val keepPartial = downloadStopKeepsPartial(reason, paused)
             Log.i(TAG, "doWork cancelled id=$downloadId stopReason=$reason keepPartial=$keepPartial")
             DiagnosticsDownloadLogger.event("download cancelled")
             if (!mediaPublished && !keepPartial) withContext(NonCancellable) {
@@ -847,11 +857,13 @@ class DownloadWorker(
         failure: DownloadFailure? = null,
     ) {
         val existing = metadataStore.readSidecar(serverId, accountId, profileId, fileId) ?: return
+        // A pause saved while this job was starting stands: the job is about to be stopped.
+        val pausedMeanwhile = existing.record.statusEnum() == DownloadStatus.Paused && status == DownloadStatus.Downloading.wire
         metadataStore.writeSidecar(
             serverId, accountId, profileId,
             existing.copy(
                 record = existing.record.withWorkerStatus(
-                    status = status,
+                    status = if (pausedMeanwhile) existing.record.status else status,
                     bytesSent = bytesSent,
                     fileSize = fileSize,
                 ).copy(revision = revision ?: existing.record.revision),
@@ -1147,12 +1159,16 @@ internal suspend fun promoteToForeground(promote: suspend () -> Unit) {
  * before Android 12), so the partial and its validator stay for a Range resume.
  * A cancel by the app (the notification action, removal, an identity purge),
  * reported as [WorkInfo.STOP_REASON_CANCELLED_BY_APP] on every API level, drops
- * it, as does a cancellation that was not a WorkManager stop. A kept partial
- * that is never resumed is removed with its slot when the download is removed.
+ * it, as does a cancellation that was not a WorkManager stop. A download that
+ * was [paused] keeps it whatever the reason. A kept partial that is never
+ * resumed is removed with its slot when the download is removed.
  */
-internal fun downloadStopKeepsPartial(stopReason: Int): Boolean =
-    stopReason != WorkInfo.STOP_REASON_CANCELLED_BY_APP &&
-        stopReason != WorkInfo.STOP_REASON_NOT_STOPPED
+internal fun downloadStopKeepsPartial(stopReason: Int, paused: Boolean = false): Boolean =
+    paused || (stopReason != WorkInfo.STOP_REASON_CANCELLED_BY_APP &&
+        stopReason != WorkInfo.STOP_REASON_NOT_STOPPED)
+
+private fun DownloadSidecar?.isPaused(downloadId: String): Boolean =
+    this != null && record.id == downloadId && record.statusEnum() == DownloadStatus.Paused
 
 /**
  * A 409 from the v2 file route: the download is not servable right now,

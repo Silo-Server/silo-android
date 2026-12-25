@@ -107,10 +107,10 @@ data class DownloadItem(
 ) {
     val isWatched: Boolean get() = episodeUserData?.played == true
 
-    /** On its way to this device: transferring, or waiting for its turn or for the server. */
+    /** On its way to this device: transferring, paused, or waiting for its turn or for the server. */
     val isRunning: Boolean
         get() = when (status) {
-            DownloadStatus.Queued, DownloadStatus.Preparing, DownloadStatus.Ready, DownloadStatus.Downloading -> true
+            DownloadStatus.Queued, DownloadStatus.Preparing, DownloadStatus.Ready, DownloadStatus.Downloading, DownloadStatus.Paused -> true
             else -> false
         }
 }
@@ -125,10 +125,14 @@ internal data class DownloadItemFileState(
  * Server readiness describes transfer admission; this device's terminal outcome
  * describes the saved file. The server only learns `downloading`/`completed`, so
  * a worker that failed for good leaves it at `downloading` and only the local
- * row knows nothing is running.
+ * row knows nothing is running. The same goes for a pause, unless the server has
+ * since given up on the file.
  */
-internal fun downloadItemDisplayStatus(local: DownloadStatus, server: DownloadStatus?): DownloadStatus =
-    if (local == DownloadStatus.Completed || local == DownloadStatus.Failed) local else server ?: local
+internal fun downloadItemDisplayStatus(local: DownloadStatus, server: DownloadStatus?): DownloadStatus = when (local) {
+    DownloadStatus.Completed, DownloadStatus.Failed -> local
+    DownloadStatus.Paused -> server?.takeIf { it == DownloadStatus.Failed || it == DownloadStatus.Cancelled } ?: local
+    else -> server ?: local
+}
 
 internal fun downloadItemFileState(
     status: DownloadStatus,
@@ -347,8 +351,8 @@ data class DownloadsUiState(
     val sections: List<DownloadTypeSection> = emptyList(),
     /** Downloads that ended without a playable file. They are not in [sections]. */
     val needsAttention: List<DownloadItem> = emptyList(),
-    /** Downloads whose Retry is asking the server. */
-    val retryingIds: Set<String> = emptySet(),
+    /** Downloads whose Retry, Pause or Resume is under way. */
+    val busyIds: Set<String> = emptySet(),
     /** Watched downloads that Free Up Space offers to delete, in the order of [sections]. */
     val reclaimable: List<DownloadItem> = emptyList(),
     /** How far the open review is with asking the server about [reclaimable]; null until it was asked. */
@@ -481,6 +485,12 @@ class DownloadsViewModel(
             // process can fail between it and the initial read below.
             launch {
                 metadataStore.failedRecordIdChanges().dropWhile { it.isEmpty() }.collect {
+                    publishSections(forceReload = true)
+                }
+            }
+            // The title page can pause and resume too.
+            launch {
+                metadataStore.pausedRecords().dropWhile { it.isEmpty() }.collect {
                     publishSections(forceReload = true)
                 }
             }
@@ -811,25 +821,34 @@ class DownloadsViewModel(
         viewModelScope.launch { removeRecords(listOf(id)) }
     }
 
-    /** Start a failed download again. One request per download at a time. */
-    fun retryDownload(item: DownloadItem) {
+    /** Start a failed download again. */
+    fun retryDownload(item: DownloadItem) = changeTransfer(item) { fileId, scope -> downloadEnqueuer.retry(item.id, fileId, scope) }
+
+    /** Stop a download and keep what it saved. */
+    fun pauseDownload(item: DownloadItem) = changeTransfer(item) { fileId, scope -> downloadEnqueuer.pause(item.id, fileId, scope) }
+
+    /** Continue a paused download from what it saved. */
+    fun resumeDownload(item: DownloadItem) = changeTransfer(item) { fileId, scope -> downloadEnqueuer.resume(item.id, fileId, scope) }
+
+    /** One change per download at a time. */
+    private fun changeTransfer(
+        item: DownloadItem,
+        change: suspend (fileId: Int, scope: DownloadEnqueuer.CancelScope) -> ApiResult<Unit>,
+    ) {
         val fileId = item.fileId ?: return
-        if (item.id in _uiState.value.retryingIds) return
-        _uiState.update { it.copy(retryingIds = it.retryingIds + item.id) }
+        if (item.id in _uiState.value.busyIds) return
+        _uiState.update { it.copy(busyIds = it.busyIds + item.id) }
         viewModelScope.launch {
             try {
                 val scope = saved.owner ?: activeDownloadScope()
-                val result = downloadEnqueuer.retry(
-                    item.id, fileId,
-                    DownloadEnqueuer.CancelScope(scope.serverId, scope.profileId, scope.accountId),
-                )
+                val result = change(fileId, DownloadEnqueuer.CancelScope(scope.serverId, scope.profileId, scope.accountId))
                 if (result !is ApiResult.Success) {
                     _uiState.update { it.copy(error = result.downloadsError(CommonR.string.detail_error_downloadStart)) }
                 }
                 // The new status is on the saved row, which a known record id doesn't re-read.
                 publishSections(forceReload = true)
             } finally {
-                _uiState.update { it.copy(retryingIds = it.retryingIds - item.id) }
+                _uiState.update { it.copy(busyIds = it.busyIds - item.id) }
             }
         }
     }
@@ -1071,13 +1090,14 @@ class DownloadsViewModel(
      * items; a completed local-only download (server forgot it) uses the sidecar.
      */
     private fun DownloadSidecar.toDownloadItem(live: DownloadRecord?): DownloadItem {
-        val rec = live ?: record
+        val status = downloadItemDisplayStatus(record.statusEnum(), live?.statusEnum())
+        // The server doesn't know how far a paused download got.
+        val rec = live?.takeUnless { status == DownloadStatus.Paused && it.statusEnum() != status } ?: record
         val mediaType = resolveSidecarMediaType()
         val located = saved.owner?.let { (serverId, accountId, profileId) ->
             storage.locateLocalMedia(serverId, accountId, profileId, record.mediaFileId)
         }
         val knownSize = if (rec.fileSize > 0) rec.fileSize else record.fileSize
-        val status = downloadItemDisplayStatus(record.statusEnum(), live?.statusEnum())
         val fileState = downloadItemFileState(status = status, hasLocalMedia = located != null)
         // Shown size = REAL on-disk bytes via fd-stat (MediaStore SIZE is stale/0
         // while the item is pending, so don't trust located.sizeBytes mid-download),

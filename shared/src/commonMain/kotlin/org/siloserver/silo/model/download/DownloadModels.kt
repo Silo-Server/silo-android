@@ -161,6 +161,8 @@ enum class DownloadStatus(val wire: String) {
     Completed("completed"),
     Failed("failed"),
     Cancelled("cancelled"),
+    /** This device only: the viewer paused the transfer. The server has no such status. */
+    Paused("paused"),
     Unknown("");
 
     companion object {

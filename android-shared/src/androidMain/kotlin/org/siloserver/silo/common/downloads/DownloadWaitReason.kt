@@ -55,8 +55,9 @@ class DownloadWaitReasons private constructor(private val appContext: Context, d
             buildMap {
                 rules.forEach { (id, rule) -> downloadWaitReason(rule, network)?.let { put(id, it) } }
                 // A limit holds a download back whatever the network is.
-                overSeriesLimit.forEach { put(it, DownloadWaitReason.SeriesStorageLimit) }
                 overLimit.forEach { put(it, DownloadWaitReason.StorageLimit) }
+                // Last: without room in its series an episode has no job that could wait for the device's limit.
+                overSeriesLimit.forEach { put(it, DownloadWaitReason.SeriesStorageLimit) }
             }
         }.stateIn(
             CoroutineScope(SupervisorJob() + Dispatchers.Default),
