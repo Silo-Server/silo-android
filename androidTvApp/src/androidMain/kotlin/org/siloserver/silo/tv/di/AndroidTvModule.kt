@@ -2,6 +2,7 @@
 
 package org.siloserver.silo.tv.di
 
+import org.siloserver.silo.tv.ui.util.isHiddenOnTv
 import org.siloserver.silo.tv.ui.util.visibleOnTv
 import org.siloserver.silo.network.getOrNull
 import org.siloserver.silo.network.ApiResult
@@ -672,14 +673,15 @@ val androidTvModule = module {
     // TV never shows reading items, so a row's page drops them as the row does.
     viewModel { params ->
         org.siloserver.silo.viewmodel.SectionBrowseViewModel(get(), params.get()) { item ->
-            !org.siloserver.silo.tv.ui.util.isTvHiddenMediaType(item.type)
+            !item.isHiddenOnTv
         }
     }
     viewModel { TvSearchViewModel(get(), get(), get()) }
     viewModel { params ->
         val playbackLifecycle = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()
         TvItemDetailViewModel(
-            libraryId = params.getOrNull<Int>(),
+            libraryId = params.values.getOrNull(1) as? Int,
+            initialEditionId = params.values.getOrNull(2) as? String,
             catalogRepository = get(),
             personalDataRepository = get(),
             playerSettingsStore = get(),

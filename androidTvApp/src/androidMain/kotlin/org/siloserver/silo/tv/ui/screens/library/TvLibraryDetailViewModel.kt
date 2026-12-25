@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.library
 
+import org.siloserver.silo.viewmodel.localStateIds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
 import org.siloserver.silo.common.i18n.detailedErrorText
@@ -169,7 +170,7 @@ data class TvLibrarySortOption(
             shownRatingSources: Set<String> = emptySet(),
             current: String? = null,
         ): List<TvLibrarySortOption> {
-            val relevance = CatalogSortRelevance.forLibrary(libraryType, mediaScope)
+            val relevance = CatalogSortRelevance.forLibrary(libraryType, mediaScope ?: tvCatalogMediaTypeFor(libraryType))
             return CatalogSortField.options(
                 relevance = relevance,
                 includePersonalized = true,
@@ -192,7 +193,7 @@ data class TvLibrarySortOption(
             shownRatingSources: Set<String> = emptySet(),
             current: String? = null,
         ): List<TvLibrarySortOption> {
-            val relevance = CatalogSortRelevance.forLibrary(libraryType, mediaScope)
+            val relevance = CatalogSortRelevance.forLibrary(libraryType, mediaScope ?: tvCatalogMediaTypeFor(libraryType))
             return listOf(CollectionOrder) + CatalogSortField.options(
                 relevance = relevance,
                 includePersonalized = false,
@@ -831,7 +832,7 @@ class TvLibraryDetailViewModel(
                 }
             }.awaitAll()
             val rows = scoped.map { it.section }.visibleOnTv()
-            val ids = rows.flatMap { row -> row.items.map { it.contentId } }.distinct()
+            val ids = rows.flatMap { row -> row.items.flatMap { it.localStateIds() } }.distinct()
             val displayed = if (ids.isEmpty()) rows else applyLocalStateOverlay(
                 rows, userItemState.localContentStates(ids), userItemState.localPlaybackProgressForContent(ids), readAtMs,
             )

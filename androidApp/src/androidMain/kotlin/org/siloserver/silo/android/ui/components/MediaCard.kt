@@ -10,9 +10,6 @@ import androidx.compose.material3.Icon
 import org.siloserver.silo.common.i18n.localizedResources
 import org.siloserver.silo.common.ui.components.BookCoverImage
 import org.siloserver.silo.common.book.BookText
-import org.siloserver.silo.model.catalog.BrowseItem
-import org.siloserver.silo.model.section.SectionItem
-import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.model.book.BookCard
 import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import org.siloserver.silo.common.i18n.displayUppercase
@@ -91,13 +88,6 @@ fun cardArtworkAspectRatio(type: String?): Float =
 /** Every item is an audiobook, so a row or grid of them shows square covers (iOS `isAudiobookRow`). */
 fun areAllAudiobooks(types: List<String?>): Boolean =
     types.isNotEmpty() && types.all(::isAudiobookItemType)
-
-/**
- * The type that gives a card its shape. Books have upright covers, and so has
- * an edition in a Continue row, which shows its book's.
- */
-val SectionItem.artworkType: String get() = if (bookCard != null) "book" else type
-val BrowseItem.artworkType: String get() = if (bookCard != null) "book" else type
 
 /** One artwork shape for a whole row or grid of [types], so its cards keep one height. */
 fun sharedArtworkAspectRatio(types: List<String?>): Float =

@@ -1,7 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.model.book.bookCard
-import org.siloserver.silo.android.ui.components.artworkType
+import org.siloserver.silo.model.book.artworkType
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues

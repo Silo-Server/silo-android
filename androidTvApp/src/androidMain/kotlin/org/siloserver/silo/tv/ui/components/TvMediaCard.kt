@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.model.catalog.isBookItemType
+import org.siloserver.silo.common.ui.components.BookCoverImage
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -191,17 +193,27 @@ fun TvMediaCard(
                 },
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
-                    SpoilerImage(
-                        hidden = hideArtwork,
-                        url = posterUrl,
-                        thumbhash = posterThumbhash,
-                        // The caption sits outside the focusable card, so name it here
-                        // too: two episodes of one series share a title.
-                        contentDescription = caption?.let { "$title, $it" } ?: title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
-                        defaultArtwork = DefaultArtworkKind.forItemType(mediaType),
-                    )
+                    // The caption sits outside the focusable card, so name it here
+                    // too: two episodes of one series share a title.
+                    val description = caption?.let { "$title, $it" } ?: title
+                    if (isBookItemType(mediaType)) {
+                        BookCoverImage(
+                            url = posterUrl,
+                            thumbhash = posterThumbhash,
+                            contentDescription = description,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        SpoilerImage(
+                            hidden = hideArtwork,
+                            url = posterUrl,
+                            thumbhash = posterThumbhash,
+                            contentDescription = description,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                            defaultArtwork = DefaultArtworkKind.forItemType(mediaType),
+                        )
+                    }
 
                     val hasProgressBar = progress != null && progress > 0f
                     TvCardOverlays(

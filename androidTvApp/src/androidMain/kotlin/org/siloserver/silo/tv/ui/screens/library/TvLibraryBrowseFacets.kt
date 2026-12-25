@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.screens.library
 
+import org.siloserver.silo.model.navigation.isBooksLibraryType
 import android.content.res.Resources
 import androidx.annotation.StringRes
 import org.siloserver.silo.catalog.filter.CatalogFacet
@@ -49,7 +50,7 @@ enum class TvCatalogFacet(@StringRes val titleRes: Int) {
     companion object {
         /** Facets offered for a library media type, in tvOS display order. */
         fun availableFor(libraryType: String): List<TvCatalogFacet> =
-            if (isAudiobookLikeLibraryType(libraryType)) {
+            if (isAudiobookLikeLibraryType(libraryType) || isBooksLibraryType(libraryType)) {
                 listOf(Genre, Author, Narrator, SeriesName, Decade, WatchStatus)
             } else {
                 listOf(

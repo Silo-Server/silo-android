@@ -1,6 +1,6 @@
 package org.siloserver.silo.android.ui.screens.browse
 
-import org.siloserver.silo.android.ui.components.artworkType
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.model.book.openTarget
 import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.android.ui.navigation.LocalBottomNavPageMovedItself

@@ -6,7 +6,7 @@ import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.common.ui.components.WatchProgressBar
 import org.siloserver.silo.common.ui.components.BookCoverImage
 import org.siloserver.silo.android.ui.components.BookCardLine
-import org.siloserver.silo.android.ui.components.artworkType
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.android.ui.components.cardArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.cardCaption
 import org.siloserver.silo.viewmodel.DetailSeeds

@@ -1,5 +1,14 @@
 package org.siloserver.silo.tv.ui.util
 
+import org.siloserver.silo.model.section.SectionItem
+import org.siloserver.silo.model.navigation.holdsEbooks
+import org.siloserver.silo.model.navigation.holdsAudiobooks
+import org.siloserver.silo.model.catalog.isBookItemType
+import org.siloserver.silo.model.book.openTarget
+import org.siloserver.silo.model.book.bookCard
+import org.siloserver.silo.model.book.OpenTarget
+import org.siloserver.silo.model.book.BookFormats
+import org.siloserver.silo.model.book.BookCard
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
 import org.siloserver.silo.model.navigation.isEbookLikeLibraryType
@@ -18,16 +27,38 @@ fun isTvHiddenMediaType(type: String?): Boolean = isEbookLikeLibraryType(type)
 
 fun isAudiobookMediaType(type: String?): Boolean = isAudiobookLikeLibraryType(type)
 
+/** An audiobook, or a book, which TV shows for its audiobooks alone: what Show Audiobooks turns off. */
+fun isTvListeningType(type: String?): Boolean = isAudiobookMediaType(type) || isBookItemType(type)
+
+/** Something only a reader could open: an ebook, or a book without an audiobook. */
+val BrowseItem.isHiddenOnTv: Boolean get() = isHiddenOnTv(type, book)
+val SectionItem.isHiddenOnTv: Boolean get() = isHiddenOnTv(type, book)
+val UserLibrary.isHiddenOnTv: Boolean get() = holdsEbooks && !holdsAudiobooks
+
+private fun isHiddenOnTv(type: String, book: BookCard?): Boolean =
+    if (isBookItemType(type)) book?.hasAudiobook != true else isTvHiddenMediaType(type)
+
+/**
+ * What a card says of its audiobook. A book last open as an ebook, which TV
+ * can't show, tells nothing: its length and progress are that ebook's.
+ */
+val BrowseItem.audiobookCard: BookCard? get() = bookCard?.takeIf { it.format == BookFormats.AUDIOBOOK }
+val SectionItem.audiobookCard: BookCard? get() = bookCard?.takeIf { it.format == BookFormats.AUDIOBOOK }
+
+/** What the remote's Play starts. A book last open as an ebook opens its page, where its audiobook plays. */
+val BrowseItem.tvPlayTarget: OpenTarget get() = openTarget?.takeUnless { it.isReading } ?: OpenTarget(contentId, type)
+val SectionItem.tvPlayTarget: OpenTarget get() = openTarget?.takeUnless { it.isReading } ?: OpenTarget(contentId, type)
+
 fun tvArtworkAspectRatioForMediaType(type: String?): Float? =
     if (isAudiobookMediaType(type)) 1f else null
 
 @JvmName("browseItemsVisibleOnTv")
 fun Iterable<BrowseItem>.visibleOnTv(): List<BrowseItem> =
-    filterNot { isTvHiddenMediaType(it.type) }
+    filterNot { it.isHiddenOnTv }
 
 @JvmName("userLibrariesVisibleOnTv")
 fun Iterable<UserLibrary>.visibleOnTv(): List<UserLibrary> =
-    filterNot { isTvHiddenMediaType(it.type) }
+    filterNot { it.isHiddenOnTv }
 
 /**
  * Rows with something TV shows. A row of collections keeps its cards: they
@@ -38,7 +69,7 @@ fun Iterable<UserLibrary>.visibleOnTv(): List<UserLibrary> =
 fun Iterable<ResolvedSection>.visibleOnTv(): List<ResolvedSection> =
     mapNotNull { section ->
         if (section.isCollectionRow) return@mapNotNull section.takeIf { it.collections.isNotEmpty() }
-        val visibleItems = section.items.filterNot { isTvHiddenMediaType(it.type) }
+        val visibleItems = section.items.filterNot { it.isHiddenOnTv }
         section.takeIf { visibleItems.isNotEmpty() }?.copy(items = visibleItems)
     }
 
@@ -51,7 +82,8 @@ fun Iterable<ResolvedSection>.visibleOnTv(): List<ResolvedSection> =
 fun tvCatalogMediaTypeFor(type: String): String? = when (type.lowercase()) {
     "movie", "movies" -> "movie"
     "series", "shows", "tv" -> "series"
-    "audiobook", "audiobooks" -> "audiobook"
+    // A books library can also hold ebooks, which stay out.
+    "audiobook", "audiobooks", "books" -> "audiobook"
     else -> null
 }
 

@@ -11,8 +11,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.Person
-import org.siloserver.silo.model.catalog.isAudiobookItemType
-import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
+import org.siloserver.silo.tv.ui.util.isTvListeningType
+import org.siloserver.silo.model.navigation.holdsAudiobooks
 import org.siloserver.silo.model.navigation.tvMediaModeCapabilities
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
@@ -123,7 +123,7 @@ class TvSearchViewModel(
             // The "Audiobooks" chip sends type=audiobook, so gate it on an
             // actual audiobook-like library — hasAudio also covers music, which
             // wouldn't match the audiobook filter.
-            val hasAudiobooks = libraries.any { isAudiobookLikeLibraryType(it.type) }
+            val hasAudiobooks = libraries.any { it.holdsAudiobooks }
             val types = buildList {
                 add(TvSearchMediaType.All)
                 if (caps.hasVideo) {
@@ -349,7 +349,7 @@ class TvSearchViewModel(
                     fetchedRawCount += response.items.size
                     val visibleItems = response.items
                         .visibleOnTv()
-                        .filter { _uiState.value.showAudiobooks || !isAudiobookItemType(it.type) }
+                        .filter { _uiState.value.showAudiobooks || !isTvListeningType(it.type) }
 
                     // A raw page can contain only hidden audiobook/reading
                     // results. The grid cannot request another page when it has

@@ -1,7 +1,7 @@
 package org.siloserver.silo.android.ui.screens.detail
 
 import org.siloserver.silo.model.book.bookCard
-import org.siloserver.silo.android.ui.components.artworkType
+import org.siloserver.silo.model.book.artworkType
 import androidx.compose.runtime.remember
 import org.siloserver.silo.android.ui.components.sharedArtworkAspectRatio
 import org.siloserver.silo.viewmodel.DetailSeeds

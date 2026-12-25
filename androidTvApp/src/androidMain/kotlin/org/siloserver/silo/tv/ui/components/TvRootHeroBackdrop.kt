@@ -1,5 +1,7 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.model.book.bookCard
+import org.siloserver.silo.common.ui.components.BookCoverImage
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.ComposeShader
@@ -205,6 +207,7 @@ fun TvRootHeroBackdrop(
                     // The card's poster, so the glow stays put when the cover
                     // upgrades to the detail poster; blurred, the two look the same.
                     glowUrl = art.posterUrl ?: url,
+                    isBook = art.source.bookCard != null,
                 )
             } else {
                 Box(modifier = Modifier.fillMaxSize())
@@ -255,23 +258,28 @@ private fun HeroArtCrossfade(
  * and the rows, over a soft glow of itself and a drop shadow.
  */
 @Composable
-private fun FramedCover(url: String, thumbhash: String?, aspect: Float, glowUrl: String) {
+private fun FramedCover(url: String, thumbhash: String?, aspect: Float, glowUrl: String, isBook: Boolean) {
     val shape = RoundedCornerShape(CoverCornerRadius)
+    val frame = Modifier
+        .padding(top = CoverTopInset, end = CoverTrailingInset)
+        .size(width = TvHeroCoverHeight * aspect, height = TvHeroCoverHeight)
+        .coverGlow(glowUrl, aspect)
+        .shadow(CoverShadowElevation, shape)
+        .clip(shape)
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopEnd) {
-        ThumbhashImage(
-            url = url,
-            thumbhash = thumbhash,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            // As for the backdrop, the feed owns the one shared crossfade.
-            crossfadeMillis = 0,
-            modifier = Modifier
-                .padding(top = CoverTopInset, end = CoverTrailingInset)
-                .size(width = TvHeroCoverHeight * aspect, height = TvHeroCoverHeight)
-                .coverGlow(glowUrl, aspect)
-                .shadow(CoverShadowElevation, shape)
-                .clip(shape),
-        )
+        // As for the backdrop, the feed owns the one shared crossfade.
+        if (isBook) {
+            BookCoverImage(url = url, thumbhash = thumbhash, contentDescription = null, crossfadeMillis = 0, modifier = frame)
+        } else {
+            ThumbhashImage(
+                url = url,
+                thumbhash = thumbhash,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                crossfadeMillis = 0,
+                modifier = frame,
+            )
+        }
     }
 }
 

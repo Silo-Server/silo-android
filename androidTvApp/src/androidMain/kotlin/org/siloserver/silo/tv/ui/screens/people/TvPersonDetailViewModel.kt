@@ -7,7 +7,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.Person
-import org.siloserver.silo.model.catalog.isAudiobookItemType
+import org.siloserver.silo.model.navigation.holdsAudiobooks
+import org.siloserver.silo.tv.ui.util.isTvListeningType
 import org.siloserver.silo.model.catalog.personWorksFiltersForTv
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
@@ -91,15 +92,13 @@ class TvPersonDetailViewModel(
         viewModelScope.launch {
             val allowAudiobooks = showAudiobooksDeferred.await()
             val result = personalDataRepository?.listUserLibraries()
-            val types = (result as? ApiResult.Success)?.data
-                ?.map { it.type.lowercase() }
-                ?.toSet()
+            val libraries = (result as? ApiResult.Success)?.data
+            val types = libraries?.map { it.type.lowercase() }?.toSet()
             libraryGatedFilters = TvPersonMediaFilters.filter { filter ->
                 when (filter) {
                     TvPersonMediaFilter.Audiobooks ->
                         allowAudiobooks && (
-                            types == null ||
-                                types.any { org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType(it) }
+                            libraries == null || libraries.any { it.holdsAudiobooks }
                             )
                     TvPersonMediaFilter.Music ->
                         types == null || types.any { it == "music" || it == "audio" }
@@ -242,7 +241,7 @@ class TvPersonDetailViewModel(
                     continuation = result.data.continuation
                     val visibleItems = result.data.items
                         .visibleOnTv()
-                        .filter { allowAudiobooks || !isAudiobookItemType(it.type) }
+                        .filter { allowAudiobooks || !isTvListeningType(it.type) }
                     _uiState.update {
                         it.copy(
                             isLoadingItems = false,

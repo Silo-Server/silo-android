@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.model.book.hasSquareBookCover
+import org.siloserver.silo.common.book.BookText
+import androidx.compose.material.icons.filled.Layers
 import android.content.res.Resources
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,8 +67,11 @@ import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.common.ui.eligibleResumePosition
 import org.siloserver.silo.common.ui.resumeFraction
 import org.siloserver.silo.model.catalog.ItemDetail
+import org.siloserver.silo.tv.ui.components.TvAnchoredSelectorMenu
 import org.siloserver.silo.tv.ui.components.TvPrimaryPillButton
 import org.siloserver.silo.tv.ui.components.TvSecondaryPillButton
+import org.siloserver.silo.tv.ui.components.TvSelectorOption
+import org.siloserver.silo.tv.ui.components.TvSelectorTriggerStyle
 import org.siloserver.silo.tv.ui.components.TvSquareToggleButton
 import org.siloserver.silo.tv.ui.navigation.explicitTvSubtitleLaunchSelection
 import org.siloserver.silo.tv.ui.navigation.TvSubtitleLaunchSelection
@@ -99,6 +105,8 @@ internal fun TvAudiobookDetailHero(
     onOpenChapters: () -> Unit,
     onToggleFavorite: () -> Unit,
     onToggleFinished: () -> Unit,
+    /** Shows another recording of the book. */
+    onSelectEdition: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val resources = localizedResources()
@@ -143,6 +151,9 @@ internal fun TvAudiobookDetailHero(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(42.dp),
         ) {
+            // An audiobook's own cover is square; a book's is upright, unless
+            // it is that of its audiobook.
+            val coverModifier = if (detail.book == null || detail.hasSquareBookCover) Modifier.size(230.dp) else Modifier.size(200.dp, 300.dp)
             ThumbhashImage(
                 url = detail.posterUrl,
                 thumbhash = detail.posterThumbhash,
@@ -151,8 +162,7 @@ internal fun TvAudiobookDetailHero(
                 defaultArtwork = DefaultArtworkKind.Audiobook,
                 // Keeps the card's cover while the full-size one loads.
                 holdPreviousImage = true,
-                modifier = Modifier
-                    .size(230.dp)
+                modifier = coverModifier
                     .shadow(20.dp, RoundedCornerShape(CoverCorner), ambientColor = Color.Black, spotColor = Color.Black)
                     .clip(RoundedCornerShape(CoverCorner))
                     .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(CoverCorner)),
@@ -241,6 +251,25 @@ internal fun TvAudiobookDetailHero(
                             play(if (resumePosition == null && isFinished) 0.0 else null)
                         },
                     )
+                    val recordings = detail.book?.editions.orEmpty().filter { it.isAudiobook }
+                    if (recordings.size > 1) {
+                        TvAnchoredSelectorMenu(
+                            icon = Icons.Filled.Layers,
+                            label = stringResource(CommonR.string.detail_edition),
+                            value = recordings.firstOrNull { it.contentId == detail.contentId }?.let { BookText.editionName(resources, it) }.orEmpty(),
+                            options = recordings.map { edition ->
+                                TvSelectorOption(
+                                    key = "edition:${edition.contentId}",
+                                    title = BookText.editionName(resources, edition),
+                                    detail = BookText.editionLine(resources, edition, recordings),
+                                    selected = edition.contentId == detail.contentId,
+                                    onSelect = { onSelectEdition(edition.contentId) },
+                                )
+                            },
+                            interactive = !state.isProvisional,
+                            triggerStyle = TvSelectorTriggerStyle.CircularAction,
+                        )
+                    }
                     if (showsChapters) {
                         TvSecondaryPillButton(
                             icon = Icons.AutoMirrored.Filled.List,

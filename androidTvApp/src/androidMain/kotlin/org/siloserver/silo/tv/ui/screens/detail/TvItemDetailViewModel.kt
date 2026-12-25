@@ -2,6 +2,14 @@
 
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.tv.ui.util.isHiddenOnTv
+import org.siloserver.silo.model.book.withUserData
+import org.siloserver.silo.model.book.withEdition
+import org.siloserver.silo.model.book.stateId
+import org.siloserver.silo.model.book.isBook
+import org.siloserver.silo.model.book.edition
+import org.siloserver.silo.model.book.asEdition
+import org.siloserver.silo.model.book.BookFormats
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.errorText
@@ -598,6 +606,8 @@ class TvItemDetailViewModel(
     private val seriesTrackChoiceWriter: org.siloserver.silo.common.settings.SeriesTrackChoiceWriter? = null,
     /** Waits for the closed player's stop, which sends its final progress, to finish. */
     private val awaitPlaybackSettled: suspend () -> Unit = {},
+    /** The audiobook a book's page opens on; null for the one its button opens. */
+    initialEditionId: String? = null,
     private val ratings: TitleRatings = TitleRatings(personalDataRepository, catalogRepository),
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
@@ -624,7 +634,7 @@ class TvItemDetailViewModel(
     // The tapped card draws the page on its first frame; the detail request
     // replaces it.
     private val _uiState = MutableStateFlow(
-        DetailSeeds.take(contentId)?.takeUnless { isTvHiddenMediaType(it.type) }.let { seed ->
+        DetailSeeds.take(contentId)?.let(::seedPage)?.takeUnless { it.isHiddenOnTv }.let { seed ->
             TvItemDetailUiState(detail = seed, isProvisional = seed != null)
         },
     )
@@ -850,7 +860,7 @@ class TvItemDetailViewModel(
 
     private suspend fun seedCachedDetail() {
         val cached = catalogRepository.getCachedItemDetail(contentId, libraryId = libraryId)?.let { withLocalProgress(it, live = false) } ?: return
-        if (isTvHiddenMediaType(cached.type)) return
+        if (cached.isHiddenOnTv) return
         ratings.readCached(contentId, cached.userRating)
         _uiState.update {
             it.copy(
@@ -960,7 +970,7 @@ class TvItemDetailViewModel(
             when (val result = catalogRepository.getItemDetail(contentId, libraryId = libraryId, joinWarmup = !afterAccessChange)) {
                 is ApiResult.Success -> {
                     val detail = withLocalProgress(result.data)
-                    if (isTvHiddenMediaType(detail.type)) {
+                    if (detail.isHiddenOnTv) {
                         _uiState.update {
                             it.copy(
                                 isLoading = false,
@@ -1300,7 +1310,7 @@ class TvItemDetailViewModel(
                             playbackReturn?.takeUnless { settled }?.let(refreshed::withPlaybackReturn) ?: refreshed
                         }
                     }
-                    if (!isTvHiddenMediaType(detail.type)) {
+                    if (!detail.isHiddenOnTv) {
                         val before = _uiState.value
                         ratings.read(contentId, ratingStamp, detail.userRating)
                         _uiState.update {
@@ -1440,7 +1450,9 @@ class TvItemDetailViewModel(
                 detail = it.detail?.withWatchedPlaybackState(target),
             )
         }
-        val writeIntent = personalDataRepository.beginWatched(contentId, target)
+        // On a book's page, the audiobook that is open: the book's own ID would
+        // mark whichever edition was used last.
+        val writeIntent = personalDataRepository.beginWatched(previousDetail?.takeIf { it.book != null }?.contentId ?: contentId, target)
         watchedMutationOwner = writeIntent
         viewModelScope.launch {
             try {
@@ -2708,9 +2720,52 @@ class TvItemDetailViewModel(
         viewModelScope.launch { personalDataRepository.memberships.perform(intent) }
     }
 
+    /** The book of this page as the server or this device last told it; [TvItemDetailUiState.detail] is its open audiobook. */
+    private var book: ItemDetail? = null
+    private var selectedEditionId: String? = initialEditionId
+
+    /** Shows another audiobook of the book. */
+    fun onSelectEdition(editionId: String) {
+        selectedEditionId = editionId
+        val page = book?.let(::audiobookPage) ?: return
+        _uiState.update { it.copy(detail = page, isWatched = page.userData?.played == true) }
+    }
+
+    /**
+     * Whether the book [bookId] can replace the page of its audiobook
+     * [editionId]: asked of the server first, so an address of a book that is
+     * gone stays where it is.
+     */
+    suspend fun hasBookForRedirect(bookId: String, editionId: String): Boolean =
+        when (val result = catalogRepository.getItemDetail(bookId, libraryId = libraryId)) {
+            is ApiResult.Success -> result.data.isBook && result.data.edition(editionId)?.isAudiobook == true
+            else -> false
+        }
+
+    /**
+     * A book as TV shows it: its selected audiobook, else the one its button
+     * opens, else the first. TV has no reader, so its ebooks stay out. A book
+     * without an audiobook comes back as it is and is not shown.
+     */
+    private fun audiobookPage(book: ItemDetail): ItemDetail {
+        val audiobooks = book.book?.editions.orEmpty().filter { it.isAudiobook }
+        val open = audiobooks.firstOrNull { it.contentId == selectedEditionId }
+            ?: audiobooks.firstOrNull { it.contentId == book.book?.playContentIds?.audiobook }
+            ?: audiobooks.firstOrNull()
+        return open?.let(book::asEdition) ?: book
+    }
+
     /** [live] false: [detail] is a stored copy or the one on screen, not an answer the server just gave. */
     private suspend fun withLocalProgress(detail: ItemDetail, live: Boolean = true): ItemDetail =
-        if (isAudiobookItemType(detail.type)) {
+        if (detail.isBook) {
+            val newest = detail.book?.editions.orEmpty().filter { it.isAudiobook }.fold(detail) { page, edition ->
+                val shown = page.asEdition(edition).userData
+                val userData = personalDataRepository.audiobookUserData(edition.contentId, shown, live)
+                if (userData == shown) page else page.withEdition(edition.contentId) { it.withUserData(userData) }
+            }
+            book = newest
+            audiobookPage(newest)
+        } else if (isAudiobookItemType(detail.type)) {
             detail.copy(userData = personalDataRepository.audiobookUserData(detail.contentId, detail.userData, live))
         } else {
             applyLocalPlaybackProgress(detail, userItemState.localPlaybackProgress(detail.contentId))
@@ -3095,10 +3150,10 @@ class TvItemDetailViewModel(
         descriptionTranslation.resetFailure()
         viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             descriptionTranslation.translate(
-                contentId = detail.contentId,
+                contentId = detail.stateId,
                 targetLanguage = target,
                 refetchPendingLanguage = { owner ->
-                    when (val result = metadataAiRepository.refreshDetail(detail.contentId, owner)) {
+                    when (val result = metadataAiRepository.refreshDetail(detail.stateId, owner)) {
                         is ApiResult.Success -> {
                             val refreshed = withLocalProgress(result.data)
                             val current = metadataAiRepository.isCurrent(owner)
@@ -3484,7 +3539,8 @@ class TvItemDetailViewModel(
     }
 
     private fun loadMoreLikeThis(detail: ItemDetail, owner: org.siloserver.silo.network.AuthScopeSnapshot?, run: Long) {
-        if (owner == null || detail.type.lowercase() == "episode" || run != similarGeneration) return
+        // A book's page brings its similar books itself.
+        if (owner == null || detail.type.lowercase() == "episode" || detail.book != null || run != similarGeneration) return
         val recommendations = recommendationRepository ?: return
         moreLikeThisJob?.cancel()
         moreLikeThisJob = viewModelScope.launch {
@@ -3807,6 +3863,13 @@ internal object TvDetailTrackSelectionSession {
     }
 }
 
+/** What only a reader could open, a book without an audiobook included. */
+private val ItemDetail.isHiddenOnTv: Boolean get() = isBook || isTvHiddenMediaType(type)
+
+/** The card a page opened from. A book's draws the audiobook page, once it has one. */
+private fun seedPage(seed: ItemDetail): ItemDetail =
+    if (seed.isBook && BookFormats.AUDIOBOOK in seed.book?.formats.orEmpty()) seed.copy(type = BookFormats.AUDIOBOOK) else seed
+
 private fun ItemDetail.isWatchedWithoutResume(): Boolean =
     userData?.let { it.played && (it.positionSeconds ?: 0.0) <= 0.0 } == true
 
@@ -3824,4 +3887,4 @@ private fun ItemDetail.withPlaybackReturn(saved: TvDetailTrackSelectionSession.S
 
 /** Similar cards keep their server rank while honoring the existing TV surface exclusions. */
 internal fun similarCardsForTv(cards: List<BrowseItem>, sourceId: String): List<SectionItem> =
-    cards.filterNot { isTvHiddenMediaType(it.type) || it.contentId == sourceId }.map { it.toSectionItem() }
+    cards.filterNot { it.isHiddenOnTv || it.contentId == sourceId }.map { it.toSectionItem() }

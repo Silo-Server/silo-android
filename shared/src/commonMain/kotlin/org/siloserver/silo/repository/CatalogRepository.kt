@@ -379,6 +379,10 @@ class CatalogRepository(
             ?.let { knownRatings.newest(contentId, it, identityGeneration) }
     }
 
+    /** What kind of title [contentId] is, for a play link that names only its ID. Null when nothing can say. */
+    suspend fun itemType(contentId: String): String? =
+        (getCachedItemDetail(contentId) ?: (getItemDetail(contentId) as? ApiResult.Success)?.data)?.type
+
     /**
      * The server just saved a rating for [identityGeneration]. Every offline
      * copy of the title gets it, and no answer already on its way can put the

@@ -1,5 +1,8 @@
 package org.siloserver.silo.tv.ui.screens.detail
 
+import org.siloserver.silo.model.book.BookFormats
+import org.siloserver.silo.model.book.BookCard
+import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.displayUppercase
 import org.siloserver.silo.common.i18n.getStringWithNames
@@ -265,6 +268,8 @@ fun TvItemDetailScreen(
     seasonNumber: Int? = null,
     libraryId: Int? = null,
     initialEpisodeContentId: String? = null,
+    /** The audiobook a book's page opens on. */
+    editionId: String? = null,
     onPlay: (contentId: String, fileId: Int?, versionChosen: Boolean, audioTrackIndex: Int?, audioPickedThisSession: Boolean, subtitleSelection: TvSubtitleLaunchSelection?, itemType: String?, resumePositionSeconds: Double?) -> Unit,
     onItemDetail: (contentId: String) -> Unit,
     /** A title picked from the Related Movies / Recommended Series rail. */
@@ -275,6 +280,8 @@ fun TvItemDetailScreen(
         seasonNumber: Int,
         episodeContentId: String?,
     ) -> Unit,
+    /** The page of an audiobook gives way to its book's, on that edition. */
+    onBookReplace: (bookId: String, editionId: String) -> Unit = { _, _ -> },
     onSeriesClick: (seriesId: String) -> Unit,
     onSeasonClick: (seriesId: String, seasonNumber: Int) -> Unit,
     /** Open a Watch Party screen: the lobby or player, or the hub for null. */
@@ -295,8 +302,8 @@ fun TvItemDetailScreen(
     // Plays the first pick of a shuffle started from the More menu.
     onShuffleStarted: (org.siloserver.silo.model.shuffle.Shuffle) -> Unit = {},
     viewModel: TvItemDetailViewModel = koinViewModel(
-        key = "item-detail-$contentId-$libraryId-${seasonNumber ?: "default"}-${initialEpisodeContentId ?: "default"}",
-        parameters = { parametersOf(contentId, libraryId) },
+        key = "item-detail-$contentId-$libraryId-${seasonNumber ?: "default"}-${initialEpisodeContentId ?: "default"}-${editionId ?: "default"}",
+        parameters = { parametersOf(contentId, libraryId, editionId) },
     ),
 ) {
     val state by viewModel.uiState.collectAsState()
@@ -318,6 +325,18 @@ fun TvItemDetailScreen(
         seriesRedirect?.episodeContentId,
     ) {
         mutableStateOf(false)
+    }
+    val audiobookOfBook = state.detail?.takeIf { !state.isProvisional && it.book == null && isAudiobookItemType(it.type) && it.stateId != it.contentId }
+    // Asked once. Without its book the audiobook keeps its own page.
+    var bookRedirectFailed by rememberSaveable(contentId) { mutableStateOf(false) }
+    LaunchedEffect(audiobookOfBook?.stateId, bookRedirectFailed) {
+        val audiobook = audiobookOfBook ?: return@LaunchedEffect
+        if (bookRedirectFailed) return@LaunchedEffect
+        if (viewModel.hasBookForRedirect(audiobook.stateId, audiobook.contentId)) {
+            onBookReplace(audiobook.stateId, audiobook.contentId)
+        } else {
+            bookRedirectFailed = true
+        }
     }
     var pendingEntrySeasonNumber by rememberSaveable(contentId, seasonNumber) {
         mutableStateOf(seasonNumber)
@@ -436,6 +455,9 @@ fun TvItemDetailScreen(
         state.error != null && state.detail == null -> TvErrorScreen(
             message = state.error!!.text(),
             onRetry = viewModel::loadAll,
+            modifier = Modifier.background(MaterialTheme.colorScheme.background),
+        )
+        audiobookOfBook != null && !bookRedirectFailed -> TvLoadingScreen(
             modifier = Modifier.background(MaterialTheme.colorScheme.background),
         )
         seriesRedirect != null && !seriesRedirectFailed -> TvLoadingScreen(
@@ -853,14 +875,10 @@ private fun TvDetailContent(
         }
     }
     val audiobookSeries = detail.audiobook?.series
-    val audiobookAlsoByAuthor = detail.audiobook?.related?.alsoByAuthor.orEmpty()
-    val audiobookRelated = detail.audiobook?.related?.similar.orEmpty()
-    val audiobookFallbackRelated = remember(isAudiobook, audiobookRelated, state.moreLikeThis) {
-        if (isAudiobook && audiobookRelated.isEmpty()) {
-            state.moreLikeThis.map(::sectionItemToAudiobookRelatedItem)
-        } else {
-            emptyList()
-        }
+    val audiobookSeriesEntries = remember(detail) { audiobookRailItems(detail, audiobookSeries?.entries) }
+    val audiobookAlsoByAuthor = remember(detail) { audiobookRailItems(detail, detail.audiobook?.related?.alsoByAuthor) }
+    val audiobookRelated = remember(detail, state.moreLikeThis) {
+        audiobookRailItems(detail, detail.audiobook?.related?.similar).ifEmpty { state.moreLikeThis }
     }
     val heroSelectedFileId = if (detail.type == "series" || detail.type == "season") {
         state.selectedNextUpFileId
@@ -1255,6 +1273,7 @@ private fun TvDetailContent(
                             onOpenChapters = { chaptersDialogOpen = true },
                             onToggleFavorite = viewModel::onToggleFavorite,
                             onToggleFinished = viewModel::onToggleWatched,
+                            onSelectEdition = viewModel::onSelectEdition,
                         )
                     } else {
                         TvDetailHero(
@@ -1450,11 +1469,11 @@ private fun TvDetailContent(
                         }
 
 
-                        if (isAudiobook && audiobookSeries?.entries?.isNotEmpty() == true) {
+                        if (isAudiobook && audiobookSeries != null && audiobookSeriesEntries.isNotEmpty()) {
                             TvAudiobookRelatedRailSection(
                                 title = audiobookSeries.name.takeIf { it.isNotBlank() }
                                     ?: stringResource(CommonR.string.detail_audiobook_series),
-                                items = audiobookSeries.entries,
+                                items = audiobookSeriesEntries,
                                 onItemDetail = onItemDetail,
                                 upFocusRequester = playFocus,
                                 onDirectionUp = returnToHero,
@@ -1473,10 +1492,10 @@ private fun TvDetailContent(
                             )
                         }
 
-                        if (isAudiobook && (audiobookRelated.isNotEmpty() || audiobookFallbackRelated.isNotEmpty())) {
+                        if (isAudiobook && audiobookRelated.isNotEmpty()) {
                             TvAudiobookRelatedRailSection(
                                 title = stringResource(CommonR.string.detail_audiobook_related),
-                                items = audiobookRelated.ifEmpty { audiobookFallbackRelated },
+                                items = audiobookRelated,
                                 onItemDetail = onItemDetail,
                                 upFocusRequester = playFocus,
                                 onDirectionUp = returnToHero,
@@ -3306,15 +3325,12 @@ private fun TvAudiobookAboutSection(
 @Composable
 private fun TvAudiobookRelatedRailSection(
     title: String,
-    items: List<MediaRelatedItem>,
+    items: List<SectionItem>,
     onItemDetail: (String) -> Unit,
     upFocusRequester: FocusRequester,
     onDirectionUp: () -> Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val rowItems = remember(items) { items.mapNotNull(::audiobookRelatedItemToSectionItem) }
-    if (rowItems.isEmpty()) return
-
     Column(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -3323,7 +3339,7 @@ private fun TvAudiobookRelatedRailSection(
         TvMediaRow(
             title = title,
             showHeader = false,
-            items = rowItems,
+            items = items,
             onItemClick = onItemDetail,
             style = TvRowStyle.Poster,
             horizontalPadding = 0.dp,
@@ -3508,25 +3524,29 @@ private fun audiobookPartSubtitle(resources: Resources, part: FileVersion?): Str
 private fun audiobookDurationLabel(seconds: Double): String? =
     seconds.takeIf { it.isFinite() && it > 0.0 }?.let(::formatAudiobookTime)
 
-private fun audiobookRelatedItemToSectionItem(item: MediaRelatedItem): SectionItem? {
-    val contentId = item.contentId.takeIf { it.isNotBlank() } ?: return null
-    val title = item.title.takeIf { it.isNotBlank() } ?: return null
-    return SectionItem(
-        contentId = contentId,
-        type = "audiobook",
-        title = title,
-        year = item.year ?: 0,
-        posterUrl = item.posterUrl,
-    )
+/**
+ * The cards of a rail on an audiobook's page. A book's rails hold books, which
+ * open their page and never a player; one without an audiobook has no length
+ * and stays out.
+ */
+internal fun audiobookRailItems(detail: ItemDetail, related: List<MediaRelatedItem>?): List<SectionItem> {
+    val ofBook = detail.book != null
+    return related.orEmpty()
+        .filter { it.contentId.isNotBlank() && it.title.isNotBlank() && (!ofBook || it.durationSeconds != null) }
+        .map { item ->
+            SectionItem(
+                contentId = item.contentId,
+                type = if (ofBook) "book" else "audiobook",
+                title = item.title,
+                year = item.year ?: 0,
+                posterUrl = item.posterUrl,
+                posterThumbhash = item.posterThumbhash,
+                book = item.durationSeconds?.takeIf { ofBook }?.let { seconds ->
+                    BookCard(formats = listOf(BookFormats.AUDIOBOOK), format = BookFormats.AUDIOBOOK, durationSeconds = seconds)
+                },
+            )
+        }
 }
-
-private fun sectionItemToAudiobookRelatedItem(item: SectionItem): MediaRelatedItem =
-    MediaRelatedItem(
-        contentId = item.contentId,
-        title = item.title,
-        year = item.year.takeIf { it > 0 },
-        posterUrl = item.posterUrl,
-    )
 
 internal fun org.siloserver.silo.model.catalog.LeafItemUserData.resumePositionSeconds(): Double? =
     detailResumePosition(this)

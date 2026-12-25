@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.model.book.bookCard
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.R as CommonR

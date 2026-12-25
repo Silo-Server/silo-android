@@ -21,6 +21,7 @@ fun BookCoverImage(
     modifier: Modifier = Modifier,
     defaultArtwork: DefaultArtworkKind = DefaultArtworkKind.Book,
     holdPreviousImage: Boolean = false,
+    crossfadeMillis: Int = 300,
 ) {
     if (url.isNullOrBlank() || thumbhash.isNullOrBlank()) {
         // Nothing to draw the wash from.
@@ -32,6 +33,7 @@ fun BookCoverImage(
                 contentScale = if (url.isNullOrBlank()) ContentScale.Crop else ContentScale.Fit,
                 defaultArtwork = defaultArtwork,
                 holdPreviousImage = holdPreviousImage,
+                crossfadeMillis = crossfadeMillis,
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -47,6 +49,7 @@ fun BookCoverImage(
             contentScale = ContentScale.Fit,
             transparent = true,
             holdPreviousImage = holdPreviousImage,
+            crossfadeMillis = crossfadeMillis,
             modifier = Modifier.fillMaxSize(),
         )
     }

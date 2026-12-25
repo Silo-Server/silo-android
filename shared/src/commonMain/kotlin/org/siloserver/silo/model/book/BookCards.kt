@@ -16,6 +16,13 @@ import org.siloserver.silo.model.section.showsWholeList
 val SectionItem.bookCard: BookCard? get() = book ?: editionCard(type, workId, positionSeconds, durationSeconds)
 val BrowseItem.bookCard: BookCard? get() = book ?: editionCard(type, workId, positionSeconds, durationSeconds)
 
+/**
+ * The type that gives a card its shape. Books have upright covers, and so has
+ * an edition in a Continue row, which shows its book's.
+ */
+val SectionItem.artworkType: String get() = if (bookCard != null) "book" else type
+val BrowseItem.artworkType: String get() = if (bookCard != null) "book" else type
+
 /** On a Continue Reading card the position is a share of a duration of 1. */
 private fun editionCard(type: String, workId: String?, position: Double?, duration: Double?): BookCard? {
     if (workId.isNullOrBlank()) return null

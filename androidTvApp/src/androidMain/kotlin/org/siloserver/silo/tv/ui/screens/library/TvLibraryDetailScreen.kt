@@ -1,5 +1,10 @@
 package org.siloserver.silo.tv.ui.screens.library
 
+import org.siloserver.silo.common.i18n.localizedResources
+import org.siloserver.silo.common.book.BookText
+import org.siloserver.silo.tv.ui.util.tvPlayTarget
+import org.siloserver.silo.tv.ui.util.audiobookCard
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.viewmodel.DetailSeeds
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.i18n.text
@@ -720,7 +725,9 @@ private fun LibraryGrid(
                 item(span = { GridItemSpan(maxLineSpan) }, key = "browse-controls") {
                     val sortOption = TvLibrarySortOption.fromWire(
                         state.browseFilter.sort,
-                        org.siloserver.silo.catalog.sort.CatalogSortRelevance.forLibrary(state.libraryType, state.mediaScope),
+                        org.siloserver.silo.catalog.sort.CatalogSortRelevance.forLibrary(
+                            state.libraryType, state.mediaScope ?: org.siloserver.silo.tv.ui.util.tvCatalogMediaTypeFor(state.libraryType),
+                        ),
                     )
                     var controlsFocused by remember { mutableStateOf(false) }
                     // Scrolling back up lands the pills via minimal
@@ -825,14 +832,16 @@ private fun LibraryGrid(
                         }
                     }
                     val caption = item.tvCardCaption()
+                    val book = item.audiobookCard?.let { if (userState.played) it.copy(progressRatio = null) else it }
                     TvMediaCard(
                         title = caption.title,
-                        caption = caption.line,
+                        caption = book?.let { BookText.cardStatus(localizedResources(), it) } ?: caption.line,
+                        progress = book?.progressRatio?.toFloat(),
                         captionMaxLines = 1,
                         posterUrl = item.posterUrl,
                         posterThumbhash = item.posterThumbhash,
                         userState = userState,
-                        mediaType = item.type,
+                        mediaType = item.artworkType,
                         width = TvCardWidth,
                         fillWidth = true,
                         onClick = {
@@ -840,7 +849,7 @@ private fun LibraryGrid(
                             onItemClick(item.contentId)
                         },
                         focusRequester = restoredItemFocusRequester.takeIf { index == restoredItemIndex },
-                        cardModifier = Modifier.tvCardPlayKey(item.contentId, item.type, libraryId),
+                        cardModifier = Modifier.tvCardPlayKey(item.tvPlayTarget.contentId, item.tvPlayTarget.type, libraryId),
                         modifier = Modifier
                             .fillMaxWidth()
                             .then(retryFocus.cardModifier(index, state.browseItems.size))

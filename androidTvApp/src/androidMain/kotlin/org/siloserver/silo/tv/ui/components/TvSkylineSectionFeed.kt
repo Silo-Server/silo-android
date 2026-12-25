@@ -1,5 +1,6 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.model.book.artworkType
 import org.siloserver.silo.common.i18n.sectionTitle
 import org.siloserver.silo.model.catalog.seriesHeroBackdrop
 import androidx.compose.animation.core.AnimationSpec
@@ -1304,7 +1305,7 @@ internal const val TvSkylineRowBandMaxFraction = 0.58f
  * that mix shapes keep the poster width.
  */
 internal fun tvSkylineDenseCardWidth(section: ResolvedSection): Dp {
-    val squareRow = section.items.isNotEmpty() && section.items.all { isAudiobookMediaType(it.type) }
+    val squareRow = section.items.isNotEmpty() && section.items.all { isAudiobookMediaType(it.artworkType) }
     return if (squareRow) RowDimens.DensePosterWidth * 3f / 2f else RowDimens.DensePosterWidth
 }
 
