@@ -2783,7 +2783,6 @@ fun AppNavigation(
                     onOpenPlayer = { room -> openPartyPlayer(room, replacing = Route.WatchPartyLobby.ROUTE) },
                     onPartyEnded = { openPartyHub(replacing = Route.WatchPartyLobby.ROUTE) },
                     onLeft = { navController.popBackStack() },
-                    onOpenDetail = { contentId -> navController.navigate(Route.ItemDetail(contentId).route) },
                 )
             }
         }

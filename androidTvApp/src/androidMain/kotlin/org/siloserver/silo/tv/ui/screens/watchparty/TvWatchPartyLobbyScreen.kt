@@ -80,7 +80,6 @@ fun TvWatchPartyLobbyScreen(
     /** Opened because the host stopped playback. */
     hostStopped: Boolean,
     onOpenPlayer: (WatchPartyDestination.Player) -> Unit,
-    onOpenDetail: (contentId: String) -> Unit,
     onEnded: () -> Unit,
     onLeft: () -> Unit,
     onBack: () -> Unit,
@@ -345,10 +344,6 @@ fun TvWatchPartyLobbyScreen(
                     opener = PARTY_KEY_PRIMARY
                     viewModel.stage(item)
                 } else viewModel.suggest(item)
-            },
-            onOpenSeries = { contentId ->
-                pickerPurpose = null
-                onOpenDetail(contentId)
             },
             onDismiss = { pickerPurpose = null },
         )

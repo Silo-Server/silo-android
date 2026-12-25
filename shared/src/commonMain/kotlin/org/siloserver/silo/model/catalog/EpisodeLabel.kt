@@ -94,7 +94,7 @@ object EpisodeLabel {
     /**
      * [text] in English, for text that is data rather than interface: a Watch
      * Party item every member reads, a download's stored title, logs.
-     * "Nov 20, 2026" or "S01E02".
+     * "Nov 20, 2026" or "S01E02", and "S01E04–E05" with an [endEpisodeNumber].
      */
     fun englishText(
         seasonNumber: Int,
@@ -102,11 +102,12 @@ object EpisodeLabel {
         episodeLabels: String?,
         airDate: String?,
         style: EpisodeCodeStyle = EpisodeCodeStyle.Tag,
+        endEpisodeNumber: Int? = null,
     ): String = englishAirDate(episodeLabels, airDate)
         ?: style.english(
             seasonNumber.toString().padStart(style.minDigits, '0'),
             episodeNumber.toString().padStart(style.minDigits, '0'),
-        )
+        ) + endEpisodeNumber?.let { "–E" + it.toString().padStart(style.minDigits, '0') }.orEmpty()
 
     /** [airDate] in English ("Nov 20, 2026"), for data rather than interface; null as [airDate] is. */
     fun englishAirDate(episodeLabels: String?, airDate: String?): String? =
