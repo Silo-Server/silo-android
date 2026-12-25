@@ -26,6 +26,7 @@ import org.siloserver.silo.common.player.claimDamagedVideoSample
 import org.siloserver.silo.common.player.damagedSampleSeconds
 import org.siloserver.silo.common.player.failedDamageSkip
 import org.siloserver.silo.common.player.resolveInProcessError
+import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.StringRes
@@ -319,6 +320,11 @@ data class MobileEpisodeSubtitle(
 internal fun PlayerViewModel.PlayerUiState.displaySubtitle(): String = subtitleEpisode?.let {
     it.seriesTitle + " - " + EpisodeLabel.text(it.season, it.episode, it.episodeLabels, it.airDate).text()
 } ?: subtitleYear?.let { LocaleFormat.integer(it, currentNumberLocale()) } ?: subtitle
+
+/** [displaySubtitle] outside composition, for a stream mounted while the phone is locked. */
+internal fun PlayerViewModel.PlayerUiState.displaySubtitle(context: Context): String = subtitleEpisode?.let {
+    it.seriesTitle + " - " + EpisodeLabel.text(it.season, it.episode, it.episodeLabels, it.airDate).text(context)
+} ?: subtitleYear?.let { LocaleFormat.integer(it) } ?: subtitle
 
 /** For logs and the debug test hook: the message in English, as before the catalog (the resource id without one). */
 internal val PlayerMessage.debugText: String

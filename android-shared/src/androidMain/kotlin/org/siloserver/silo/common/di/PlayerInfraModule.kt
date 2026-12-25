@@ -260,6 +260,7 @@ val playerInfraModule = module {
     // Shares the active session Player with the in-process UI so the video
     single { ActivePlayerHolder() }
     single { org.siloserver.silo.common.player.AudiobookSeekRouter() }
+    single { org.siloserver.silo.common.player.VideoSeekRouter() }
 
     single {
         val seekIntervalStore = get<SeekIntervalStore>()

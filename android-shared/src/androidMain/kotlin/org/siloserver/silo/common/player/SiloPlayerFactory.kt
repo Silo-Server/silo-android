@@ -851,7 +851,10 @@ class SiloPlayerFactory(
         // existing callers compile unchanged; when provided, the OS surfaces
         // them on lock screen, Bluetooth devices, and Wear watchfaces. Mirrors
         // iOS's NowPlayingController (iosApp/Screens/Player/NowPlayingController.swift).
-        if (title != null || subtitle != null || artworkUrl != null || durationMs != null) {
+        val timelineOffsetExtras = timelineOffsetExtras((timelineOffsetSeconds * 1000).toLong())
+        if (title != null || subtitle != null || artworkUrl != null || durationMs != null ||
+            timelineOffsetExtras != null
+        ) {
             val metadataBuilder = androidx.media3.common.MediaMetadata.Builder()
             title?.let { metadataBuilder.setTitle(it) }
             subtitle?.let {
@@ -861,6 +864,7 @@ class SiloPlayerFactory(
             artworkUrl?.takeIf { it.isNotBlank() }
                 ?.let { metadataBuilder.setArtworkUri(android.net.Uri.parse(it)) }
             durationMs?.let { metadataBuilder.setDurationMs(it) }
+            timelineOffsetExtras?.let { metadataBuilder.setExtras(it) }
             builder.setMediaMetadata(metadataBuilder.build())
         }
 
