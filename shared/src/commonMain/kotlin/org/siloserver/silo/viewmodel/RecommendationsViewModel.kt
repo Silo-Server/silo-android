@@ -15,6 +15,7 @@ import org.siloserver.silo.repository.MembershipActions
 import org.siloserver.silo.repository.RecommendationRepository
 import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.withMembership
+import org.siloserver.silo.model.book.markedBook
 import org.siloserver.silo.model.book.stateId
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -135,7 +136,7 @@ class RecommendationsViewModel(
 
     /** Shows the change on the card at once and drops it if the write fails. */
     fun setWatched(itemId: String, watched: Boolean) {
-        watchedChanges?.set(itemId, watched)
+        watchedChanges?.set(itemId, watched, _uiState.value.sections.markedBook(itemId))
     }
 
     fun toggleFavorite(itemId: String, favorite: Boolean) =

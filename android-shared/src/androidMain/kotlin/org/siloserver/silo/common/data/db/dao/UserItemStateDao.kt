@@ -157,10 +157,4 @@ interface UserItemStateDao {
             "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND contentId = :contentId AND fileId = :fileId",
     )
     suspend fun delete(serverId: String, accountId: String, profileId: String, contentId: String, fileId: Int)
-
-    @Query(
-        "DELETE FROM user_item_state " +
-            "WHERE serverId = :serverId AND accountId = :accountId AND profileId = :profileId AND contentId = :contentId AND cfi IS NOT NULL",
-    )
-    suspend fun deleteEbookPlaces(serverId: String, accountId: String, profileId: String, contentId: String)
 }

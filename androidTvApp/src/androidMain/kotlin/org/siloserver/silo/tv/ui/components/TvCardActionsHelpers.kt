@@ -1,7 +1,8 @@
 package org.siloserver.silo.tv.ui.components
 
+import org.siloserver.silo.model.book.MarkedBook
+import org.siloserver.silo.model.book.markedBook
 import org.siloserver.silo.model.book.stateId
-import org.siloserver.silo.model.catalog.isBookItemType
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -51,7 +52,7 @@ fun rememberTvBrowseItemCardActions(
         coordinator.tvCardActions(
             contentId = item.contentId,
             stateId = item.stateId,
-            bookLibraryId = libraryId.takeIf { isBookItemType(item.type) },
+            book = item.markedBook(libraryId),
             scope = scope,
             onWatchedChanged = { watched ->
                 previous = state
@@ -93,11 +94,11 @@ fun MediaActionsCoordinator.tvCardActions(
     onWatchedWriteSucceeded: () -> Unit = {},
     /** What a favorite and the watchlist keep; an edition's card names its book. */
     stateId: String = contentId,
-    /** The library a book is marked in; see [org.siloserver.silo.repository.port.PersonalWrite.Watched]. */
-    bookLibraryId: Int? = null,
+    /** When it is the card of a whole book. */
+    book: MarkedBook? = null,
 ): TvMediaCardActions = TvMediaCardActions(
     onSetWatched = { watched ->
-        val writeIntent = beginWatched(contentId, watched, bookLibraryId)
+        val writeIntent = beginWatched(contentId, watched, book)
         onWatchedChanged(watched)
         scope.launch {
             val result = performPersonalWrite(writeIntent)

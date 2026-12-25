@@ -16,6 +16,7 @@ import org.siloserver.silo.model.catalog.NotInterested
 import org.siloserver.silo.repository.SectionRepository
 import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.withMembership
+import org.siloserver.silo.model.book.markedBook
 import org.siloserver.silo.model.book.stateId
 import org.siloserver.silo.repository.port.HomeCachePort
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -428,7 +429,7 @@ class HomeViewModel(
             contentStates = userItemState.localContentStates(ids),
             progressStates = userItemState.localPlaybackProgressForContent(ids),
             readAtMs = readAtMs,
-            readingStates = userItemState.waitingEbookPlaces(ids),
+            readingStates = userItemState.waitingEbookProgress(ids),
         )
     }
 
@@ -602,7 +603,8 @@ class HomeViewModel(
     // -- Card context-menu actions --
 
     /** Shows the change on the title's cards at once and takes it back from them if the write fails. */
-    fun setWatched(itemId: String, watched: Boolean) = watchedChanges.set(itemId, watched)
+    fun setWatched(itemId: String, watched: Boolean) =
+        watchedChanges.set(itemId, watched, _uiState.value.sections.markedBook(itemId))
 
     fun toggleFavorite(itemId: String, favorite: Boolean) {
         val intent = mediaActions.memberships.begin(itemId, org.siloserver.silo.repository.port.MembershipPort.Kind.FAVORITE, favorite)

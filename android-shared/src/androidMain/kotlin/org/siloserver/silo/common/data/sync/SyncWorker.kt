@@ -34,9 +34,7 @@ class SyncWorker(
     override suspend fun doWork(): Result {
         val now = inputData.getBoolean(KEY_NOW, false)
         return try {
-            // One drain at a time: the main chain and a drain-now request never
-            // reset or claim each other's in-flight ops.
-            val result = drainLock.withLock { syncEngine.drainOnce() }
+            val result = drain(syncEngine)
             Log.i(
                 TAG,
                 "drain${if (now) " (now)" else ""}: synced=${result.synced} dropped=${result.dropped} " +
@@ -64,6 +62,12 @@ class SyncWorker(
         private const val KEY_NOW = "now"
 
         private val drainLock = Mutex()
+
+        /**
+         * One drain at a time: the main chain, a drain-now request and a screen
+         * that waits for one never reset or claim each other's in-flight ops.
+         */
+        suspend fun drain(engine: SyncEngine): SyncEngine.DrainResult = drainLock.withLock { engine.drainOnce() }
 
         /**
          * Drain now, for example once the server is reachable again. [enqueue]

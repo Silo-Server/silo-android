@@ -25,9 +25,7 @@ import androidx.room.Index
  *
  * `clientUpdatedAtMs` drives last-writer-wins + resume scans; `serverUpdatedAtMs`
  * marks a position the server has: null until it was sent, then the sample's own
- * time, and later than that once the server showed it back. For a place in an
- * ebook it is the server's own time for it, null while it is only from here. Of
- * an ebook's files only the one read last has a `clientUpdatedAtMs`.
+ * time, and later than that once the server showed it back.
  */
 @Entity(
     tableName = "user_item_state",

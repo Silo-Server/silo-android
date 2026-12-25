@@ -117,7 +117,6 @@ val androidTvModule = module {
     // commonMain PersonalDataRepository's `getOrNull<UserItemStatePort>()` picks
     // up the Room-backed port and writes optimistic projection + outbox rows.
     single { org.siloserver.silo.common.data.db.SiloDatabase.build(androidContext()) }
-    single<org.siloserver.silo.network.DeviceClock> { org.siloserver.silo.network.AndroidDeviceClock(androidContext()) }
     single<org.siloserver.silo.common.data.sync.OutboxSyncScheduler> {
         val appContext = androidContext().applicationContext
         org.siloserver.silo.common.data.sync.OutboxSyncScheduler {
@@ -130,7 +129,6 @@ val androidTvModule = module {
             db = get(), ebookAuthorities = get(), identityTransitions = get(),
             snapshotProvider = { tokenManager.snapshotCurrentScope() },
             syncScheduler = get(),
-            serverClock = get(),
         )
     }
     single<org.siloserver.silo.repository.ArtworkLayout> {
@@ -176,7 +174,6 @@ val androidTvModule = module {
             memberships = get(),
             ebookReaderApi = get(), ebookAuthorities = get(),
             snapshotProvider = { tokenManager.snapshotCurrentScope() },
-            serverClock = get(),
         )
     }
 

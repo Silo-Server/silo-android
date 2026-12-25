@@ -1,6 +1,5 @@
 package org.siloserver.silo.common.data.repository
 
-import org.siloserver.silo.model.ebook.EbookReaderProgress
 import android.os.SystemClock
 import androidx.room.withTransaction
 import org.siloserver.silo.common.data.db.SiloDatabase
@@ -12,13 +11,9 @@ import org.siloserver.silo.common.data.sync.OutboxSyncScheduler
 import org.siloserver.silo.common.data.sync.revertForTerminalOp
 import org.siloserver.silo.common.data.sync.restorePlaybackProgressForTerminalOp
 import org.siloserver.silo.network.AuthScopeSnapshot
-import org.siloserver.silo.network.DeviceMoment
-import org.siloserver.silo.network.ServerClock
+import org.siloserver.silo.repository.port.EbookLocalProgress
 import org.siloserver.silo.repository.port.EbookPlace
-import org.siloserver.silo.repository.port.EbookPlaces
 import org.siloserver.silo.repository.port.EbookTurn
-import org.siloserver.silo.repository.port.LocalReading
-import org.siloserver.silo.repository.port.answeredWith
 import org.siloserver.silo.repository.port.LocalContentState
 import org.siloserver.silo.repository.port.LocalPlaybackProgress
 import org.siloserver.silo.repository.port.LocalTrackSelection
@@ -70,7 +65,6 @@ class RoomUserItemStateRepository(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val ebookAuthorities: org.siloserver.silo.network.DurableLoginAuthorityProvider? = null,
     private val identityTransitions: org.siloserver.silo.network.IdentityTransitionBarrier? = null,
-    private val serverClock: ServerClock = ServerClock { DeviceMoment(now()) },
 ) : UserItemStatePort {
 
     private val contentDao = db.contentItemStateDao()
@@ -138,8 +132,12 @@ class RoomUserItemStateRepository(
                     is PersonalWrite.Rating -> previous.copy(ratingValue = command.rating)
                 }
                 contentDao.upsert(projected.copy(clientUpdatedAtMs = nowMs))
-                if (handle.command is PersonalWrite.Watched)
+                val watched = handle.command as? PersonalWrite.Watched
+                if (watched != null)
                     userStateDao.clearPlaybackProgressBefore(row.serverId, row.accountId, row.profileId, row.targetContentId, row.createdAtMs, now())
+                // Sent after the mark, a page from before it would bring the ebook back.
+                if (watched?.watched == false)
+                    outboxDao.deleteEbookTurns(row.serverId, row.accountId, row.profileId, listOfNotNull(watched.itemId, watched.book?.ebookId), row.id)
             }
             outboxDao.deleteById(row.id)
         }
@@ -410,7 +408,7 @@ class RoomUserItemStateRepository(
             .groupBy { it.contentId }
             .mapValues { (_, rows) -> rows.latestProgress() }
             .filterValues { it != null }
-            .mapValues { (_, value) -> value!!.copy(serverTimeMs = serverClock.timeOf(DeviceMoment(value.sampledAtMs), snapshot.serverId)) }
+            .mapValues { (_, value) -> value!! }
     }
 
     override suspend fun recordAudioTrackSelection(
@@ -536,137 +534,109 @@ class RoomUserItemStateRepository(
 
     override suspend fun recordEbookProgress(contentId: String, fileId: Int, location: String, progress: Double) {
         val snapshot = snapshotProvider() ?: return
-        recordEbookTurn(snapshot, contentId, EbookTurn(fileId, location, progress, serverClock.device.now()), null)
+        recordEbookEvent(snapshot, contentId, fileId, location, progress, now(), null)
     }
 
     override suspend fun recordEbookProgress(authority: org.siloserver.silo.network.DurableLoginAuthority,
-        contentId: String, turn: EbookTurn) {
+        contentId: String, fileId: Int, location: String, progress: Double, eventTimeMs: Long) {
         if (authority != ebookAuthorities?.snapshotDurableLoginAuthority()) return
         identityTransitions?.withCurrentGeneration(authority.scope.identityGeneration) {
-            recordEbookTurn(authority.scope, contentId, turn, authority.loginId)
+            recordEbookEvent(authority.scope, contentId, fileId, location, progress, eventTimeMs, authority.loginId)
         }
     }
 
-    private suspend fun recordEbookTurn(snapshot: AuthScopeSnapshot, contentId: String, turn: EbookTurn, loginId: String?) {
-        if (contentId.isBlank() || turn.location.isBlank() || !turn.progress.isFinite()) return
+    private suspend fun recordEbookEvent(snapshot: AuthScopeSnapshot, contentId: String, fileId: Int,
+        location: String, progress: Double, nowMs: Long, loginId: String?) {
+        if (contentId.isBlank() || location.isBlank() || !progress.isFinite()) return
+        val clamped = progress.coerceIn(0.0, 1.0)
+        val serverId = snapshot.serverId
+        val accountId = snapshot.accountId.orEmpty()
         val profileId = snapshot.profileId ?: return
-        val page = turn.copy(progress = turn.progress.coerceIn(0.0, 1.0))
+        val key = "$serverId|$accountId|$profileId|$contentId|${OutboxOperation.SET_EBOOK_PROGRESS}" +
+            (loginId?.let { "|$it" } ?: "")
         db.withTransaction {
-            val rows = ebookRows(snapshot, profileId, contentId)
-            if (rows.lastOrNull()?.isLaterThan(page.at) == true) return@withTransaction
-            keepEbookPlaces(snapshot, profileId, contentId, EbookPlaces(
-                byFile = rows.placesByFile() + (page.fileId to EbookPlace(page.location, page.progress)),
-                lastFileId = page.fileId,
-                waiting = page,
-            ))
+            val pending = outboxDao.getLatestByCoalesceKey(key)
+            if (loginId != null && pending != null && pending.createdAtMs >= nowMs) return@withTransaction
+            val existing = userStateDao.get(serverId, accountId, profileId, contentId, fileId)
+            if (loginId != null && existing != null && existing.clientUpdatedAtMs >= nowMs) return@withTransaction
+            val row = existing?.copy(cfi = location, readProgress = clamped, clientUpdatedAtMs = nowMs)
+                ?: UserItemStateEntity(
+                    serverId = serverId,
+                    accountId = accountId,
+                    profileId = profileId,
+                    contentId = contentId,
+                    fileId = fileId,
+                    positionSeconds = 0.0,
+                    durationSeconds = null,
+                    audioFingerprint = null,
+                    subtitleFingerprint = null,
+                    cfi = location,
+                    readProgress = clamped,
+                    clientUpdatedAtMs = nowMs,
+                    serverUpdatedAtMs = null,
+                )
+            userStateDao.upsert(row)
+
             outboxDao.enqueueCoalescing(
                 DirtyOperationEntity(
                     opKind = OutboxOperation.SET_EBOOK_PROGRESS,
-                    serverId = snapshot.serverId,
-                    accountId = snapshot.accountId.orEmpty(),
+                    serverId = serverId,
+                    accountId = accountId,
                     profileId = profileId,
                     targetContentId = contentId,
-                    targetFileId = page.fileId,
-                    coalesceKey = "${snapshot.serverId}|${snapshot.accountId.orEmpty()}|$profileId|$contentId|" +
-                        OutboxOperation.SET_EBOOK_PROGRESS + (loginId?.let { "|$it" } ?: ""),
+                    targetFileId = fileId,
+                    coalesceKey = key,
                     idempotencyKey = idGenerator(),
                     opVersion = if (loginId == null) 1 else 2,
-                    payloadJson = OutboxOperation.encodeEbookProgressPayload(page, loginId, snapshot.serverUrl),
-                    createdAtMs = page.at.wallMs,
+                    payloadJson = OutboxOperation.encodeEbookProgressPayload(fileId, location, clamped,
+                        if (loginId == null) null else java.time.Instant.ofEpochMilli(nowMs).toString(), loginId, snapshot.serverUrl),
+                    createdAtMs = nowMs,
+                    nextAttemptAtMs = nowMs,
                 ),
             )
         }
     }
 
-    override suspend fun ebookPlaces(contentId: String): EbookPlaces {
-        val snapshot = snapshotProvider() ?: return EbookPlaces()
-        val profileId = snapshot.profileId ?: return EbookPlaces()
-        return db.withTransaction { readEbookPlaces(snapshot, profileId, contentId) }
+    override suspend fun localEbookProgress(contentId: String, fileId: Int): EbookLocalProgress? {
+        val snapshot = snapshotProvider() ?: return null
+        val profileId = snapshot.profileId ?: return null
+        val row = userStateDao.get(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId, fileId) ?: return null
+        val location = row.cfi ?: return null
+        return EbookLocalProgress(location = location, progress = row.readProgress ?: 0.0)
     }
 
-    override suspend fun ebookPlaceAnswered(contentId: String, waiting: EbookTurn?, server: EbookReaderProgress): EbookPlaces {
-        val snapshot = snapshotProvider()
-        val profileId = snapshot?.profileId ?: return super.ebookPlaceAnswered(contentId, waiting, server)
+    override suspend fun lastEbookTurn(contentId: String): EbookTurn? {
+        val snapshot = snapshotProvider() ?: return null
+        val profileId = snapshot.profileId ?: return null
+        val accountId = snapshot.accountId.orEmpty()
         return db.withTransaction {
-            val here = readEbookPlaces(snapshot, profileId, contentId)
-            val stand = here.copy(waiting = here.waiting ?: waiting)
-                .answeredWith(server) { serverClock.timeOf(it, snapshot.serverId) }
-            if (stand.waiting == null) {
-                // The server would refuse it as older, unless the ebook is marked unread first: then it would come back.
-                outboxDao.deletePendingForTargetKind(
-                    snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId, OutboxOperation.SET_EBOOK_PROGRESS,
-                )
-            }
-            keepEbookPlaces(snapshot, profileId, contentId, stand)
-            stand
+            val row = userStateDao.getByContent(snapshot.serverId, accountId, profileId, contentId)
+                .filter { it.cfi != null }.maxByOrNull { it.clientUpdatedAtMs } ?: return@withTransaction null
+            val unsent = outboxDao.ebookTurns(snapshot.serverId, accountId, profileId, listOf(contentId)).lastOrNull()
+            EbookTurn(
+                place = EbookPlace(row.fileId, row.cfi.orEmpty(), row.readProgress ?: 0.0),
+                atMs = row.clientUpdatedAtMs,
+                // One that can't be sent any more, after a new sign-in, counts while no other page followed it.
+                waits = unsent != null && (unsent.isOnItsWay || unsent.createdAtMs == row.clientUpdatedAtMs),
+            )
         }
     }
 
-    override suspend fun waitingEbookPlaces(contentIds: List<String>): Map<String, LocalReading> {
+    override suspend fun waitingEbookProgress(contentIds: List<String>): Map<String, EbookLocalProgress> {
         if (contentIds.isEmpty()) return emptyMap()
         val snapshot = snapshotProvider() ?: return emptyMap()
         val profileId = snapshot.profileId ?: return emptyMap()
-        return waitingTurns(snapshot, profileId, contentIds.distinct())
-            .mapValues { (_, turn) -> LocalReading(turn.progress, serverClock.timeOf(turn.at, snapshot.serverId)) }
+        return contentIds.distinct().chunked(MAX_IN_LIST_IDS)
+            .flatMap { outboxDao.ebookTurns(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, it) }
+            .filter { it.isOnItsWay }
+            .mapNotNull { op ->
+                runCatching { OutboxOperation.decodeEbookProgressPayload(op.payloadJson) }.getOrNull()
+                    ?.let { op.targetContentId to EbookLocalProgress(it.location, it.progress) }
+            }.toMap()
     }
 
-    /** The last page turned to in each of these ebooks that the server may not have yet. */
-    private suspend fun waitingTurns(snapshot: AuthScopeSnapshot, profileId: String, contentIds: List<String>): Map<String, EbookTurn> =
-        contentIds.chunked(MAX_IN_LIST_IDS)
-            .flatMap { outboxDao.waitingEbookTurns(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, it) }
-            .mapNotNull { op -> OutboxOperation.ebookTurnOrNull(op.payloadJson, op.createdAtMs)?.let { op.targetContentId to it } }
-            .toMap()
-
-    /** The files of an ebook with a place, the one read last at the end. */
-    private suspend fun ebookRows(snapshot: AuthScopeSnapshot, profileId: String, contentId: String): List<UserItemStateEntity> =
-        userStateDao.getByContent(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId)
-            .filter { it.cfi != null }.sortedBy { it.clientUpdatedAtMs }
-
-    private fun List<UserItemStateEntity>.placesByFile(): Map<Int, EbookPlace> =
-        associate { it.fileId to EbookPlace(it.cfi.orEmpty(), it.readProgress ?: 0.0, it.serverUpdatedAtMs) }
-
-    /** Whether this last place came after a page turned to [at] that arrives here late. The server's is as late as the server says. */
-    private fun UserItemStateEntity.isLaterThan(at: DeviceMoment): Boolean {
-        val turnedMs = at.elapsedMs ?: return false
-        val savedMs = positionElapsedMs ?: return false
-        // Saved before that page, or before the device last booted.
-        if (savedMs <= turnedMs || savedMs > (serverClock.device.now().elapsedMs ?: return false)) return false
-        return serverUpdatedAtMs?.let { it >= serverClock.timeOf(at, serverId) } ?: true
-    }
-
-    private suspend fun readEbookPlaces(snapshot: AuthScopeSnapshot, profileId: String, contentId: String): EbookPlaces {
-        val rows = ebookRows(snapshot, profileId, contentId)
-        return EbookPlaces(
-            byFile = rows.placesByFile(),
-            lastFileId = rows.lastOrNull()?.fileId,
-            waiting = waitingTurns(snapshot, profileId, listOf(contentId))[contentId],
-        )
-    }
-
-    /** Stores [places] for what was known of the ebook. Only the file read last has a [UserItemStateEntity.clientUpdatedAtMs]. */
-    private suspend fun keepEbookPlaces(snapshot: AuthScopeSnapshot, profileId: String, contentId: String, places: EbookPlaces) {
-        val now = serverClock.device.now()
-        userStateDao.deleteEbookPlaces(snapshot.serverId, snapshot.accountId.orEmpty(), profileId, contentId)
-        places.byFile.forEach { (fileId, place) ->
-            val last = fileId == places.lastFileId
-            userStateDao.upsert(UserItemStateEntity(
-                serverId = snapshot.serverId,
-                accountId = snapshot.accountId.orEmpty(),
-                profileId = profileId,
-                contentId = contentId,
-                fileId = fileId,
-                positionSeconds = 0.0,
-                durationSeconds = null,
-                audioFingerprint = null,
-                subtitleFingerprint = null,
-                cfi = place.location,
-                readProgress = place.progress,
-                clientUpdatedAtMs = if (last) now.wallMs else 0L,
-                serverUpdatedAtMs = place.serverTimeMs,
-                positionElapsedMs = places.waiting?.at?.elapsedMs?.takeIf { last } ?: now.elapsedMs,
-            ))
-        }
-    }
+    private val DirtyOperationEntity.isOnItsWay: Boolean
+        get() = state == DirtyOperationEntity.STATE_PENDING || state == DirtyOperationEntity.STATE_IN_FLIGHT
 
     override suspend fun resolve(handle: OutboxHandle, outcome: WriteOutcome) {
         if (handle.opId < 0) return

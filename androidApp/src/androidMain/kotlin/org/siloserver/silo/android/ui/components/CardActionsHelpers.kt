@@ -1,7 +1,7 @@
 package org.siloserver.silo.android.ui.components
 
+import org.siloserver.silo.model.book.markedBook
 import org.siloserver.silo.model.book.stateId
-import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.android.ui.metadata.MetadataTarget
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
@@ -65,7 +65,7 @@ fun rememberBrowseItemCardActions(
         MediaCardActions(
             metadata = MetadataTarget(item.contentId, item.type, item.title, card = true),
             onSetWatched = { watched ->
-                val writeIntent = coordinator.beginWatched(item.contentId, watched, libraryId.takeIf { isBookItemType(item.type) })
+                val writeIntent = coordinator.beginWatched(item.contentId, watched, item.markedBook(libraryId))
                 val previous = state
                 // The callbacks for this item: by the time the write ends, the
                 // card may show another one.

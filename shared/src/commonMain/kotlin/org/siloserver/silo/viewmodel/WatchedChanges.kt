@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.siloserver.silo.domain.MediaActionsCoordinator
+import org.siloserver.silo.model.book.MarkedBook
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.repository.port.PersonalWriteIntent
 
@@ -32,11 +33,11 @@ class WatchedChanges(
     /** The latest change per title that the server has not answered yet, oldest first. */
     val pending: StateFlow<Map<String, Change>> = _pending.asStateFlow()
 
-    /** [bookLibraryId] as in [org.siloserver.silo.repository.port.PersonalWrite.Watched]. */
-    fun set(itemId: String, watched: Boolean, bookLibraryId: Int? = null) {
+    /** [book] when a whole book is marked. */
+    fun set(itemId: String, watched: Boolean, book: MarkedBook? = null) {
         val isSending = itemId in _pending.value
         // Removed first, so a title changed again moves to the end.
-        _pending.update { it - itemId + (itemId to Change(mediaActions.beginWatched(itemId, watched, bookLibraryId), watched)) }
+        _pending.update { it - itemId + (itemId to Change(mediaActions.beginWatched(itemId, watched, book), watched)) }
         if (!isSending) scope.launch { send(itemId) }
     }
 

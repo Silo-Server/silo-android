@@ -1,6 +1,5 @@
 package org.siloserver.silo.common.data.sync
 
-import java.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -11,8 +10,6 @@ import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
-import org.siloserver.silo.network.DeviceMoment
-import org.siloserver.silo.repository.port.EbookTurn
 
 /**
  * A typed, coalescible entry for the offline-first sync outbox (Track B).
@@ -34,10 +31,7 @@ data class OutboxOperation(
     /** Payload for [SET_EBOOK_PROGRESS]; serialized (CFI [location] needs escaping). */
     @Serializable
     data class EbookProgress(val fileId: Int, val location: String, val progress: Double,
-        /** When the page was turned to, by this device's clock. */
-        val updatedAt: String? = null, val loginId: String? = null, val origin: String? = null,
-        /** The same moment since the device's boot number [boot], which a changed clock doesn't touch. */
-        val elapsedMs: Long? = null, val boot: Int? = null)
+        val updatedAt: String? = null, val loginId: String? = null, val origin: String? = null)
 
     /** Resume row cleared optimistically by a watched-state mutation. */
     @Serializable
@@ -128,17 +122,11 @@ data class OutboxOperation(
             return position to duration
         }
 
-        fun encodeEbookProgressPayload(turn: EbookTurn, loginId: String?, origin: String): String =
-            json.encodeToString(EbookProgress(turn.fileId, turn.location, turn.progress,
-                updatedAt = loginId?.let { Instant.ofEpochMilli(turn.at.wallMs).toString() },
-                loginId, origin, turn.at.elapsedMs, turn.at.boot))
+        fun encodeEbookProgressPayload(fileId: Int, location: String, progress: Double, updatedAt: String? = null,
+            loginId: String? = null, origin: String? = null): String =
+            json.encodeToString(EbookProgress(fileId, location, progress, updatedAt, loginId, origin))
 
         fun decodeEbookProgressPayload(payloadJson: String): EbookProgress =
             json.decodeFromString(payloadJson)
-
-        /** The page in an [encodeEbookProgressPayload], turned to at [atMs] by this device's clock. */
-        fun ebookTurnOrNull(payloadJson: String, atMs: Long): EbookTurn? =
-            runCatching { decodeEbookProgressPayload(payloadJson) }.getOrNull()
-                ?.let { EbookTurn(it.fileId, it.location, it.progress, DeviceMoment(atMs, it.elapsedMs, it.boot)) }
     }
 }

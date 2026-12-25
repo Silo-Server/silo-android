@@ -28,7 +28,7 @@ import org.siloserver.silo.repository.EbookReaderRepository
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.common.data.repository.RoomUserItemStateRepository
 import org.siloserver.silo.repository.port.EbookPlace
-import org.siloserver.silo.repository.port.EbookPlaces
+import org.siloserver.silo.repository.port.EbookTurn
 import org.siloserver.silo.repository.port.NoOpUserItemStatePort
 import org.siloserver.silo.repository.port.UserItemStatePort
 import io.ktor.client.HttpClient
@@ -147,8 +147,8 @@ class ReaderViewModelReaderTargetSourceTest {
     fun openingABookKeepsThePlaceSavedOnTheWebUntilAPageIsTurned() = runTest(dispatcher) {
         val saved = mutableListOf<String>()
         val port = object : UserItemStatePort by NoOpUserItemStatePort {
-            override suspend fun ebookPlaces(contentId: String) =
-                EbookPlaces(mapOf(FILE_ID to EbookPlace(location = "epubcfi(/6/4!/4/2)", progress = 0.5)), FILE_ID)
+            override suspend fun lastEbookTurn(contentId: String) =
+                EbookTurn(EbookPlace(FILE_ID, "epubcfi(/6/4!/4/2)", 0.5), atMs = 1, waits = false)
 
             override suspend fun recordEbookProgress(contentId: String, fileId: Int, location: String, progress: Double) {
                 saved += location
@@ -177,34 +177,33 @@ class ReaderViewModelReaderTargetSourceTest {
         assertEquals(listOf("page:6"), saved)
     }
 
-    /**
-     * An ebook opens on the place read last, whichever device that was on, and
-     * on its first page once the server has none: it was marked unread.
-     */
+    /** An ebook opens on the file read last, whichever device that was on, and on its first page once it was marked unread. */
     @Test
     fun withoutAFileNamedTheReaderOpensWhereTheEbookWasReadLast() = runTest(dispatcher) {
         val scope = org.siloserver.silo.network.AuthScopeSnapshot(SERVER_ID, PROFILE_ID, "https://reader.example", null)
         val tokens = object : TokenManager by org.siloserver.silo.network.TokenManagerImpl() {
             override suspend fun snapshotCurrentScope() = scope
         }
-        var answer = """{"progress":{"content_id":"$CONTENT_ID","file_id":"8","location":"page:40","progress":0.4,"updated_at":"2026-01-01T11:55:00Z"}}"""
-        val client = HttpClient(MockEngine { respond(answer, HttpStatusCode.OK, jsonHeaders) }) {
+        var answer: String? = """{"progress":{"content_id":"$CONTENT_ID","file_id":"8","location":"page:40","progress":0.4,"updated_at":"2026-01-01T11:55:00Z"}}"""
+        val client = HttpClient(MockEngine {
+            answer?.let { respond(it, HttpStatusCode.OK, jsonHeaders) } ?: respond("{}", HttpStatusCode.ServiceUnavailable, jsonHeaders)
+        }) {
             install(ContentNegotiation) { json(SiloJson) }
         }
         val v2 = org.siloserver.silo.network.apiv2.EbookReaderV2Api(client, tokens, ApiV2Gate.Unrestricted)
         val twoFiles = itemDetailJson(fileName = "book.epub", container = "epub")
             .replace("\"versions\": [", """"versions": [{"file_id":"8","file_name":"book.pdf","container":"pdf"},""")
-        // Read here an hour before the server's place.
-        val anHourBefore = java.time.Instant.parse("2026-01-01T10:55:00Z").toEpochMilli()
-        val places = RoomUserItemStateRepository(db, { scope }, now = { anHourBefore })
-        places.recordEbookProgress(CONTENT_ID, FILE_ID, "page:1", 0.1)
+        val here = RoomUserItemStateRepository(db, { scope })
+        here.recordEbookProgress(CONTENT_ID, FILE_ID, "page:1", 0.1)
+        // The server has that page, and the later one of another device.
+        db.dirtyOperationDao().run { deleteById(ebookTurns(SERVER_ID, "", PROFILE_ID, listOf(CONTENT_ID)).single().id) }
         suspend fun open(requestedFileId: Int?) = viewModel(
             catalogRepository = catalogRepository(responseBody = twoFiles),
             downloadStorage = DownloadStorage(tmp.newFolder()),
             requestedFileId = requestedFileId,
             readerRepository = EbookReaderRepository(EbookReaderApi(v2), v2),
             readerStore = EbookLocalStateStore(tmp.newFolder()),
-            userItemStatePort = places,
+            userItemStatePort = here,
         ).also { advanceUntilIdle() }.awaitLoaded().let { it.fileId to it.progressPercent }
 
         try {
@@ -212,9 +211,12 @@ class ReaderViewModelReaderTargetSourceTest {
             // Someone picked the other one: it opens where it was left itself.
             assertEquals(FILE_ID to 0.1, open(requestedFileId = FILE_ID))
 
+            answer = null
+            assertEquals(FILE_ID to 0.1, open(requestedFileId = null))
+
             answer = "{}"
             assertEquals(FILE_ID to 0.0, open(requestedFileId = null))
-            assertEquals(EbookPlaces(), places.ebookPlaces(CONTENT_ID))
+            assertEquals(FILE_ID to 0.0, open(requestedFileId = FILE_ID))
         } finally { client.close() }
     }
 

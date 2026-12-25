@@ -166,7 +166,6 @@ val androidModule = module {
     // commonMain PersonalDataRepository's `getOrNull<UserItemStatePort>()` picks
     // up the Room-backed port and writes optimistic projection + outbox rows.
     single { org.siloserver.silo.common.data.db.SiloDatabase.build(androidContext()) }
-    single<org.siloserver.silo.network.DeviceClock> { org.siloserver.silo.network.AndroidDeviceClock(androidContext()) }
     single<org.siloserver.silo.common.data.sync.OutboxSyncScheduler> {
         val appContext = androidContext().applicationContext
         org.siloserver.silo.common.data.sync.OutboxSyncScheduler {
@@ -180,7 +179,6 @@ val androidModule = module {
             snapshotProvider = { tokenManager.snapshotCurrentScope() },
             // Drain is requested only when a write is left pending (resolve RETRIABLE).
             syncScheduler = get(),
-            serverClock = get(),
         )
     }
     single<org.siloserver.silo.repository.ArtworkLayout> {
@@ -235,8 +233,20 @@ val androidModule = module {
             memberships = get(),
             ebookReaderApi = get(), ebookAuthorities = get(),
             snapshotProvider = { tokenManager.snapshotCurrentScope() },
-            serverClock = get(),
         )
+    }
+    single {
+        val tokenManager: TokenManager = get()
+        val engine: org.siloserver.silo.common.data.sync.SyncEngine = get()
+        val network: org.siloserver.silo.common.player.PlaybackNetworkEvidenceProvider = get()
+        val sender = org.siloserver.silo.common.data.sync.WaitingEbookSender(
+            db = get(),
+            snapshotProvider = { tokenManager.snapshotCurrentScope() },
+            drain = { org.siloserver.silo.common.data.sync.SyncWorker.drain(engine) },
+            hasNetwork = { network.snapshot().connected },
+            scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO),
+        )
+        org.siloserver.silo.repository.EbookPlaces(here = get(), server = get(), sendWaiting = sender::send)
     }
 
     // App-wide services
@@ -606,6 +616,7 @@ val androidModule = module {
             seriesPlaybackReturns = get(),
             awaitPlayerExit = get<org.siloserver.silo.common.player.PlaybackSessionLifecycle>()::awaitPlayerExit,
             savedDownloads = get(),
+            ebookPlaces = get(),
         )
     }
     viewModel { params -> PersonDetailViewModel(get(), params.get(), get()) }
@@ -877,7 +888,7 @@ val androidModule = module {
             serverRegistry = get(),
             profileRepository = get(),
             savedStateHandle = get(),
-            deviceClock = get(),
+            ebookPlaces = get(),
         )
     }
     // Watch Party (phone). The shared ViewModels own the state; the handoff

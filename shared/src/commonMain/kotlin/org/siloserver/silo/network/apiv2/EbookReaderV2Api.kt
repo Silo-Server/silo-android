@@ -2,6 +2,8 @@ package org.siloserver.silo.network.apiv2
 
 import io.ktor.client.HttpClient
 import io.ktor.client.request.*
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -39,11 +41,10 @@ data class GuardedEbookConfig(val value: EbookReaderConfig, val etag: String)
 @Serializable
 private data class AnnotationPage(val items: List<EbookAnnotation>, val page: PageInfo)
 
-class EbookReaderV2Api(private val client: HttpClient, private val tokens: TokenManager, private val gate: ApiV2Gate,
-    /** Learns the server's time from the answers read here. */
-    private val serverClock: ServerClock? = null) {
+class EbookReaderV2Api(private val client: HttpClient, private val tokens: TokenManager, private val gate: ApiV2Gate) {
     private suspend inline fun <reified T, R> exchange(scope: AuthScopeSnapshot?, method: HttpMethod, path: String,
         expected: HttpStatusCode? = HttpStatusCode.OK, noinline configure: HttpRequestBuilder.() -> Unit = {},
+        noinline onResponse: suspend (HttpResponse) -> Unit = {},
         crossinline project: (T) -> R): ApiResult<R> {
         val captured = scope ?: tokens.snapshotCurrentScope() ?: return identityChanged()
         return ownedV2Call<T, R>(gate, tokens, captured, OwnerPolicy.IDENTITY, expected, { owner ->
@@ -51,7 +52,7 @@ class EbookReaderV2Api(private val client: HttpClient, private val tokens: Token
                 this.method = method; authScope(owner!!); requireSiloAuth()
                 if (method != HttpMethod.Get) singleAttempt()
                 contentType(ContentType.Application.Json); configure()
-            }.also { serverClock?.answered(captured.serverId, it) }
+            }.also { onResponse(it) }
         }, project)
     }
     private fun invalid() = ApiResult.Error(0, "invalid_annotations", "The server returned incomplete annotation state.")
@@ -70,10 +71,22 @@ class EbookReaderV2Api(private val client: HttpClient, private val tokens: Token
 
     suspend fun saveProgress(contentId: String, request: SaveEbookProgressRequest, scope: AuthScopeSnapshot?): ApiResult<EbookReaderProgress> {
         val time = request.updatedAt ?: return ApiResult.Error(0, "event_time_required", "Reading progress needs its original event time.")
-        return exchange<EbookProgressEnvelopeV2, EbookReaderProgress>(scope, HttpMethod.Put, "/api/v2/ebooks/${contentId.encodeURLPathPart()}/progress",
-            configure = { setBody(EbookProgressWriteV2(request.fileId.toString(), request.location, request.progress, time)) }) {
+        var tooEarly = false
+        val saved = exchange<EbookProgressEnvelopeV2, EbookReaderProgress>(scope, HttpMethod.Put, "/api/v2/ebooks/${contentId.encodeURLPathPart()}/progress",
+            configure = { setBody(EbookProgressWriteV2(request.fileId.toString(), request.location, request.progress, time)) },
+            onResponse = { tooEarly = it.refusesField("updated_at") }) {
             project(contentId, it.progress, allowAbsent = false)
         }
+        // The server refuses a time that is still ahead of it, if only by a second, as many phones are. That is no
+        // final answer: with code 0 the page keeps waiting, and is sent again with the same time once it has come.
+        return if (tooEarly) ApiResult.Error(0, "event_time_ahead", "This device's clock is ahead of the server's.") else saved
+    }
+
+    private suspend fun HttpResponse.refusesField(name: String): Boolean {
+        if (status != HttpStatusCode.UnprocessableEntity) return false
+        // Non-streaming requests keep their body, so the call still reads it as a problem.
+        val problem = runCatching { SiloJson.decodeFromString(Problem.serializer(), bodyAsText()) }.getOrNull()
+        return problem?.errors.orEmpty().any { it.location == "body.$name" }
     }
     private fun project(contentId: String, value: EbookProgressV2?, allowAbsent: Boolean): EbookReaderProgress {
         if (value == null) {

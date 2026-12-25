@@ -1,6 +1,5 @@
 package org.siloserver.silo.repository.port
 
-import org.siloserver.silo.model.ebook.EbookReaderProgress
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -228,23 +227,18 @@ interface UserItemStatePort {
     ) {
     }
 
-    /** V2 event: capture authority and the moment of the [turn] before queuing any delayed work. */
+    /** V2 event: capture authority and event time before queuing any delayed work. */
     suspend fun recordEbookProgress(authority: org.siloserver.silo.network.DurableLoginAuthority,
-        contentId: String, turn: EbookTurn) {}
+        contentId: String, fileId: Int, location: String, progress: Double, eventTimeMs: Long) {}
 
-    /** Where this device knows an ebook was left: by the server's last answer, or a page turned to here since. */
-    suspend fun ebookPlaces(contentId: String): EbookPlaces = EbookPlaces()
+    /** Locally-recorded ebook resume point for a file, or null. No-op (null) by default. */
+    suspend fun localEbookProgress(contentId: String, fileId: Int): EbookLocalProgress? = null
 
-    /**
-     * The server answered with [server]'s place in an ebook. [waiting] is the page
-     * that waited to reach it when it was asked: it may have arrived since, too
-     * late for this answer. Keeps and returns the places that stand.
-     */
-    suspend fun ebookPlaceAnswered(contentId: String, waiting: EbookTurn?, server: EbookReaderProgress): EbookPlaces =
-        EbookPlaces(waiting = waiting).answeredWith(server) { it.wallMs }
+    /** The last page of an ebook that was turned to on this device, or null. */
+    suspend fun lastEbookTurn(contentId: String): EbookTurn? = null
 
-    /** Pages turned to here that still wait to reach the server, by ebook, for cards. */
-    suspend fun waitingEbookPlaces(contentIds: List<String>): Map<String, LocalReading> = emptyMap()
+    /** The pages turned to here that still wait to reach the server, by ebook, for cards. */
+    suspend fun waitingEbookProgress(contentIds: List<String>): Map<String, EbookLocalProgress> = emptyMap()
 
     /**
      * Local optimistic content-level state (watched/favorite) for the given content
@@ -294,6 +288,15 @@ data class LocalContentState(
 /** Local per-file track choices; null fields mean "no local override". */
 data class LocalTrackSelection(val audioFingerprint: String?, val subtitleFingerprint: String?)
 
+/** Local ebook resume point: CFI [location] + [progress] fraction (0..1). */
+data class EbookLocalProgress(val location: String, val progress: Double)
+
+/** A place in one file of an ebook: CFI [location] and [progress] fraction (0..1). */
+data class EbookPlace(val fileId: Int, val location: String, val progress: Double)
+
+/** A page turned to on this device at [atMs]. [waits] while the server can't have it: it wasn't sent, or couldn't be. */
+data class EbookTurn(val place: EbookPlace, val atMs: Long, val waits: Boolean)
+
 /** Local video/audio resume point that has not necessarily synced to the server yet. */
 data class LocalPlaybackProgress(
     val fileId: Int,
@@ -301,8 +304,6 @@ data class LocalPlaybackProgress(
     val durationSeconds: Double?,
     /** When the position was taken, by this device's clock. */
     val sampledAtMs: Long = 0L,
-    /** The same moment by the server's clock, to compare with a time from there. Set by [UserItemStatePort.localPlaybackProgressForContent]. */
-    val serverTimeMs: Long = sampledAtMs,
     /**
      * The server accepted this very sample, which doesn't mean it kept it.
      * This and [seenOnServer] are set only by [UserItemStatePort.localPositionForContent].

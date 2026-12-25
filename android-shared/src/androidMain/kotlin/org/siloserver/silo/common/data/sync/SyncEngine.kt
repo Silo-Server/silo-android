@@ -9,8 +9,6 @@ import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.model.request.RequestMutationFailure
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.CleartextOriginNotApprovedException
-import org.siloserver.silo.network.DeviceMoment
-import org.siloserver.silo.network.ServerClock
 import org.siloserver.silo.network.SiloAuthUnavailableException
 import org.siloserver.silo.network.api.DownloadProgressReceipt
 import org.siloserver.silo.network.api.EbookReaderApi
@@ -33,7 +31,6 @@ class SyncEngine(
     private val batchLimit: Int = 50,
     private val memberships: org.siloserver.silo.repository.port.MembershipPort? = null,
     private val ebookAuthorities: org.siloserver.silo.network.DurableLoginAuthorityProvider? = null,
-    private val serverClock: ServerClock = ServerClock { DeviceMoment(now()) },
 ) {
     private val dao = db.dirtyOperationDao()
     private val contentDao = db.contentItemStateDao()
@@ -325,13 +322,8 @@ class SyncEngine(
             val authority = ebookAuthorities.snapshotDurableLoginAuthority()
             if (payload.loginId != authority?.loginId || authority?.scope?.isSameIdentityAs(scope) != true)
                 return WriteOutcome.RETRIABLE
-            // The server keeps the newest page, also when it lies further back. A slow clock would make this
-            // one look old and a fast one is refused, so it is sent by the server's own clock.
-            if (!serverClock.knows(scope.serverId) && personalDataApi.serverClockOffsetMs(scope) is ApiResult.NetworkError)
-                return WriteOutcome.RETRIABLE
-            val turnedAt = DeviceMoment(op.createdAtMs, payload.elapsedMs, payload.boot)
-            val sentAt = java.time.Instant.ofEpochMilli(serverClock.timeOf(turnedAt, scope.serverId)).toString()
-            val result = ebookReaderApi.saveProgress(contentId, request.copy(updatedAt = sentAt), scope)
+            // The server orders the original event time, including newer backward moves.
+            val result = ebookReaderApi.saveProgress(contentId, request, scope)
             return if (result is ApiResult.Error && result.code == 0) WriteOutcome.RETRIABLE
                 else result.toWriteOutcome()
         }

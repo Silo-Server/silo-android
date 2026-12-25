@@ -87,8 +87,7 @@ val networkModule = module {
         org.siloserver.silo.network.apiv2.TrickplayV2Api(get(), get(), get())
     }
     single { CatalogApi(get(), get(), get(), get()) }
-    single { org.siloserver.silo.network.ServerClock(get()) }
-    single { PersonalDataApi(get(), get(), get(), serverClock = get()) }
+    single { PersonalDataApi(get(), get(), get()) }
     single {
         CollectionApi(
             get(), get(), get(),
@@ -146,7 +145,7 @@ val networkModule = module {
     single { DownloadCreationV2Api(get(), get(), get(), get(), get()) }
     single { org.siloserver.silo.network.apiv2.DownloadMonitorV2Api(get(), get(), get(), get()) }
     single { DownloadsApi(get(), get(), get()) }
-    single { EbookReaderV2Api(get(), get(), get(), get()) }
+    single { EbookReaderV2Api(get(), get(), get()) }
     single { EbookReaderApi(get()) }
     single { SubtitleAiReadsV2Api(get(), get(), get()) }
     single { SubtitleDownloadV2Api(get(), get(), get()) }

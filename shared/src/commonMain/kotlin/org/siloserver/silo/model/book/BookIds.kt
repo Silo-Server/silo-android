@@ -1,10 +1,12 @@
 package org.siloserver.silo.model.book
 
+import kotlinx.serialization.Serializable
 import org.siloserver.silo.model.catalog.BrowseItem
 import org.siloserver.silo.model.catalog.ItemDetail
 import org.siloserver.silo.model.catalog.isAudiobookItemType
 import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.model.catalog.isBookLikeItemType
+import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionItem
 
 /*
@@ -60,3 +62,25 @@ val ItemDetail.stateId: String get() = workId ?: contentId
 val BrowseItem.bookId: String? get() = bookId(workId, workTitle)
 val SectionItem.bookId: String? get() = bookId(workId, workTitle)
 internal fun bookId(workId: String?, workTitle: String?): String? = workId?.takeIf { it.isNotBlank() && workTitle == null }
+
+/** What a card says of the whole book it marks finished or unread. */
+@Serializable
+data class MarkedBook(
+    /**
+     * The library it is shown in: the server may keep its versions to that one.
+     * Older servers refuse this, but they have no books either.
+     */
+    val libraryId: Int? = null,
+    /** The ebook it opens: a page of it that still waits to be sent goes with an unread mark. */
+    val ebookId: String? = null,
+)
+
+/** This card as the mark of a book, shown in [libraryId]; null for anything else, also for an edition. */
+fun BrowseItem.markedBook(libraryId: Int?): MarkedBook? = markedBook(type, openTarget, libraryId)
+
+/** The card of [itemId] in these rows, as the mark of a book. */
+fun List<ResolvedSection>.markedBook(itemId: String, libraryId: Int? = null): MarkedBook? =
+    firstNotNullOfOrNull { row -> row.items.firstOrNull { it.contentId == itemId } }?.let { markedBook(it.type, it.openTarget, libraryId) }
+
+private fun markedBook(type: String, opens: OpenTarget?, libraryId: Int?): MarkedBook? =
+    if (isBookItemType(type)) MarkedBook(libraryId, opens?.takeIf { it.isReading }?.contentId) else null

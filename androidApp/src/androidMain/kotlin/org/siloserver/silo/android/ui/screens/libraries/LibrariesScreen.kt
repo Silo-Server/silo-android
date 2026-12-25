@@ -1,6 +1,7 @@
 package org.siloserver.silo.android.ui.screens.libraries
 
 import org.siloserver.silo.catalog.filter.browseFacetMediaType
+import org.siloserver.silo.model.book.markedBook
 import org.siloserver.silo.model.book.withoutContinueListening
 import org.siloserver.silo.model.book.BookFormats
 import org.siloserver.silo.model.navigation.isBooksLibraryType
@@ -163,7 +164,6 @@ import org.siloserver.silo.common.diagnostics.DiagnosticsListLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSurface
 import org.siloserver.silo.domain.MediaActionsCoordinator
-import org.siloserver.silo.model.catalog.isBookItemType
 import org.siloserver.silo.model.catalog.CatalogFiltersResponse
 import org.siloserver.silo.model.catalog.withWatched
 import org.siloserver.silo.android.ui.screens.home.HomeSectionRow
@@ -457,8 +457,7 @@ class LibrariesViewModel(
     /** Shows the change on the title's Recommended cards at once and drops it if the write fails. */
     fun setWatched(itemId: String, watched: Boolean) {
         val state = _uiState.value
-        val isBook = state.sections.any { row -> row.items.any { it.contentId == itemId && isBookItemType(it.type) } }
-        watchedChanges.set(itemId, watched, state.selectedLibraryId.takeIf { isBook })
+        watchedChanges.set(itemId, watched, state.sections.markedBook(itemId, state.selectedLibraryId))
     }
 
     /** Puts a change the server saved into the pages already loaded, Browse included. */

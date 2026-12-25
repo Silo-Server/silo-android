@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.siloserver.silo.model.book.BookFormats
-import org.siloserver.silo.repository.port.toEpochMsOrNull
 import org.siloserver.silo.domain.MediaActionsCoordinator
 import org.siloserver.silo.viewmodel.WatchedChanges
 import org.siloserver.silo.model.book.withFinished
@@ -307,6 +306,8 @@ class ItemDetailViewModel(
     private val awaitPlayerExit: suspend () -> Boolean = { false },
     /** What this device has saved, readable without the server. */
     private val savedDownloads: DownloadMetadataStore? = null,
+    private val ebookPlaces: org.siloserver.silo.repository.EbookPlaces =
+        org.siloserver.silo.repository.EbookPlaces(userItemState, ebookReaderRepository),
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -2002,9 +2003,9 @@ class ItemDetailViewModel(
         }
 
     /**
-     * A book with each edition where this device last left it, when that is newer
-     * than the server's answer: the player or the reader has just closed, or
-     * the person listened or read offline.
+     * A book with each edition where it opens. For an audiobook that is where
+     * this device last left it, when that is newer than the server's answer: the
+     * player has just closed, or the person listened offline.
      */
     private suspend fun withLocalEditionProgress(book: ItemDetail, live: Boolean): ItemDetail {
         val editions = book.book?.editions.orEmpty()
@@ -2014,37 +2015,24 @@ class ItemDetailViewModel(
                 val newest = personalDataRepository.audiobookUserData(edition.contentId, shown, live)
                 if (newest == shown) page else page.withEdition(edition.contentId) { it.withUserData(newest) }
             } else {
-                val newest = withLocalPlace(edition, live)
+                val newest = withPlace(edition, live)
                 if (newest == edition) page else page.withEdition(edition.contentId) { newest }
             }
         }
     }
 
-    /** An ebook where this device left it, unless it was read elsewhere since, and on the file the reader will open. */
-    private suspend fun withLocalPlace(ebook: BookEdition, live: Boolean): BookEdition {
-        val here = userItemState.ebookPlaces(ebook.contentId)
-        val kept = here.last
-        val pageTimeMs = ebook.lastUsedAt.toEpochMsOrNull()
-        val keptTimeMs = kept?.serverTimeMs
-        val agrees = keptTimeMs == pageTimeMs && (kept == null || keptTimeMs != null)
-        // The page says how far the ebook was read, not where, and it may be from before the last page turned to
-        // here arrived. The answer is kept, so a download opens there offline too.
-        val answer = if (live && (here.waiting != null || !agrees)) {
-            (ebookReaderRepository.getProgress(ebook.contentId) as? ApiResult.Success)?.data
-        } else {
-            null
+    /** An ebook where the reader will open it, and on that file. */
+    private suspend fun withPlace(ebook: BookEdition, live: Boolean): BookEdition {
+        val turn = userItemState.lastEbookTurn(ebook.contentId)
+        val place = when {
+            // Nobody has read it.
+            turn == null && ebook.lastUsedAt == null -> return ebook
+            live -> ebookPlaces.last(ebook.contentId).place
+            // A saved page, or the one on screen, until the server answers: only a page that still waits is newer.
+            turn?.waits == true -> turn.place
+            else -> return ebook
         }
-        if (answer != null) {
-            val places = userItemState.ebookPlaceAnswered(ebook.contentId, here.waiting, answer)
-            return ebook.withReadProgress(places.last?.progress ?: 0.0).copy(lastReadFileId = places.lastFileId)
-        }
-        val keptIsNewer = kept != null && when {
-            keptTimeMs == null -> true
-            pageTimeMs == null -> !live
-            else -> keptTimeMs >= pageTimeMs
-        }
-        return (if (keptIsNewer) ebook.withReadProgress(kept.progress) else ebook)
-            .copy(lastReadFileId = here.lastFileId ?: ebook.lastReadFileId)
+        return ebook.withReadProgress(place?.progress ?: 0.0).copy(lastReadFileId = place?.fileId)
     }
 
     private suspend fun withLocalProgress(episodes: List<EpisodeListItem>): List<EpisodeListItem> {
