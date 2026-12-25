@@ -74,11 +74,25 @@ internal class RecapSlot(private val events: Boolean = false) {
     /** The text on screen is a translation whose original has not been read yet. */
     val lacksOriginal: Boolean
         get() = original == null && !originalFailed && shown?.translation != null && !shown?.text().isNullOrEmpty()
+    /** The recap, or its translation, waits for Try again. */
+    val hasFailed: Boolean get() = failure != null || translationFailed
+
+    /** There is text to read. A closed Last season is ready without it. */
+    val hasText: Boolean get() = !shown?.text().isNullOrEmpty()
     val shownUpTo: Int? get() = shown?.upToSeconds
     val latestUpTo: Int? get() = latest?.upToSeconds
     val retryAfterSeconds: Int? get() = (failure as? RecapFailure.Failed)?.retryAfterSeconds
 
     private fun RecapSection.text(): List<RecapBullet> = if (this@RecapSlot.events) events else bullets
+
+    /** Whether this has text for the same point and episodes as [other]. */
+    private fun RecapSection.isOf(other: RecapSection?): Boolean = text().isNotEmpty() && upToSeconds == other?.upToSeconds &&
+        text().mapTo(mutableSetOf()) { it.episode?.id } == other?.text()?.mapTo(mutableSetOf()) { it.episode?.id }
+
+    /** Recaps are off. Stored text stays, though no newer one is on its way. */
+    fun turnOff(failure: RecapFailure.Off) {
+        if (!hasText) fail(failure) else if (latest?.status != RecapState.Ready) fail(RecapFailure.Failed(retryAfterSeconds = null))
+    }
 
     /** The viewer opened the recap: it is asked for from here on. */
     fun open() {
@@ -105,6 +119,8 @@ internal class RecapSlot(private val events: Boolean = false) {
 
     fun receive(section: RecapSection?, busy: Boolean) {
         latest = section
+        // Somebody wrote it after all.
+        if (section?.status == RecapState.Ready && failure is RecapFailure.Failed) failure = null
         if (!busy || shown?.text().isNullOrEmpty()) settle()
     }
 
@@ -115,13 +131,16 @@ internal class RecapSlot(private val events: Boolean = false) {
 
     /** The viewer left the rows: the newest text may take their place. */
     fun settle() {
-        // A new recap has a new original. While that is on its way, the text it is for tells.
-        if (latest?.upToSeconds != (original ?: shown)?.upToSeconds) dropOriginal()
+        // A new recap has a new original, and one that is gone has none. While that is on its way, the text it is for tells.
+        if (latest?.isOf(original ?: shown) != true) dropOriginal()
         shown = latest
     }
 
-    fun fail(failure: RecapFailure) {
+    /** False when it had failed already: the first failure's wait for Try again stands. */
+    fun fail(failure: RecapFailure): Boolean {
+        if (this.failure != null && failure is RecapFailure.Failed) return false
         this.failure = failure
+        return true
     }
 
     fun failTranslation() {

@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import org.siloserver.silo.model.companion.CompanionTarget
 import org.siloserver.silo.model.companion.EarlierEpisodes
 import org.siloserver.silo.model.companion.RecapBullet
+import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.model.companion.RecapTranslation
 import org.siloserver.silo.model.companion.RecappedEpisode
 import org.siloserver.silo.network.ApiResult
@@ -175,7 +176,7 @@ class CatchMeUpControllerTest {
         runCurrent()
         assertEquals(1, page.state.value.stops.size)
         api.onRead = { refused(404) }
-        page.retry()
+        page.retry(RecapKind.Previously, RecapKind.SoFar)
         runCurrent()
         assertTrue(page.state.value.stops.isEmpty())
         assertFalse(page.state.value.offers(target))
@@ -241,12 +242,17 @@ class CatchMeUpControllerTest {
         api.onAsk = { asks += testScheduler.currentTime; refused(429, retryAfter = 20) }
         val page = controller()
         page.open(target)
-        advanceTimeBy(70_000)
+        advanceTimeBy(5_000)
         page.close()
         page.open(target)
-        advanceTimeBy(70_000)
-        assertTrue(asks.size > 4)
-        assertTrue(asks.zipWithNext().all { (a, b) -> b - a >= 20_000 }, "$asks")
+        advanceTimeBy(1_000)
+        assertEquals(1, asks.size)
+        assertFalse(page.state.value.soFar.canRetry)
+        advanceTimeBy(15_000)
+        assertTrue(page.state.value.soFar.canRetry)
+        page.retry(RecapKind.Previously, RecapKind.SoFar)
+        runCurrent()
+        assertEquals(2, asks.size)
     }
 
     @Test
@@ -296,7 +302,7 @@ class CatchMeUpControllerTest {
         assertEquals(RecapStatus.Failed, page.state.value.previously.status)
         assertTrue(page.state.value.previously.canRetry)
         version = 9
-        page.retry()
+        page.retry(RecapKind.Previously, RecapKind.SoFar)
         runCurrent()
         assertEquals("9", api.asked.single().second.fileId)
     }
@@ -401,7 +407,7 @@ class CatchMeUpControllerTest {
     }
 
     @Test
-    fun aPointReachedOnAnotherDeviceIsRecappedWhicheverReadLearnsOfIt() = runTest {
+    fun aPointReachedOnAnotherDeviceWaitsForTryAgainWhicheverReadLearnsOfIt() = runTest {
         val translated = ready("Eins.").copy(translation = RecapTranslation("ready", "en"))
         val asks = listOf<(CatchMeUpController) -> Unit>({ it.setLastSeasonOpen(true) }, { it.showOriginal(true) })
         for (look in asks) {
@@ -413,6 +419,10 @@ class CatchMeUpControllerTest {
             assertTrue(api.asked.isEmpty())
             api.onRead = { ok(read(previously = translated, lastSeason = ready("Then."), soFar = MISSING, target = playing)) }
             look(page)
+            advanceTimeBy(1_000)
+            assertTrue(api.asked.isEmpty())
+            assertTrue(page.state.value.hasSoFar && page.state.value.soFar.canRetry)
+            page.retry(RecapKind.Previously, RecapKind.SoFar)
             runCurrent()
             assertEquals(listOf("so_far"), api.asked.map { it.second.kind })
             page.close()
@@ -420,7 +430,7 @@ class CatchMeUpControllerTest {
     }
 
     @Test
-    fun aPointFoundByShowOriginalIsRecappedWhenThatReadIsCutShort() = runTest {
+    fun aPointFoundByShowOriginalIsNotLeftWaitingWhenThatReadIsCutShort() = runTest {
         val translated = ready("Eins.").copy(translation = RecapTranslation("ready", "en"))
         api.onRead = { ok(read(previously = translated, target = playing.copy(resumeSeconds = 0.0))) }
         val page = controller()
@@ -432,7 +442,8 @@ class CatchMeUpControllerTest {
         runCurrent()
         page.showOriginal(true)
         advanceTimeBy(5_000)
-        assertEquals(listOf("so_far"), api.asked.map { it.second.kind })
+        assertTrue(page.state.value.soFar.canRetry)
+        assertTrue(api.asked.isEmpty())
     }
 
     @Test

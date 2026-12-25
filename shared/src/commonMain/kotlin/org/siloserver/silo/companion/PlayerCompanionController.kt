@@ -12,7 +12,6 @@ import org.siloserver.silo.model.companion.DialogueLines
 import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.model.companion.RecapRequest
 import org.siloserver.silo.model.companion.RecapSection
-import org.siloserver.silo.model.companion.RecapState
 import org.siloserver.silo.model.companion.RecappedEpisode
 import org.siloserver.silo.model.companion.WatchCompanionRead
 import org.siloserver.silo.network.ApiResult
@@ -122,7 +121,8 @@ fun replayPosition(startSeconds: Double): Double = (startSeconds - REPLAY_LEAD_S
  * The Watch Companion in the player, shared by the phone and TV apps.
  *
  * When a playback starts it reads, for free, whether there is anything to
- * offer. It asks for a recap only for the section the viewer has open. Closing
+ * offer. It asks for a recap only when the viewer opens its section or chooses
+ * Try again, see [RecapGrants]. Closing
  * the panel, the background and a new playback end every request at once. Text
  * from past the playhead goes as soon as playback moves back before it.
  *
@@ -140,9 +140,14 @@ class PlayerCompanionController(
     private var owner: AuthScopeSnapshot? = null
     private var offerJob: Job? = null
 
+    private val grants = RecapGrants()
+
     /** The one piece of work an open section has. */
     private var work: Job? = null
-    private var retryTimer: Job? = null
+
+    /** The original of the open section, read beside [work]. */
+    private var originalWork: Job? = null
+    private val retryTimers = mutableMapOf<RecapSlot, Job>()
     private var background = false
 
     /** The offer still has to be read, once the player is back on screen. */
@@ -163,8 +168,9 @@ class PlayerCompanionController(
     private var soFarAt = 0.0
 
     /**
-     * Whether [soFarAt] stays put. Until somebody writes the point, it follows the film. From then
-     * on the reads, and a translation, are for the point that was asked for.
+     * Whether [soFarAt] stays put. Until a read has answered, it follows the film. From then on
+     * the reads, the request and a translation are for that point, until the viewer opens So far
+     * again or moves back before it.
      */
     private var soFarSettled = false
     private var readerBusy = false
@@ -187,6 +193,7 @@ class PlayerCompanionController(
         offerJob?.cancel()
         offerDue = false
         stopWork()
+        grants.clear()
         owner = null
         listOf(previously, lastSeason, soFar).forEach { it.close(); it.clear() }
         hasLastSeason = false
@@ -194,6 +201,7 @@ class PlayerCompanionController(
         hasEarlierRecap = false
         earlierCursor = null
         soFarAt = 0.0
+        soFarSettled = false
         readerBusy = false
         _state.value = PlayerCompanionState()
     }
@@ -255,6 +263,7 @@ class PlayerCompanionController(
     fun close() {
         if (!_state.value.open) return
         stopWork()
+        grants.clear()
         readerBusy = false
         listOf(previously, lastSeason, soFar).forEach { it.close(); it.settle() }
         _state.value = _state.value.copy(open = false, lastSeasonOpen = false, earlier = null)
@@ -267,11 +276,32 @@ class PlayerCompanionController(
         if (!current.open || section !in current.sections) return
         readerBusy = false
         _state.value = current.copy(section = section, lastSeasonOpen = false, earlier = null)
+        grants.clear()
+        when (section) {
+            CompanionSection.Previously -> openGrant(RecapKind.Previously)
+            CompanionSection.SoFar -> openGrant(RecapKind.SoFar)
+            // Its lines are read for free.
+            CompanionSection.JustSaid -> Unit
+        }
         load()
     }
 
-    /** Gets the open section's text; also what "Try again" does. */
-    fun load() {
+    /** Try again under the recap of [kind], which is asked for again. */
+    fun retry(kind: RecapKind) {
+        if (!_state.value.open) return
+        openGrant(kind)
+        load()
+    }
+
+    /** The viewer chose the recap of [kind]. */
+    private fun openGrant(kind: RecapKind) {
+        grants.open(RecapKey(kind))
+        // So far is for where they are now.
+        if (kind == RecapKind.SoFar) soFarSettled = false
+    }
+
+    /** Gets the open section's text, asking for no more than the viewer has. */
+    private fun load() {
         stopWork()
         val current = _state.value
         if (!current.open || background) return
@@ -279,28 +309,29 @@ class PlayerCompanionController(
         when {
             current.section == CompanionSection.JustSaid -> work = scope.launch { followLines(playback) }
             current.section == CompanionSection.SoFar -> loadSoFar(playback)
-            current.lastSeasonOpen -> loadRecap(playback, RecapKind.LastSeason, lastSeason)
-            else -> loadRecap(playback, RecapKind.Previously, previously)
+            else -> {
+                previously.open()
+                if (current.lastSeasonOpen) lastSeason.open()
+                publish()
+                follow(playback, listOfNotNull(RecapKind.Previously, RecapKind.LastSeason.takeIf { current.lastSeasonOpen }), at = { null })
+            }
         }
     }
 
-    private fun loadRecap(playback: CompanionPlayback, kind: RecapKind, slot: RecapSlot) {
-        slot.open()
-        publish()
-        follow(playback, kind, slot, at = { null })
-    }
-
     private fun loadSoFar(playback: CompanionPlayback) {
-        soFarAt = player.positionSeconds
+        if (!soFarSettled) soFarAt = player.positionSeconds
         soFar.open()
         val tooEarly = soFarAt < SO_FAR_FLOOR_SECONDS
-        if (tooEarly) soFar.clear()
+        if (tooEarly) {
+            soFar.clear()
+            // There was nothing to ask for when the viewer opened it.
+            grants.revoke(SO_FAR)
+        }
         _state.value = _state.value.copy(soFarTooEarly = tooEarly)
         publish()
         if (tooEarly) return
-        soFarSettled = false
         follow(
-            playback, RecapKind.SoFar, soFar,
+            playback, listOf(RecapKind.SoFar),
             at = {
                 if (!soFarSettled) soFarAt = player.positionSeconds.coerceAtLeast(SO_FAR_FLOOR_SECONDS)
                 soFarAt
@@ -310,50 +341,64 @@ class PlayerCompanionController(
 
     private fun follow(
         playback: CompanionPlayback,
-        kind: RecapKind,
-        slot: RecapSlot,
+        kinds: List<RecapKind>,
         at: () -> Double?,
     ) {
         work = scope.launch {
             val owner = owner ?: return@launch
             RecapFollower(
+                grants = grants,
                 read = {
                     repository.api.read(
                         owner,
-                        query(playback, at = at(), openLastSeason = kind == RecapKind.LastSeason),
+                        query(playback, at = at(), openLastSeason = RecapKind.LastSeason in kinds),
                     )
                 },
-                ask = { asked ->
-                    ask(owner, playback, asked).also { if (it.result is ApiResult.Success) soFarSettled = true }
-                },
+                ask = { ask(owner, playback, it) },
                 onRead = onRead@{ read ->
                     if (read.isOff) return@onRead turnedOff()
                     receiveEarlier(read)
-                    val section = read.section(kind)
-                    if (section != null && section.status != RecapState.NotStarted) soFarSettled = true
-                    // The film can have moved back while the answer was on its way.
-                    if (kind != RecapKind.SoFar || !isPastPlayhead(section?.upToSeconds)) slot.receive(section, readerBusy)
+                    if (RecapKind.SoFar in kinds) soFarSettled = true
+                    for (kind in kinds) {
+                        val section = read.section(kind)
+                        // The film can have moved back while the answer was on its way.
+                        if (!isPastPlayhead(section?.upToSeconds)) slot(kind).receive(section, readerBusy)
+                    }
                     publish()
                 },
-                onFailed = { _, failure -> fail(slot, failure) },
+                onFailed = { kind, failure -> fail(slot(kind), failure) },
                 onTranslationFailed = {
-                    slot.failTranslation()
+                    slot(it).failTranslation()
                     publish()
                 },
-                onReadFailed = { failure -> fail(slot, failure) },
-            ).follow(listOf(kind))
+                onReadFailed = { failure ->
+                    when (failure) {
+                        is RecapFailure.AccessLost -> withdraw()
+                        is RecapFailure.Off -> end(failure)
+                        is RecapFailure.Failed -> kinds.forEach { fail(slot(it), failure) }
+                    }
+                },
+            ).follow(kinds)
         }
     }
 
-    private fun fail(slot: RecapSlot, failure: RecapFailure) {
-        if (failure is RecapFailure.AccessLost) return withdraw()
-        slot.fail(failure)
+    private fun fail(slot: RecapSlot, failure: RecapFailure.Failed) {
+        if (!slot.fail(failure)) return
         publish()
         offerRetry(slot)
     }
 
     /** The viewer may no longer read this title: its text, the panel and the button go. */
     private fun withdraw() = reset()
+
+    /** Recaps are off: nothing more is asked for. With the library off the panel goes, else what is stored stays. */
+    private fun end(failure: RecapFailure.Off) {
+        if (failure.library) return turnedOff()
+        stopWork()
+        grants.clear()
+        listOf(previously, lastSeason, soFar).forEach { it.turnOff(failure) }
+        publish()
+    }
 
     /** The library was turned off while it played: its text and the panel go, and the offer is read anew. */
     private fun turnedOff() {
@@ -365,38 +410,30 @@ class PlayerCompanionController(
         owner: AuthScopeSnapshot,
         playback: CompanionPlayback,
         kind: RecapKind,
-    ): CompanionAnswer<RecapSection> = repository.ask(owner) { reportAndAsk(owner, playback, kind) }
-
-    private suspend fun reportAndAsk(
-        owner: AuthScopeSnapshot,
-        playback: CompanionPlayback,
-        kind: RecapKind,
-    ): CompanionAnswer<RecapSection> {
-        // The server binds a request to the attempt's last accepted report, so that goes first, and
-        // a new So far names the very position it carried.
+    ): CompanionAnswer<RecapSection> = repository.ask(owner, playback.contentId, grants, RecapKey(kind)) {
+        // The server binds a request to the attempt's last accepted report, so that goes first.
         val position = player.positionSeconds
-        if (kind == RecapKind.SoFar && !soFarSettled) soFarAt = position
-        if (!player.reportProgress(playback.sessionId, position)) return CompanionAnswer(ApiResult.NetworkError(IllegalStateException("progress not accepted")))
-        val attempt = player.attemptId(playback.sessionId)
-            ?: return CompanionAnswer(ApiResult.Error(0, "playback_ended", "This playback has ended."))
-        return repository.api.requestRecap(
-            owner,
-            playback.contentId,
+        // Too far from it, the server refuses the point. The viewer can choose the one they are at.
+        if (kind == RecapKind.SoFar && position > soFarAt + REPORT_WINDOW_SECONDS) return@ask null
+        val accepted = player.reportProgress(playback.sessionId, position)
+        val attempt = if (accepted) player.attemptId(playback.sessionId) else null
+        attempt?.let {
             RecapRequest(
                 fileId = playback.fileId.toString(),
                 kind = kind.wire,
-                playbackAttemptId = attempt,
-                atSeconds = soFarAt.takeIf { kind == RecapKind.SoFar }?.let { (it * 1_000).toLong() / 1_000.0 },
+                playbackAttemptId = it,
+                // The point that was read, which the film can have passed by a second or two.
+                atSeconds = soFarAt.takeIf { kind == RecapKind.SoFar }?.let { at -> (at * 1_000).toLong() / 1_000.0 },
                 appLanguage = repository.appLanguage(),
-            ),
-        )
+            )
+        }
     }
 
     /** Makes "Try again" available once the server would accept it, while the section stays open. */
     private fun offerRetry(slot: RecapSlot) {
         val wait = slot.retryAfterSeconds ?: return
-        retryTimer?.cancel()
-        retryTimer = scope.launch {
+        retryTimers.remove(slot)?.cancel()
+        retryTimers[slot] = scope.launch {
             delay(wait * 1_000L)
             slot.allowRetry()
             publish()
@@ -408,15 +445,17 @@ class PlayerCompanionController(
         val at = player.positionSeconds
         val language = player.subtitleLanguage
         fun show(status: JustSaidStatus, answer: DialogueLines? = null) {
-            if (isPastPlayhead(at)) return
-            _state.value = _state.value.copy(
-                justSaid = JustSaidView(
-                    status = status,
-                    atSeconds = at,
-                    lines = answer?.lines.orEmpty(),
-                    fallbackLanguage = answer?.language?.takeIf { answer.fallback },
-                ),
+            val view = JustSaidView(
+                status = status,
+                atSeconds = at,
+                lines = answer?.lines.orEmpty(),
+                fallbackLanguage = answer?.language?.takeIf { answer.fallback },
             )
+            when {
+                !view.isPast(player.positionSeconds) -> _state.value = _state.value.copy(justSaid = view)
+                // Too small a move back to have started this again.
+                view.lines.isNotEmpty() -> load()
+            }
         }
         show(JustSaidStatus.Preparing)
         var failures = 0
@@ -443,6 +482,7 @@ class PlayerCompanionController(
         val current = _state.value
         if (!current.open || current.section != CompanionSection.Previously) return
         _state.value = current.copy(lastSeasonOpen = open)
+        if (open) openGrant(RecapKind.LastSeason) else grants.revoke(LAST_SEASON)
         load()
     }
 
@@ -498,10 +538,10 @@ class PlayerCompanionController(
         val slot = slot(kind)
         slot.askOriginal(original)
         publish()
+        originalWork?.cancel()
         if (!original) return
-        stopWork()
         val at = slot.latestUpTo?.toDouble()
-        work = scope.launch {
+        originalWork = scope.launch {
             val answer = repository.api.read(
                 owner,
                 query(playback, at = at, openLastSeason = kind == RecapKind.LastSeason, original = true),
@@ -509,7 +549,10 @@ class PlayerCompanionController(
             if (answer.isAccessLost) return@launch withdraw()
             val read = (answer.result as? ApiResult.Success)?.data
             if (read?.isOff == true) return@launch turnedOff()
-            if (read != null) slot.receiveOriginal(read.section(kind)) else slot.failOriginal()
+            // Another point's recap can have come meanwhile. It shows as it is, with its own switch.
+            if (!slot.asksOriginal) return@launch
+            val section = read?.section(kind)
+            if (section?.upToSeconds == slot.shownUpTo) slot.receiveOriginal(section) else slot.failOriginal()
             publish()
         }
     }
@@ -528,12 +571,16 @@ class PlayerCompanionController(
         val current = _state.value
         if (current.offer == CompanionOffer.None) return
         // The point asked for counts too: its answer would be dropped, and nothing would ask again.
-        val soFarPast = listOf(soFar.latestUpTo, soFar.shownUpTo, soFarAt).any { isPastPlayhead(it, positionSeconds) }
-        val linesPast = isPastPlayhead(current.justSaid.atSeconds, positionSeconds)
+        val soFarPoint = soFarAt.toInt() / SO_FAR_STEP_SECONDS * SO_FAR_STEP_SECONDS
+        val soFarPast = listOf(soFar.latestUpTo, soFar.shownUpTo, soFarPoint).any { isPastPlayhead(it, positionSeconds) }
+        val linesPast = current.justSaid.isPast(positionSeconds)
         if (!soFarPast && !linesPast) return
         if (soFarPast) {
+            // The viewer opened it for where playback was.
+            grants.revokeRead(SO_FAR)
             soFar.clear()
             soFarAt = 0.0
+            soFarSettled = false
         }
         if (linesPast) _state.value = current.copy(justSaid = JustSaidView())
         publish()
@@ -548,8 +595,12 @@ class PlayerCompanionController(
         }
     }
 
-    private fun isPastPlayhead(point: Number?, position: Double = player.positionSeconds): Boolean =
-        point != null && point.toDouble() > position + PLAYHEAD_SLACK_SECONDS
+    private fun isPastPlayhead(point: Int?, position: Double = player.positionSeconds): Boolean =
+        point != null && point > position
+
+    /** A line is past once the playhead is before its end; an answer without lines, once its place is well behind. */
+    private fun JustSaidView.isPast(position: Double): Boolean =
+        if (lines.isEmpty()) atSeconds > position + PLAYHEAD_SLACK_SECONDS else lines.any { maxOf(it.startSeconds, it.endSeconds) > position }
 
     /** Nothing is asked for in the background. Coming back reads again. */
     fun setBackground(background: Boolean) {
@@ -572,8 +623,10 @@ class PlayerCompanionController(
     private fun stopWork() {
         work?.cancel()
         work = null
-        retryTimer?.cancel()
-        retryTimer = null
+        originalWork?.cancel()
+        originalWork = null
+        retryTimers.values.forEach { it.cancel() }
+        retryTimers.clear()
     }
 
     private fun slot(kind: RecapKind): RecapSlot = when (kind) {
@@ -621,5 +674,11 @@ class PlayerCompanionController(
         /** Position reports wobble by a fraction of a second around a point. */
         const val PLAYHEAD_SLACK_SECONDS = 1.0
         const val SEEK_SETTLE_MS = 1_000L
+
+        /** How far So far's point may be from the reported position. */
+        const val REPORT_WINDOW_SECONDS = 30
+
+        val SO_FAR = RecapKey(RecapKind.SoFar)
+        val LAST_SEASON = RecapKey(RecapKind.LastSeason)
     }
 }

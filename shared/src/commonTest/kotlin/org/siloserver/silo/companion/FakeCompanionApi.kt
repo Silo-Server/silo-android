@@ -22,7 +22,9 @@ internal class FakeCompanionApi : WatchCompanionApi {
     var onLines: suspend (Double) -> CompanionAnswer<DialogueLines> = { ok(DialogueLines(state = "ready")) }
     var onEarlier: suspend (Boolean) -> CompanionAnswer<EarlierEpisodes> = { ok(EarlierEpisodes()) }
 
-    override suspend fun captureOwner() = AuthScopeSnapshot("server", "profile", "https://example.invalid", null, identityGeneration = 1)
+    var profile = "profile"
+
+    override suspend fun captureOwner() = AuthScopeSnapshot("server", profile, "https://example.invalid", null, identityGeneration = 1)
     override suspend fun capability(owner: AuthScopeSnapshot) = capability.also { log += "capability" }
 
     override suspend fun read(owner: AuthScopeSnapshot, query: CompanionReadQuery): CompanionAnswer<WatchCompanionRead> {

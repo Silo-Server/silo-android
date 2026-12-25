@@ -342,7 +342,11 @@ private fun CatchMeUpPageContent(
     val wholeNote = state.translation?.let { translationNote(it) }
     @Composable
     fun Footer() {
-        if (canRetry) ActionRow(stringResource(CommonR.string.common_tryAgain), rowModifier(RETRY), onClick = controller::retry)
+        if (canRetry) {
+            ActionRow(stringResource(CommonR.string.common_tryAgain), rowModifier(RETRY)) {
+                controller.retry(RecapKind.Previously, RecapKind.SoFar)
+            }
+        }
         wholeNote?.switchRes?.let { switch ->
             ActionRow(stringResource(switch), rowModifier(TRANSLATION), detail = wholeNote.text) {
                 controller.showOriginal(wholeNote.switchShowsOriginal)
@@ -412,7 +416,9 @@ private fun CatchMeUpPageContent(
                 recapNotice(state.lastSeason, RecapKind.LastSeason)?.let { TvCompanionNotice(it, Modifier.fillMaxWidth().heightIn(min = 220.dp)) }
             }
             Sentences(state.lastSeason.bullets, openLine, rowModifier, onToggleLine, showEpisode = true)
-            if (state.lastSeason.canRetry) ActionRow(stringResource(CommonR.string.common_tryAgain), rowModifier(RETRY), onClick = controller::retry)
+            if (state.lastSeason.canRetry) {
+                ActionRow(stringResource(CommonR.string.common_tryAgain), rowModifier(RETRY)) { controller.retry(RecapKind.LastSeason) }
+            }
             note?.switchRes?.let { switch ->
                 ActionRow(stringResource(switch), rowModifier(TRANSLATION), detail = note.text) {
                     controller.showOriginal(note.switchShowsOriginal)

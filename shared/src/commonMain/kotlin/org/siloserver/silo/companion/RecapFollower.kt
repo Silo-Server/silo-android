@@ -3,15 +3,14 @@ package org.siloserver.silo.companion
 import kotlinx.coroutines.delay
 import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.model.companion.RecapSection
-import org.siloserver.silo.model.companion.RecapState
 import org.siloserver.silo.model.companion.WatchCompanionRead
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.apiv2.CompanionAnswer
 
 /** Why a recap has no text to show, once nothing more is on its way. */
 sealed interface RecapFailure {
-    /** The library, or the server, writes no recaps. */
-    data object Off : RecapFailure
+    /** The server writes no recaps: the [library] is off, or nobody can write them now. */
+    data class Off(val library: Boolean) : RecapFailure
 
     /** The title, the file or the profile is no longer the viewer's: nothing known of it may stay on screen. */
     data object AccessLost : RecapFailure
@@ -34,7 +33,7 @@ internal val CompanionAnswer<*>.isAccessLost: Boolean
 
 internal fun CompanionAnswer<*>.asRecapFailure(): RecapFailure = when {
     isAccessLost -> RecapFailure.AccessLost
-    (result as? ApiResult.Error)?.code == 409 -> RecapFailure.Off
+    (result as? ApiResult.Error)?.code == 409 -> RecapFailure.Off(library = result.error == "capability_disabled")
     isTransient -> RecapFailure.Failed(retryAfterSeconds ?: 0)
     else -> RecapFailure.Failed(retryAfterSeconds = null)
 }
@@ -49,47 +48,32 @@ internal fun WatchCompanionRead.section(kind: RecapKind): RecapSection? = when (
 /**
  * Brings the recaps of an opened surface to an end: ready, failed or off.
  *
- * It always reads first, asks only for what the read says nobody is writing,
- * sends one request at a time, waits as long as the server says, and reads
- * again before it asks again. Each recap, and each translation, is accepted
- * once: if a later read says nothing is being written after all, its writer is
- * gone and it counts as failed until the viewer asks again. That holds for So
- * far too when its point has moved since: playback on another device moves it
- * all the time, and each point would be another paid request. Cancelling the
- * caller, as closing the surface does, ends everything.
+ * It always reads first, sends one request at a time, waits as long as the
+ * server says, and reads again before it asks again. It asks only for what
+ * [grants] allows. Anything else a read says is missing counts as failed until
+ * the viewer asks: a writer that is gone, a refusal, or a recap that only
+ * turned up now. Cancelling the caller, as closing the surface does, ends
+ * everything.
  */
 internal class RecapFollower(
+    private val grants: RecapGrants,
     private val read: suspend () -> CompanionAnswer<WatchCompanionRead>,
     private val ask: suspend (RecapKind) -> CompanionAnswer<RecapSection>,
     private val onRead: (WatchCompanionRead) -> Unit,
-    private val onFailed: (RecapKind, RecapFailure) -> Unit,
+    /** Called again for as long as reads say so. */
+    private val onFailed: (RecapKind, RecapFailure.Failed) -> Unit,
     private val onTranslationFailed: (RecapKind) -> Unit,
+    /** Nothing more comes for any of them. */
     private val onReadFailed: (RecapFailure) -> Unit,
 ) {
-    private enum class Need { Nothing, Poll, Recap, Translation, Failed }
-
-    private fun RecapSection.need(): Need = when (status) {
-        RecapState.NotStarted -> Need.Recap
-        RecapState.Preparing -> Need.Poll
-        RecapState.Failed -> Need.Failed
-        RecapState.Empty, RecapState.Off -> Need.Nothing
-        RecapState.Ready -> when (translation?.status) {
-            RecapState.NotStarted -> Need.Translation
-            RecapState.Preparing -> Need.Poll
-            else -> Need.Nothing
-        }
-    }
-
     suspend fun follow(kinds: List<RecapKind>) {
-        val accepted = mutableSetOf<Pair<RecapKind, Need>>()
-        val refusals = mutableMapOf<RecapKind, Int>()
-        val settled = mutableSetOf<RecapKind>()
         var failedReads = 0
         while (true) {
             val answer = read()
             val data = (answer.result as? ApiResult.Success)?.data
             if (data == null) {
                 if (!answer.isTransient || ++failedReads > MAX_RETRIES) {
+                    kinds.forEach { grants.revoke(RecapKey(it)) }
                     onReadFailed(answer.asRecapFailure())
                     return
                 }
@@ -99,50 +83,44 @@ internal class RecapFollower(
             failedReads = 0
             onRead(data)
 
+            val needs = kinds.associateWith { data.section(it).need() }
+            // For all of them before the first request: this read is the one that says what each may ask for.
+            val allowed = needs.filter { (kind, need) -> grants.onRead(RecapKey(kind), need) }.keys
             var waitMs: Long? = null
             fun waitFor(ms: Long) {
                 waitMs = maxOf(waitMs ?: 0L, ms)
             }
-            for (kind in kinds) {
-                if (kind in settled) continue
-                val section = data.section(kind) ?: continue
-                when (val need = section.need()) {
-                    Need.Nothing -> Unit
-                    Need.Poll -> waitFor(POLL_MS)
-                    Need.Failed -> {
-                        settled += kind
-                        onFailed(kind, RecapFailure.Failed(section.retryAfterSeconds ?: 0))
+            for ((kind, need) in needs) {
+                when (need) {
+                    RecapNeed.Nothing -> continue
+                    RecapNeed.Writing, RecapNeed.Translating -> {
+                        waitFor(POLL_MS)
+                        continue
                     }
-                    Need.Recap, Need.Translation -> {
-                        fun fail(failure: RecapFailure) {
-                            settled += kind
-                            if (need == Need.Recap) onFailed(kind, failure) else onTranslationFailed(kind)
-                        }
-                        if (kind to need in accepted) {
-                            fail(RecapFailure.Failed(retryAfterSeconds = 0))
-                            continue
-                        }
-                        val asked = ask(kind)
-                        val sent = (asked.result as? ApiResult.Success)?.data
-                        if (sent != null) {
-                            accepted += kind to need
-                            // A stored answer needs no wait: the next read shows it.
-                            val done = sent.need() == Need.Nothing || sent.need() == Need.Failed
-                            waitFor(if (done) 0L else waitMs(asked.retryAfterSeconds, attempt = 0))
-                        } else if (asked.isAccessLost) {
-                            onFailed(kind, RecapFailure.AccessLost)
-                            return
-                        } else {
-                            val tries = (refusals[kind] ?: 0) + 1
-                            refusals[kind] = tries
-                            if (asked.isTransient && tries <= MAX_RETRIES) {
-                                waitFor(waitMs(asked.retryAfterSeconds, tries))
-                                // A busy server is busy for the next recap too: wait before asking for it.
-                                break
-                            } else {
-                                fail(asked.asRecapFailure())
-                            }
-                        }
+                    RecapNeed.Failed -> {
+                        fail(kind, need, RecapFailure.Failed(data.section(kind)?.retryAfterSeconds ?: 0))
+                        continue
+                    }
+                    RecapNeed.Recap, RecapNeed.Translation -> Unit
+                }
+                if (kind !in allowed) {
+                    fail(kind, need, RecapFailure.Failed(retryAfterSeconds = 0))
+                    continue
+                }
+                val asked = ask(kind)
+                val sent = (asked.result as? ApiResult.Success)?.data
+                val failure = asked.asRecapFailure()
+                when {
+                    sent != null && sent.need() == RecapNeed.Failed ->
+                        fail(kind, need, RecapFailure.Failed(sent.retryAfterSeconds ?: 0))
+                    // A stored answer needs no wait: the next read shows it.
+                    sent != null -> waitFor(if (sent.need() == RecapNeed.Nothing) 0L else waitMs(asked.retryAfterSeconds, attempt = 0))
+                    failure is RecapFailure.Failed -> fail(kind, need, failure)
+                    // Neither the title nor the library is there for the other recaps either.
+                    else -> {
+                        kinds.forEach { grants.revoke(RecapKey(it)) }
+                        onReadFailed(failure)
+                        return
                     }
                 }
             }
@@ -150,11 +128,16 @@ internal class RecapFollower(
         }
     }
 
+    private fun fail(kind: RecapKind, need: RecapNeed, failure: RecapFailure.Failed) {
+        grants.revoke(RecapKey(kind))
+        if (need == RecapNeed.Translation) onTranslationFailed(kind) else onFailed(kind, failure)
+    }
+
     internal companion object {
         /** How often a read asks again while the server writes. */
         const val POLL_MS = 3_000L
 
-        /** How many more times a call goes out after a busy or lost answer. */
+        /** How many more times a read goes out after a busy or lost answer. */
         const val MAX_RETRIES = 2
 
         /** The server's own wait, else a poll, else one that doubles with each failure. */

@@ -87,7 +87,7 @@ data class CatchMeUpState(
  *
  * The page reads for free whether there is anything to recap. Only opening the
  * panel asks for the recaps, and only opening Last season or an episode asks
- * for those. Closing the panel ends every request.
+ * for those, see [RecapGrants]. Closing the panel ends every request.
  */
 class CatchMeUpController(
     private val repository: WatchCompanionRepository,
@@ -110,6 +110,10 @@ class CatchMeUpController(
     private var retryTimer: Job? = null
     private var background = false
     private var soFarBusy = false
+    private val grants = RecapGrants()
+
+    /** Whose panel it is. */
+    private var openedBy: AuthScopeSnapshot? = null
 
     /** Finds the version Play starts, while the page has not resolved it. */
     private var findVersion: (suspend () -> Int?)? = null
@@ -125,9 +129,15 @@ class CatchMeUpController(
     private val refusedEpisodes = mutableSetOf<String>()
     private var openEpisode: String? = null
 
+    /** Counts the viewer's openings, so a read that was sent before one is known. */
+    private var episodeTurn = 0
+
     /** The viewer chose the text as written, or it is on its way. */
     private var wantsOriginal = false
     private var readFile: Int? = null
+
+    /** So far's point in the last read, in steps; 0 without one. */
+    private var readPoint: Int? = null
 
     /** The title page shows [target] as what Play would start. Reads what it can offer; it asks for nothing. */
     fun preview(target: CatchMeUpTarget?) {
@@ -152,6 +162,10 @@ class CatchMeUpController(
             }
             val answer = repository.api.read(owner, query(target))
             val read = (answer.result as? ApiResult.Success)?.data
+            val panel = _state.value.target?.takeIf { it.contentId == target.contentId }
+            if (answer.isAccessLost && panel != null && (target.fileId == null || target.fileId == panel.fileId)) {
+                return@launch withdraw()
+            }
             // A read that failed says nothing of the library, so an earlier answer stands.
             if (read == null && answer.isTransient) return@launch
             _state.value = _state.value.copy(
@@ -159,8 +173,21 @@ class CatchMeUpController(
                 previewed = target,
                 previewHasRecap = read?.offersRecap == true,
             )
+            // It can know more than the open panel does, when it is about the same version.
+            val open = panel ?: return@launch
+            val file = read?.target?.fileId?.toIntOrNull() ?: target.fileId
+            if (read == null || !read.isAbout(open) || file == null) return@launch
+            when (readFile) {
+                file -> takeOther(read)
+                // The panel's own first read can be older than this one.
+                null -> if (file == open.fileId) load()
+                else -> Unit
+            }
         }
     }
+
+    private fun WatchCompanionRead.isAbout(wanted: CatchMeUpTarget): Boolean =
+        target == null || target.contentId == wanted.contentId
 
     /**
      * Opens the panel for [target], which is what asks for its recaps. A page
@@ -174,17 +201,21 @@ class CatchMeUpController(
         _state.value = _state.value.copy(target = target)
         previously.open()
         soFar.open()
+        grants.open(PREVIOUSLY, SO_FAR)
         load()
     }
 
     fun close() {
         stopWork()
+        grants.clear()
+        openedBy = null
         listOf(previously, soFar, lastSeason).forEach { it.close(); it.clear() }
         clearDetails()
         findVersion = null
         refusedEpisodes.clear()
         openEpisode = null
         readFile = null
+        readPoint = null
         soFarBusy = false
         val current = _state.value
         _state.value = CatchMeUpState(
@@ -194,9 +225,15 @@ class CatchMeUpController(
         )
     }
 
-    /** Asks again for what failed, once the server would accept it. */
-    fun retry() {
+    /** Try again, under [kinds]: those of them that failed are asked for again. */
+    fun retry(vararg kinds: RecapKind) {
         if (!_state.value.open) return
+        kinds.filter { slot(it).hasFailed }.forEach { grants.open(RecapKey(it)) }
+        readAgain()
+    }
+
+    /** Reads all of it again, under the permissions there are. */
+    private fun readAgain() {
         previously.open()
         soFar.open()
         if (_state.value.lastSeasonOpen) lastSeason.open()
@@ -209,9 +246,12 @@ class CatchMeUpController(
         work?.cancel()
         publish()
         work = scope.launch {
-            findVersion?.let { find ->
-                val fileId = find()
+            // Before the version is looked for: that takes a while, and the panel is this profile's.
+            val owner = owner() ?: return@launch
+            if (_state.value.target?.fileId == null) {
+                val fileId = findVersion?.invoke()
                 if (fileId == null) {
+                    grants.clear()
                     listOf(previously, soFar).forEach { fail(it, RecapFailure.Failed(retryAfterSeconds = 0)) }
                     return@launch
                 }
@@ -219,9 +259,9 @@ class CatchMeUpController(
                 findVersion = null
             }
             val target = _state.value.target ?: return@launch
-            val owner = repository.api.captureOwner() ?: return@launch
             RecapFollower(
-                read = { repository.api.read(owner, query(target)) },
+                grants = grants,
+                read = { read(owner, target) },
                 ask = { ask(owner, target, it) },
                 onRead = {
                     receive(it)
@@ -234,8 +274,8 @@ class CatchMeUpController(
                 },
                 onReadFailed = { failure ->
                     // Text already on screen outlives a read that failed after it, but not lost access.
-                    if (failure is RecapFailure.AccessLost) {
-                        withdraw()
+                    if (failure !is RecapFailure.Failed) {
+                        end(failure)
                     } else {
                         listOf(previously, soFar).filter { it.section?.status != RecapState.Ready }.forEach { fail(it, failure) }
                     }
@@ -246,10 +286,6 @@ class CatchMeUpController(
     }
 
     private fun receive(read: WatchCompanionRead) {
-        val target = _state.value.target ?: return
-        // A recap for another episode than the one named must never show.
-        if (read.target != null && read.target.contentId != target.contentId) return
-        readFile = read.target?.fileId?.toIntOrNull() ?: target.fileId
         dropOutdated(read)
         previously.receive(read.previously, busy = false)
         soFar.receive(read.soFar, soFarBusy)
@@ -259,17 +295,51 @@ class CatchMeUpController(
         followOriginal()
     }
 
+    /** Who asks and reads. The panel is not another profile's: its text and permissions go with the first one. */
+    private suspend fun owner(): AuthScopeSnapshot? {
+        val owner = repository.api.captureOwner() ?: return null
+        val first = openedBy ?: owner.also { openedBy = it }
+        if (owner.isSameIdentityAs(first) && owner.profileId == first.profileId) return owner
+        withdraw()
+        return null
+    }
+
+    /** Reads [target]. A recap for another episode than the one named must never show, nor say what is missing. */
+    private suspend fun read(
+        owner: AuthScopeSnapshot,
+        target: CatchMeUpTarget,
+        openLastSeason: Boolean = false,
+        original: Boolean = false,
+    ): CompanionAnswer<WatchCompanionRead> {
+        val answer = repository.api.read(owner, query(target, openLastSeason, original))
+        val read = (answer.result as? ApiResult.Success)?.data
+        if (read == null || read.isAbout(target)) return answer
+        return CompanionAnswer(ApiResult.Error(0, "other_title", "The answer is about another title."))
+    }
+
+    /** What a read says that was not sent for the recaps themselves. */
+    private fun takeOther(read: WatchCompanionRead) {
+        val movesSoFar = read.movesSoFar()
+        if (dropOutdated(read) || movesSoFar) load()
+    }
+
     /**
      * Takes away what [read] says the viewer may not see any more, even from
-     * under them: all of it once the library is off, and So far once Play
-     * would start before the point it covers. True when anything went.
+     * under them: all of it once the library is off or the file is another
+     * one, and So far once Play would start before the point it covers. The
+     * permissions for them go too. True when any text went.
      */
     private fun dropOutdated(read: WatchCompanionRead): Boolean {
+        val isOtherFile = read.isOtherFile()
+        readFile = read.file()
         val resume = read.target?.resumeSeconds ?: 0.0
+        if (readPoint != null && read.movesSoFar()) grants.revokeRead(SO_FAR)
+        readPoint = read.point()
         fun isPast(point: Int?) = point != null && (read.soFar == null || point > resume)
         val shownIsPast = isPast(soFar.shownUpTo)
         val waitingIsPast = isPast(soFar.latestUpTo)
-        if (read.isOff) {
+        if (isOtherFile) grants.revokeRead()
+        if (read.isOff || isOtherFile) {
             clearDetails()
             listOf(previously, soFar, lastSeason).forEach { it.clear() }
         }
@@ -279,17 +349,40 @@ class CatchMeUpController(
             resumeSeconds = resume,
             hasSoFar = read.soFar != null,
         )
-        return read.isOff || shownIsPast || waitingIsPast
+        return read.isOff || isOtherFile || shownIsPast || waitingIsPast
     }
 
-    /** The viewer has watched some of it since, elsewhere: So far has a point now, which only [load] asks for. */
-    private fun WatchCompanionRead.startsSoFar(): Boolean = soFar != null && !_state.value.hasSoFar
+    private fun WatchCompanionRead.file(): Int? = target?.fileId?.toIntOrNull() ?: _state.value.target?.fileId
+
+    private fun WatchCompanionRead.isOtherFile(): Boolean = readFile != null && file() != readFile
+
+    private fun WatchCompanionRead.point(): Int =
+        if (soFar == null) 0 else (target?.resumeSeconds ?: 0.0).toInt() / SO_FAR_STEP_SECONDS
+
+    /** The viewer has watched some of it since, elsewhere: So far has another point now, which only [load] reads. */
+    private fun WatchCompanionRead.movesSoFar(): Boolean = point() != (readPoint ?: 0)
+
+    /** Access is lost or recaps are off, whichever call learned of it: nothing more is asked for here. */
+    private fun end(failure: RecapFailure) {
+        if (failure !is RecapFailure.Off) return withdraw()
+        stopWork()
+        grants.clear()
+        val slots = listOf(previously, soFar, lastSeason)
+        // What is stored stays readable while nobody can write more, but not with the library off.
+        if (failure.library) {
+            clearDetails()
+            slots.forEach { it.clear() }
+            _state.value = _state.value.copy(offered = false)
+        }
+        slots.forEach { it.turnOff(failure) }
+        publish()
+    }
 
     private fun fail(slot: RecapSlot, failure: RecapFailure) {
-        if (failure is RecapFailure.AccessLost) return withdraw()
-        slot.fail(failure)
+        if (failure !is RecapFailure.Failed) return end(failure)
+        if (!slot.fail(failure)) return
         publish()
-        val wait = (failure as? RecapFailure.Failed)?.retryAfterSeconds ?: return
+        val wait = failure.retryAfterSeconds ?: return
         retryTimer?.cancel()
         retryTimer = scope.launch {
             delay(wait * 1_000L)
@@ -301,6 +394,7 @@ class CatchMeUpController(
     /** The viewer may no longer read this title: its text goes, and the page stops offering it. Play stays. */
     private fun withdraw() {
         stopWork()
+        grants.clear()
         previewJob?.cancel()
         previewTarget = null
         clearDetails()
@@ -320,7 +414,7 @@ class CatchMeUpController(
      * recap of other episodes drops what was read for the last one.
      */
     private fun loadDetails(owner: AuthScopeSnapshot, target: CatchMeUpTarget) {
-        val recap = previously.section?.takeIf { it.status == RecapState.Ready }?.bullets ?: return
+        val recap = previously.section?.takeIf { it.status == RecapState.Ready }?.bullets ?: return dropDetails()
         val file = readFile ?: return
         if (target.isMovie) return
         if (recap == detailsFor) {
@@ -336,9 +430,27 @@ class CatchMeUpController(
         detailsFor = recap
         detailsWork?.cancel()
         detailsWork = scope.launch {
-            val answer = earlier(owner, target, file, original = false)
+            var failures = 0
+            var turn = episodeTurn
+            var answer = earlier(owner, target, file, original = false)
+            while (answer.isTransient && ++failures <= RecapFollower.MAX_RETRIES) {
+                delay(RecapFollower.waitMs(answer.retryAfterSeconds, failures))
+                turn = episodeTurn
+                answer = earlier(owner, target, file, original = false)
+            }
             if (answer.isAccessLost) return@launch withdraw()
-            details = answer.episodes ?: return@launch
+            val episodes = answer.episodes
+            if (episodes == null) {
+                // The next read of the recap, or the viewer opening an episode, tries again.
+                detailsFor = null
+                val opened = openEpisode ?: return@launch
+                // Opened while the last try was out, it has not had a read of its own yet.
+                if (turn != episodeTurn) loadDetails(owner, target) else grants.revoke(episodeKey(opened))
+                return@launch
+            }
+            details = episodes
+            // Sent since the viewer opened an episode, it is the read that says what they may ask for.
+            openEpisode?.takeIf { turn == episodeTurn }?.let { grants.onRead(episodeKey(it), episodes.translationNeed(it)) }
             publish()
             // The viewer can have opened an episode before its text was here.
             resumeEpisode()
@@ -346,12 +458,21 @@ class CatchMeUpController(
     }
 
     private fun clearDetails() {
-        // An answer still on its way would bring them back.
-        listOf(detailsWork, episodeWork, originalWork).forEach { it?.cancel() }
-        details = emptyList()
-        detailsFor = null
-        originalDetails = null
+        dropDetails()
+        originalWork?.cancel()
         wantsOriginal = false
+    }
+
+    /** The episodes' own events go with the recap they were read for. */
+    private fun dropDetails() {
+        // An answer still on its way would bring them back.
+        detailsWork?.cancel()
+        episodeWork?.cancel()
+        detailsFor = null
+        if (details.isEmpty() && originalDetails == null) return
+        details = emptyList()
+        originalDetails = null
+        publish()
     }
 
     private val CompanionAnswer<EarlierEpisodes>.episodes: List<RecappedEpisode>?
@@ -380,9 +501,11 @@ class CatchMeUpController(
         _state.value = _state.value.copy(lastSeasonOpen = open)
         groupWork?.cancel()
         if (open) {
+            grants.open(LAST_SEASON)
             lastSeason.open()
             loadLastSeason()
         } else {
+            grants.revoke(LAST_SEASON)
             lastSeason.close()
             publish()
         }
@@ -393,18 +516,17 @@ class CatchMeUpController(
         groupWork?.cancel()
         publish()
         groupWork = scope.launch {
-            // One request at a time: the rest of the timeline goes first.
-            work?.join()
             val target = _state.value.target ?: return@launch
-            val owner = repository.api.captureOwner() ?: return@launch
+            val owner = owner() ?: return@launch
             RecapFollower(
-                read = { repository.api.read(owner, query(target, openLastSeason = true)) },
+                grants = grants,
+                read = { read(owner, target, openLastSeason = true) },
                 ask = { ask(owner, target, it) },
                 onRead = {
-                    val startsSoFar = it.startsSoFar()
+                    val movesSoFar = it.movesSoFar()
                     val dropped = dropOutdated(it)
                     lastSeason.receive(it.lastSeason, busy = false)
-                    if (dropped || startsSoFar) load() else publish()
+                    if (dropped || movesSoFar) load() else publish()
                     followOriginal()
                 },
                 onFailed = { _, failure -> fail(lastSeason, failure) },
@@ -419,67 +541,86 @@ class CatchMeUpController(
 
     /** The viewer opened an episode. Its events are stored, so this asks only for their translation. */
     fun openEpisode(episodeId: String) {
+        closeEpisode()
         openEpisode = episodeId
-        // Whatever the last one still wanted, nobody is reading it.
+        // The text as written needs no translation.
+        if (!wantsOriginal) openEpisodeGrant(episodeId)
+        if (detailsFor == null) scope.launch { readDetails() } else resumeEpisode()
+    }
+
+    private suspend fun readDetails() {
+        val owner = owner() ?: return
+        if (!background) loadDetails(owner, _state.value.target ?: return)
+    }
+
+    private fun List<RecappedEpisode>.translationNeed(episodeId: String): RecapNeed =
+        firstOrNull { it.episode.id == episodeId }?.translation.need()
+
+    private fun openEpisodeGrant(episodeId: String) {
+        episodeTurn++
+        refusedEpisodes -= episodeId
+        grants.open(episodeKey(episodeId))
+    }
+
+    private fun episodeKey(episodeId: String) = RecapKey(RecapKind.Episode, episodeId)
+
+    /** Goes on with the opened episode, asking for no more than the viewer has. */
+    private fun resumeEpisode() {
+        val episodeId = openEpisode ?: return
         episodeWork?.cancel()
         val target = _state.value.target ?: return
         val file = readFile ?: return
         if (background || details.firstOrNull { it.episode.id == episodeId }?.needsTranslation() != true) return
-        // The text as written needs no translation.
         if (episodeId in refusedEpisodes || wantsOriginal) return
         episodeWork = scope.launch {
-            val owner = repository.api.captureOwner() ?: return@launch
+            val owner = owner() ?: return@launch
             translateEpisode(owner, target, file, episodeId)
         }
     }
 
-    private fun resumeEpisode() {
-        openEpisode?.let(::openEpisode)
-    }
-
     private suspend fun translateEpisode(owner: AuthScopeSnapshot, target: CatchMeUpTarget, file: Int, episodeId: String) {
-        var accepted = false
+        val key = episodeKey(episodeId)
         var failures = 0
         while (true) {
             // Read first here too: another viewer can have had it translated since.
             val read = earlier(owner, target, file, original = false)
             if (read.isAccessLost) return withdraw()
             val page = read.episodes
-            page?.let {
-                details = it
-                publish()
+            if (page == null) {
+                if (++failures > RecapFollower.MAX_RETRIES) return refuse(episodeId)
+                delay(RecapFollower.waitMs(read.retryAfterSeconds, failures))
+                continue
             }
-            val translation = page?.firstOrNull { it.episode.id == episodeId }?.translation
-            when {
-                page == null -> if (++failures > RecapFollower.MAX_RETRIES) return refuse(episodeId)
-                translation?.status == RecapState.Preparing -> Unit
-                translation?.status != RecapState.NotStarted -> return
-                accepted -> return refuse(episodeId)
-                else -> {
+            details = page
+            publish()
+            val need = page.translationNeed(episodeId)
+            val mayAsk = grants.onRead(key, need)
+            when (need) {
+                RecapNeed.Translating -> delay(RecapFollower.POLL_MS)
+                RecapNeed.Translation -> {
+                    if (!mayAsk) return refuse(episodeId)
                     val answer = ask(owner, target, RecapKind.Episode, episodeId)
-                    if (answer.isAccessLost) return withdraw()
-                    if (answer.result is ApiResult.Success) {
-                        accepted = true
-                    } else if (!answer.isTransient || ++failures > RecapFollower.MAX_RETRIES) {
-                        return refuse(episodeId)
+                    if (answer.result !is ApiResult.Success) {
+                        val failure = answer.asRecapFailure()
+                        return if (failure is RecapFailure.Failed) refuse(episodeId) else end(failure)
                     }
                     delay(RecapFollower.waitMs(answer.retryAfterSeconds, attempt = 0))
-                    continue
                 }
+                else -> return
             }
-            delay(if (page == null) RecapFollower.waitMs(read.retryAfterSeconds, failures) else RecapFollower.POLL_MS)
         }
     }
 
     private fun refuse(episodeId: String) {
+        grants.revoke(episodeKey(episodeId))
         refusedEpisodes += episodeId
         publish()
     }
 
-    private fun RecappedEpisode.needsTranslation(): Boolean =
-        translation?.status == RecapState.NotStarted || translation?.status == RecapState.Preparing
+    private fun RecappedEpisode.needsTranslation(): Boolean = translation.need() != RecapNeed.Nothing
 
     fun closeEpisode() {
+        openEpisode?.let { grants.revoke(episodeKey(it)) }
         openEpisode = null
         episodeWork?.cancel()
     }
@@ -501,7 +642,11 @@ class CatchMeUpController(
         wantsOriginal = original
         publish()
         originalWork?.cancel()
-        if (!original) return resumeEpisode()
+        if (!original) {
+            openEpisode?.let(::openEpisodeGrant)
+            return resumeEpisode()
+        }
+        openEpisode?.let { grants.revoke(episodeKey(it)) }
         episodeWork?.cancel()
         readOriginal()
     }
@@ -526,9 +671,9 @@ class CatchMeUpController(
         val wanted = translatedSlots()
         originalWork?.cancel()
         originalWork = scope.launch {
-            val owner = repository.api.captureOwner() ?: return@launch
+            val owner = owner() ?: return@launch
             val group = _state.value.lastSeasonOpen
-            val answer = repository.api.read(owner, query(target, openLastSeason = group, original = true))
+            val answer = read(owner, target, openLastSeason = group, original = true)
             val read = (answer.result as? ApiResult.Success)?.data
             if (answer.isAccessLost) return@launch withdraw()
             if (read == null) {
@@ -537,8 +682,10 @@ class CatchMeUpController(
                 publish()
                 return@launch resumeEpisode()
             }
-            val startsSoFar = read.startsSoFar()
-            if (dropOutdated(read)) {
+            val movesSoFar = read.movesSoFar()
+            val isGone = read.isOff || read.isOtherFile()
+            dropOutdated(read)
+            if (isGone) {
                 listOf(previously, soFar, lastSeason).forEach { it.askOriginal(false) }
                 wantsOriginal = false
                 return@launch load()
@@ -547,15 +694,17 @@ class CatchMeUpController(
             val soFarMoved = soFar in wanted && read.soFar?.upToSeconds != soFar.shownUpTo
             if (soFarMoved) soFar.failOriginal()
             // Before anything else is waited for: the viewer can end this read, and nothing else would load So far.
-            if (startsSoFar || soFarMoved) load()
+            if (movesSoFar || soFarMoved) load()
             if (previously in wanted) previously.receiveOriginal(read.previously)
             if (soFar in wanted && !soFarMoved) soFar.receiveOriginal(read.soFar)
             if (lastSeason in wanted) lastSeason.receiveOriginal(read.lastSeason)
             val file = readFile
-            if (file != null && !target.isMovie) {
+            // The episodes' events belong to that recap; without it they are not the viewer's to read.
+            fun hasEpisodes() = !target.isMovie && previously.section?.status == RecapState.Ready
+            if (file != null && hasEpisodes()) {
                 val earlier = earlier(owner, target, file, original = true)
                 if (earlier.isAccessLost) return@launch withdraw()
-                originalDetails = earlier.episodes
+                originalDetails = earlier.episodes.takeIf { hasEpisodes() }
             }
             publish()
             // Another recap can have come, or been opened, since this read was sent.
@@ -563,7 +712,7 @@ class CatchMeUpController(
         }
     }
 
-    /** Nothing is asked for in the background. Coming back reads again. */
+    /** Nothing is asked for in the background. Coming back reads again, and is no choice of the viewer's. */
     fun setBackground(background: Boolean) {
         if (this.background == background) return
         this.background = background
@@ -575,7 +724,7 @@ class CatchMeUpController(
         // The viewer can be back from watching some of it.
         previewTarget?.let(::readPreview)
         if (!_state.value.open) return
-        retry()
+        readAgain()
         if (wantsOriginal) showOriginal(true)
     }
 
@@ -590,17 +739,13 @@ class CatchMeUpController(
         target: CatchMeUpTarget,
         kind: RecapKind,
         episodeId: String? = null,
-    ): CompanionAnswer<RecapSection> = repository.ask(owner) {
-        repository.api.requestRecap(
-            owner,
-            target.contentId,
-            // No attempt and no position: the server uses the profile's own resume point.
-            RecapRequest(
-                fileId = (readFile ?: target.fileId)?.toString(),
-                kind = kind.wire,
-                episodeId = episodeId,
-                appLanguage = repository.appLanguage(),
-            ),
+    ): CompanionAnswer<RecapSection> = repository.ask(owner, target.contentId, grants, RecapKey(kind, episodeId)) {
+        // No attempt and no position: the server uses the profile's own resume point.
+        RecapRequest(
+            fileId = (readFile ?: target.fileId)?.toString(),
+            kind = kind.wire,
+            episodeId = episodeId,
+            appLanguage = repository.appLanguage(),
         )
     }
 
@@ -641,6 +786,10 @@ class CatchMeUpController(
 
     private companion object {
         const val PREVIEW_SETTLE_MS = 400L
+
+        val PREVIOUSLY = RecapKey(RecapKind.Previously)
+        val SO_FAR = RecapKey(RecapKind.SoFar)
+        val LAST_SEASON = RecapKey(RecapKind.LastSeason)
     }
 }
 

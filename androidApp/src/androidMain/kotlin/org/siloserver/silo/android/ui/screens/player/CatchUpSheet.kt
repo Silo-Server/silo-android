@@ -279,7 +279,7 @@ private fun SoFar(
         (writing ?: notice?.takeIf { !it.waiting }?.text)?.let { StatusLine(it) }
         view.translation?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.padding(horizontal = 10.dp)) }
     }
-    if (view.canRetry && !state.soFarTooEarly) RetryButton(companion::load, Modifier.padding(horizontal = 10.dp))
+    if (view.canRetry && !state.soFarTooEarly) RetryButton({ companion.retry(RecapKind.SoFar) }, Modifier.padding(horizontal = 10.dp))
     view.bullets.forEachIndexed { index, bullet ->
         val id = "soFar/$index"
         val line = bullet.line
@@ -338,7 +338,7 @@ private fun Previously(
     }
     view.translation?.takeIf { !state.lastSeasonOpen }
         ?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.padding(horizontal = 10.dp)) }
-    if (view.canRetry) RetryButton(companion::load, Modifier.padding(horizontal = 10.dp))
+    if (view.canRetry) RetryButton({ companion.retry(RecapKind.Previously) }, Modifier.padding(horizontal = 10.dp))
     Bullets("previously", view.bullets, showSeason = false, canSeek, openRow, onToggle)
     if (state.earlierAvailable) {
         LinkRow(stringResource(CommonR.string.watchCompanion_previously_earlierButton), onClick = companion::showEarlier)
@@ -355,7 +355,7 @@ private fun Previously(
         recapNotice(group, RecapKind.LastSeason)?.let { CompanionNoticeBlock(it, Modifier.fillMaxWidth().padding(vertical = 14.dp)) }
     }
     group.translation?.let { CompanionTranslationRow(it, companion::showOriginal, Modifier.padding(horizontal = 10.dp)) }
-    if (group.canRetry) RetryButton(companion::load, Modifier.padding(horizontal = 10.dp))
+    if (group.canRetry) RetryButton({ companion.retry(RecapKind.LastSeason) }, Modifier.padding(horizontal = 10.dp))
     Bullets("lastSeason", group.bullets, showSeason = true, canSeek, openRow, onToggle)
 }
 

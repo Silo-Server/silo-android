@@ -10,6 +10,7 @@ import org.siloserver.silo.model.companion.DialogueLine
 import org.siloserver.silo.model.companion.DialogueLines
 import org.siloserver.silo.model.companion.EarlierEpisodes
 import org.siloserver.silo.model.companion.RecapBullet
+import org.siloserver.silo.model.companion.RecapKind
 import org.siloserver.silo.model.companion.RecapSection
 import org.siloserver.silo.model.companion.RecapTranslation
 import org.siloserver.silo.model.companion.RecappedEpisode
@@ -154,7 +155,7 @@ class PlayerCompanionControllerTest {
     }
 
     @Test
-    fun aBusyServerIsAskedAgainOnlyAfterItsOwnWaitAndANewRead() = runTest {
+    fun aBusyServerIsAskedAgainOnlyByTheViewerAfterItsOwnWait() = runTest {
         api.onRead = { ok(read(previously = MISSING)) }
         api.onAsk = { refused(503, retryAfter = 20) }
         val companion = started()
@@ -162,8 +163,12 @@ class PlayerCompanionControllerTest {
         runCurrent()
         api.log.clear()
         advanceTimeBy(19_000)
+        assertFalse(companion.state.value.previously.canRetry)
+        advanceTimeBy(60_000)
         assertTrue(api.log.isEmpty())
-        advanceTimeBy(1_100)
+        assertTrue(companion.state.value.previously.canRetry)
+        companion.retry(RecapKind.Previously)
+        runCurrent()
         assertEquals(listOf("read", "progress:766.0", "ask:previously"), api.log)
     }
 
@@ -176,7 +181,7 @@ class PlayerCompanionControllerTest {
         assertEquals(1, api.asked.size)
         assertEquals(RecapStatus.Failed, companion.state.value.previously.status)
         assertTrue(companion.state.value.previously.canRetry)
-        companion.load()
+        companion.retry(RecapKind.Previously)
         runCurrent()
         assertEquals(2, api.asked.size)
     }
@@ -346,7 +351,7 @@ class PlayerCompanionControllerTest {
         runCurrent()
         assertTrue(companion.state.value.previously.bullets.isNotEmpty())
         api.onRead = { refused(404) }
-        companion.load()
+        companion.retry(RecapKind.Previously)
         runCurrent()
         assertEquals(PlayerCompanionState(), companion.state.value)
     }

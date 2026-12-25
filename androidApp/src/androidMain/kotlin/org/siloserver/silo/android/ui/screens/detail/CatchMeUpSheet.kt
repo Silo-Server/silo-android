@@ -224,7 +224,7 @@ private fun CatchMeUpSheet(
                     }
                 }
                 if (state.previously.canRetry || state.soFar.canRetry || state.lastSeason.canRetry) {
-                    RetryButton(onClick = controller::retry)
+                    RetryButton(onClick = { controller.retry(RecapKind.Previously, RecapKind.SoFar, RecapKind.LastSeason) })
                 }
             }
 

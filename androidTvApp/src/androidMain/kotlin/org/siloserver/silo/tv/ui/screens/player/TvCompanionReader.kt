@@ -134,7 +134,7 @@ internal class TvCompanionBack {
 
 /** The rows of the reader, so focus can be told apart and returned. */
 private sealed interface ReaderRowKey {
-    data object Retry : ReaderRowKey
+    data class Retry(val kind: RecapKind) : ReaderRowKey
     data class Bullet(val group: String, val index: Int) : ReaderRowKey
     data class Jump(val index: Int) : ReaderRowKey
     data object LastSeason : ReaderRowKey
@@ -358,7 +358,7 @@ private fun readerRowKeys(state: PlayerCompanionState, soFarQuote: ReaderRowKey.
             add(ReaderRowKey.BackToRecap)
         }
         state.section == CompanionSection.SoFar && !state.soFarTooEarly -> {
-            if (state.soFar.canRetry) add(ReaderRowKey.Retry)
+            if (state.soFar.canRetry) add(ReaderRowKey.Retry(RecapKind.SoFar))
             state.soFar.bullets.indices.forEach { index ->
                 val key = ReaderRowKey.Bullet("soFar", index)
                 add(key)
@@ -367,14 +367,14 @@ private fun readerRowKeys(state: PlayerCompanionState, soFarQuote: ReaderRowKey.
             if (state.soFar.hasSwitch()) add(ReaderRowKey.Translation)
         }
         state.section == CompanionSection.Previously -> {
-            if (state.previously.canRetry) add(ReaderRowKey.Retry)
+            if (state.previously.canRetry) add(ReaderRowKey.Retry(RecapKind.Previously))
             bullets("previously", state.previously.bullets.size)
             if (!state.lastSeasonOpen && state.previously.hasSwitch()) add(ReaderRowKey.Translation)
             if (state.earlierAvailable) add(ReaderRowKey.Earlier)
             if (state.hasLastSeason) {
                 add(ReaderRowKey.LastSeason)
                 if (state.lastSeasonOpen) {
-                    if (state.lastSeason.canRetry) add(ReaderRowKey.Retry)
+                    if (state.lastSeason.canRetry) add(ReaderRowKey.Retry(RecapKind.LastSeason))
                     bullets("lastSeason", state.lastSeason.bullets.size)
                     if (state.lastSeason.hasSwitch()) add(ReaderRowKey.Translation)
                 }
@@ -466,7 +466,7 @@ private fun SoFarRows(
         } ?: notice?.takeIf { !it.waiting }?.let { ReaderStatusLine(it.text) }
         TranslationStatus(view)
     }
-    if (view.canRetry && !state.soFarTooEarly) RetryRow(list, companion)
+    if (view.canRetry && !state.soFarTooEarly) RetryRow(list, companion, RecapKind.SoFar)
     view.bullets.forEachIndexed { index, bullet ->
         val key = ReaderRowKey.Bullet("soFar", index)
         val line = bullet.line
@@ -503,7 +503,7 @@ private fun PreviouslyRows(
     } else {
         TranslationStatus(view)
     }
-    if (view.canRetry) RetryRow(list, companion)
+    if (view.canRetry) RetryRow(list, companion, RecapKind.Previously)
     BulletRows(list, "previously", view.bullets, showSeason = false, canSeek, openRow, onToggle)
     if (!state.lastSeasonOpen) TranslationRow(list, view, companion)
     if (state.earlierAvailable) {
@@ -519,7 +519,7 @@ private fun PreviouslyRows(
     ) { companion.setLastSeasonOpen(!state.lastSeasonOpen) }
     if (!state.lastSeasonOpen) return
     if (group.bullets.isEmpty()) recapNotice(group, RecapKind.LastSeason)?.let { ReaderNotice(it, fills = false) } else TranslationStatus(group)
-    if (group.canRetry) RetryRow(list, companion)
+    if (group.canRetry) RetryRow(list, companion, RecapKind.LastSeason)
     BulletRows(list, "lastSeason", group.bullets, showSeason = true, canSeek, openRow, onToggle)
     TranslationRow(list, group, companion)
 }
@@ -554,8 +554,8 @@ private fun quoteIcon(open: Boolean): ImageVector =
     if (open) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown
 
 @Composable
-private fun RetryRow(list: ReaderListScope, companion: PlayerCompanionController) =
-    list.ActionRow(ReaderRowKey.Retry, stringResource(CommonR.string.common_tryAgain), onClick = companion::load)
+private fun RetryRow(list: ReaderListScope, companion: PlayerCompanionController, kind: RecapKind) =
+    list.ActionRow(ReaderRowKey.Retry(kind), stringResource(CommonR.string.common_tryAgain)) { companion.retry(kind) }
 
 /** The switch between a translation and the original, last in the list so it never moves the text. */
 @Composable
