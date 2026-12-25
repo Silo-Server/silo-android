@@ -926,6 +926,8 @@ fun AppNavigation(
                 )
             }
             switchTab(route)
+            // The switch brings back the pages left open in the tab; a link names the tab itself.
+            navController.popBackStack(route, inclusive = false)
         } else {
             val replaceCurrentPlayer = shouldReplaceCurrentPlayer(
                 currentDestinationRoute = navController.currentBackStackEntry
@@ -2108,6 +2110,12 @@ fun AppNavigation(
         }
         composable(Route.Downloads.route) {
             MainScreen(navController, Tab.Downloads)
+        }
+        composable(Route.MonitoredSeries.route) {
+            org.siloserver.silo.android.ui.screens.downloads.MonitoredSeriesScreen(
+                onBackClick = { navController.popBackStack() },
+                onSeriesClick = { seriesId -> navController.navigate(Route.ItemDetail(seriesId).route) },
+            )
         }
         composable(Route.Inbox.route) {
             InboxScreen(

@@ -243,11 +243,11 @@ class SiloApplication : Application(), Configuration.Provider, SingletonImageLoa
         }.onFailure {
             android.util.Log.w("SiloApplication", "Download network rule starter init failed", it)
         }
-        // Keep monitored-download subscriptions evaluated in the background.
-        // The periodic request carries no scope input, so the worker follows
-        // whatever server/profile is active when it fires. Guarded — never
-        // load-bearing for cold start.
+        // Keep monitored series downloading, in the background and when the app
+        // opens. Guarded — never load-bearing for cold start.
         runCatching {
+            org.siloserver.silo.android.downloads.SeriesMonitorSyncStarter(this, koinApp.koin.get(), koinApp.koin.get(), koinApp.koin.get(), koinApp.koin.get())
+                .start(androidx.lifecycle.ProcessLifecycleOwner.get())
             org.siloserver.silo.common.downloads.DownloadSubscriptionWorker.enqueuePeriodic(this)
         }.onFailure {
             android.util.Log.w("SiloApplication", "Download subscription periodic enqueue failed", it)

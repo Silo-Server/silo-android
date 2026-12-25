@@ -107,6 +107,8 @@ class DownloadWorker(
     private val devices: DeviceMetadataProvider? = null,
     private val gate: org.siloserver.silo.network.apiv2.ApiV2Gate,
     private val settings: PlayerSettingsStore,
+    /** Whether a notification may name this owner's downloads ([mayNameDownloads]). */
+    private val mayName: (DownloadEnqueuer.CancelScope) -> Boolean = { false },
 ) : CoroutineWorker(appContext, params) {
 
     /**
@@ -178,7 +180,6 @@ class DownloadWorker(
      */
     override suspend fun getForegroundInfo(): ForegroundInfo = buildForegroundInfo(
         inputData.getString(KEY_DOWNLOAD_ID).orEmpty(),
-        inputData.getString(KEY_DISPLAY_TITLE) ?: text.getString(R.string.downloads_notification_defaultTitle),
         progress = 0,
         indeterminate = true,
     )
@@ -204,7 +205,6 @@ class DownloadWorker(
         val fileName = inputData.getString(KEY_FILE_NAME)
         val container = inputData.getString(KEY_CONTAINER)
         val mediaType = inputData.getString(KEY_MEDIA_TYPE)
-        val displayTitle = inputData.getString(KEY_DISPLAY_TITLE) ?: text.getString(R.string.downloads_notification_defaultTitle)
         if (fileId < 0) return@withContext Result.failure()
         if (authorities != null) {
             val captured = authorities.snapshotDurableLoginAuthority() ?: return@withContext Result.retry()
@@ -222,10 +222,10 @@ class DownloadWorker(
 
         val budget = deviceBudget.Transfer()
         try {
-        Log.i(TAG, "doWork start id=$downloadId fileId=$fileId title=$displayTitle")
+        Log.i(TAG, "doWork start id=$downloadId fileId=$fileId title=${inputData.getString(KEY_DISPLAY_TITLE)}")
         DiagnosticsDownloadLogger.event("download started")
         promoteToForeground {
-            setForeground(buildForegroundInfo(downloadId, displayTitle, progress = 0, indeterminate = true))
+            setForeground(buildForegroundInfo(downloadId, progress = 0, indeterminate = true))
         }
 
         val limit = DownloadStorageLimit(appContext)
@@ -424,7 +424,7 @@ class DownloadWorker(
                                 // A refusal only means no notification yet; the
                                 // next percent change asks again.
                                 if (decision.updateForeground) promoteToForeground {
-                                    setForeground(buildForegroundInfo(downloadId, displayTitle, progress = decision.percent, indeterminate = total <= 0))
+                                    setForeground(buildForegroundInfo(downloadId, progress = decision.percent, indeterminate = total <= 0))
                                 }
                                 // Push progress into the shared repo so any
                                 // currently-foregrounded UI re-renders without
@@ -527,7 +527,6 @@ class DownloadWorker(
             Log.i(TAG, "doWork cancelled id=$downloadId stopReason=$reason keepPartial=$keepPartial")
             DiagnosticsDownloadLogger.event("download cancelled")
             if (!mediaPublished && !keepPartial) withContext(NonCancellable) {
-                // WorkManager's notification action cancels this transfer directly.
                 // Its separate status job must stop before we remove the bytes.
                 runCatching { DownloadStatusWorker.cancel(appContext, downloadId) }
                 // Delete by scope+fileId (not just activeUri): a cancel before the
@@ -869,22 +868,30 @@ class DownloadWorker(
         )
     }
 
+    /** Asked for every notification: the profile can get a PIN while the job waits or runs. */
+    private fun notificationTitle(): String {
+        val general = text.getString(R.string.downloads_notification_defaultTitle)
+        // A job from before accounts existed doesn't say whose it is.
+        val account = inputData.getString(KEY_ACCOUNT_ID) ?: return general
+        val owner = DownloadEnqueuer.CancelScope(
+            inputData.getString(KEY_SERVER_ID).orEmpty(), inputData.getString(KEY_PROFILE_ID).orEmpty(), account,
+        )
+        return inputData.getString(KEY_DISPLAY_TITLE)?.takeIf { mayName(owner) } ?: general
+    }
+
     private fun buildForegroundInfo(
         downloadId: String,
-        title: String,
         progress: Int,
         indeterminate: Boolean,
     ): ForegroundInfo {
-        val cancelIntent = WorkManager.getInstance(appContext)
-            .createCancelPendingIntent(id)
         val notification = NotificationCompat.Builder(appContext, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
+            .setContentTitle(notificationTitle())
             .setContentText(if (indeterminate) text.getString(R.string.downloads_notification_starting) else LocaleFormat.percent(progress))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, progress, indeterminate)
-            .addAction(android.R.drawable.ic_delete, text.getString(R.string.common_cancel), cancelIntent)
+            .addAction(android.R.drawable.ic_delete, text.getString(R.string.common_cancel), DownloadCancelReceiver.intent(appContext, downloadId))
             .build()
 
         val notificationId = notificationIdFor(downloadId)

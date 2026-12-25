@@ -38,6 +38,7 @@ import org.siloserver.silo.common.settings.PlayerSettingsStore
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadRequest
 import org.siloserver.silo.model.download.DownloadSidecar
+import org.siloserver.silo.model.server.AccountEntry
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
 import org.siloserver.silo.network.DefaultIdentityTransitionBarrier
@@ -98,6 +99,7 @@ class DownloadRetryTest {
             serverRegistry = object : ServerRegistry by notFaked<ServerRegistry>() {
                 override val activeServerId = MutableStateFlow<String?>(SCOPE.serverId)
                 override val activeAccountId = MutableStateFlow<String?>(SCOPE.accountId)
+                override val accounts = MutableStateFlow(emptyList<AccountEntry>())
             },
             profileRepository = object : ProfileRepository(ProfileApi(http, ApiV2Gate.Unrestricted), TokenManagerImpl()) {
                 override suspend fun getActiveProfileId() = login.profile

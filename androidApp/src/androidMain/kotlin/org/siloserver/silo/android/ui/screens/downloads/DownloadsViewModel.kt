@@ -15,7 +15,6 @@ import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.common.downloads.DownloadReclaimPlanner
 import org.siloserver.silo.common.downloads.DownloadSlotLocks
 import org.siloserver.silo.common.downloads.DownloadStorage
-import org.siloserver.silo.common.downloads.DownloadSubscriptionEvaluatorFactory
 import org.siloserver.silo.common.downloads.DownloadTransferRates
 import org.siloserver.silo.common.downloads.tileArtwork
 import org.siloserver.silo.common.player.ActivePlaybackFile
@@ -26,7 +25,6 @@ import org.siloserver.silo.model.catalog.LeafItemUserData
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadSidecar
 import org.siloserver.silo.model.download.DownloadStatus
-import org.siloserver.silo.model.download.DownloadSubscription
 import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.AuthScopeSnapshot
@@ -34,7 +32,6 @@ import org.siloserver.silo.network.apiv2.WatchProgressV2Api
 import org.siloserver.silo.network.ServerRegistry
 import org.siloserver.silo.network.errorMessage
 import org.siloserver.silo.repository.CatalogRepository
-import org.siloserver.silo.repository.DownloadSubscriptionRepository
 import org.siloserver.silo.repository.DownloadsRepository
 import org.siloserver.silo.repository.ProfileRepository
 import org.siloserver.silo.repository.port.UserItemStatePort
@@ -117,15 +114,6 @@ data class DownloadItem(
             else -> false
         }
 }
-
-data class DownloadSubscriptionUiItem(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val enabled: Boolean,
-    val lastEvaluatedAt: Long?,
-    val lastError: String?,
-)
 
 internal data class DownloadItemFileState(
     val isComplete: Boolean,
@@ -361,7 +349,6 @@ data class DownloadsUiState(
     val needsAttention: List<DownloadItem> = emptyList(),
     /** Downloads whose Retry is asking the server. */
     val retryingIds: Set<String> = emptySet(),
-    val subscriptions: List<DownloadSubscriptionUiItem> = emptyList(),
     /** Watched downloads that Free Up Space offers to delete, in the order of [sections]. */
     val reclaimable: List<DownloadItem> = emptyList(),
     /** How far the open review is with asking the server about [reclaimable]; null until it was asked. */
@@ -371,7 +358,6 @@ data class DownloadsUiState(
     val totalBytesUsed: Long = 0,
     val keepWatchedDownloads: Boolean = false,
     val isLoading: Boolean = false,
-    val isRunningMonitoredDownloads: Boolean = false,
     val isReclaiming: Boolean = false,
     val isRemovingAllDownloads: Boolean = false,
     val error: DownloadsText? = null,
@@ -424,8 +410,6 @@ class DownloadsViewModel(
     private val profileRepository: ProfileRepository,
     private val downloadEnqueuer: DownloadEnqueuer,
     private val legacyImporter: org.siloserver.silo.common.downloads.LegacyDownloadImporter,
-    private val subscriptionRepository: DownloadSubscriptionRepository,
-    private val subscriptionEvaluatorFactory: DownloadSubscriptionEvaluatorFactory,
     private val userItemStatePort: UserItemStatePort,
     private val playerSettingsStore: PlayerSettingsStore,
     private val watchProgress: WatchProgressV2Api,
@@ -456,7 +440,6 @@ class DownloadsViewModel(
         val byRecordId: Map<String, DownloadSidecar> = emptyMap(),
         /** What the profile has watched of each download, by record id. */
         val userData: Map<String, LeafItemUserData> = emptyMap(),
-        val subscriptions: List<DownloadSubscriptionUiItem> = emptyList(),
     )
 
     // All publication tokens are owned by the main-thread ViewModel scope.
@@ -611,7 +594,7 @@ class DownloadsViewModel(
             // Leaves any delete/refresh failure alone — refresh() and
             // clearError() manage the error lifecycle explicitly;
             // a progress tick must not wipe it before it's shown.
-            it.with(content).copy(isLoading = false, subscriptions = saved.subscriptions)
+            it.with(content).copy(isLoading = false)
         }
     }
 
@@ -717,57 +700,6 @@ class DownloadsViewModel(
                 // Says nothing about the downloads of an owner who became active since.
                 is ApiResult.Error, is ApiResult.NetworkError ->
                     showFor(owner) { it.copy(error = r.downloadsError(CommonR.string.downloads_error_refresh)) }
-            }
-        }
-    }
-
-    fun runMonitoredDownloadsNow() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isRunningMonitoredDownloads = true) }
-            val (serverId, accountId, profileId) = activeDownloadScope()
-            val now = System.currentTimeMillis()
-            val evaluator = subscriptionEvaluatorFactory.create()
-            var firstError: DownloadsText? = null
-
-            val active = runCatching { subscriptionRepository.active(serverId, accountId, profileId) }
-                .getOrElse { error ->
-                    _uiState.update {
-                        it.copy(
-                            isRunningMonitoredDownloads = false,
-                            error = error.message?.let(DownloadsText::Verbatim)
-                                ?: DownloadsText.Res(CommonR.string.downloads_error_loadMonitored),
-                        )
-                    }
-                    return@launch
-                }
-
-            for (subscription in active) {
-                runCatching {
-                    evaluator.evaluate(subscription)
-                    subscriptionRepository.updateEvaluation(serverId, accountId, profileId, subscription.id, now, null, now)
-                }.onFailure { error ->
-                    if (firstError == null) {
-                        firstError = error.message?.let(DownloadsText::Verbatim)
-                            ?: DownloadsText.Res(CommonR.string.downloads_error_monitoredFailed)
-                    }
-                    subscriptionRepository.updateEvaluation(
-                        serverId = serverId,
-                        accountId = accountId,
-                        profileId = profileId,
-                        id = subscription.id,
-                        evaluatedAt = now,
-                        error = error.message ?: error::class.simpleName,
-                        updatedAt = now,
-                    )
-                }
-            }
-
-            refresh()
-            _uiState.update {
-                it.copy(
-                    isRunningMonitoredDownloads = false,
-                    error = firstError ?: it.error,
-                )
             }
         }
     }
@@ -1074,11 +1006,10 @@ class DownloadsViewModel(
      */
     private var removingRecordIds: Set<String> = emptySet()
 
-    /** Reads [owner]'s rows and monitored series. Keeps what is there when someone else has become active by then. */
+    /** Reads [owner]'s rows. Keeps what is there when someone else has become active by then. */
     private suspend fun reloadSidecarMetadata(owner: ActiveOwner? = null) {
         val reading = owner ?: activeOwner()
         val active = reading.scope
-        val subscriptions = subscriptionRepository.all(active.serverId, active.accountId, active.profileId).map { it.toUiItem() }
         // Only the active account's downloads: another account on this server
         // can have the same profile id (`default`).
         val scoped = run {
@@ -1098,7 +1029,7 @@ class DownloadsViewModel(
             val byRecordId = scoped
                 .associate { it.sidecar.record.id to it.sidecar }
                 .filterKeys { it !in removingRecordIds && it !in pendingDeletes }
-            saved = SavedDownloads(active, byRecordId, userData, subscriptions)
+            saved = SavedDownloads(active, byRecordId, userData)
         }
     }
 
@@ -1120,16 +1051,6 @@ class DownloadsViewModel(
         } ?: DownloadEnqueuer.DEFAULT_PROFILE_ID
         return DownloadScope(serverId, accountId, profileId)
     }
-
-    private fun DownloadSubscription.toUiItem(): DownloadSubscriptionUiItem =
-        DownloadSubscriptionUiItem(
-            id = id,
-            title = displayTitle,
-            subtitle = "${mediaKind.name} · ${targetType.name} · ${quality.label}",
-            enabled = enabled,
-            lastEvaluatedAt = lastEvaluatedAt,
-            lastError = lastError,
-        )
 
     companion object {
         private const val TAG = "DownloadsViewModel"

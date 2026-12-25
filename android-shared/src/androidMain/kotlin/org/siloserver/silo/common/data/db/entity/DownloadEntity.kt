@@ -101,4 +101,6 @@ data class DownloadEntity(
     val episodeUserDataJson: String? = null,
     /** Why a `failed` download failed ([org.siloserver.silo.common.downloads.DownloadFailure.code]). */
     val failureCode: String? = null,
+    /** What created the server entry: a series monitor's id, or one batch request. Null for a single download. */
+    val batchId: String? = null,
 )

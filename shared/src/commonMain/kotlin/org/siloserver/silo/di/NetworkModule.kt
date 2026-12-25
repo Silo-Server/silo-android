@@ -143,6 +143,7 @@ val networkModule = module {
     single { LibraryPlaybackPrefsApi(get()) }
     single { DownloadRegistryV2Api(get(), get(), get(), get()) }
     single { DownloadCreationV2Api(get(), get(), get(), get(), get()) }
+    single { org.siloserver.silo.network.apiv2.DownloadMonitorV2Api(get(), get(), get(), get()) }
     single { DownloadsApi(get(), get(), get()) }
     single { EbookReaderV2Api(get(), get(), get()) }
     single { EbookReaderApi(get()) }

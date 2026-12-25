@@ -48,8 +48,16 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
         }
     }
 
+    /** Saves [sidecar] unless its slot or its record already has a row. False when it had one, which stays as it is. */
+    suspend fun addSidecar(serverId: String, accountId: String, profileId: String, sidecar: DownloadSidecar): Boolean =
+        downloadDao.insertIfAbsent(sidecar.toEntity(serverId, accountId, profileId)) != -1L
+
     suspend fun readSidecar(serverId: String, accountId: String, profileId: String, fileId: Int): DownloadSidecar? =
         downloadDao.get(serverId, accountId, profileId, fileId)?.toSidecar()
+
+    /** Takes the slot's download away from the series monitor that registered it. */
+    suspend fun clearBatch(serverId: String, accountId: String, profileId: String, fileId: Int) =
+        downloadDao.clearBatch(serverId, accountId, profileId, fileId)
 
     suspend fun deleteSidecar(serverId: String, accountId: String, profileId: String, fileId: Int) {
         downloadDao.delete(serverId, accountId, profileId, fileId)
@@ -111,6 +119,8 @@ class DownloadMetadataStore(private val db: SiloDatabase) {
     /** Scope-agnostic lookup by file id (delete cleanup when the in-memory record is gone). */
     suspend fun locateSidecarByFileId(fileId: Int): ScopedDownloadSidecar? =
         downloadDao.findByFileId(fileId)?.toScoped()
+
+    suspend fun locateSidecar(recordId: String): ScopedDownloadSidecar? = downloadDao.getByRecordId(recordId)?.toScoped()
 
     suspend fun locateSidecarByFileId(serverId: String, accountId: String, profileId: String, fileId: Int): ScopedDownloadSidecar? =
         downloadDao.get(serverId, accountId, profileId, fileId)?.toScoped()

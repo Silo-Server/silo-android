@@ -55,6 +55,9 @@
         <receiver
             android:name=".cast.SiloCastMediaIntentReceiver"
             android:exported="false" />
+        <receiver
+            android:name="org.siloserver.silo.common.downloads.DownloadCancelReceiver"
+            android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"

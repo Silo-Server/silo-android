@@ -59,7 +59,7 @@ class DownloadsDeleteQuestionTest {
         fixture.save(stays)
         fixture.finish(episode(3, season = 2))
         val page = fixture.viewModel()
-        compose.setContent { DownloadsScreen(onItemClick = {}, viewModel = page) }
+        compose.setContent { DownloadsScreen(onItemClick = {}, viewModel = page, monitoredViewModel = fixture.monitoredSeries()) }
 
         click(hasContentDescription("Delete all in Downloading"))
         waitFor(hasText("Delete 2 Downloads"))

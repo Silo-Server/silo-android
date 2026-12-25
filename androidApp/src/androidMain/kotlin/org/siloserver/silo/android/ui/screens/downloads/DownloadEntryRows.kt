@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -164,6 +165,7 @@ internal fun LazyListScope.renderSection(
     selecting: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onToggleSelect: (DownloadEntry) -> Unit = {},
+    monitoredSeriesIds: Set<String> = emptySet(),
 ) {
     val sectionKey = section.mediaType?.wire ?: "downloading"
     item(
@@ -185,6 +187,7 @@ internal fun LazyListScope.renderSection(
                 renderEntry(
                     entry = entry,
                     depth = 0,
+                    monitored = entry is DownloadEntry.Series && entry.seriesKey in monitoredSeriesIds,
                     onItemClick = onItemClick,
                     onReadEbook = onReadEbook,
                     onOpenExternalDownload = onOpenExternalDownload,
@@ -303,6 +306,7 @@ private fun SelectableEntryRow(
 private fun renderEntry(
     entry: DownloadEntry,
     depth: Int,
+    monitored: Boolean = false,
     onItemClick: (DownloadItem) -> Unit,
     onReadEbook: (DownloadItem) -> Unit,
     onOpenExternalDownload: (DownloadItem) -> Unit,
@@ -329,6 +333,7 @@ private fun renderEntry(
             // to episode rows under the series. Reduces visual clutter
             // for the common 1-season scenario.
             children = if (entry.seasons.size == 1) entry.seasons.first().episodes else entry.seasons,
+            monitored = monitored,
             modifier = Modifier.padding(start = leftInset),
             onItemClick = onItemClick,
             onReadEbook = onReadEbook,
@@ -584,6 +589,7 @@ private fun ExpandableAggregateRow(
     onDeleteSingle: (DownloadItem) -> Unit,
     onDeleteEntry: (DownloadEntry) -> Unit,
     depth: Int,
+    monitored: Boolean = false,
 ) {
     var expanded by remember(entry.id) { mutableStateOf(false) }
     Column(modifier = modifier.fillMaxWidth()) {
@@ -598,6 +604,7 @@ private fun ExpandableAggregateRow(
             hidden = downloadEntryHidesArtwork(entry, LocalEpisodeSpoilerPrefs.current),
             expanded = expanded,
             onToggleExpand = { expanded = !expanded },
+            monitored = monitored,
             onDelete = { onDeleteEntry(entry) },
         )
         AnimatedVisibility(visible = expanded) {
@@ -751,6 +758,7 @@ private fun AggregateRow(
     expanded: Boolean,
     onToggleExpand: () -> Unit,
     onDelete: () -> Unit,
+    monitored: Boolean = false,
 ) {
     Row(
         modifier = Modifier
@@ -771,14 +779,25 @@ private fun AggregateRow(
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (monitored) {
+                    Icon(
+                        imageVector = Icons.Default.Sensors,
+                        contentDescription = stringResource(CommonR.string.downloads_seriesRow_monitored),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
