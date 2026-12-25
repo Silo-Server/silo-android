@@ -61,6 +61,10 @@ data class LoginUiState(
      * can't free them while the request is still out.
      */
     val networkSignInBusy: Boolean = false,
+    /** Back was pressed: the form takes nothing more while the screen closes. */
+    val leaving: Boolean = false,
+    /** Nothing started here can sign in any more, so the screen may close. */
+    val left: Boolean = false,
     /** A start URL for the screen to open in a Custom Tab, once. */
     val browserLaunch: String? = null,
     /** "Use a different account" with several providers: which one to sign in with. */
@@ -84,8 +88,8 @@ data class LoginUiState(
     /** "Use a different account" under the provider buttons, when the server takes `prompt=select_account`. */
     val offersAccountChoice: Boolean get() = options?.selectAccount == true && providers.isNotEmpty()
 
-    /** A sign-in on this screen is under way, so no other may start. */
-    val signInBusy: Boolean get() = isLoading || providerBusy != null || networkSignInBusy
+    /** A sign-in on this screen is under way, or the screen is closing, so no other may start. */
+    val signInBusy: Boolean get() = isLoading || providerBusy != null || networkSignInBusy || leaving
 }
 
 /**
@@ -113,6 +117,8 @@ class LoginViewModel(
     /** Signs out of the expired account when the person replaces it. */
     private val signOutAccount: suspend (serverId: String, accountId: String) -> Boolean = { _, _ -> false },
     private val downloadSummary: suspend (serverId: String, accountId: String) -> DownloadSummary? = { _, _ -> null },
+    /** "Add an account": for someone new, never for the account that is still open. */
+    addsAccount: Boolean = false,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LoginUiState())
@@ -121,6 +127,9 @@ class LoginViewModel(
     /** The saved server this screen signs in to; results of flows started for another saved server are ignored. */
     private val screenServerId: String? = serverRegistry.activeServerId.value
 
+    /** The account that was open, if any, when this screen opened. */
+    private val openAccountId: String? = serverRegistry.activeAccountId.value
+
     /**
      * The saved account this sign-in is for when its credentials expired (its
      * Sign in again on Change Account or Settings › Accounts, or the session
@@ -128,7 +137,7 @@ class LoginViewModel(
      * is filled in, and signing in as someone else asks before replacing it.
      */
     private val expiredAccount = serverRegistry.activeAccount.value
-        ?.takeIf { it.needsSignIn && it.serverId == screenServerId }
+        ?.takeIf { !addsAccount && it.needsSignIn && it.serverId == screenServerId }
 
     /**
      * This screen took the auto-start "Not you? Switch account" asked for and
@@ -215,6 +224,22 @@ class LoginViewModel(
 
     fun onPasswordChanged(password: String) {
         _uiState.update { it.copy(password = password, error = null) }
+    }
+
+    /**
+     * Back, or "Use a different server". A provider sign-in still open in the
+     * browser ends first: finished later, it would open its account behind
+     * the screens gone back to. One that has already come back keeps this
+     * screen, which goes on with its outcome.
+     */
+    fun onLeave() {
+        if (_uiState.value.signInBusy) return
+        _uiState.update { it.copy(leaving = true) }
+        viewModelScope.launch {
+            val ended = screenServerId == null || nativeSignIn.endSignIn(screenServerId)
+            val leaves = ended && serverRegistry.activeAccountId.value == openAccountId
+            _uiState.update { it.copy(leaving = leaves, left = leaves) }
+        }
     }
 
     fun onLoginClick() {

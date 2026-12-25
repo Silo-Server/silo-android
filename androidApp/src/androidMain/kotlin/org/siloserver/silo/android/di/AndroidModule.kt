@@ -672,13 +672,14 @@ val androidModule = module {
             secureOrigin = SecureOriginResolver()::secureOrigin,
         )
     }
-    viewModel {
+    viewModel { (addsAccount: Boolean) ->
         val signOut = get<org.siloserver.silo.android.auth.SignOutTeardown>()
         val downloads = get<org.siloserver.silo.common.downloads.DownloadMetadataStore>()
         LoginViewModel(
             get(), get(), get(), get(), get(), get(),
             signOutAccount = { serverId, accountId -> signOut.signOutAccount(serverId, accountId) },
             downloadSummary = { serverId, accountId -> downloads.downloadSummary(serverId, accountId) },
+            addsAccount = addsAccount,
         )
     }
     viewModel {

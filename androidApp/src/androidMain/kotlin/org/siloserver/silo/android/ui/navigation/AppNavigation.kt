@@ -110,6 +110,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navDeepLink
 import androidx.navigation.navArgument
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.siloserver.silo.android.cast.GoogleCastMiniBar
 import org.siloserver.silo.android.cast.SiloCastController
@@ -225,6 +226,9 @@ private const val StartsManagingKey = "startsManaging"
 
 /** Set on a sign-in page opened for a saved account that the server turned down: whose it is. */
 private const val SignInAgainAccountKey = "signInAgainAccount"
+
+/** Set on a sign-in page opened to add an account beside the open one. */
+private const val AddsAccountKey = "addsAccount"
 
 /** Set on a detail entry that a title's "More like this" rail opened. */
 private const val OpenedFromRelatedRailKey = "openedFromRelatedRail"
@@ -674,6 +678,15 @@ fun AppNavigation(
                 profileAwayTracker.onSelectionHandled()
                 return@collect
             }
+            // Adding an account while this one is open: a browser sign-in
+            // leaves Silo and must come back to the sign-in screen. The away
+            // interval stays recorded, and leaving sign-in asks. The live
+            // destination, as [route] can still be sign-in just after leaving.
+            val showing = navController.currentDestination?.route
+            if (showing == Route.Login.route || showing == Route.Signup.route || showing == Route.ForgotPassword.ROUTE) {
+                profileAwayTracker.onSelectionHandled()
+                return@collect
+            }
             val serverId = serverRegistry.activeEntry.value?.id
             val accountId = serverRegistry.activeEntry.value?.accountId
             val offlineWithDownloads = withContext(Dispatchers.IO) {
@@ -983,6 +996,22 @@ fun AppNavigation(
         }
     }
 
+    // A fresh Who's watching for the account just signed in to: whatever was
+    // open belonged to the account before it, which may have stayed open until
+    // now.
+    fun showSignedInAccount() {
+        clearSwitchedIdentityCaches()
+        openPickerAsRoot()
+    }
+
+    // The one place for every way the sign-in page can go.
+    LaunchedEffect(navController) {
+        nativeSignInCoordinator.followSignInPage(navController.signInPageId()) {
+            SignInHandoff.skipsSingleProfilePicker = true
+            showSignedInAccount()
+        }
+    }
+
     // Keyed on request identity, not route text, so delivering the same deep
     // link again after Back still restarts the wait. The back-stack flow emits
     // the current entry immediately, covering both "request arrives on Main"
@@ -1234,6 +1263,7 @@ fun AppNavigation(
         }
         composable(Route.Login.route) { backStackEntry ->
             LoginScreen(
+                addsAccount = backStackEntry.savedStateHandle[AddsAccountKey] ?: false,
                 signInAgainAccountId = backStackEntry.savedStateHandle.get<String>(SignInAgainAccountKey),
                 onNavigateToSignup = {
                     navController.navigate(Route.Signup.route)
@@ -1241,20 +1271,18 @@ fun AppNavigation(
                 onForgotPassword = { login, server ->
                     navController.navigate(Route.ForgotPassword(login, server.id, server.url).route) { launchSingleTop = true }
                 },
-                onNavigateToProfiles = {
-                    // A fresh Who's watching for the account just signed in to:
-                    // whatever was below belonged to the account before it.
-                    navController.navigate(Route.ProfileSelection.route) {
-                        popUpTo(0) { inclusive = true }
-                    }
-                },
+                onNavigateToProfiles = { showSignedInAccount() },
                 onChangeServer = {
                     // Back to the screen this sign-in was opened from (Change
                     // Account, server setup); at the root, Change Account
                     // while other accounts or servers are saved, else server
                     // setup.
                     when {
-                        navController.previousBackStackEntry != null -> navController.popBackStack()
+                        navController.previousBackStackEntry != null -> {
+                            navController.popBackStack()
+                            // Put off while signing in: see the return rule above.
+                            if (profileLaunchPreferences.requiresSelectionAfterBackground()) profileAwayTracker.requestSelection()
+                        }
                         serverRegistry.hasOtherAccountsOrServers() -> navController.navigate(Route.ChangeAccount().route) {
                             popUpTo(Route.Login.route) { inclusive = true }
                         }
@@ -1651,6 +1679,7 @@ fun AppNavigation(
         composable(Route.ServerList.route) {
             AccountsScreen(
                 onAddServer = { navController.navigate(Route.ServerSetup.route) },
+                onAddAccount = navController::openAddAccount,
                 onOpenAccount = { accountId -> navController.navigate(Route.AccountDetail(accountId).route) },
                 onSwitched = onAccountsSwitched,
                 onBack = { navController.popBackStack() },
@@ -1694,6 +1723,7 @@ fun AppNavigation(
                 // Only the picker opens this screen over another.
                 onReturnToPicker = { navController.popBackStack() },
                 onSignIn = { openAccountSignIn() },
+                onAddAccount = navController::openAddAccount,
                 onAddServer = { navController.navigate(Route.ServerSetup.route) },
                 onBack = if (canReturn) {
                     {
@@ -2978,10 +3008,17 @@ fun AppNavigation(
                     onAddProfile = { closeThen(addProfile) },
                     onManageProfiles = { closeThen { openPicker(startsManaging = true) } },
                     onAccountDestination = { destination ->
-                        close()
                         when (destination) {
-                            ChangeAccountDestination.SignIn -> openAccountSignIn()
-                            ChangeAccountDestination.Picker, ChangeAccountDestination.CurrentPicker -> openPickerAsRoot()
+                            ChangeAccountDestination.SignIn -> {
+                                close()
+                                openAccountSignIn()
+                            }
+                            ChangeAccountDestination.Picker, ChangeAccountDestination.CurrentPicker -> {
+                                close()
+                                openPickerAsRoot()
+                            }
+                            // The profile stays open below sign-in, so only while its account is still the open one.
+                            ChangeAccountDestination.AddAccount -> closeThen(navController::openAddAccount)
                         }
                     },
                     onAddServer = { closeThen { navController.navigate(Route.ServerSetup.route) } },
@@ -3035,6 +3072,19 @@ private fun NavHostController.leaveForm(activity: Activity?) {
         activity?.isTaskRoot == true -> activity.moveTaskToBack(true)
         else -> activity?.finish()
     }
+}
+
+/**
+ * The sign-in page among the open screens, also under another one, or null. A
+ * page that replaces it has another id; one that is restored keeps its own.
+ */
+internal fun NavHostController.signInPageId(): Flow<String?> =
+    currentBackStackEntryFlow.map { runCatching { getBackStackEntry(Route.Login.route) }.getOrNull()?.id }
+
+/** Sign-in over the current screen, for someone new: the open account stays until they have signed in. */
+private fun NavHostController.openAddAccount() {
+    navigate(Route.Login.route) { launchSingleTop = true }
+    currentBackStackEntry?.savedStateHandle?.set(AddsAccountKey, true)
 }
 
 /**

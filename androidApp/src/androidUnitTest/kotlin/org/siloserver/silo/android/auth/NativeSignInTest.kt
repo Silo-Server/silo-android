@@ -213,6 +213,34 @@ class NativeSignInCoordinatorTest {
         assertNull(store.load(), "the flow is spent")
     }
 
+    /** Leaving sign-in ends the flow it has open in the browser, but not one whose session may be saving already. */
+    @Test
+    fun leavingSignInEndsItsOpenFlowOnlyBeforeTheRedirect() = runTest {
+        val store = InMemoryPendingNativeSignInStore()
+        val completer = object : NativeSignInCompleter {
+            val asked = mutableListOf<Boolean>()
+            lateinit var coordinator: NativeSignInCoordinator
+            override suspend fun signIn(pending: PendingNativeSignIn, code: String): ApiResult<User> {
+                asked += coordinator.endSignIn(pending.serverEntryId)
+                return ApiResult.Error(0, "identity_changed", "")
+            }
+            override suspend fun link(pending: PendingNativeSignIn, code: String): ApiResult<Unit> = ApiResult.Success(Unit)
+        }
+        val coordinator = coordinator(store, completer, this).also { completer.coordinator = it }
+
+        val opened = coordinator.start()
+        val entry = assertNotNull(store.load()).serverEntryId
+        assertTrue(coordinator.endSignIn("another server"))
+        assertNotNull(store.load(), "another server's sign-in screen has no say in it")
+        assertTrue(coordinator.endSignIn(entry))
+        assertFalse(coordinator.finish(callback(state = opened)), "the redirect answers nothing now")
+        assertTrue(completer.asked.isEmpty())
+
+        assertTrue(coordinator.finish(callback(state = coordinator.start())))
+        assertEquals(listOf(false), completer.asked, "being redeemed: the screen waits")
+        assertTrue(coordinator.endSignIn(entry), "settled again")
+    }
+
     @Test
     fun aRedirectWithoutAnIssuerIsDiscarded() = runTest {
         val completer = FakeCompleter()

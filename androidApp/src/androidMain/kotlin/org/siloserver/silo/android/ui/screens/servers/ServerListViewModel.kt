@@ -39,6 +39,8 @@ data class ServerListUiState(
     val activeId: String? = null,
     val pendingSwitchToId: String? = null,
     val switchedTo: ServerSwitchDestination? = null,
+    /** Open sign-in over this screen, for another account beside the open one. */
+    val addsAccount: Boolean = false,
     /** The server whose requests use its local route right now, if any. */
     val onLocalNetworkId: String? = null,
     /** Every saved account (Settings › Accounts, spec §4.5). */
@@ -122,9 +124,24 @@ class ServerListViewModel(
     /**
      * "Add an account on {server}": that server becomes active with no
      * account, so the sign-in that follows adds one. Its other accounts stay
-     * saved.
+     * saved. An account open there stays open until another signs in, so
+     * leaving sign-in returns to it.
      */
-    fun onAddAccount(serverId: String) = switchForSignIn(serverId, accountId = null)
+    fun onAddAccount(serverId: String) {
+        if (!serverRegistry.hasOpenAccountOn(serverId)) {
+            switchForSignIn(serverId, accountId = null)
+        } else if (!_uiState.value.isWorking) {
+            _uiState.update { it.copy(isWorking = true) }
+            viewModelScope.launch {
+                flushBeforeAddingAccount(flushPendingSettings)
+                _uiState.update { it.copy(isWorking = false, addsAccount = true) }
+            }
+        }
+    }
+
+    fun onAddAccountConsumed() {
+        _uiState.update { it.copy(addsAccount = false) }
+    }
 
     /** "Sign in again" on an account whose credentials expired: sign-in with its username filled in. */
     fun onSignInAgain(accountId: String) {

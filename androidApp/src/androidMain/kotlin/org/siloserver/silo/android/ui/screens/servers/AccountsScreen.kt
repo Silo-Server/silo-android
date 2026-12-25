@@ -68,6 +68,7 @@ import org.siloserver.silo.model.server.ServerEntry
 @Composable
 fun AccountsScreen(
     onAddServer: () -> Unit,
+    onAddAccount: () -> Unit,
     onOpenAccount: (accountId: String) -> Unit,
     onSwitched: (ServerSwitchDestination) -> Unit,
     onBack: () -> Unit,
@@ -86,6 +87,11 @@ fun AccountsScreen(
         val destination = state.switchedTo ?: return@LaunchedEffect
         viewModel.onSwitchConsumed()
         onSwitched(destination)
+    }
+    LaunchedEffect(state.addsAccount) {
+        if (!state.addsAccount) return@LaunchedEffect
+        viewModel.onAddAccountConsumed()
+        onAddAccount()
     }
 
     SettingsPageScaffold(title = stringResource(CommonR.string.accounts_title), onBackClick = { if (!state.isWorking) onBack() }) {

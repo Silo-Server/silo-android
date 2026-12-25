@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.koin.compose.koinInject
 import org.koin.compose.viewmodel.koinViewModel
+import org.koin.core.parameter.parametersOf
 import org.siloserver.silo.android.auth.openNativeSignIn
 import org.siloserver.silo.android.ui.components.marquee.MarqueeButton
 import org.siloserver.silo.android.ui.components.marquee.MarqueeButtonKind
@@ -104,6 +105,7 @@ import org.siloserver.silo.network.ServerRegistry
  * sign-in rules; this screen lays them out.
  *
  * @param signupEnabled Whether "Create account" is shown.
+ * @param addsAccount Opened to add an account beside the one that is open.
  * @param onNavigateToSignup Tapped "Create account".
  * @param onForgotPassword Tapped "Forgot password?", with what the username
  * field holds and the server that offered it.
@@ -115,11 +117,12 @@ fun LoginScreen(
     signupEnabled: Boolean = false,
     /** The saved account to sign in again, when the server turned it down; its username is filled in. */
     signInAgainAccountId: String? = null,
+    addsAccount: Boolean = false,
     onNavigateToSignup: () -> Unit,
     onForgotPassword: (login: String, server: ServerEntry) -> Unit,
     onNavigateToProfiles: () -> Unit,
     onChangeServer: () -> Unit = {},
-    viewModel: LoginViewModel = koinViewModel(),
+    viewModel: LoginViewModel = koinViewModel(parameters = { parametersOf(addsAccount) }),
     brandingLoader: ServerBrandingLoader = koinInject(),
     serverRegistry: ServerRegistry = koinInject(),
 ) {
@@ -131,7 +134,7 @@ fun LoginScreen(
         loader = brandingLoader,
     )
     val focusManager = LocalFocusManager.current
-    val changeServer = discardingAutofill(onChangeServer)
+    val leave = discardingAutofill(viewModel::onLeave)
     val settleAutofill = settlingAutofill()
     val usernameFocus = remember { FocusRequester() }
     var expandsPasswordForm by remember { mutableStateOf(false) }
@@ -161,6 +164,7 @@ fun LoginScreen(
             onNavigateToProfiles()
         }
     }
+    LaunchedEffect(state.left) { if (state.left) onChangeServer() }
     // Each rejected password shakes the fields; an error already showing
     // when the screen comes back doesn't.
     val initialError = remember { state.error }
@@ -233,13 +237,13 @@ fun LoginScreen(
     MarqueeStage(
         scrim = MarqueeScrimStyle.BottomDeep,
         frostStart = 0.40f,
-        onBack = changeServer,
+        onBack = leave,
         blockBack = state.signInBusy,
         topBar = {
             MarqueeIconButton(
                 icon = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(CommonR.string.common_changeServer),
-                onClick = changeServer,
+                onClick = leave,
                 enabled = !state.signInBusy,
             )
             MarqueeTopBarSpacer()
@@ -248,7 +252,7 @@ fun LoginScreen(
                 hostLabel = server.hostLabel,
                 markUrl = server.branding?.markUrl,
                 actionLabel = stringResource(CommonR.string.signIn_useDifferentServer),
-                onAction = changeServer,
+                onAction = leave,
                 enabled = !state.signInBusy,
             )
         },
