@@ -80,8 +80,10 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import org.siloserver.silo.common.ui.components.BookCoverImage
 import org.siloserver.silo.common.ui.components.ThumbhashImage
 import org.siloserver.silo.model.catalog.BookGroup
+import org.siloserver.silo.model.navigation.isBooksLibraryType
 import org.siloserver.silo.tv.ui.components.TvAlphabetRail
 import org.siloserver.silo.tv.ui.components.TvCardWidth
 import org.siloserver.silo.tv.ui.components.TvCatalogEmptyState
@@ -91,6 +93,8 @@ import org.siloserver.silo.tv.ui.components.TvLoadMoreRetryFocus
 import org.siloserver.silo.tv.ui.components.TvLoadMoreRetryFooter
 import org.siloserver.silo.tv.ui.components.TvFilterChip
 import org.siloserver.silo.tv.ui.components.TvMediaCard
+import org.siloserver.silo.tv.ui.components.TvPosterCoverAspect
+import org.siloserver.silo.tv.ui.components.TvSquareCoverAspect
 import org.siloserver.silo.tv.ui.components.TvSkylineSectionFeed
 import org.siloserver.silo.tv.ui.components.tvCardPlayKey
 import org.siloserver.silo.tv.ui.screens.home.tvSectionCardActions
@@ -985,6 +989,7 @@ private fun AudiobookGroupsTab(
                     ) { index, group ->
                         TvAudiobookGroupCard(
                             group = group,
+                            hasBookCovers = isBooksLibraryType(state.libraryType),
                             onClick = { onGroupClick(group) },
                             modifier = retryFocus.cardModifier(index, state.audiobookGroups.size),
                             focusRequester = firstGroupFocusRequester.takeIf { index == 0 },
@@ -1053,6 +1058,8 @@ private fun AudiobookGroupDrillInHeader(
 @Composable
 private fun TvAudiobookGroupCard(
     group: BookGroup,
+    /** The covers are books', upright as on their cards. An older server's are audiobooks', which are square. */
+    hasBookCovers: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     focusRequester: FocusRequester? = null,
@@ -1070,10 +1077,17 @@ private fun TvAudiobookGroupCard(
             modifier = Modifier
                 .let { if (focusRequester != null) it.focusRequester(focusRequester) else it }
                 .fillMaxWidth()
-                .aspectRatio(1f),
+                .aspectRatio(if (hasBookCovers) TvPosterCoverAspect else TvSquareCoverAspect),
         ) {
             val posterUrl = group.posterUrls.firstOrNull { it.isNotBlank() }
-            if (posterUrl != null) {
+            if (posterUrl != null && hasBookCovers) {
+                BookCoverImage(
+                    url = posterUrl,
+                    thumbhash = null,
+                    contentDescription = group.name,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else if (posterUrl != null) {
                 ThumbhashImage(
                     url = posterUrl,
                     thumbhash = null,
