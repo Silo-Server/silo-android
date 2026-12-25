@@ -505,6 +505,11 @@ class DownloadEnqueuer(
         // tracked follow-up.)
         suspend fun persistAndEnqueue(): Operation {
             if (restartOf == null) {
+                // The server keeps one entry per title. When it held another version, that
+                // version's row goes with the write below, so nothing would point at its partial.
+                metadataStore.fileIdOf(serverId, accountId, profileId, record.id)?.takeIf { it != record.mediaFileId }?.let { replaced ->
+                    withContext(Dispatchers.IO) { storage.delete(serverId, accountId, profileId, replaced) }
+                }
                 repository.upsertLocal(record)
                 metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
                 return enqueue()
