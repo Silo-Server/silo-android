@@ -66,6 +66,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.random.Random
 import org.siloserver.silo.common.i18n.UiText
 
@@ -117,9 +118,13 @@ data class AudiobookPlayerUiState(
      *  player must not start a fresh one on its own. */
     val sessionEndedByServer: Boolean = false,
 ) {
-    /** Listening time left in the current chapter at this speed, or null without chapters. */
+    /**
+     * Listening time left in the current chapter at this speed. Null when there is
+     * none: outside the chapters, and in a gap between two.
+     */
     val chapterTimeLeftSeconds: Double?
         get() = AudiobookChapters.chapterRemaining(chapters.toAudiobookChapters(), positionSeconds, durationSeconds)
+            ?.takeIf { it > 0 }
             ?.let { AudiobookChapters.listeningTime(it, playbackSpeed) }
 
     // While crossing parts the old URL can outlive its session. Only an
@@ -1322,7 +1327,8 @@ class AudiobookPlayerViewModel(
         // while another file loads) the engine is empty or still holds the one being
         // left, so its time would overwrite the position asked for.
         if (streamUri == null || streamUri != _uiState.value.streamUrl) return
-        if (wantedSeconds != null) {
+        val landedAt = wantedSeconds
+        if (landedAt != null) {
             if (operation != null) return
             if (_resumePosition.value != null) {
                 // Asked for after the engine was given the stream.
@@ -1367,12 +1373,18 @@ class AudiobookPlayerViewModel(
         // duration would trip the advance on every tick. And only once that
         // audio is loaded: a jump to the end of a part, or of the book, reports
         // it before there is anything to hear there.
-        if (isLoaded && tl != null && active != null && !tl.isSingle && !_uiState.value.isPaused) {
-            if (active.durationSeconds > TRACK_END_EPSILON &&
-                sourceLocal >= active.durationSeconds - TRACK_END_EPSILON
-            ) {
-                advanceAfterTrackEnd(active)
-            }
+        val endedPart = active?.takeIf {
+            isLoaded && tl != null && !tl.isSingle && !_uiState.value.isPaused &&
+                it.durationSeconds > TRACK_END_EPSILON &&
+                sourceLocal >= it.durationSeconds - TRACK_END_EPSILON
+        }
+        // The timer first, and from the end of a part that is over: a chapter
+        // that ends with its file stops there instead of loading the next one.
+        val reached = endedPart?.let { it.startOffsetSeconds + it.durationSeconds } ?: global
+        if (sleepsAtChapterEnd(global, landedAt, reached)) {
+            fireSleep()
+        } else if (endedPart != null) {
+            advanceAfterTrackEnd(endedPart)
         }
     }
 
@@ -1588,21 +1600,55 @@ class AudiobookPlayerViewModel(
 
     /**
      * Apply a new timer choice, cancelling any active timer first.
-     * [SleepTimerChoice.Minutes] runs a fixed wall-clock countdown; [Off]
-     * cancels. Matches Apple, which offers only minute timers (no
-     * end-of-chapter / end-of-book boundary).
+     * [SleepTimerChoice.Minutes] runs a fixed wall-clock countdown,
+     * [SleepTimerChoice.EndOfChapter] stops where the chapter playing now ends,
+     * and [SleepTimerChoice.Off] cancels.
      */
     fun applySleepTimer(choice: SleepTimerChoice) {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
+        sleepChapter = _uiState.value
+            .takeIf { choice == SleepTimerChoice.EndOfChapter && wantedSeconds == null }
+            ?.let { AudiobookChapters.startedChapter(it.chapters.toAudiobookChapters(), it.positionSeconds) }
         _sleepTimerChoice.value = choice
 
         when (choice) {
-            SleepTimerChoice.Off ->
+            SleepTimerChoice.Off, SleepTimerChoice.EndOfChapter ->
                 _uiState.update { it.copy(sleepTimerMinutesLeft = null) }
             is SleepTimerChoice.Minutes ->
                 startCountdown(choice.minutes * 60)
         }
+    }
+
+    /** The chapter whose end stops playback. Null while a seek decides which one that is. */
+    private var sleepChapter: AudiobookChapter? = null
+
+    /**
+     * Updates the minutes left, and says when it is time to stop at the end of
+     * the chapter. That is the one playing when the timer was chosen, or the one
+     * a seek [landedAt]. Before the first chapter starts there is none, and the
+     * timer is off, as on Apple.
+     */
+    private fun sleepsAtChapterEnd(positionSeconds: Double, landedAt: Double?, reachedSeconds: Double): Boolean {
+        if (_sleepTimerChoice.value != SleepTimerChoice.EndOfChapter) return false
+        val state = _uiState.value
+        val chapters = state.chapters.toAudiobookChapters()
+        val chapter = sleepChapter?.takeIf { landedAt == null }
+            ?: AudiobookChapters.startedChapter(chapters, landedAt ?: positionSeconds)
+        if (chapter == null) {
+            applySleepTimer(SleepTimerChoice.Off)
+            return false
+        }
+        sleepChapter = chapter
+        val left = AudiobookChapters.sleepTimeLeft(
+            chapter = chapter,
+            chapters = chapters,
+            positionSeconds = reachedSeconds,
+            totalSeconds = knownLengthSeconds() ?: 0.0,
+            speed = state.playbackSpeed,
+        )
+        _uiState.update { it.copy(sleepTimerMinutesLeft = ceil(left / 60).toInt().coerceAtLeast(1)) }
+        return left <= 0.0 && !state.isPaused
     }
 
     private fun startCountdown(totalSeconds: Int) {

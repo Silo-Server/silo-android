@@ -107,11 +107,13 @@ object AudiobookText {
         return LocaleFormat.clock(total / 3600, (total % 3600) / 60, total % 60)
     }
 
-    /** "The Arrival · 12m left", or 0:45 in the last minute. Apple `AudioChapterSubtitleLine`. */
-    fun chapterLine(resources: Resources, chapter: String, secondsLeft: Double?): String {
-        val time = compactTime(resources, secondsLeft) ?: return chapter
-        return "${isolate(resources, chapter)} · ${resources.getString(CommonR.string.detail_audiobook_timeLeft, time)}"
-    }
+    /** "12m left", or "0:45 left" in the last minute; null when nothing is left. */
+    fun timeLeft(resources: Resources, secondsLeft: Double?): String? =
+        compactTime(resources, secondsLeft)?.let { resources.getString(CommonR.string.detail_audiobook_timeLeft, it) }
+
+    /** "The Arrival · 12m left". Apple `AudioChapterSubtitleLine`. */
+    fun chapterLine(resources: Resources, chapter: String, secondsLeft: Double?): String =
+        timeLeft(resources, secondsLeft)?.let { "${isolate(resources, chapter)} · $it" } ?: chapter
 
     /** "5h 28m left in the book"; null when nothing is left. */
     fun leftInBook(resources: Resources, secondsLeft: Double): String? =
