@@ -144,9 +144,6 @@ fun ReflowableReader(
     var latestPageProgression by remember(source) {
         mutableStateOf(pendingPageProgression)
     }
-    var relocationGate by remember(source) {
-        mutableStateOf(ReflowInitialRelocationGate(pendingPageProgression))
-    }
     var pageCount by remember(source) { mutableStateOf(1) }
     var page by remember(source) { mutableStateOf(0) }
     var controller by remember(source) { mutableStateOf<ReflowController?>(null) }
@@ -158,7 +155,7 @@ fun ReflowableReader(
     val loadSection: () -> Unit = {
         scope.launch {
             val html = source.html(sectionIndex) ?: "<p>${htmlEscape(sectionLoadFailed)}</p>"
-            controller?.load(html, source.baseUrl(sectionIndex))
+            controller?.load(html, source.baseUrl(sectionIndex), start = pendingPageProgression)
             controller?.applyStyle(settings.toReflowStyle(systemDark).toCss())
         }
     }
@@ -168,17 +165,15 @@ fun ReflowableReader(
         if (controller != null) loadSection()
     }
 
-    // Apply an external TOC / bookmark jump by seeking to the decoded locator.
-    // The effect on [sectionIndex] reloads the section; [pendingPageProgression]
-    // is applied on the next `paginated` event.
+    // Apply an external TOC / bookmark jump by loading its section from there.
+    // The effect on [sectionIndex] does that for another section.
     LaunchedEffect(jumpToLocation) {
         if (jumpToLocation != null) {
             ReflowLocatorCodec.decode(jumpToLocation)?.coerceForSectionCount(source.sections.size)?.let {
-                sectionIndex = it.sectionIndex
                 pendingPageProgression = it.pageProgression
                 latestPageProgression = it.pageProgression
-                relocationGate = ReflowInitialRelocationGate(it.pageProgression)
                 hasMoved = true
+                if (sectionIndex == it.sectionIndex) loadSection() else sectionIndex = it.sectionIndex
             }
             onJumpConsumed()
         }
@@ -196,7 +191,6 @@ fun ReflowableReader(
         } else if (sectionIndex < source.sections.lastIndex) {
             pendingPageProgression = 0.0
             latestPageProgression = 0.0
-            relocationGate = ReflowInitialRelocationGate(0.0)
             sectionIndex++
         }
     }
@@ -207,7 +201,6 @@ fun ReflowableReader(
         } else if (sectionIndex > 0) {
             pendingPageProgression = 1.0
             latestPageProgression = 1.0
-            relocationGate = ReflowInitialRelocationGate(1.0)
             sectionIndex--
         }
     }
@@ -231,22 +224,15 @@ fun ReflowableReader(
                 onCrash = {
                     controller = null
                     pendingPageProgression = latestPageProgression
-                    relocationGate = ReflowInitialRelocationGate(latestPageProgression)
                     webViewResetKey += 1
                 },
                 onEvent = { ev ->
                     when (ev) {
-                        is ReflowEvent.Paginated -> {
-                            pageCount = ev.pageCount.coerceAtLeast(1)
-                            relocationGate.consumeInitialPageTarget(pageCount)?.let { target ->
-                                controller?.goToPage(target)
-                            }
-                            pendingPageProgression = 0.0
-                        }
+                        is ReflowEvent.Paginated -> pageCount = ev.pageCount.coerceAtLeast(1)
                         is ReflowEvent.Relocated -> {
                             page = ev.page
                             latestPageProgression = ev.pageProgression
-                            if (!relocationGate.shouldPersistRelocation(ev.page) || !hasMoved) return@ReflowWebView
+                            if (!hasMoved) return@ReflowWebView
                             val bp = weights.bookProgression(sectionIndex, ev.pageProgression)
                             onLocatorChanged(
                                 ReflowLocatorCodec.encode(

@@ -2,6 +2,10 @@
   var root = document.getElementById('reflow-root');
   var styleEl = document.getElementById('reflow-style');
   var page = 0, pageCount = 1;
+  // How far into the section the reader is, 0 to 1. The page follows from it
+  // each time the pages are counted, never the other way round: before the text
+  // and the size of the screen are there, everything fits on one page.
+  var place = 0, loaded = false;
   var privateOrigin = 'https://appassets.androidplatform.net';
   // Viewport in CSS px, pushed from the Android side (Compose-measured size).
   // Android WebView resolves `vh`/`vw` to 0 when the page loads before the view
@@ -29,12 +33,12 @@
   }
   function apply(){ root.scrollLeft = page * viewW(); }
   function relocate(){
-    send({type:'relocated', page: page, pageProgression: pageCount>1 ? page/(pageCount-1) : 0});
+    send({type:'relocated', page: page, pageProgression: pageCount>1 ? page/(pageCount-1) : place});
   }
-  function remeasureKeepingProgress(){
-    var frac = pageCount>1?page/(pageCount-1):0;
+  function settle(){
+    if (!loaded) return;
     measure();
-    page = Math.round(frac*(pageCount-1));
+    page = Math.round(place*(pageCount-1));
     apply(); relocate();
   }
   function remeasureAfterPendingImages(){
@@ -42,7 +46,7 @@
       if (img.complete) return;
       function onLoad(){
         img.removeEventListener('load', onLoad);
-        remeasureKeepingProgress();
+        settle();
       }
       img.addEventListener('load', onLoad);
     });
@@ -87,17 +91,22 @@
   window.ReflowApi = {
     setViewport: function(w, h){
       vpW = w; vpH = h; applyViewport();
-      requestAnimationFrame(remeasureKeepingProgress);
+      requestAnimationFrame(settle);
     },
-    load: function(html, baseUrl){
+    load: function(html, baseUrl, start){
       root.innerHTML = rewriteResourceUrls(html, baseUrl);
+      loaded = true; place = start;
       remeasureAfterPendingImages(); page = 0; applyViewport(); apply();
-      requestAnimationFrame(function(){ requestAnimationFrame(function(){ measure(); apply(); relocate(); }); });
+      requestAnimationFrame(function(){ requestAnimationFrame(settle); });
     },
-    goToPage: function(n){ page = Math.min(Math.max(0, n), pageCount-1); apply(); relocate(); },
+    goToPage: function(n){
+      page = Math.min(Math.max(0, n), pageCount-1);
+      place = pageCount>1 ? page/(pageCount-1) : 0;
+      apply(); relocate();
+    },
     applyStyle: function(css){ styleEl.textContent = css; applyViewport();
-      requestAnimationFrame(remeasureKeepingProgress); }
+      requestAnimationFrame(settle); }
   };
-  window.addEventListener('resize', remeasureKeepingProgress);
+  window.addEventListener('resize', settle);
   send({type:'ready'});
 })();
