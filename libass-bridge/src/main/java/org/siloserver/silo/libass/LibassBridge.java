@@ -87,6 +87,7 @@ public final class LibassBridge {
     private Paint brightnessPaint;
     private WeakReference<View> dimmedChild = new WeakReference<>(null);
     private Paint dimmedChildPaint;
+    private boolean overlayHidden;
 
     private final Player.Listener frameSizeSyncListener = new Player.Listener() {
         @Override
@@ -455,6 +456,17 @@ public final class LibassBridge {
         }
     }
 
+    /**
+     * Hides the libass overlay while something else is drawn in place of the
+     * selected subtitle. Kept on the bridge, so an overlay attached later
+     * starts hidden too.
+     */
+    public void setOverlayHidden(boolean hidden) {
+        overlayHidden = hidden;
+        AssSubtitleView overlay = overlayRef.get();
+        if (overlay != null) overlay.setVisibility(hidden ? View.INVISIBLE : View.VISIBLE);
+    }
+
     /** Adds one libass overlay beneath Media3's normal text cue layer. */
     public void attachTo(SubtitleView host) {
         ManagedHandler current = currentHandler();
@@ -488,6 +500,7 @@ public final class LibassBridge {
             });
         }
         overlayRef = new WeakReference<>(overlay);
+        overlay.setVisibility(overlayHidden ? View.INVISIBLE : View.VISIBLE);
         applyBrightness(overlay);
         fitOverlayAboveHostPadding(host, overlay);
         syncOverlayFrameSizeLater();

@@ -152,11 +152,13 @@ import org.siloserver.silo.model.playback.resolvedSelectedSubtitleIndex
 import org.siloserver.silo.model.playback.resolvePlaybackStartPosition
 import org.siloserver.silo.model.playback.deliveredAs
 import org.siloserver.silo.model.playback.playsAs
+import org.siloserver.silo.playback.LiveSubtitleCoordinator
 import org.siloserver.silo.playback.PlaybackMarkersUpdate
 import org.siloserver.silo.playback.RemoteCommandNotice
 import org.siloserver.silo.playback.PlaybackSubtitleReady
 import org.siloserver.silo.playback.PlaybackSubtitleTimingChanged
 import org.siloserver.silo.playback.PlaybackSubtitleSyncUpdated
+import org.siloserver.silo.playback.PlaybackSubtitleTranslation
 import org.siloserver.silo.playback.SubtitleSyncController
 import org.siloserver.silo.playback.SubtitleSyncFeedbackTracker
 import org.siloserver.silo.playback.SubtitleSyncNotice
@@ -230,6 +232,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOf
@@ -1754,8 +1757,8 @@ class PlayerViewModel(
          * first progress update: the job runs without live delivery.
          */
         val activeJobNote: PlayerMessage? = null,
-        /** One-shot: an AI job completed and its track was auto-selected — sheet dismisses on this. */
-        val jobJustCompleted: Boolean = false,
+        /** Counts the AI jobs that completed; an open sheet closes when it changes. */
+        val completedJobs: Int = 0,
     ) {
         /** This state for [fileId]: another file's search results, error and pending download are cleared. */
         fun searchOwnedBy(fileId: Int?): SubtitleToolsUiState =
@@ -1773,6 +1776,40 @@ class PlayerViewModel(
                 )
             }
     }
+
+    private val playIntents = MutableStateFlow(0L)
+    private val liveSubtitles = LiveSubtitleCoordinator(
+        viewModelScope,
+        object : LiveSubtitleCoordinator.Playback {
+            override val isPaused: Boolean get() = _uiState.value.isPaused
+            override val mayPause: Boolean get() = !inRoom &&
+                remoteDevices?.state?.value?.isGroupedOn(_uiState.value.contentId) != true
+            override val positionSeconds: Double get() = _uiState.value.position
+            override fun setPaused(paused: Boolean) {
+                if (paused) return remotePause()
+                // Another screen may have joined meanwhile. Then they all play on together.
+                if (!inRoom && remoteDevices?.transport(_uiState.value.sessionId, "play") != true) remoteUnpause()
+            }
+            override val subtitleBurnedIn: StateFlow<Boolean> = _uiState
+                .map { it.committedSubtitleIdentity is SubtitleIdentity.ServerBurnIn }
+                .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+            override val playIntent: Long get() = playIntents.value
+            override suspend fun awaitPlayIntentAfter(intent: Long) {
+                combine(_uiState, playIntents) { state, now -> !state.isPaused || now != intent }.first { it }
+            }
+        },
+    )
+
+    /** Unplugged headphones, or another app that plays now. */
+    fun onSoundLost() = liveSubtitles.soundLost()
+
+    /** An AI subtitle's lines while the server is still making it. */
+    val liveSubtitleState: StateFlow<LiveSubtitleCoordinator.State> = liveSubtitles.state
+
+    /** [liveSubtitleState] without the lines, for the controls and menus. */
+    val liveSubtitleSummary: StateFlow<LiveSubtitleCoordinator.State> = liveSubtitles.state
+        .map { it.withoutCues() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, LiveSubtitleCoordinator.State())
 
     private val _subtitleTools = MutableStateFlow(SubtitleToolsUiState())
     val subtitleTools: StateFlow<SubtitleToolsUiState> = _subtitleTools.asStateFlow()
@@ -2319,6 +2356,7 @@ class PlayerViewModel(
         // A Watch Party always streams the room's file, whatever was chosen before it.
         val chosenSource = sourceChoice?.source.takeIf { room == null }
         aiPlaybackGeneration++
+        val keepsPaused = if (forgetAiJob()) false else preservePaused
         val streamsOnly = streams || remoteDevices?.state?.value?.isGroupedOn(_uiState.value.contentId) == true
         val normalizedPreferredQuality = VideoPlayerRouteArgs.normalizeQuality(preferredQuality)
         routeIntentState.beginLoad(
@@ -2368,7 +2406,7 @@ class PlayerViewModel(
             initialSubtitleTrackIndex = initialSubtitleTrackIndex,
             resumePositionOverride = resumePositionOverride,
             suppressResumeRewind = suppressResumeRewind,
-            preservePaused = preservePaused,
+            preservePaused = keepsPaused,
             room = room,
             remote = remote,
             streams = streamsOnly,
@@ -2448,7 +2486,7 @@ class PlayerViewModel(
                     allowOtherFile = chosenSource != PlaySource.Download && (serverDown || !pinsVersion),
                     resumePositionOverride = resumePositionOverride,
                     loadOwner = loadOwner,
-                    preservePaused = preservePaused,
+                    preservePaused = keepsPaused,
                     loadStartPlayIntentRevision = loadStartPlayIntentRevision,
                     trackChoices = localTrackChoices,
                 )
@@ -2524,7 +2562,7 @@ class PlayerViewModel(
                             watchOwner = readyWatchOwner,
                             room = room,
                             carriedTrackChoices = loadTrackChoices,
-                            preservePaused = preservePaused,
+                            preservePaused = keepsPaused,
                             loadStartPlayIntentRevision = loadStartPlayIntentRevision,
                         )
                         unpublishedReadySessionId = null
@@ -6498,6 +6536,8 @@ class PlayerViewModel(
     fun onSelectSubtitle(index: Int) {
         val state = _uiState.value
         if (index != -1 && index !in state.subtitleTracks.indices) return
+        liveSubtitles.dismiss()
+        pendingAuthoritativeSubtitleDownloadId = null
         // The viewer chose: a later local track discovery must not auto-select over it.
         localSubtitleState = localSubtitleState?.copy(autoSelectionPending = false)
         val identity = state.subtitleTracks
@@ -7148,6 +7188,7 @@ class PlayerViewModel(
                 is ApiResult.Success -> {
                     // Follows the automatic sync the server starts for a new download.
                     subtitleSync.remember(r.data.subtitle)
+                    liveSubtitles.dismiss()
                     doRefreshSubtitles(autoSelectSubtitleId = r.data.subtitle.id)
                     if (generation != subtitleDownloadGeneration || _uiState.value.mediaFileId != mediaFileId || _uiState.value.sessionId != sessionId) return@launch
                     _subtitleTools.update { it.copy(downloadingKey = null, downloadCompleted = true) }
@@ -7262,7 +7303,7 @@ class PlayerViewModel(
         // session-scoped subtitle URLs to merge into).
         val sessionId = state.sessionId ?: return
         if (state.playbackPlan != null) {
-            pendingAuthoritativeSubtitleDownloadId = autoSelectSubtitleId
+            if (autoSelectSubtitleId != null) pendingAuthoritativeSubtitleDownloadId = autoSelectSubtitleId
             val readyRow = autoSelectSubtitleId?.let { id ->
                 authoritativeSubtitleReadyRows[sessionId to id]
             }
@@ -7328,11 +7369,14 @@ class PlayerViewModel(
     /**
      * Start an AI job and poll it to a terminal state. Android passes the
      * current playhead as start_position and the playback session as
-     * session_id, so the server can run it as a foreground job; we still poll
-     * for completion instead of showing live cues (SubtitleTranslateRequest doc).
+     * session_id, so the server streams the lines as it makes them
+     * ([liveSubtitles]); polling decides how the job ends. The job belongs to
+     * the media file, so a replan that changes the session keeps it.
      */
     private var aiPlaybackGeneration = 0L
-    private var playIntentRevision = 0L
+    private var playIntentRevision: Long
+        get() = playIntents.value
+        set(value) { playIntents.value = value }
 
     /** Chromecast is playing instead of this phone, whose own player then stays paused whatever it loads. */
     internal var castOwnsPlayback = false
@@ -7340,24 +7384,24 @@ class PlayerViewModel(
     private var aiCancelOwner: Pair<Long, org.siloserver.silo.network.AuthScopeSnapshot>? = null
 
     fun startAiJob(kind: String, sourceIndex: Int, sourceLanguage: String, targetLanguage: String) {
-        val generation = aiPlaybackGeneration
         val state = _uiState.value
         val mediaFileId = state.mediaFileId ?: return
         if (aiCreationInFlight || _subtitleTools.value.activeJob != null || _subtitleTools.value.translateSubmitting) return
         aiCreationInFlight = true
-        _subtitleTools.update { it.copy(translateSubmitting = true, translateError = null, jobJustCompleted = false) }
+        _subtitleTools.update { it.copy(translateSubmitting = true, translateError = null) }
         aiJobHandle?.cancel()
         aiJobHandle = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
             val owner = subtitlesRepository.captureJobAuthority() ?: run {
                 _subtitleTools.update { it.copy(translateSubmitting = false, translateError = PlayerMessage.Res(CommonR.string.player_subtitleTools_signInRequired)) }
                 return@launch
             }
-            fun samePlayback() = generation == aiPlaybackGeneration && _uiState.value.mediaFileId == mediaFileId && _uiState.value.sessionId == state.sessionId
+            fun samePlayback() = _uiState.value.mediaFileId == mediaFileId
             suspend fun ownsRequest(): Boolean {
                 val now = subtitlesRepository.captureJobAuthority()
                 return samePlayback() && owner.isSameIdentityAs(now) && owner.profileId == now?.profileId && owner.profileToken == now?.profileToken
             }
             if (!ownsRequest()) return@launch
+            liveSubtitles.begin(mediaFileId)
             val result = subtitlesRepository.translate(
                 SubtitleTranslateRequest(
                     mediaFileId = mediaFileId,
@@ -7370,35 +7414,42 @@ class PlayerViewModel(
                 ),
                 owner,
             )
-            if (!ownsRequest()) return@launch
+            if (!ownsRequest()) return@launch liveSubtitles.ended()
             when (result) {
                 is ApiResult.Success -> {
                     val job = result.data.job
                     val note = PlayerMessage.Res(CommonR.string.player_subtitleTools_processingInBackground)
                         .takeIf { !result.data.liveDeliveryAttached && job.progressMessage.isBlank() }
                     aiCancelOwner = job.id to owner
+                    liveSubtitles.accepted(job.id, live = result.data.liveDeliveryAttached)
                     _subtitleTools.update { it.copy(translateSubmitting = false, activeJob = job, activeJobNote = note) }
                     val outcome = subtitlesRepository.pollJob(job.id, expectedScope = owner) { update ->
                         if (samePlayback()) _subtitleTools.update { it.copy(activeJob = update, activeJobNote = null) }
                     }
-                    if (!ownsRequest()) return@launch
+                    if (!ownsRequest()) return@launch liveSubtitles.ended()
                     when (outcome) {
                         is SubtitlesRepository.SubtitleJobOutcome.Completed -> {
-                            doRefreshSubtitles(autoSelectSubtitleId = outcome.resultSubtitleId)
-                            if (ownsRequest()) _subtitleTools.update { it.copy(activeJob = null, activeJobNote = null, jobJustCompleted = true) }
+                            selectFinishedAiSubtitle(outcome.resultSubtitleId)
+                            if (ownsRequest()) _subtitleTools.update { it.copy(activeJob = null, activeJobNote = null, completedJobs = it.completedJobs + 1) }
                         }
                         is SubtitlesRepository.SubtitleJobOutcome.Failed -> {
-                            val message = outcome.message?.let(PlayerMessage::Raw)
-                                ?: PlayerMessage.Res(CommonR.string.player_subtitleTools_jobFailed)
+                            val interrupted = liveSubtitles.state.value.track != null
+                            liveSubtitles.ended()
+                            val message = outcome.message?.let(PlayerMessage::Raw) ?: PlayerMessage.Res(
+                                if (interrupted) CommonR.string.player_liveSubtitles_interrupted
+                                else CommonR.string.player_subtitleTools_jobFailed,
+                            )
                             _subtitleTools.update { it.copy(activeJob = null, activeJobNote = null, translateError = message) }
                             _aiJobFailure.value = AiJobFailure(++aiJobFailureCounter, message)
                         }
-                        SubtitlesRepository.SubtitleJobOutcome.Cancelled -> _subtitleTools.update {
-                            it.copy(activeJob = null, activeJobNote = null)
+                        SubtitlesRepository.SubtitleJobOutcome.Cancelled -> {
+                            liveSubtitles.ended()
+                            _subtitleTools.update { it.copy(activeJob = null, activeJobNote = null) }
                         }
                     }
                 }
                 is ApiResult.Error -> {
+                    liveSubtitles.ended()
                     // 429 = quota exhausted while our counter was stale — refresh
                     // so the banner and disabled button match the error shown.
                     if (result.code == 429) refreshAiQuota()
@@ -7406,17 +7457,50 @@ class PlayerViewModel(
                         it.copy(translateSubmitting = false, translateError = result.subtitleToolsError(CommonR.string.player_subtitleTools_startFailed))
                     }
                 }
-                is ApiResult.NetworkError -> _subtitleTools.update {
-                    it.copy(translateSubmitting = false, translateError = result.subtitleToolsError(CommonR.string.player_subtitleTools_startFailed))
+                is ApiResult.NetworkError -> {
+                    liveSubtitles.ended()
+                    _subtitleTools.update {
+                        it.copy(translateSubmitting = false, translateError = result.subtitleToolsError(CommonR.string.player_subtitleTools_startFailed))
+                    }
                 }
             }
         }.also { job -> job.invokeOnCompletion { aiCreationInFlight = false } }
     }
 
+    /** Selects the stored subtitle unless the viewer chose another meanwhile; its live lines stay until it is on. */
+    private suspend fun selectFinishedAiSubtitle(subtitleId: Int?) {
+        val before = _uiState.value.committedSubtitleIdentity
+        val select = liveSubtitles.finished()
+        doRefreshSubtitles(autoSelectSubtitleId = subtitleId.takeIf { select })
+        if (!select) return
+        viewModelScope.launch {
+            withTimeoutOrNull(LiveSubtitleCoordinator.HANDOVER_TIMEOUT_MS) {
+                _uiState.first { it.committedSubtitleIdentity != before }
+                liveSubtitles.handedOver()
+            }
+        }
+    }
+
+    /**
+     * A new load leaves the job to the server, which lists the subtitle once it
+     * is stored. Returns whether the player was paused only for its first lines.
+     */
+    private fun forgetAiJob(): Boolean {
+        aiJobHandle?.cancel()
+        val pausedForLines = liveSubtitles.reset()
+        _subtitleTools.update {
+            it.copy(translateSubmitting = false, translateError = null, activeJob = null, activeJobNote = null)
+        }
+        return pausedForLines
+    }
+
+    fun applySubtitleTranslation(event: PlaybackSubtitleTranslation) = liveSubtitles.onEvent(event)
+
     /** Cancel the in-flight AI job server-side; the poll loop then sees the terminal cancelled status. */
     fun cancelAiJob() {
         val job = _subtitleTools.value.activeJob ?: return
         val owner = aiCancelOwner?.takeIf { it.first == job.id }?.second ?: return
+        liveSubtitles.ended()
         viewModelScope.launch { subtitlesRepository.cancelJob(job.id, owner) }
     }
 
@@ -7432,7 +7516,7 @@ class PlayerViewModel(
     /** Translate sheet dismissed — clear transient state. A running job keeps polling in the background. */
     fun onTranslateSheetClosed() {
         _subtitleTools.update {
-            it.copy(translateSubmitting = false, translateError = null, jobJustCompleted = false)
+            it.copy(translateSubmitting = false, translateError = null)
         }
     }
 
@@ -8414,9 +8498,12 @@ class PlayerViewModel(
     private fun startVersionPlayback(index: Int) {
         // A Watch Party plays exactly the room's file; switching versions is refused.
         if (inRoom) return
+        if (index == _uiState.value.selectedVersionIndex || index !in _uiState.value.versions.indices) return
+        // The wait for an AI subtitle's first lines ends here. Its pause must not come
+        // back with the version that plays now when the picked one can't start.
+        if (forgetAiJob()) remoteUnpause()
         val state = _uiState.value
-        val version = state.versions.getOrNull(index) ?: return
-        if (index == state.selectedVersionIndex) return
+        val version = state.versions[index]
         val playing = state.versions.getOrNull(state.selectedVersionIndex)?.let { current ->
             PlayingVersion(
                 state = state,

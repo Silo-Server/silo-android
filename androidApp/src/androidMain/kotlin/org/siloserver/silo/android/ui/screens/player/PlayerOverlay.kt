@@ -68,6 +68,8 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.player.NoticeTone
 import org.siloserver.silo.common.player.PlayerNotice
+import org.siloserver.silo.common.player.menuLabel
+import org.siloserver.silo.common.player.playerNotice
 import org.siloserver.silo.common.player.SleepTimerState
 import org.siloserver.silo.domain.player.BufferingQualityNotice
 import org.siloserver.silo.domain.player.BufferingQualityPill
@@ -299,6 +301,7 @@ fun PlayerOverlay(
     val playbackSpeed by viewModel.playbackSpeed.collectAsState()
     val notice by viewModel.notice.collectAsState()
     val subtitleTools by viewModel.subtitleTools.collectAsState()
+    val liveSubtitles by viewModel.liveSubtitleSummary.collectAsState()
     val subtitleSync by viewModel.subtitleSyncState.collectAsState()
     val subtitleSyncNotice by viewModel.subtitleSyncNotice.collectAsState()
     // Pinch-to-scale (iOS parity): pinch-out steps Fit -> Fill -> Stretch,
@@ -451,12 +454,18 @@ fun PlayerOverlay(
         // a redundant signal at that point).
         // While the buffering pill shows, the anchor rises above the controls so
         // the pill stays tappable, and drops below the top bar so it covers no
-        // control (the sleep timer chip's rule).
-        val noticeBelowTopBar = bufferingPillShown && controlsShown
+        // control (the sleep timer chip's rule). The live subtitle notice drops
+        // too: it stays while playback waits for the first lines.
+        val noticeBelowTopBar = controlsShown && (bufferingPillShown || liveSubtitles.notice != null)
+        val noticeInsets = if (noticeBelowTopBar && isCompactLandscape(maxWidth, maxHeight)) {
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+        } else {
+            WindowInsets.safeDrawing
+        }
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .windowInsetsPadding(noticeInsets)
                 .padding(top = if (noticeBelowTopBar) 72.dp else 16.dp, start = 16.dp)
                 .zIndex(if (bufferingPillShown) 9f else 0f),
             contentAlignment = Alignment.TopStart,
@@ -464,7 +473,7 @@ fun PlayerOverlay(
             // A session notice (reconnecting, suspended) outranks an AI failure,
             // and both outrank a buffering notice.
             PlayerNoticeOverlay(
-                notice = notice ?: aiFailureNotice ?: skipNotice ?: bufferingNotice,
+                notice = notice ?: aiFailureNotice ?: skipNotice ?: liveSubtitles.notice?.playerNotice() ?: bufferingNotice,
                 bufferingPill = if (bufferingPillShown) bufferingPill else BufferingQualityPill.Hidden,
                 bufferingCountdownRun = bufferingCountdownRun,
                 bufferingTimerRunning = bufferingTimerRunning,
@@ -820,11 +829,13 @@ fun PlayerOverlay(
             },
             subtitleStatus = subtitleSync::statusLabelFor,
             timingActions = subtitleSync.timingActionsFor(
-                state.subtitleTracks.getOrNull(state.selectedSubtitleIndex)?.syncKey,
+                state.subtitleTracks.getOrNull(state.selectedSubtitleIndex)?.syncKey
+                    .takeIf { liveSubtitles.track == null },
             ),
             onSyncSubtitle = viewModel::requestSubtitleSync,
             onResetTiming = viewModel::resetSubtitleTiming,
             tabletopPaneHeight = tabletopPaneHeight,
+            liveSubtitleLabel = liveSubtitles.track?.menuLabel(),
         )
 
         if (subtitleSearchVisible) {

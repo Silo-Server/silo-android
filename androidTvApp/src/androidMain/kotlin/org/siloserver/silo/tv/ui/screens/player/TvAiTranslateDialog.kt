@@ -57,8 +57,10 @@ private enum class TvAiTranslateMode(@StringRes val label: Int) {
  * pickers — no text input. Mode row appears only when both modes are
  * available; otherwise the single available mode is fixed. Submitting flips
  * the dialog body to an in-dialog progress view (percent + progress_message
- * + Cancel). Completion: the VM refreshes the track list, auto-selects
- * `result_subtitle_id`, and bumps `completedNonce` — observed here to dismiss.
+ * + Cancel), and once the job runs the dialog closes so its first lines can be
+ * seen. Opened again, it shows the job's progress. Completion: the VM refreshes
+ * the track list, auto-selects `result_subtitle_id`, and bumps
+ * `completedNonce` — observed here to dismiss.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -141,6 +143,11 @@ fun TvAiTranslateDialog(
     )
     LaunchedEffect(aiState.completedNonce) {
         if (aiState.completedNonce != initialNonce) onDismiss()
+    }
+    var submitted by remember { mutableStateOf(false) }
+    val jobRunning = aiState.phase is AiJobPhase.Running
+    LaunchedEffect(jobRunning) {
+        if (jobRunning && submitted) onDismiss()
     }
 
     Popup(
@@ -368,6 +375,7 @@ fun TvAiTranslateDialog(
                                 enabled = !quotaExhausted,
                                 onClick = {
                                     if (phase is AiJobPhase.Failed) onClearError()
+                                    submitted = true
                                     if (mode == TvAiTranslateMode.Subtitles) {
                                         val src = subtitleSources[
                                             subtitleSourcePos.coerceIn(0, subtitleSources.lastIndex),

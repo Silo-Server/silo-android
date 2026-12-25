@@ -1,5 +1,6 @@
 package org.siloserver.silo.common.player.subtitle
 
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -17,14 +18,26 @@ import java.util.concurrent.atomic.AtomicLong
 class SubtitleOffsetHolder {
     private val userOffsetUs = AtomicLong(0L)
     private val timelineOffsetUs = AtomicLong(0L)
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    /** [listener] runs after each change, on the thread that made it. */
+    fun addListener(listener: () -> Unit) {
+        listeners.addIfAbsent(listener)
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
 
     fun setOffsetMs(ms: Int) {
         userOffsetUs.set(ms.toLong() * 1_000L)
+        listeners.forEach { it() }
     }
 
     fun setTimelineOffsetSeconds(seconds: Double) {
         val finiteSeconds = seconds.takeIf { it.isFinite() } ?: 0.0
         timelineOffsetUs.set((finiteSeconds * 1_000_000.0).toLong())
+        listeners.forEach { it() }
     }
 
     /** Combined parser adjustment: user sync minus the source/player timeline delta. */

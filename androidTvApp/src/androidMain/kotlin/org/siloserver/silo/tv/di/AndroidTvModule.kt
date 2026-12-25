@@ -207,6 +207,7 @@ val androidTvModule = module {
         SubtitleManager(
             libassBridge = get(),
             presentation = AndroidSubtitlePresentation.Television,
+            subtitleOffsetHolder = get(),
         )
     }
     single { AudioTrackManager() }

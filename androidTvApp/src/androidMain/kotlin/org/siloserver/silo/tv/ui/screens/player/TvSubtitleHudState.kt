@@ -7,6 +7,7 @@ import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.LocaleFormat
 import org.siloserver.silo.common.player.trackIdDenotes
 import org.siloserver.silo.model.playback.SubtitleIdentity
+import org.siloserver.silo.model.playback.SubtitleMediaIdentity
 import org.siloserver.silo.model.playback.PlayerSubtitleInfo
 import org.siloserver.silo.model.playback.SUBTITLE_DELIVERY_SIDECAR
 import org.siloserver.silo.model.playback.playsAs
@@ -188,6 +189,31 @@ internal fun buildTvSubtitleHudPresentation(
             onSelect(options.firstOrNull { it.identity == identity }?.picked(committedIdentity) ?: identity)
         },
         onFocused = onFocused,
+    )
+}
+
+/** Stands for an AI subtitle's lines while they are being made. No player or server track has it. */
+private val TvLiveSubtitleIdentity = SubtitleIdentity.LocalMedia3(SubtitleMediaIdentity(trackId = "silo-live-subtitle"))
+
+/**
+ * This menu while the lines named [label] are drawn in place of the selected
+ * subtitle: they are the checked row, under Off. Picking another row, the
+ * covered one included, goes to [TvSubtitleHudPresentation.onSelect] as usual.
+ */
+internal fun TvSubtitleHudPresentation.withLiveSubtitle(label: String): TvSubtitleHudPresentation {
+    val live = TvSubtitleHudRow(
+        stableId = tvSubtitleOptionStableId(TvLiveSubtitleIdentity),
+        identity = TvLiveSubtitleIdentity,
+        label = label,
+        checked = true,
+        applying = false,
+        focused = false,
+    )
+    val others = rows.map { it.copy(checked = false) }
+    return copy(
+        rows = others.take(1) + live + others.drop(1),
+        committedIdentity = TvLiveSubtitleIdentity,
+        onSelect = { identity -> if (identity != TvLiveSubtitleIdentity) onSelect(identity) },
     )
 }
 

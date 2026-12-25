@@ -359,6 +359,7 @@ val androidModule = module {
         SubtitleManager(
             libassBridge = get(),
             presentation = AndroidSubtitlePresentation.Phone,
+            subtitleOffsetHolder = get(),
         )
     }
     single { AudioTrackManager() }
