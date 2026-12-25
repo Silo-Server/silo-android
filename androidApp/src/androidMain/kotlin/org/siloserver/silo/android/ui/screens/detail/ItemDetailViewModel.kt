@@ -1246,6 +1246,7 @@ class ItemDetailViewModel(
         val wasPaused = !routeActive
         routeActive = true
         if (wasPaused) {
+            pickedSinceResume = false
             // Back from the player (or the background): picks made on this
             // page before are older than anything picked in the player, which
             // the server now holds. Drop the page's own overlays and explicit
@@ -1266,16 +1267,7 @@ class ItemDetailViewModel(
                     hasExplicitSubtitleSelection = false,
                 )
             }
-            if (_uiState.value.detail?.type == "series") {
-                unsettledReturn = seriesPlaybackReturns?.take(contentId)
-                if (unsettledReturn != null) {
-                    settleSeriesPlaybackReturn()
-                    staleSeasonNumbers += _uiState.value.episodesBySeason.keys
-                }
-            }
-            // The selected episode's effective fields predate the playback;
-            // the parent refresh below does not re-read them.
-            refreshSelectedEpisodeDetail()
+            takePlaybackReturn()
             // Whether this viewer may download can have changed, or never been answered.
             refreshDownloadRights()
         }
@@ -1297,6 +1289,35 @@ class ItemDetailViewModel(
                 )
             }
         }
+    }
+
+    /**
+     * Back from a video that played small while this page stayed in front.
+     * Picks made on this page meanwhile are newer than the player's, so they
+     * stay, and so does an episode or season the viewer opened.
+     */
+    fun onSmallVideoEnded() {
+        takePlaybackReturn(select = !pickedSinceResume)
+        refreshAfterPlayerExit()
+        refreshOnReturn()
+        settleReturnAfterRefresh()
+    }
+
+    /** The viewer opened an episode or season since the page last came to the front. */
+    private var pickedSinceResume = false
+
+    /** Takes the player's return, so it can't apply later, and follows it if [select]. */
+    private fun takePlaybackReturn(select: Boolean = true) {
+        if (_uiState.value.detail?.type == "series") {
+            unsettledReturn = seriesPlaybackReturns?.take(contentId)?.takeIf { select }
+            if (unsettledReturn != null) {
+                settleSeriesPlaybackReturn()
+                staleSeasonNumbers += _uiState.value.episodesBySeason.keys
+            }
+        }
+        // The selected episode's effective fields predate the playback;
+        // the parent refresh that follows does not re-read them.
+        refreshSelectedEpisodeDetail()
     }
 
     /** Seasons whose rows playback may have changed since they were read; opening one reads it again. */
@@ -1461,7 +1482,8 @@ class ItemDetailViewModel(
         // Ruled out: a failed fallback read keeps the fallback selected rather
         // than returning here, which would reconcile and read again.
         loadedSeasonNumber = null
-        selectSeason(fallback)
+        dropPlaybackReturn()
+        openSeason(fallback)
     }
 
     /**
@@ -1474,12 +1496,17 @@ class ItemDetailViewModel(
      * cards make up its rail. No read can then fail and undo the selection.
      */
     fun selectSeason(seasonNumber: Int, unavailable: Boolean = false) {
+        pickedSinceResume = true
+        dropPlaybackReturn()
+        openSeason(seasonNumber, unavailable)
+    }
+
+    /** Drops what a return still waits to select. A route's own episode stays for its first load. */
+    private fun dropPlaybackReturn() {
         unsettledReturn = null
-        // Drops what a return still waits to select. A route's own episode stays for its first load.
         if (pendingPlayedEpisodeContentId != null) pendingInitialEpisodeContentId = null
         pendingPlayedEpisodeContentId = null
         pendingFirstEpisodeOfSeason = null
-        openSeason(seasonNumber, unavailable)
     }
 
     private fun openSeason(seasonNumber: Int, unavailable: Boolean = false) {
@@ -1547,6 +1574,7 @@ class ItemDetailViewModel(
 
     /** Selects an episode in place instead of pushing a separate episode route. */
     fun selectSeriesEpisode(contentId: String) {
+        pickedSinceResume = true
         unsettledReturn = null
         openSeriesEpisode(contentId)
     }

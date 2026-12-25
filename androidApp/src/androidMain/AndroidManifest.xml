@@ -63,7 +63,6 @@
             android:exported="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|layoutDirection"
             android:launchMode="singleTop"
-            android:supportsPictureInPicture="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -87,6 +86,16 @@
                 <data android:host="cast" />
             </intent-filter>
         </activity>
+
+        <!-- Solo video, in a window of its own so Picture in Picture leaves the
+             app open to browse. One instance: another title replaces the video. -->
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode|locale|layoutDirection"
+            android:launchMode="singleTask"
+            android:supportsPictureInPicture="true"
+            android:windowSoftInputMode="adjustResize" />
 
         <!-- External sign-in (OIDC) redirect: the server sends the browser to
              org.siloserver.silo:/auth/callback when a native sign-in ends

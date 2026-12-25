@@ -369,7 +369,11 @@ fun ItemDetailScreen(
     // availability, versions, and quality limits follow the new policy; a
     // title the viewer can no longer see shows the unavailable state.
     OnViewerAccessChanged(accessSignals, viewModel.accessChanges) { viewModel.refreshAfterAccessChange() }
-    DetailLifecycleEffect(onResume = viewModel::onRouteResumed, onPause = viewModel::onRoutePaused)
+    DetailLifecycleEffect(
+        onResume = viewModel::onRouteResumed,
+        onPause = viewModel::onRoutePaused,
+        onSmallVideoEnded = viewModel::onSmallVideoEnded,
+    )
 
     // iOS parity haptic: success/error sensory feedback when a download
     // starts or fails to register (the only haptic iOS mobile has).

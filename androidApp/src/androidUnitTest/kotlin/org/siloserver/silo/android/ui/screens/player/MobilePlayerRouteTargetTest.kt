@@ -8,6 +8,7 @@ import org.siloserver.silo.model.playback.SubtitleIdentity
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class MobilePlayerRouteTargetTest {
@@ -59,6 +60,17 @@ class MobilePlayerRouteTargetTest {
         assertEquals(1, target.audioTrackIndex)
         assertEquals(0, target.subtitleTrackIndex)
         assertEquals(42.0, target.resumePositionSeconds)
+        assertEquals(95.0, target.positionSeconds)
+        assertEquals(PlaySource.Stream, target.source)
+
+        // The next title loads: the player still holds the last one's place.
+        val intent = MobilePlayerRouteIntent(contentId = "episode-3", source = PlaySource.Download)
+        val loading = state.copy(contentId = "episode-3", isLoading = true, startedContentId = "episode-2")
+        val next = requireNotNull(mobilePlayerRouteTarget(intent, loading))
+        assertNull(next.positionSeconds)
+        assertEquals(PlaySource.Download, next.source)
+        // One that loads again after it started, such as in another version, keeps its own.
+        assertEquals(95.0, mobilePlayerRouteTarget(intent, loading.copy(startedContentId = "episode-3"))?.positionSeconds)
     }
 
     @Test

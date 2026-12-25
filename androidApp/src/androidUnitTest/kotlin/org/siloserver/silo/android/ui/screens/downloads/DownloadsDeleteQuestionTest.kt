@@ -6,6 +6,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import org.junit.After
 import org.junit.Before
@@ -18,9 +19,13 @@ import org.koin.core.context.stopKoin
 import org.koin.dsl.module
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.siloserver.silo.android.ui.navigation.SoloPlayer
 import org.siloserver.silo.common.downloads.DownloadWaitReasons
+import org.siloserver.silo.common.pip.SiloPictureInPictureCoordinator
 import org.siloserver.silo.model.download.DownloadMediaType
 import kotlin.test.assertTrue
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.job
 
 /**
  * The delete question can name downloads that are still running. One that
@@ -41,7 +46,15 @@ class DownloadsDeleteQuestionTest {
     @Before
     fun openDatabase() {
         // A running row asks what it waits for.
-        startKoin { modules(module { single { DownloadWaitReasons.create(ApplicationProvider.getApplicationContext()) } }) }
+        startKoin {
+            modules(
+                module {
+                    single { DownloadWaitReasons.create(ApplicationProvider.getApplicationContext()) }
+                    // The page watches for a small video's end.
+                    single { SoloPlayer(fixture.servers, SiloPictureInPictureCoordinator()) { false } }
+                },
+            )
+        }
         fixture = DownloadsPageFixture(tmp)
     }
 
@@ -71,6 +84,10 @@ class DownloadsDeleteQuestionTest {
         // other one is gone, it has had its turn.
         waitUntil { page.uiState.value.sections.flatMap { it.recordIds }.none { it == stays.record.id } }
         assertTrue(fixture.isSaved(finishes), "the download that finished meanwhile was deleted")
+
+        // The page is still tidying up, and the database closes next.
+        page.viewModelScope.cancel()
+        waitUntil { page.viewModelScope.coroutineContext.job.isCompleted }
     }
 
     /** Runs the page's own work between checks; waiting alone would leave it standing still. */

@@ -57,6 +57,7 @@ import coil3.imageLoader
 import coil3.request.ImageRequest
 import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
+import org.siloserver.silo.android.ui.navigation.SmallVideoEndedEffect
 import org.siloserver.silo.android.ui.components.TabContentTop
 import org.siloserver.silo.android.ui.components.TopBarRemoteControl
 import dev.chrisbanes.haze.hazeSource
@@ -153,6 +154,7 @@ fun HomeScreen(
         viewModel.onShown(refreshOnResume = true)
         onPauseOrDispose { viewModel.onHidden() }
     }
+    SmallVideoEndedEffect(viewModel::refreshFromRealtime)
     val serverRegistry: ServerRegistry = koinInject()
     val activeServerId by serverRegistry.activeServerId.collectAsState()
     val activeEntry by serverRegistry.activeEntry.collectAsState()

@@ -1,8 +1,11 @@
 package org.siloserver.silo.android.auth
 
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.siloserver.silo.android.push.AndroidPushRegistrar
 import org.siloserver.silo.android.push.PushRemoval
 import org.siloserver.silo.android.push.tolerateFailure
@@ -63,6 +66,8 @@ class SignOutTeardown(
      */
     private val directSignOut: suspend (String, String?, SignOutTarget, suspend () -> Boolean) -> Boolean =
         SiloDirect::signingOut,
+    /** Ends solo video and sends its last position, which the server refuses once the session is gone. */
+    private val endPlayback: suspend () -> Unit = {},
 ) {
     private val _removingServer = MutableStateFlow(false)
 
@@ -97,7 +102,10 @@ class SignOutTeardown(
         suspend fun stillActive() = authRepository.isSignOutLoginUnchanged(target, signedOutOf, signedOutAccount) &&
             serverRegistry.activeServerId.value == signedOutOf &&
             serverRegistry.activeAccountId.value == signedOutAccount
-        if (flushFirst) flushPendingSettings()
+        coroutineScope {
+            launch { withTimeoutOrNull(END_PLAYBACK_TIMEOUT_MS) { endPlayback() } }
+            if (flushFirst) flushPendingSettings()
+        }
         if (!stillActive()) return false
         // Before the credentials are cleared: a server without the retirement
         // route can only be told with them. A retirement the server has not
@@ -185,5 +193,10 @@ class SignOutTeardown(
         val signedOut = authRepository.signOutAccount(serverId, accountId)
         if (!signedOut) removal?.let { tolerateFailure { restorePush(it) } }
         return signedOut
+    }
+
+    private companion object {
+        /** As long as a profile switch waits: a server that is gone must not hold up signing out. */
+        const val END_PLAYBACK_TIMEOUT_MS = 5_000L
     }
 }

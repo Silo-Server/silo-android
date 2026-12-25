@@ -2,6 +2,7 @@ package org.siloserver.silo.android.ui.screens.downloads
 
 import org.siloserver.silo.android.ui.navigation.OnTabReselected
 import org.siloserver.silo.android.ui.navigation.ReportBottomNavPageTop
+import org.siloserver.silo.android.ui.navigation.SmallVideoEndedEffect
 import org.siloserver.silo.android.ui.components.ReportTabHeaderScrim
 import org.siloserver.silo.android.ui.components.SiloConfirmDialog
 import org.siloserver.silo.android.ui.util.formatBytes
@@ -111,6 +112,7 @@ fun DownloadsScreen(
     LaunchedEffect(viewModel, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.followWatchState() }
     }
+    SmallVideoEndedEffect(viewModel::refreshLocalUserState)
 
     // Multi-select delete (mirrors iOS's edit-mode selection). Selection unit
     // is a top-level entry — selecting a series selects all its episodes.

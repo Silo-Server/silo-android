@@ -85,6 +85,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.withResumed
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -101,7 +102,6 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.navigation.NavHostController
 import org.siloserver.silo.common.player.ActivePlayerHolder
 import org.siloserver.silo.common.player.VideoSeekRouter
 import org.siloserver.silo.common.player.timelineOffsetMs
@@ -160,7 +160,6 @@ import org.siloserver.silo.model.watchtogether.MemberRole
 import org.siloserver.silo.model.watchtogether.RoomPlaybackState
 import org.siloserver.silo.model.watchtogether.SetSelectionRequest
 import org.siloserver.silo.android.cast.SiloCastState
-import org.siloserver.silo.android.ui.navigation.Route
 import org.siloserver.silo.common.player.watchparty.IssuedSeekTracker
 import org.siloserver.silo.common.player.watchparty.WatchPartyPlayback
 import org.siloserver.silo.common.player.watchparty.localizedWatchPartyNotice
@@ -288,7 +287,9 @@ private fun SubtitleIdentity.requiresMountedMobileSelection(): Boolean =
  * @param initialAudioTrackIndex Optional explicit audio selection from the detail screen
  * @param initialSubtitleTrackIndex Optional explicit subtitle selection from the detail screen
  * @param resumePositionOverride Optional start position supplied by the launcher
- * @param navController Navigation controller for back navigation
+ * @param onClose leaves the player the way Back does
+ * @param onOpenPartyHub replaces the player with the Watch Party hub
+ * @param onOpenPartyLobby replaces the player with this party's lobby
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
@@ -310,7 +311,9 @@ fun PlayerScreen(
     roomId: String? = null,
     // The running shuffle this item is a pick of (see PlayerViewModel.attachShuffle).
     shuffleId: String? = null,
-    navController: NavHostController,
+    onClose: () -> Unit,
+    onOpenPartyHub: () -> Unit,
+    onOpenPartyLobby: (roomId: String) -> Unit,
     viewModel: PlayerViewModel = koinViewModel(),
 ) {
     val context = LocalContext.current
@@ -521,14 +524,12 @@ fun PlayerScreen(
         }
     }
 
-    // Leaves the player the way Back does. With nothing behind the player
-    // (launcher, deep link, or notification open) popBackStack can't land
-    // anywhere and leaves a blank NavHost, so finish cleanly instead. Runs once.
+    // Leaves the player the way Back does. Runs once.
     fun exitPlayer() {
         if (exitRequested) return
         exitRequested = true
         viewModel.onExit()
-        if (!navController.popBackStack()) activity?.finish()
+        onClose()
     }
 
     val devices: RemoteDevices = koinInject()
@@ -588,11 +589,7 @@ fun PlayerScreen(
         if (exitRequested) return
         exitRequested = true
         viewModel.onExit()
-        if (!navController.popBackStack(Route.WatchPartyHub.ROUTE, inclusive = false)) {
-            navController.navigate(Route.WatchPartyHub().route) {
-                popUpTo(Route.Player.ROUTE) { inclusive = true }
-            }
-        }
+        onOpenPartyHub()
     }
 
     // Every play/pause input in a party. While playback is held locally
@@ -652,9 +649,7 @@ fun PlayerScreen(
                     }
                     exitRequested = true
                     viewModel.onExit()
-                    navController.navigate(Route.WatchPartyLobby(id).route) {
-                        popUpTo(Route.Player.ROUTE) { inclusive = true }
-                    }
+                    onOpenPartyLobby(id)
                 }
             }
         }
@@ -729,6 +724,10 @@ fun PlayerScreen(
         delay(ROOM_EVENT_NOTICE_MS)
         if (roomEventNotice?.first == shown.first) roomEventNotice = null
     }
+
+    // Solo video has its own window with no page of the app behind it, so Back
+    // closes that window. Menus and prompts register later and take Back first.
+    BackHandler(enabled = !inRoom) { exitPlayer() }
 
     // Back in a party opens the party panel over the retained player; the
     // panel's own actions decide whether the player goes away.
@@ -961,8 +960,6 @@ fun PlayerScreen(
             samplePosition()
             exitPlayer()
             stopSessionPlayerOnScreenExit(activePlayerHolder.player.value, latestVideoBackend?.activeMountInstanceId)
-            // Picture in picture would go on showing the page behind the player.
-            if (pictureInPictureCoordinator.isInPictureInPictureMode.value) activity?.moveTaskToBack(true)
         }
     }
 
@@ -1208,11 +1205,13 @@ fun PlayerScreen(
     val savedLock by viewModel.orientationLockedResolved.collectAsState()
     var sessionRotation by remember { mutableStateOf<PlayerRotation?>(null) }
     val rotation = sessionRotation ?: savedLock?.let(PlayerRotation::fromPreference)
-    LaunchedEffect(activity, rotation, canRotate) {
-        if (!canRotate) {
+    // Request nothing while small. If Android has to turn the window as it leaves Picture in Picture, it
+    // can lose the window's surface: a black player that ignores touch. The player resumes once it has left.
+    LaunchedEffect(activity, rotation, canRotate, isInPictureInPictureMode) {
+        if (!canRotate || isInPictureInPictureMode) {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         } else if (rotation != null) {
-            activity?.requestedOrientation = rotation.request
+            lifecycleOwner.lifecycle.withResumed { activity?.requestedOrientation = rotation.request }
         }
     }
     if (canRotate && rotation != null) {
@@ -2016,35 +2015,30 @@ fun PlayerScreen(
         }
     }
 
-    // Closing the picture-in-picture window stops the video; expanding it plays
-    // on. Both only end the mode, so what the activity does next tells them
+    // Closing the picture-in-picture window leaves the player; expanding it
+    // plays on. Both only end the mode, so what the activity does next tells them
     // apart: closing stops it, before or after the mode ends depending on the
     // Android version. Plain listeners, since Compose runs no effects while the
     // activity is stopped.
-    DisposableEffect(activity, mediaController, playWhenReadyReconciliationGate) {
+    DisposableEffect(activity) {
         val host = activity as? ComponentActivity
         var leftPictureInPicture = false
-        fun pauseIfClosed() {
+        fun exitIfClosed() {
             if (!leftPictureInPicture || host == null || host.isChangingConfigurations) return
             if (host.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return
             leftPictureInPicture = false
-            viewModel.onPictureInPictureClosed()
-            mediaController?.let { controller ->
-                if (controller.playWhenReady && playWhenReadyReconciliationGate.requestProgrammaticChange(false)) {
-                    controller.playWhenReady = false
-                }
-            }
+            exitPlayer()
         }
         val modeListener = Consumer<PictureInPictureModeChangedInfo> { info ->
             // Android 10 and 11 can report the end after the expanded player has resumed.
             leftPictureInPicture = !info.isInPictureInPictureMode &&
                 host?.lifecycle?.currentState != Lifecycle.State.RESUMED
-            pauseIfClosed()
+            exitIfClosed()
         }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> leftPictureInPicture = false
-                Lifecycle.Event.ON_STOP -> pauseIfClosed()
+                Lifecycle.Event.ON_STOP -> exitIfClosed()
                 else -> Unit
             }
         }

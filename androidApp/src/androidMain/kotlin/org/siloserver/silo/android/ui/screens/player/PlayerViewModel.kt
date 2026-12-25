@@ -2411,6 +2411,7 @@ class PlayerViewModel(
             resumePositionSeconds = VideoPlayerRouteArgs.parseResumePosition(
                 routeResumePositionSeconds?.toString(),
             ),
+            source = chosenSource,
             preserveCurrent = preserveRouteIntent,
         )
         val effectivePreferredQuality = routeIntentState.qualityForLoad(
@@ -6083,12 +6084,6 @@ class PlayerViewModel(
             preparingParty = room.preparation != null,
             bufferedAheadSeconds = (roomEngineBufferedPlayerSec - roomEnginePlayerSec).coerceAtLeast(0.0),
         )
-    }
-
-    /** The viewer closed the picture-in-picture window: pause here, so reopening Silo resumes from this point. */
-    fun onPictureInPictureClosed() {
-        cancelUpNextCountdown()
-        remotePause()
     }
 
     fun remotePause() {
