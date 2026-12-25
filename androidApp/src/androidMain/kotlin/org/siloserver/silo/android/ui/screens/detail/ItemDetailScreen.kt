@@ -554,6 +554,7 @@ fun ItemDetailScreen(
                 DetailLoadingSkeleton(
                     artworkUrl = openingArtworkUrl,
                     artworkThumbhash = openingArtworkThumbhash,
+                    landscapeHero = true,
                 )
             }
 
