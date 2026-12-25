@@ -65,6 +65,7 @@ class DownloadEnqueuer(
     /** Supplies the decode caps sent with each create; null sends none. */
     private val capabilityDetector: PlaybackCapabilityDetector? = null,
 ) {
+    private val localCopies = RevokedDownloadCleanup(context, storage, metadataStore)
 
     /**
      * Single-file download (movie or individual episode by fileId). Server
@@ -507,10 +508,12 @@ class DownloadEnqueuer(
             if (restartOf == null) {
                 // The server keeps one entry per title. When it held another version, that
                 // version's row goes with the write below, so nothing would point at its partial.
-                metadataStore.fileIdOf(serverId, accountId, profileId, record.id)?.takeIf { it != record.mediaFileId }?.let { replaced ->
-                    withContext(Dispatchers.IO) { storage.delete(serverId, accountId, profileId, replaced) }
+                metadataStore.fileIdOf(serverId, accountId, profileId, record.id)?.takeIf { it != record.mediaFileId }?.let { otherVersion ->
+                    withContext(Dispatchers.IO) { storage.delete(serverId, accountId, profileId, otherVersion) }
                 }
-                repository.upsertLocal(record)
+                // An earlier download of this file loses its row here, so it leaves the list too.
+                val replaced = metadataStore.readSidecar(serverId, accountId, profileId, record.mediaFileId)?.record?.id
+                repository.upsertLocal(record, replacing = replaced)
                 metadataStore.writeSidecar(serverId, accountId, profileId, sidecar)
                 return enqueue()
             }
@@ -704,8 +707,7 @@ class DownloadEnqueuer(
         if (authority == null) block() else transitions?.withCurrentGeneration(authority.scope.identityGeneration) { block() }
 
     /** Cancel a queued / in-flight download by record id (worker-tag).
-     *  Callers that own the local metadata (Downloads tab) clean the sidecar up
-     *  themselves; everyone else should use the [fileId] overload. */
+     *  Leaves the file and its row alone: see [delete]. */
     suspend fun cancel(downloadId: String) {
         Log.i(TAG, "cancel: downloadId=$downloadId")
         DownloadWorker.cancelAndAwait(context, downloadId)
@@ -735,23 +737,58 @@ class DownloadEnqueuer(
     }
 
     /**
-     * Cancel and forget in the explicitly captured identity scope. Leaving the
-     * row behind made a cancelled download un-restartable; resolving scope
-     * after a coroutine dispatch could instead delete the next profile's row.
+     * Stops a download and deletes it from this device, offline too: only the
+     * saved copy or partial and the server's record of it go, never the title
+     * in the library. Leaving the page doesn't stop it halfway.
+     *
+     * With [serverFirst], for a download another one replaces, nothing changes
+     * here until the server has deleted its entry: without a connection it
+     * keeps its partial and its Retry.
      */
-    suspend fun cancel(
-        downloadId: String,
+    suspend fun delete(
+        recordId: String,
         fileId: Int,
         scope: CancelScope,
-    ) {
-        cancel(downloadId)
-        // A worker stopped by the system keeps its partial for the retry; a
-        // cancel while that retry waits runs no worker cleanup, and the row
-        // removed below is the only pointer to those bytes.
-        runCatching { storage.delete(scope.serverId, scope.accountId, scope.profileId, fileId) }
-            .onFailure { Log.w(TAG, "cancel: partial delete failed for fileId=$fileId", it) }
-        runCatching { metadataStore.deleteSidecar(scope.serverId, scope.accountId, scope.profileId, fileId) }
-            .onFailure { Log.w(TAG, "cancel: deleteSidecar failed for fileId=$fileId", it) }
+        serverFirst: Boolean = false,
+    ): ApiResult<Unit> = withContext(NonCancellable) {
+        val authority = authorities?.snapshotDurableLoginAuthority()
+        // The profile can change between the tap and this request, as for a retry.
+        if (authority != null && !downloadBelongsToScope(scope.serverId, scope.accountId, scope.profileId, authority)) {
+            return@withContext clientError(0, "identity_changed", R.string.downloads_error_ownerChanged, "The download owner changed.")
+        }
+        if (serverFirst) {
+            val answer = repository.delete(recordId, expectedAuthority = authority)
+            if (answer !is ApiResult.Success) return@withContext answer
+        }
+        val removed = try {
+            // A finished download can still be saving its subtitles: wait for that job too.
+            cancel(recordId)
+            deleteLocalCopy(recordId, fileId, scope)
+        } catch (e: Exception) {
+            Log.w(TAG, "delete: stopped for fileId=$fileId", e)
+            false
+        }
+        when {
+            // Once the tombstone is written, a later refresh finishes this.
+            !removed -> ApiResult.Error(0, "local_delete_failed", message = "", detail = "The downloaded copy could not be removed.")
+            serverFirst -> ApiResult.Success(Unit)
+            // Without a connection the tombstone sends this on the next refresh.
+            else -> when (val result = repository.delete(recordId, expectedAuthority = authority)) {
+                is ApiResult.NetworkError -> ApiResult.Success(Unit)
+                else -> result
+            }
+        }
+    }
+
+    /**
+     * Removes the file and its row, unless another download of the same file has
+     * them by now. The tombstone is written first, so a crash in between can't
+     * lose the server's half of the delete, and the record can't come back with
+     * the next refresh. False when the file is still there.
+     */
+    suspend fun deleteLocalCopy(recordId: String, fileId: Int?, scope: CancelScope): Boolean {
+        repository.enqueueDurableDelete(scope.serverId, scope.accountId, scope.profileId, recordId, fileId)
+        return fileId == null || localCopies.removeLocalCopy(scope.serverId, scope.accountId, scope.profileId, recordId, fileId)
     }
 
     /** The duplicate-guard skip result. Deliberately not [ApiResult.Success]:

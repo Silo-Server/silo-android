@@ -17,6 +17,7 @@ internal val SharedString.resId: Int
         SharedString.NetworkErrorDetail -> R.string.catalog_error_networkDetail
         SharedString.NetworkErrorUnknown -> R.string.catalog_error_networkUnknown
         SharedString.RequestTimeout -> R.string.catalog_error_timeout
+        SharedString.ServerErrorTryAgain -> R.string.error_internal_error
         SharedString.ServerUpdateRequired -> R.string.update_body
         SharedString.PasswordChangeRequired -> R.string.shell_error_temporaryPassword
         SharedString.PasswordChangeLead -> R.string.signIn_passwordChange_lead

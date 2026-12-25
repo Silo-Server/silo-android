@@ -238,6 +238,19 @@ class DownloadRetryTest {
         assertEquals("completed", saved().record.status)
     }
 
+    @Test
+    fun `removing a failed download keeps the one that took its place`() = runBlocking {
+        save(record("old", "failed"))
+        val file = files.prepareWrite(SCOPE.serverId, SCOPE.accountId, SCOPE.profileId, FILE, fileName = "Movie.mkv")
+        file.openOutputStream().use { it.write(ByteArray(100)) }
+        save(record("new", "completed"), localUri = files.completeWrite(file.uriString), failure = null)
+
+        assertIs<ApiResult.Success<Unit>>(enqueuer.delete("old", FILE, SCOPE))
+
+        assertEquals("new", saved().record.id)
+        assertEquals(100, files.totalBytesUsed())
+    }
+
     /** An unfinished file of [bytes], which take no room on the disk that runs this. */
     private fun partial(bytes: Long): String {
         val target = files.prepareWrite(SCOPE.serverId, SCOPE.accountId, SCOPE.profileId, FILE, fileName = "Movie.mkv")

@@ -1,10 +1,13 @@
 package org.siloserver.silo.repository
 
+import org.siloserver.silo.common.i18n.SharedString
+import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.model.download.DownloadCapability
 import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadRequest
 import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.DownloadStatusEvent
+import org.siloserver.silo.model.download.SkippedDownload
 import org.siloserver.silo.model.download.statusEnum
 import org.siloserver.silo.network.ApiResult
 import org.siloserver.silo.network.api.DownloadsApi
@@ -242,7 +245,10 @@ class DownloadsRepository(
                         // Old tombstones have no provable saved-login/device ownership. Keep them isolated.
                         if (authority != null && (pending.loginId != authority.loginId || pending.origin != authority.scope.serverUrl || pending.deviceId != deviceId)) continue
                         if (pending.recordId !in serverIds) {
-                            localWrite(authority) { deletions.remove(serverId, pending.accountId, profileId, pending.recordId); pendingDelete.remove(pending.recordId) }
+                            // A delete stopped halfway can have left the file: finish that first.
+                            val fileId = pending.mediaFileId
+                            val gone = fileId == null || removeLocalCopy(serverId, pending.accountId, profileId, pending.recordId, fileId)
+                            if (gone) localWrite(authority) { deletions.remove(serverId, pending.accountId, profileId, pending.recordId); pendingDelete.remove(pending.recordId) }
                         } else serverDeleteConfirmedGone(pending.recordId, authority?.scope)
                     }
                 }
@@ -283,22 +289,27 @@ class DownloadsRepository(
             } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
             if (!localWrite(authority) { markPendingDelete(row.id) }) return null
             if (!tombstoned) continue
-            val removed = try {
-                revokedCleanup.removeLocalCopy(serverId, accountId, profileId, row.id, row.mediaFileId)
-            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+            val removed = removeLocalCopy(serverId, accountId, profileId, row.id, row.mediaFileId)
             if (removed && current(authority)) serverDeleteConfirmedGone(row.id, authority?.scope)
         }
         return revoked.mapTo(mutableSetOf()) { it.id }
     }
+
+    /** True once nothing of the download's copy remains on this device. */
+    private suspend fun removeLocalCopy(serverId: String, accountId: String, profileId: String, id: String, fileId: Int): Boolean = try {
+        revokedCleanup.removeLocalCopy(serverId, accountId, profileId, id, fileId)
+    } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
 
     /** Server creates a record; we upsert into the cache so the UI updates
      *  immediately without waiting for the next refresh. */
     suspend fun create(request: DownloadRequest, expectedAuthority: org.siloserver.silo.network.DurableLoginAuthority? = null): ApiResult<DownloadRecord> {
         val authority = expectedAuthority ?: authorities?.snapshotDurableLoginAuthority()
         if (!current(authority)) return changed()
+        sendQueuedDeletes(authority)
         return when (val r = api.create(request, authority?.scope)) {
             is ApiResult.Success -> {
-                if (!localWrite(authority) { upsertLocal(r.data) }) return changed()
+                if (r.data.id in queuedDeletes(authority)) return deleteUnfinished()
+                if (!localWrite(authority) { addCreated(r.data, authority) }) return changed()
                 ApiResult.Success(r.data)
             }
             is ApiResult.Error -> r
@@ -306,6 +317,39 @@ class DownloadsRepository(
         }
 
     }
+
+    /**
+     * Syncs the deletes made here offline before a new request. The server would
+     * otherwise hand back the entry it still has for that title, and its queued
+     * delete would hide the new download and remove it with the next refresh.
+     */
+    private suspend fun sendQueuedDeletes(authority: org.siloserver.silo.network.DurableLoginAuthority?) {
+        if (queuedDeletes(authority).isEmpty()) return
+        val owner = authority?.scope ?: return
+        refresh(_records.value.mapTo(mutableSetOf()) { it.id }, owner.serverId, owner.profileId, owner.accountId)
+    }
+
+    /** Entries this sign-in deleted here that the server may still have. */
+    private suspend fun queuedDeletes(authority: org.siloserver.silo.network.DurableLoginAuthority?): Set<String> {
+        val owner = authority?.scope ?: return emptySet()
+        val profileId = owner.profileId ?: return emptySet()
+        return pendingDeletionsForScope(owner.serverId, owner.accountId.orEmpty(), profileId).mapTo(mutableSetOf()) { it.recordId }
+    }
+
+    /**
+     * Adds an entry the server handed out for a new request. A delete still stored
+     * for it is from an earlier sign-in: it is never sent, but would hide this download.
+     */
+    private suspend fun addCreated(record: DownloadRecord, authority: org.siloserver.silo.network.DurableLoginAuthority?) {
+        val owner = authority?.scope
+        val profileId = owner?.profileId
+        if (profileId != null) deletions.remove(owner.serverId, owner.accountId.orEmpty(), profileId, record.id)
+        upsertLocal(record)
+    }
+
+    /** The server handed back an entry whose delete hasn't reached it. Its download would be removed again. */
+    private fun deleteUnfinished() = ApiResult.Error(0, DELETE_UNFINISHED, "The earlier delete has not reached the server yet.",
+        text = UiText.Key(SharedString.ServerErrorTryAgain))
 
     /** Read the revision for an older queued transfer without relying on the UI cache. */
     suspend fun resolveTransferRecord(
@@ -372,10 +416,15 @@ class DownloadsRepository(
     suspend fun createBatch(request: DownloadRequest, expectedAuthority: org.siloserver.silo.network.DurableLoginAuthority? = null): ApiResult<org.siloserver.silo.model.download.DownloadsListResponse> {
         val authority = expectedAuthority ?: authorities?.snapshotDurableLoginAuthority()
         if (!current(authority)) return changed()
+        sendQueuedDeletes(authority)
         return when (val r = api.createBatch(request, authority?.scope)) {
             is ApiResult.Success -> {
-                if (!localWrite(authority) { r.data.downloads.forEach { upsertLocal(it) } }) return changed()
-                ApiResult.Success(r.data)
+                val deleting = queuedDeletes(authority)
+                val (blocked, usable) = r.data.downloads.partition { it.id in deleting }
+                if (usable.isEmpty() && blocked.isNotEmpty()) return deleteUnfinished()
+                if (!localWrite(authority) { usable.forEach { addCreated(it, authority) } }) return changed()
+                val skipped = r.data.skipped + blocked.map { SkippedDownload(it.episodeId.orEmpty(), DELETE_UNFINISHED) }
+                ApiResult.Success(r.data.copy(downloads = usable, skipped = skipped))
             }
             is ApiResult.Error -> r
             is ApiResult.NetworkError -> r
@@ -518,6 +567,7 @@ class DownloadsRepository(
 
     private companion object {
         const val REVOKED_STATUS = "revoked"
+        const val DELETE_UNFINISHED = "download_delete_unfinished"
     }
 
     fun record(id: String): DownloadRecord? = _records.value.firstOrNull { it.id == id }

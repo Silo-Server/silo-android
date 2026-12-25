@@ -18,6 +18,7 @@ import org.siloserver.silo.common.cast.SiloCastTarget
 import org.siloserver.silo.common.ui.savedPositionMatchesEdition
 import org.siloserver.silo.common.ui.withSeasonDisplayTitle
 import org.siloserver.silo.common.i18n.text
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.model.catalog.EpisodeListItem
@@ -91,6 +92,7 @@ import org.siloserver.silo.model.ebook.chooseEbookVersion
 import org.siloserver.silo.model.ebook.isInAppReadableEbookVersion
 import org.siloserver.silo.model.ebook.isSupportedEbookVersion
 import org.siloserver.silo.model.download.DownloadQuality
+import org.siloserver.silo.model.download.DownloadRecord
 import org.siloserver.silo.model.download.DownloadStatus
 import org.siloserver.silo.model.download.effectiveDefault
 import org.siloserver.silo.model.download.statusEnum
@@ -370,6 +372,7 @@ fun ItemDetailScreen(
     val hapticView = androidx.compose.ui.platform.LocalView.current
     LaunchedEffect(Unit) {
         viewModel.downloadStartEvents.collect { started ->
+            if (started) Toast.makeText(context, CommonR.string.downloads_action_started, Toast.LENGTH_SHORT).show()
             if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                 hapticView.performHapticFeedback(
                     if (started) {
@@ -438,6 +441,7 @@ fun ItemDetailScreen(
         .collectAsState(initial = DownloadQuality.Original.wire)
     /** The Download Options sheet on screen, if any. */
     var downloadOptions by remember(state.detail?.contentId) { mutableStateOf<DownloadOptionsRequest?>(null) }
+    var pendingDownloadDelete by remember(state.detail?.contentId) { mutableStateOf<DownloadRecord?>(null) }
     val withDownloadPermission = rememberLegacyPublicDownloadPermission()
 
     fun runDownloadAction(requirePermission: Boolean = true, action: () -> Unit) {
@@ -495,6 +499,49 @@ fun ItemDetailScreen(
             }
             else -> runDownloadAction(requirePermission = false, action = directAction)
         }
+    }
+
+    /** The menu actions for a title's download. Retry With Options asks as [options] does, starting from [version], the one the page shows. */
+    fun downloadActions(
+        downloadState: DetailDownloadState,
+        version: FileVersion,
+        title: String,
+        episode: ItemDetail? = null,
+        allowedQualities: List<DownloadQuality> = allowedVideoQualities,
+        options: DownloadOptionsRequest? = null,
+    ): DetailDownloadActions? {
+        val record = downloadState.record ?: return null
+        // A file can hold two episodes. Its download can be saved for the other one, and then only be repeated.
+        val savedForThisTitle = record.titleId == (episode ?: state.detail)?.contentId
+        val offersQualities = savedForThisTitle && allowedQualities.size > 1
+        return DetailDownloadActions(
+            onCancel = { pendingCancelDownloadAction = { viewModel.cancelDownload(record) } },
+            onDelete = { pendingDownloadDelete = record },
+            onRetry = {
+                if (offersQualities) {
+                    runDownloadQualityAction(
+                        version = version,
+                        options = options?.let { asked ->
+                            DownloadOptionsRequest(asked.title, asked.source) { picked, quality ->
+                                viewModel.retryDownload(record, picked, title, quality, episode)
+                            }
+                        },
+                        allowedQualities = allowedQualities,
+                    ) { quality -> viewModel.retryDownload(record, version, title, quality, episode) }
+                } else {
+                    // Repeating a quality that is no longer allowed would fail every time.
+                    val replacement = allowedQualities.singleOrNull()
+                        ?.takeIf { savedForThisTitle && it != DownloadQuality.fromWire(record.quality) }
+                    runDownloadAction {
+                        if (mayStartDownloads(viewModel.downloadCapability.value)) {
+                            viewModel.retryDownload(record, version, title, replacement, episode)
+                        }
+                    }
+                }
+            },
+            retriesWithOptions = offersQualities,
+            onRemove = { viewModel.deleteDownload(record) },
+        )
     }
 
     fun localDownloadFor(fileId: Int) =
@@ -685,8 +732,10 @@ fun ItemDetailScreen(
                             isFavorite = state.isFavorite,
                             isInWatchlist = state.isInWatchlist,
                             selectedFileId = effectiveAudiobookFileId,
-                            isDownloaded = downloadState.isDownloaded,
-                            downloadProgress = downloadState.progress,
+                            downloadState = downloadState,
+                            downloadActions = audiobookVersion?.let { version ->
+                                downloadActions(downloadState, version, detail.title, allowedQualities = listOf(DownloadQuality.Original))
+                            },
                             // Resume/Play: no fileId — the player VM resolves
                             // the part from the stored whole-book position.
                             onPlayClick = {
@@ -855,6 +904,7 @@ fun ItemDetailScreen(
                                 val allDone = state.allEpisodeIdsComplete && downloaded == ids.size
                                 DetailDownloadState(
                                     isDownloaded = allDone,
+                                    phase = if (allDone) DetailDownloadPhase.Downloaded else DetailDownloadPhase.None,
                                     progress = if (!allDone && downloaded > 0) {
                                         downloaded.toFloat() / ids.size
                                     } else {
@@ -908,17 +958,39 @@ fun ItemDetailScreen(
                         )
                         val selectedEpisodeVersion = selectedEpisodeDetail?.versions
                             ?.getOrNull(selectedEpisodeVersionIndex)
-                        val episodeDownloadVersion = downloadButtonVersion(
-                            shown = selectedEpisodeVersion,
-                            versions = selectedEpisodeDetail?.versions.orEmpty(),
-                            records = episodeDownloadRecords,
-                        )
-                        val episodeDownloadState = detailDownloadStateFor(
-                            version = episodeDownloadVersion,
-                            records = episodeDownloadRecords,
-                            hasLocalMedia = episodeDownloadVersion?.let { localDownloadFor(it.fileId) != null },
-                        )
+                        val episodeDownloadState = selectedEpisodeDetail?.let { episode ->
+                            detailDownloadStateForTitle(
+                                contentId = episode.contentId,
+                                shownFileId = selectedEpisodeVersion?.fileId,
+                                records = episodeDownloadRecords,
+                                hasLocalMedia = { localDownloadFor(it) != null },
+                            )
+                        } ?: DetailDownloadState()
                         val downloadOffer = detailDownloadOffer(downloadCapability, episodeDownloadState.hasDownload)
+                        val episodeDownloadOptions = selectedEpisodeDetail?.let { episode ->
+                            selectedEpisodeVersion?.let { version ->
+                                DownloadOptionsRequest(
+                                    title = episode.title,
+                                    source = DownloadVersions(
+                                        versions = selectedEpisodeVersions,
+                                        variants = episode.playbackVariants,
+                                        userData = selectedEpisode?.userData,
+                                        preferredQuality = preferredQuality,
+                                        pickedFileId = version.fileId.takeIf { state.hasExplicitVersionSelection },
+                                        pickedEditionId = state.selectedEditionId,
+                                    ),
+                                    onDownload = { picked, quality ->
+                                        viewModel.onDownloadTapped(
+                                            picked, episode.title,
+                                            forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
+                                            downloadQuality = quality,
+                                            episode = episode,
+                                            startOnly = true,
+                                        )
+                                    },
+                                )
+                            }
+                        }
                         val selectedEpisodeResume = detailResumePosition(
                             selectedEpisode?.userData, selectedEpisodeDisplayed, selectedEpisodeVersions,
                         )
@@ -1115,7 +1187,7 @@ fun ItemDetailScreen(
                                 }
                             }),
                             seriesDownloadState = seriesDownloadState,
-                            onSeasonDownloadClick = if (downloadCapability?.seasonDownload == true) {
+                            onSeasonDownloadClick = if (mayStartDownloads(downloadCapability) && downloadCapability?.seasonDownload == true) {
                                 { season ->
                                     runDownloadAction { viewModel.onSeasonDownloadTapped(season.seasonNumber) }
                                 }
@@ -1124,6 +1196,9 @@ fun ItemDetailScreen(
                             },
                             isSeasonDownloaded = seasonDownloaded,
                             episodeDownloadState = episodeDownloadState,
+                            episodeDownloadActions = selectedEpisodeVersion?.let { version ->
+                                downloadActions(episodeDownloadState, version, selectedEpisodeDetail?.title.orEmpty(), selectedEpisodeDetail, options = episodeDownloadOptions)
+                            },
                             onEpisodeDownloadClick = selectedEpisodeVersion?.takeIf { downloadOffer != DetailDownloadOffer.Hidden }?.let { version ->
                                 selectedEpisodeDetail?.let { episode ->
                                     {
@@ -1132,7 +1207,7 @@ fun ItemDetailScreen(
                                             version = version,
                                             directAction = {
                                                 viewModel.onDownloadTapped(
-                                                    episodeDownloadVersion ?: version, episode.title,
+                                                    version, episode.title,
                                                     forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
                                                     episode = episode,
                                                 )
@@ -1146,26 +1221,7 @@ fun ItemDetailScreen(
                                                     episode = episode,
                                                 )
                                             },
-                                            options = DownloadOptionsRequest(
-                                                title = episode.title,
-                                                source = DownloadVersions(
-                                                    versions = selectedEpisodeVersions,
-                                                    variants = episode.playbackVariants,
-                                                    userData = selectedEpisode?.userData,
-                                                    preferredQuality = preferredQuality,
-                                                    pickedFileId = version.fileId.takeIf { state.hasExplicitVersionSelection },
-                                                    pickedEditionId = state.selectedEditionId,
-                                                ),
-                                                onDownload = { picked, quality ->
-                                                    viewModel.onDownloadTapped(
-                                                        picked, episode.title,
-                                                        forceRedownloadMissingLocal = episodeDownloadState.needsLocalRecovery,
-                                                        downloadQuality = quality,
-                                                        episode = episode,
-                                                        startOnly = true,
-                                                    )
-                                                },
-                                            ),
+                                            options = episodeDownloadOptions,
                                         )
                                     }
                                 }
@@ -1233,17 +1289,17 @@ fun ItemDetailScreen(
                             tracksPicked = state.hasExplicitAudioSelection || state.pickedSubtitleIndex != null,
                             lastFileId = detail.userData?.lastFileId,
                         )
-                        val downloadVersion = downloadButtonVersion(selectedVersion, detail.versions, downloadRecords)
-                        val downloadState = detailDownloadStateFor(
-                            version = downloadVersion,
+                        val downloadState = detailDownloadStateForTitle(
+                            contentId = detail.contentId,
+                            shownFileId = selectedVersion?.fileId,
                             records = downloadRecords,
-                            hasLocalMedia = downloadVersion?.let { localDownloadFor(it.fileId) != null },
+                            hasLocalMedia = { localDownloadFor(it) != null },
                         )
                         val downloadOffer = detailDownloadOffer(downloadCapability, downloadState.hasDownload)
 
                         val movieResume = detailResumePosition(detail.userData, selectedVersion, detail.versions)
                         val canChooseDownload = detail.type == "movie" && downloadCapability?.isUsable == true &&
-                            selectedVersion != null && !downloadState.isDownloaded && downloadState.progress == null
+                            selectedVersion != null && downloadState.phase == DetailDownloadPhase.None
                         val movieDownloadOptions = selectedVersion?.let { version ->
                             DownloadOptionsRequest(
                                 title = detail.title,
@@ -1356,8 +1412,10 @@ fun ItemDetailScreen(
                             onEpisodeWatchedChange = { episodeContentId, watched ->
                                 viewModel.setEpisodeWatched(episodeContentId, watched)
                             },
-                            isDownloaded = downloadState.isDownloaded,
-                            downloadProgress = downloadState.progress,
+                            downloadState = downloadState,
+                            downloadActions = selectedVersion?.let { version ->
+                                downloadActions(downloadState, version, detail.title, options = movieDownloadOptions)
+                            },
                             downloadOffer = downloadOffer,
                             onDownloadTapped = selectedVersion?.takeIf { downloadOffer != DetailDownloadOffer.Hidden }?.let { v ->
                                 {
@@ -1366,7 +1424,7 @@ fun ItemDetailScreen(
                                         version = v,
                                         directAction = {
                                             viewModel.onDownloadTapped(
-                                                downloadVersion ?: v,
+                                                v,
                                                 detail.title,
                                                 forceRedownloadMissingLocal = downloadState.needsLocalRecovery,
                                             )
@@ -1464,6 +1522,21 @@ fun ItemDetailScreen(
                     if (mayStartDownloads(viewModel.downloadCapability.value)) large.start()
                 },
                 onDismiss = { pendingLargeDownload = null },
+            )
+        }
+
+        pendingDownloadDelete?.let { record ->
+            SiloConfirmDialog(
+                title = stringResource(CommonR.string.downloads_bulk_title),
+                body = pluralStringResource(CommonR.plurals.downloads_bulk_body, 1, 1),
+                confirmLabel = stringResource(CommonR.string.downloads_action_delete),
+                onConfirm = {
+                    pendingDownloadDelete = null
+                    // The mini player can be reading this file: end the book at its place first.
+                    if (audiobookSession?.active?.value?.request?.contentId == record.titleId) audiobookSession.stop()
+                    viewModel.deleteDownload(record)
+                },
+                onDismiss = { pendingDownloadDelete = null },
             )
         }
 

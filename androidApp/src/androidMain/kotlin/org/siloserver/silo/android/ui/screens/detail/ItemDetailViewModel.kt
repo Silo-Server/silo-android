@@ -1,5 +1,6 @@
 package org.siloserver.silo.android.ui.screens.detail
 
+import android.util.Log
 import org.siloserver.silo.repository.port.MembershipPort
 import org.siloserver.silo.repository.withMembership
 import org.siloserver.silo.model.catalog.withoutNotInterested
@@ -7,6 +8,7 @@ import org.siloserver.silo.playback.hasResumePoint
 import org.siloserver.silo.playback.selectDetailPlaybackVersion
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.common.i18n.UiText
+import org.siloserver.silo.common.i18n.uiText
 import org.siloserver.silo.common.i18n.errorText
 import kotlinx.coroutines.flow.stateIn
 
@@ -14,6 +16,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import org.siloserver.silo.common.downloads.DownloadEnqueuer
+import org.siloserver.silo.common.downloads.DownloadMetadataStore
 import org.siloserver.silo.model.catalog.withEpisodeDescription
 import org.siloserver.silo.model.catalog.withTranslatedDescription
 import org.siloserver.silo.model.catalog.EpisodeListItem
@@ -58,19 +61,25 @@ import org.siloserver.silo.playback.subtitleTrackFingerprint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import org.siloserver.silo.viewmodel.DetailSeeds
 
 private const val MISSING_SERIES_ERROR = "missing_series"
+private const val TAG = "ItemDetailViewModel"
 
 /** Waits between attempts to learn what the viewer may download, about two minutes in all. */
 private val DOWNLOAD_RIGHTS_RETRY_MS = longArrayOf(2_000, 5_000, 15_000, 30_000, 60_000)
@@ -273,6 +282,8 @@ class ItemDetailViewModel(
     private val seriesPlaybackReturns: SeriesPlaybackReturns? = null,
     /** Waits for a closing player's last write to reach the server; false when none was closing. */
     private val awaitPlayerExit: suspend () -> Boolean = { false },
+    /** What this device has saved, readable without the server. */
+    private val savedDownloads: DownloadMetadataStore? = null,
 ) : ViewModel() {
     /** Access changes this ViewModel has applied, kept while its screen is away. */
     val accessChanges = org.siloserver.silo.network.AccessChangeCursor()
@@ -370,10 +381,13 @@ class ItemDetailViewModel(
     private fun ItemDetailUiState.showsEpisodesOf(seasonNumber: Int): Boolean =
         selectedSeasonNumber == seasonNumber && !selectsUnavailableSeason()
 
-    /** Live mirror of the shared records flow; the screen reads this to
-     *  derive per-version download state (isDownloaded / progress). */
-    val downloads: StateFlow<List<DownloadRecord>> = downloadsRepository.records
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    /** The shared records, with a download that failed on this device marked
+     *  failed: the server still lists it as running. The screen reads this to
+     *  derive the Download control's state. */
+    val downloads: StateFlow<List<DownloadRecord>> =
+        combine(downloadsRepository.records, savedDownloads?.failedRecordIdChanges() ?: flowOf(emptyList())) { records, failed ->
+            records.map { if (it.id in failed) it.copy(status = DownloadStatus.Failed.wire) else it }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, downloadsRepository.records.value)
 
     /** Server download capability (issue #20 §3). The screen reads this to gate
      *  which quality presets the picker offers. Null until the first fetch. */
@@ -438,7 +452,17 @@ class ItemDetailViewModel(
         // Refresh once so server-side records are visible when the user
         // lands on the detail screen (e.g., to show 'Downloaded' on a file
         // that was downloaded in a previous app session).
-        viewModelScope.launch { downloadsRepository.refresh() }
+        viewModelScope.launch {
+            // What is saved here shows without the server, and stays when the
+            // server has already forgotten it.
+            val saved = savedDownloads?.let { store ->
+                val scope = downloadEnqueuer.captureCancelScope()
+                downloadsRepository.seedSaved(scope.serverId, scope.accountId, scope.profileId) {
+                    store.listSidecars(scope.serverId, scope.accountId, scope.profileId).map { it.record }
+                }
+            }.orEmpty()
+            downloadsRepository.refresh(keepIdsAbsentFromServer = saved)
+        }
     }
 
     private var downloadRightsJob: Job? = null
@@ -492,13 +516,7 @@ class ItemDetailViewModel(
             DetailDownloadTapAction.Cancel -> {
                 // A download may have started while the options sheet or permission prompt was open.
                 if (startOnly) return
-                existing?.let { record ->
-                    val cancelScope = downloadEnqueuer.captureCancelScope()
-                    viewModelScope.launch {
-                        downloadEnqueuer.cancel(record.id, version.fileId, cancelScope)
-                        downloadsRepository.delete(record.id)
-                    }
-                }
+                existing?.let { cancelDownload(it) }
             }
             DetailDownloadTapAction.Ignore -> Unit  // Manage via Downloads tab.
             DetailDownloadTapAction.ReplaceAndStart -> viewModelScope.launch {
@@ -509,6 +527,78 @@ class ItemDetailViewModel(
             }
             DetailDownloadTapAction.Start -> viewModelScope.launch {
                 startDownload(version, displayTitle, downloadQuality, episode)
+            }
+        }
+    }
+
+    /**
+     * Stops [record]'s transfer and drops what it saved, offline too, unless it
+     * finished while the viewer was asked.
+     */
+    fun cancelDownload(record: DownloadRecord) {
+        val current = downloads.value.firstOrNull { it.id == record.id } ?: return
+        if (detailDownloadTapAction(current.statusEnum(), forceRedownloadMissingLocal = false) != DetailDownloadTapAction.Cancel) return
+        deleteDownload(record)
+    }
+
+    /** Deletes a download in any state from this device. The title stays in the library. */
+    fun deleteDownload(record: DownloadRecord) {
+        val scope = downloadEnqueuer.captureCancelScope()
+        viewModelScope.launch {
+            val result = downloadEnqueuer.delete(record.id, record.mediaFileId, scope)
+            if (result is ApiResult.Error) {
+                _downloadFailureMessages.emit(uiText(CommonR.string.downloads_error_delete, result.code))
+            }
+        }
+    }
+
+    /**
+     * Starts a failed download again: as it was without a [quality], or as
+     * [version] in that quality. The same choice continues what it saved.
+     * Another one takes its place, because a title has one download on this device.
+     */
+    fun retryDownload(
+        record: DownloadRecord,
+        version: FileVersion,
+        displayTitle: String,
+        quality: DownloadQuality?,
+        episode: ItemDetail?,
+    ) {
+        // It may have started again elsewhere while the options sheet was open.
+        if (downloads.value.none { it.id == record.id && it.statusEnum() == DownloadStatus.Failed }) return
+        val scope = downloadEnqueuer.captureCancelScope()
+        val savedQuality = DownloadQuality.fromWire(record.quality)
+        val asItWas = quality == null || (version.fileId == record.mediaFileId && quality == savedQuality)
+        viewModelScope.launch {
+            suspend fun start() = startDownload(version, displayTitle, quality ?: savedQuality, episode)
+            if (asItWas) {
+                val saved = savedDownloads?.readSidecar(scope.serverId, scope.accountId, scope.profileId, record.mediaFileId)
+                if (saved?.record?.id == record.id) {
+                    reportDownloadStart(downloadEnqueuer.retry(record.id, record.mediaFileId, scope))
+                } else {
+                    // Only the server knows this one, so there is nothing here to continue.
+                    start()
+                }
+                return@launch
+            }
+            // Leaving the page must not lose this download without starting the other one.
+            withContext(NonCancellable) {
+                val cleared = downloadEnqueuer.delete(record.id, record.mediaFileId, scope, serverFirst = true)
+                if (cleared !is ApiResult.Success) {
+                    reportDownloadStart(cleared)
+                    return@withContext
+                }
+                // When the profile changed since the tap, the next one must not start this.
+                if (downloadEnqueuer.captureCancelScope() != scope) return@withContext
+                try {
+                    start()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // The profile changed while the server was asked.
+                    Log.w(TAG, "retryDownload: not started", e)
+                    reportDownloadStart(ApiResult.Error(0, "retry_not_started", ""))
+                }
             }
         }
     }

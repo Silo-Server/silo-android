@@ -996,21 +996,9 @@ class DownloadsViewModel(
             saved = saved.copy(byRecordId = saved.byRecordId - id)
             removingRecordIds = removingRecordIds + id
             try {
-                repository.enqueueDurableDelete(serverId, accountId, profileId, id, fileId)
-                if (fileId != null) {
-                    // A subtitle refresh rewrites this slot's files and row
-                    // under the same lock, so it cannot write the row back.
-                    DownloadSlotLocks.of(serverId, accountId, profileId, fileId).withLock {
-                        // Another download of the same file may have taken the slot since the page was read.
-                        val row = metadataStore.readSidecar(serverId, accountId, profileId, fileId)
-                        if (row == null || row.record.id == id) {
-                            withContext(Dispatchers.IO) {
-                                storage.delete(serverId, accountId, profileId, fileId)
-                            }
-                            metadataStore.deleteSidecar(serverId, accountId, profileId, fileId)
-                        }
-                    }
-                }
+                downloadEnqueuer.deleteLocalCopy(
+                    id, fileId, DownloadEnqueuer.CancelScope(serverId = serverId, profileId = profileId, accountId = accountId),
+                )
             } finally {
                 // Also covers the fileId == null branch, which never reaches
                 // deleteSidecar and would otherwise hold the guard forever.

@@ -1629,6 +1629,8 @@ fun HeroActionStack(
     onVersionClick: (() -> Unit)? = null,
     overflow: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
     downloadSlot: (@Composable () -> Unit)? = null,
+    /** Captions the control in [downloadSlot]. */
+    downloadPhase: DetailDownloadPhase = DetailDownloadPhase.None,
     /** Replaces the Watchlist toggle's wording; null keeps it. */
     watchlistLabels: HeroToggleLabels? = null,
     /** Replaces the Watched toggle's wording; null keeps it. */
@@ -1713,7 +1715,14 @@ fun HeroActionStack(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     downloadSlot()
-                    Text(stringResource(CommonR.string.detail_download), fontSize = 10.sp, fontWeight = FontWeight.Medium, color = Color.White.copy(alpha = 0.60f))
+                    Text(
+                        text = stringResource(downloadPhase.caption),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = downloadPhase.captionColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             if (overflow != null) {

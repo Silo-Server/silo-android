@@ -7,10 +7,11 @@ import kotlinx.coroutines.withContext
 import org.siloserver.silo.repository.port.RevokedDownloadCleanupPort
 
 /**
- * Deletes this device's copy of an administrator-revoked download: stops its
- * transfer, then removes the media file, offline assets and metadata row under
- * the slot lock, as a user delete does. A slot now holding another download of
- * the same file is left alone.
+ * Deletes this device's copy of a download that the user deleted or an
+ * administrator revoked: stops its transfer, then removes the media file,
+ * offline assets and metadata row under the slot lock, so a subtitle refresh
+ * can't write them back. A slot now holding another download of the same file
+ * is left alone.
  */
 class RevokedDownloadCleanup(
     private val context: Context,
@@ -23,12 +24,13 @@ class RevokedDownloadCleanup(
         return DownloadSlotLocks.of(serverId, accountId, profileId, mediaFileId).withLock {
             val row = metadataStore.readSidecar(serverId, accountId, profileId, mediaFileId)
             if (row != null && row.record.id != recordId) return@withLock true
-            val bytesGone = withContext(Dispatchers.IO) {
+            suspend fun deleteBytes() = withContext(Dispatchers.IO) {
                 storage.delete(serverId, accountId, profileId, mediaFileId) ||
                     !storage.exists(serverId, accountId, profileId, mediaFileId)
             }
-            if (bytesGone && row != null) metadataStore.deleteSidecar(serverId, accountId, profileId, mediaFileId)
-            bytesGone
+            // A new download writes its row without this lock, so check the row again with the removal.
+            if (row == null) deleteBytes()
+            else metadataStore.completePendingDeletion(serverId, accountId, profileId, mediaFileId, recordId) { deleteBytes() }
         }
     }
 }
